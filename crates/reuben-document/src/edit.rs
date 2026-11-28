@@ -39,7 +39,10 @@ use crate::resources::{Created, ResolveError, ResourceResolver};
 use crate::vocabulary::Section;
 use reuben_core::Registry;
 
+mod encapsulate;
 mod intent;
+
+pub use encapsulate::encapsulate_instrument_nodes;
 
 /// The shape every document-manipulation verb returns — internal, and not the shape a door
 /// advertises: the window declares its own, and only that one is serialized onto a wire.

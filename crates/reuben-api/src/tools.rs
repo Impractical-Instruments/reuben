@@ -131,6 +131,8 @@ roster! {
         authoring_prose::RENAME_INSTRUMENT_NODE;
     REPLACE_INSTRUMENT_NODE = "replace_instrument_node", Document,
         authoring_prose::REPLACE_INSTRUMENT_NODE;
+    ENCAPSULATE_INSTRUMENT_NODES = "encapsulate_instrument_nodes", Document,
+        authoring_prose::ENCAPSULATE_INSTRUMENT_NODES;
     SET_INSTRUMENT_NODE_DESCRIPTION = "set_instrument_node_description", Document,
         authoring_prose::SET_INSTRUMENT_NODE_DESCRIPTION;
 
@@ -222,6 +224,7 @@ const VERB_PREFIXES: &[&str] = &[
     "clear_",
     "copy_",
     "describe_",
+    "encapsulate_",
     "get_",
     "list_",
     "move_",

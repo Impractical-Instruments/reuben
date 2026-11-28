@@ -589,6 +589,21 @@ impl ReubenServer {
     }
 
     #[tool(
+        name = "encapsulate_instrument_nodes",
+        output_schema = edit_result_schema()
+    )]
+    async fn encapsulate_instrument_nodes(
+        &self,
+        Parameters(p): Parameters<authoring::EncapsulateInstrumentNodes>,
+    ) -> Result<CallToolResult, McpError> {
+        answered(engine::call_tool(
+            names::ENCAPSULATE_INSTRUMENT_NODES,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(
         name = "set_instrument_node_description",
         output_schema = edit_result_schema()
     )]

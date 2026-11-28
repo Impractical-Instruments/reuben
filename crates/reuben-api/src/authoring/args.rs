@@ -256,6 +256,26 @@ pub struct ReplaceInstrumentNode {
     pub expect: Option<String>,
 }
 
+/// Arguments for `encapsulate_instrument_nodes`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EncapsulateInstrumentNodes {
+    /// The document to edit.
+    pub source: String,
+    /// The addresses of the nodes to move into the child.
+    pub nodes: Vec<String>,
+    /// Where to write the child: a new `.json` document.
+    pub patch_source: String,
+    /// The child's instrument name, and the resource id the host reads it by.
+    pub patch_name: String,
+    /// The subpatch node's address; omit for the nodes' shared name prefix (`/k0_a`, `/k0_b` →
+    /// `/k0`).
+    #[serde(default)]
+    pub address: Option<String>,
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
 /// Arguments for `set_instrument_node_description`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]

@@ -13,7 +13,7 @@ use super::{
     LoadCtx, LoadError, LoadErrors, NormalizedDoc, Registry, Resolved,
 };
 use crate::resources::ResourceResolver;
-use reuben_core::descriptor::PortType;
+use reuben_core::descriptor::{Port, PortType};
 use reuben_core::graph::NodeKey;
 
 /// The end a wire leaves from.
@@ -198,6 +198,17 @@ impl<'d> WirePorts<'d> {
             return Ok(None);
         }
         Ok(resolve_input(&r.faces, &r.by_addr, node, port)?.map(|(_, _, ty)| ty))
+    }
+
+    /// [`input_type`](Self::input_type) with the range, default and unit the port carries: on a
+    /// `subpatch` or Voicer face, those of the child pipe behind it.
+    pub fn input_port(&self, node: &str, port: &str) -> Result<Option<Port>, LoadError> {
+        let r = &self.resolved;
+        if r.dark.contains(node) {
+            return Ok(None);
+        }
+        Ok(resolve_input(&r.faces, &r.by_addr, node, port)?
+            .map(|(key, idx, _)| r.graph.nodes[key].descriptor.inputs[idx].clone()))
     }
 
     fn check_input(&self, from: &str, node: &str, port: &str) -> Result<(), LoadError> {

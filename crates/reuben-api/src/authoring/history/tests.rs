@@ -453,6 +453,11 @@ fn run_every_verb(r: &dyn Resources) -> Vec<String> {
     out.push(call(json!({ "source": s, "address": "/mod" }), |a| {
         remove_instrument_node(a, r)
     }));
+    out.push(call(
+        json!({ "source": s, "nodes": ["/osc"], "patch_source": "voice.json",
+                "patch_name": "voice", "address": "/voice" }),
+        |a| encapsulate_instrument_nodes(a, r),
+    ));
     // The three ways a verb does not write: a guard miss, an invalid result, a refusal.
     out.push(call(
         json!({ "source": s, "name": "late", "expect": "deadbeefdeadbeef" }),

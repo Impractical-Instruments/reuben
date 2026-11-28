@@ -374,6 +374,24 @@ pub fn replace_instrument_node(
     })
 }
 
+/// Move a set of nodes into a new child instrument and put one `subpatch` node in their place.
+pub fn encapsulate_instrument_nodes(
+    args: &EncapsulateInstrumentNodes,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+        core_edit::encapsulate_instrument_nodes(
+            src,
+            &args.nodes,
+            &args.patch_source,
+            &args.patch_name,
+            args.address.as_deref(),
+            reg,
+            res,
+        )
+    })
+}
+
 /// Set (or clear) a node's description.
 pub fn set_instrument_node_description(
     args: &SetInstrumentNodeDescription,
