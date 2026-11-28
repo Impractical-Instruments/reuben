@@ -101,9 +101,9 @@ pub use verbs::*;
 pub use wire::{
     read_ndjson_line, ChangedBy, ChannelLevel, Conflict, ControlArg, ControlMessage,
     DiagnosticsReport, DiffSummary, DocumentSnapshot, Event, HeldSwap, Library, LibraryEntry,
-    ListWhat, MetersReport, PortLevel, ProbeLevels, Request, Response, SendRefusal, SwapReport,
-    DEFAULT_ENGINE_ADDR, MAX_LINE_BYTES, MAX_PROBES, MAX_SEND_BATCH, METER_CEILING_DBFS,
-    METER_FLOOR_DBFS, PEAK_FALL_DB_PER_SEC, RMS_WINDOW_SECS,
+    ListWhat, MetersReport, PortLevel, ProbeLevels, RenderLoad, Request, Response, SendRefusal,
+    SwapReport, DEFAULT_ENGINE_ADDR, LOAD_WINDOW_SECS, MAX_LINE_BYTES, MAX_PROBES, MAX_SEND_BATCH,
+    METER_CEILING_DBFS, METER_FLOOR_DBFS, PEAK_FALL_DB_PER_SEC, RMS_WINDOW_SECS,
 };
 
 /// Build the [`Coordinator`] + [`RenderSide`](crate::render::RenderSide) pair for `doc_json`, at

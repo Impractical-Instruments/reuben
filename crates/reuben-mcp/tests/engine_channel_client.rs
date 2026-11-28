@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use reuben_api::authoring::{Diag, Report};
 use reuben_api::engine::{
     ChannelLevel, Conflict, DiagnosticsReport, DiffSummary, DocumentSnapshot, MetersReport,
-    Request, Response, SwapReport, MAX_LINE_BYTES,
+    RenderLoad, Request, Response, SwapReport, MAX_LINE_BYTES,
 };
 
 use reuben_mcp::{Channel, EngineLink, SwapOutcome, TcpTransport, DEFAULT_CONNECT_TIMEOUT};
@@ -260,6 +260,12 @@ fn get_meters_round_trips_a_level_per_channel() {
         }],
         frames: 4_800,
         probes: Vec::new(),
+        render: Some(RenderLoad {
+            load: 0.25,
+            peak_load: 0.5,
+            render_us: 666.0,
+            xruns: 2,
+        }),
     };
     let served = report.clone();
     let stub = spawn_stub(move |_req| Response::Meters(served.clone()));

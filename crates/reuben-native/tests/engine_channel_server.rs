@@ -27,7 +27,7 @@ use reuben_api::render::{Arg, AudioConfig};
 use reuben_native::control::ring_pair;
 use reuben_native::diagnostics::Diagnostics;
 use reuben_native::engine_channel::{ChannelServer, HeadlessRenderConfig, NativeHost};
-use reuben_native::meters::{Bank, Meters};
+use reuben_native::meters::{Bank, Load, Meters};
 use reuben_native::osc::OscIn;
 use reuben_native::test_support::{no_store, served, FakeCallback};
 
@@ -241,7 +241,7 @@ fn serves_the_read_verbs_over_loopback_ndjson_in_order() {
         Response::Diagnostics(DiagnosticsReport::default())
     );
 
-    // No device, so no channels to meter.
+    // No device, so no channels to meter and no budget to load.
     send(&mut writer, &Request::GetMeters);
     assert_eq!(
         read_response(&mut reader),
@@ -260,11 +260,13 @@ fn get_meters_reads_the_levels_the_callbacks_metered() {
     let meters = Meters {
         outputs: Bank::new(2, 48_000.0),
         inputs: Bank::new(1, 48_000.0),
+        load: Some(Arc::new(Load::default())),
     };
+    let diagnostics = Diagnostics::new();
     let (control_tx, control_rx) = ring_pair(Diagnostics::new());
     let state = ChannelState::new(
         coordinator,
-        Arc::new(NativeHost::new(Diagnostics::new(), control_tx).with_meters(meters.clone())),
+        Arc::new(NativeHost::new(Arc::clone(&diagnostics), control_tx).with_meters(meters.clone())),
         served(staged),
     );
     let cb = FakeCallback::spawn(side, control_rx);
@@ -277,6 +279,12 @@ fn get_meters_reads_the_levels_the_callbacks_metered() {
     let block: Vec<f32> = (0..128).flat_map(|_| [1.0, 0.0]).collect();
     meters.outputs.meter(&block, 128);
     meters.inputs.meter(&[0.5; 128], 128);
+    // One callback that took three quarters of its budget, and one that overran it.
+    let load = meters.load.as_ref().expect("a load");
+    let budget = Duration::from_micros(2_000);
+    load.record(budget.mul_f32(0.75), budget);
+    load.record(budget.mul_f32(1.25), budget);
+    diagnostics.record_output_xrun();
 
     send(&mut writer, &Request::GetMeters);
     let Response::Meters(report) = read_response(&mut reader) else {
@@ -291,6 +299,18 @@ fn get_meters_reads_the_levels_the_callbacks_metered() {
         (report.inputs[0].peak_dbfs + 6.02).abs() < 0.01,
         "{report:?}"
     );
+    let render = report.render.expect("a device has a budget");
+    assert!((render.peak_load - 1.25).abs() < 1e-3, "{render:?}");
+    assert!(render.load > 0.0 && render.load < 1.25, "{render:?}");
+    assert!(render.render_us > 0.0, "{render:?}");
+    assert_eq!(render.xruns, 1);
+
+    send(&mut writer, &Request::GetMeters);
+    let Response::Meters(report) = read_response(&mut reader) else {
+        panic!("expected Meters");
+    };
+    let render = report.render.expect("a device has a budget");
+    assert_eq!(render.peak_load, 0.0, "the first read took the peak");
 
     server.shutdown();
     cb.stop();

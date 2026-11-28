@@ -56,7 +56,7 @@ use crate::diagnostics::Diagnostics;
 use crate::engine_channel::{
     dark_degrade_warning, input_stream_fits, RenderConfigPublisher, RenderLiveness, SwapPollGate,
 };
-use crate::meters::{Bank, Meters};
+use crate::meters::{Bank, Load, Meters};
 use crate::osc::ControlBatch;
 use crate::profile::DeviceProfile;
 
@@ -382,6 +382,8 @@ where
     let opened_input_channels = in_channels;
     let output_meters = Bank::new(channels, sample_rate);
     let meters_for_callback = Arc::clone(&output_meters);
+    let load = Arc::new(Load::default());
+    let load_for_callback = Arc::clone(&load);
     let (input_stream, mut input_stage, input_meters) = if in_channels > 0 {
         let (stream, stage, meters) = crate::input::open_input(
             &host,
@@ -492,7 +494,9 @@ where
                 // to ask for a different frame count than the core block), generalizing the
                 // `block_size / sample_rate` budget to the actual `frames` this callback rendered.
                 let budget = callback_budget(frames, sample_rate);
-                if callback_start.elapsed() > budget {
+                let elapsed = callback_start.elapsed();
+                load_for_callback.record(elapsed, budget);
+                if elapsed > budget {
                     diag_for_callback.record_output_xrun();
                 }
             },
@@ -524,6 +528,7 @@ where
         meters: Meters {
             outputs: output_meters,
             inputs: input_meters,
+            load: Some(load),
         },
         coordinator,
         render_config,

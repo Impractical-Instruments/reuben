@@ -12,6 +12,12 @@
 //! thread for a read budget, never the window. The thread waits out the interval before it asks,
 //! and its reply wakes the window, so each poll costs the window one frame.
 //!
+//! Beside the bars, when the engine renders to a device, a load column: the share of each audio
+//! callback's budget the render used, the highest share held for a while, and the count of
+//! callbacks that overran, with a lamp that lights on an overrun and stays lit until clicked. The
+//! engine hands over the highest share since its last read, so the strip holds it as it holds a
+//! level's peak.
+//!
 //! The same exchange carries the canvas's probe set: the node paths whose levels the canvas draws
 //! on its boxes are sent ahead of `GetMeters` whenever they change, and again every [`RENEW`] to
 //! keep the engine's lease on them, and their levels come back in the same reply.
@@ -20,7 +26,9 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Sense, Stroke, Vec2, WidgetInfo, WidgetType};
-use reuben_api::engine::{Channel, ChannelLevel, MetersReport, ProbeLevels, METER_FLOOR_DBFS};
+use reuben_api::engine::{
+    Channel, ChannelLevel, MetersReport, ProbeLevels, RenderLoad, METER_FLOOR_DBFS,
+};
 
 use crate::theme;
 
@@ -116,6 +124,45 @@ struct Ask {
     probes: Option<Vec<Vec<String>>>,
 }
 
+/// The load column as drawn.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct LoadBar {
+    reading: RenderLoad,
+    held: f32,
+    held_until: Option<Instant>,
+    /// The overrun count when the lamp was last put out; a count above it lights the lamp.
+    cleared: u64,
+}
+
+impl LoadBar {
+    fn take(&mut self, reading: RenderLoad, now: Instant) {
+        if reading.peak_load >= self.held {
+            self.held = reading.peak_load;
+            self.held_until = Some(now + HOLD);
+        } else if self.held_until.is_none_or(|until| now >= until) {
+            self.held = reading.peak_load;
+        }
+        self.reading = reading;
+    }
+
+    fn overran(&self) -> bool {
+        self.reading.xruns > self.cleared
+    }
+
+    fn described(&self) -> String {
+        format!(
+            "load {}, peak {}, {} xruns",
+            percent(self.reading.load),
+            percent(self.held),
+            self.reading.xruns
+        )
+    }
+}
+
+fn percent(share: f32) -> String {
+    format!("{:.0}%", share * 100.0)
+}
+
 /// What the asking thread brings back from one [`Ask`].
 struct Reply {
     /// Whether the engine took the probe set the ask carried; `None` when it carried none.
@@ -137,6 +184,8 @@ pub struct MeterStrip {
     stopped: bool,
     outputs: Vec<Bar>,
     inputs: Vec<Bar>,
+    /// `None` while the engine reports no load, as one with no device does.
+    load: Option<LoadBar>,
     /// The probe set last handed to the asking thread, and the moment it was to be sent at.
     sent: Option<(Vec<Vec<String>>, Instant)>,
     /// The probe set the last poll asked for.
@@ -183,6 +232,7 @@ impl MeterStrip {
             stopped: false,
             outputs: Vec::new(),
             inputs: Vec::new(),
+            load: None,
             sent: None,
             wanted: Vec::new(),
             measuring: Vec::new(),
@@ -296,6 +346,17 @@ impl MeterStrip {
                 bar.take(level, now);
             }
         }
+        match report.render {
+            Some(reading) => {
+                if restarted {
+                    self.load = None;
+                }
+                self.load
+                    .get_or_insert_with(LoadBar::default)
+                    .take(reading, now);
+            }
+            None => self.load = None,
+        }
     }
 }
 
@@ -350,10 +411,84 @@ pub fn show(ui: &mut egui::Ui, strip: &mut MeterStrip) {
             ui.separator();
             group(ui, "In", &mut strip.inputs, height, color);
         }
+        if let Some(load) = &mut strip.load {
+            ui.separator();
+            load_column(ui, load, height, color);
+        }
     });
     if stopped {
         ui.weak("Output stopped");
     }
+}
+
+/// The load column: the overrun lamp, which a click puts out, a bar filled to the share of the
+/// budget with the held peak marked, and the overrun count.
+fn load_column(ui: &mut egui::Ui, load: &mut LoadBar, height: f32, color: Color32) {
+    ui.vertical_centered(|ui| {
+        ui.label("Load");
+        let (rect, clicked) = ui.allocate_exact_size(LAMP, Sense::click());
+        let overran = load.overran();
+        clicked.widget_info(|| {
+            WidgetInfo::selected(WidgetType::Button, true, overran, "Load overrun")
+        });
+        let clicked = clicked.on_hover_text(if overran {
+            "The render overran its budget, an audible dropout: click to clear"
+        } else {
+            "Lights when the render overruns its budget"
+        });
+        if clicked.clicked() {
+            load.cleared = load.reading.xruns;
+        }
+        let fill = if load.overran() {
+            theme::CLIP
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter().rect_filled(rect, 1.0, fill);
+        ui.painter().rect_stroke(
+            rect,
+            1.0,
+            ui.visuals().widgets.noninteractive.fg_stroke,
+            egui::StrokeKind::Inside,
+        );
+
+        let described = load.described();
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(BAR_WIDTH, height), Sense::hover());
+        response.widget_info(|| WidgetInfo {
+            current_text_value: Some(described.clone()),
+            ..WidgetInfo::labeled(WidgetType::ProgressIndicator, true, "Render load")
+        });
+        response.on_hover_text(format!(
+            "Render load: {described}. The share of each audio callback's time the render used; \
+             at 100% the sound drops out."
+        ));
+        if ui.is_rect_visible(rect) {
+            paint_load(ui, rect, load, color);
+        }
+        ui.small(format!("{} xruns", load.reading.xruns));
+    });
+}
+
+fn paint_load(ui: &egui::Ui, rect: egui::Rect, load: &LoadBar, color: Color32) {
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
+    let y = |share: f32| rect.bottom() - rect.height() * share.clamp(0.0, 1.0);
+    let mut filled = rect;
+    filled.set_top(y(load.reading.load));
+    painter.rect_filled(filled, 0.0, color);
+    if load.held > 0.0 {
+        painter.hline(
+            rect.x_range(),
+            y(load.held),
+            Stroke::new(2.0, ui.visuals().strong_text_color()),
+        );
+    }
+    painter.rect_stroke(
+        rect,
+        0.0,
+        ui.visuals().widgets.noninteractive.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// The dB marks beside the bars, lined up with them.
@@ -566,6 +701,11 @@ mod tests {
             report.inputs = inputs;
         }
 
+        /// Answer with this load from now on.
+        fn set_load(&self, render: Option<RenderLoad>) {
+            self.report.lock().expect("unpoisoned").render = render;
+        }
+
         fn up(&self) -> bool {
             !self.down.load(Ordering::SeqCst)
         }
@@ -672,6 +812,61 @@ mod tests {
         assert!(!harness.state().outputs[0].clipped, "the click put it out");
     }
 
+    fn reading(load: f32, peak_load: f32, xruns: u64) -> RenderLoad {
+        RenderLoad {
+            load,
+            peak_load,
+            render_us: 0.0,
+            xruns,
+        }
+    }
+
+    #[test]
+    fn the_load_peak_holds_then_follows_the_engine_peak_down() {
+        let start = Instant::now();
+        let mut load = LoadBar::default();
+        load.take(reading(0.2, 0.6, 0), start);
+        load.take(reading(0.2, 0.3, 0), start + HOLD / 2);
+        assert_eq!(load.held, 0.6, "held within the hold time");
+        load.take(reading(0.2, 0.3, 0), start + HOLD * 2);
+        assert_eq!(load.held, 0.3, "the hold ran out");
+        assert_eq!(load.described(), "load 20%, peak 30%, 0 xruns");
+    }
+
+    #[test]
+    fn the_load_column_shows_load_peak_and_xruns_and_its_lamp_clears_on_click() {
+        let engine = Canned::new(vec![level(-6.0, -9.0)], Vec::new());
+        engine.set_load(Some(reading(0.25, 0.5, 2)));
+        let mut harness = harness(Some(engine.clone()));
+        until_value(&mut harness, "Render load", "load 25%, peak 50%, 2 xruns");
+        assert!(harness.query_by_label("2 xruns").is_some());
+
+        // Beside the master bars, at their height.
+        let out_1 = harness.get_by_label("Out 1 level").rect();
+        let load = harness.get_by_label("Render load").rect();
+        assert_eq!(out_1.top(), load.top());
+        assert!(out_1.right() < load.left(), "{out_1:?} {load:?}");
+
+        assert!(harness.state().load.as_ref().is_some_and(LoadBar::overran));
+        harness.get_by_label("Load overrun").click();
+        harness.step();
+        assert!(!harness.state().load.as_ref().is_some_and(LoadBar::overran));
+        engine.set_load(Some(reading(0.25, 0.5, 3)));
+        until_value(&mut harness, "Render load", "load 25%, peak 50%, 3 xruns");
+        assert!(
+            harness.state().load.as_ref().is_some_and(LoadBar::overran),
+            "a new overrun lights it again"
+        );
+    }
+
+    #[test]
+    fn an_engine_reporting_no_load_shows_no_load_column() {
+        let engine = Canned::new(vec![level(-6.0, -9.0)], Vec::new());
+        let mut harness = harness(Some(engine));
+        until_value(&mut harness, "Out 1 level", "peak -6.0 dBFS, RMS -9.0 dBFS");
+        assert!(harness.query_by_label("Render load").is_none());
+    }
+
     #[test]
     fn an_output_counts_as_stopped_only_once_its_frames_stand_still_for_the_stall() {
         let start = Instant::now();
@@ -680,6 +875,7 @@ mod tests {
             inputs: Vec::new(),
             frames,
             probes: Vec::new(),
+            render: None,
         };
         let mut strip = MeterStrip::new(|| {});
         strip.take(report(256), start);
