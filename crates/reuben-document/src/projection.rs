@@ -42,6 +42,7 @@ use crate::format::{
 };
 use crate::introspect::{describe_patch, first_sentence, PatchBoundary};
 use crate::resources::{Created, ResolveError, ResourceResolver};
+use reuben_core::operators::voicer;
 use reuben_core::registry::Registry;
 
 /// The projection's own shape version, **distinct from the document's `format_version`**: a
@@ -1039,6 +1040,10 @@ impl<'a> Projector<'a> {
         // `patch`); the first is the one whose face this node presents.
         let nested = resources.iter().find(|r| r.slot != "sample");
         let (boundary, note) = match nested.map(|r| (r, self.boundary_of(r))) {
+            Some((r, Ok(b))) if r.slot == "voice" => {
+                let note = forwarding_note(&b);
+                (Some(b), note)
+            }
             Some((_, Ok(b))) => (Some(b), None),
             // A dark ref already explains itself on the `res:` line — no second complaint. The
             // note is for the case the `res:` line CANNOT cover: the reference resolved, and the
@@ -1441,6 +1446,34 @@ fn pipe_info(name: &str, entry: &InterfaceEntry) -> PipeInfo {
 
 fn render_list<T>(items: &[T], f: impl Fn(&T) -> String) -> String {
     items.iter().map(f).collect::<Vec<_>>().join(", ")
+}
+
+/// Which of a Voicer's voice inputs its `boundary:` line lists are this node's own inputs, and
+/// which it neither forwards nor drives per voice. `None` when the voice declares nothing past
+/// `freq`/`gate`.
+fn forwarding_note(b: &PatchBoundary) -> Option<String> {
+    let names = |forwarded: bool| -> Vec<String> {
+        (b.inputs.iter())
+            .filter(|p| !voicer::drives(&p.name))
+            .filter(|p| b.forwarded.contains(&p.name) == forwarded)
+            .map(|p| token(&p.name))
+            .collect()
+    };
+    let (forwarded, kept) = (names(true), names(false));
+    let mut clauses = Vec::new();
+    if !forwarded.is_empty() {
+        clauses.push(format!(
+            "its voice's value inputs are its own, set on every voice: {}",
+            forwarded.join(", ")
+        ));
+    }
+    if !kept.is_empty() {
+        clauses.push(format!(
+            "not forwarded (a signal input keeps its default, a note input receives nothing): {}",
+            kept.join(", ")
+        ));
+    }
+    (!clauses.is_empty()).then(|| clauses.join("; "))
 }
 
 /// A nested child's face in one fragment — the same compact port grammar `describe` uses, so an
@@ -2117,8 +2150,11 @@ mod tests {
         let p = Projector::new(HOST, &registry, &EvilChild).expect("mints");
         let zoom = p.zoom(&Selection::names(["/v"])).render();
         assert!(zoom.contains("boundary:"), "{zoom}");
-        // address line + res line + boundary line. Nothing else.
-        assert_eq!(zoom.lines().count(), 3, "GOT:\n{zoom}");
+        // address line + res line + boundary line + the note naming the forwarded pipe, quoted.
+        // Nothing else.
+        let lines: Vec<&str> = zoom.lines().collect();
+        assert_eq!(lines.len(), 4, "GOT:\n{zoom}");
+        assert!(lines[3].starts_with("note: "), "GOT:\n{zoom}");
     }
 
     /// A `subpatch` with no `patch` reference is dark with no id to blame it on — there is no

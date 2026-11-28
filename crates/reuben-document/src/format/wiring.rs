@@ -141,6 +141,16 @@ impl<'d> WirePorts<'d> {
         out
     }
 
+    /// The type pass 2 checks a wire into `node`'s input `port` against. `Ok(None)` is a port the
+    /// loader drops wires into unchecked: a dark nest, or a dark port of a live one.
+    pub fn input_type(&self, node: &str, port: &str) -> Result<Option<PortType>, LoadError> {
+        let r = &self.resolved;
+        if r.dark.contains(node) {
+            return Ok(None);
+        }
+        Ok(resolve_input(&r.faces, &r.by_addr, node, port)?.map(|(_, _, ty)| ty))
+    }
+
     fn check_input(&self, from: &str, node: &str, port: &str) -> Result<(), LoadError> {
         let r = &self.resolved;
         // A wire-ref is written into a document node's `inputs`; an input pipe's address is in
@@ -154,15 +164,14 @@ impl<'d> WirePorts<'d> {
         if r.dark.contains(node) {
             return Ok(());
         }
-        // Pass 1 refuses a Constant's name in `inputs` before pass 2 could type the wire.
-        if !r.faces.contains_key(node) {
-            if let Some((_, desc)) = r.by_addr.get(node) {
-                if desc.is_constant(port) {
-                    return Err(LoadError::ConstantInInputs {
-                        node: n.address.clone(),
-                        name: port.to_string(),
-                    });
-                }
+        // Pass 1 refuses a Constant's name in `inputs` before pass 2 could type the wire. A
+        // `subpatch` is not in `by_addr`; a Voicer is, with its face beside it.
+        if let Some((_, desc)) = r.by_addr.get(node) {
+            if desc.is_constant(port) {
+                return Err(LoadError::ConstantInInputs {
+                    node: n.address.clone(),
+                    name: port.to_string(),
+                });
             }
         }
         let Some((_, _, to_ty)) = resolve_input(&r.faces, &r.by_addr, node, port)? else {

@@ -128,7 +128,7 @@ impl Operator for Pipe {
 /// The Value pipe's dedup test. A prepared value compares by allocation, not by text: the latch
 /// only ever changes by being replaced, so a different allocation is a new send, and comparing
 /// text would walk the whole string on every block.
-fn unchanged(last: &Arg, latch: &Arg) -> bool {
+pub(crate) fn unchanged(last: &Arg, latch: &Arg) -> bool {
     match (last, latch) {
         (Arg::Prepared(a), Arg::Prepared(b)) => a.ptr_eq(b),
         _ => last == latch,

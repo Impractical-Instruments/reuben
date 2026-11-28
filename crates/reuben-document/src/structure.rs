@@ -52,12 +52,14 @@ pub struct Node {
     /// A `subpatch` node's `bind` as written: `(child resource id, resource id here)`.
     pub bind: Vec<(String, String)>,
     /// The ports a wire can name on this node: the registry's for an operator, the child's
-    /// interface for a `subpatch`. Empty for a type the registry lacks and for a `subpatch` whose
-    /// child did not load.
+    /// interface for a `subpatch`, and for a Voicer the registry's plus the Value inputs it
+    /// forwards from its voice patch. Empty for a type the registry lacks and for a `subpatch`
+    /// whose child did not load.
     pub ports: Ports,
     /// The interface of the document this node references through `voice` or `patch`, when it
-    /// loaded. For a `subpatch` it is `ports` again; for a Voicer it is the voice patch's
-    /// interface, which the Voicer drives itself and no wire in this document can name.
+    /// loaded. For a `subpatch` it is `ports` again; for a Voicer it is the voice patch's whole
+    /// interface, of which only the forwarded inputs are in `ports`: the Voicer drives `freq`/`gate`
+    /// per voice, and a Signal input keeps its default.
     pub child: Option<Ports>,
 }
 
@@ -276,13 +278,17 @@ enum ChildFailure {
     Broken(String),
 }
 
+/// A described child: its interface, how many outputs it declares that this load could not type,
+/// and the inputs a Voicer hosting it forwards.
+type Described = (Ports, usize, Vec<String>);
+
 /// The children one read describes, each once however many nodes reference it.
 struct Children<'a> {
     doc: &'a NormalizedDoc,
     registry: &'a Registry,
     resolver: &'a dyn ResourceResolver,
     /// Canonical child source → its interface and dark output count.
-    described: BTreeMap<String, Result<(Ports, usize), String>>,
+    described: BTreeMap<String, Result<Described, String>>,
 }
 
 impl Children<'_> {
@@ -330,7 +336,7 @@ impl Children<'_> {
         });
         if descriptor.has_resource("patch") {
             return match child {
-                Some((ports, dark_outputs)) => Face {
+                Some((ports, dark_outputs, _)) => Face {
                     child: Some(ports.clone()),
                     ports,
                     dark_outputs,
@@ -341,19 +347,30 @@ impl Children<'_> {
         let operator = describe(self.registry, Some(&n.type_name))
             .ok()
             .and_then(|mut found| found.pop());
-        Face {
-            ports: operator
-                .map(|o| Ports {
-                    inputs: o.inputs,
-                    outputs: o.outputs,
+        let mut ports = operator
+            .map(|o| Ports {
+                inputs: o.inputs,
+                outputs: o.outputs,
+            })
+            .unwrap_or_default();
+        if descriptor.has_resource("voice") {
+            // A Voicer's forwarded inputs, between its own runtime inputs and its Constants.
+            let forwarded = (child.iter())
+                .flat_map(|(child, _, forwarded)| {
+                    (child.inputs.iter()).filter(|p| forwarded.contains(&p.name))
                 })
-                .unwrap_or_default(),
-            child: child.map(|(ports, _)| ports),
+                .cloned();
+            let at = ports.inputs.iter().take_while(|p| !p.constant).count();
+            ports.inputs.splice(at..at, forwarded);
+        }
+        Face {
+            ports,
+            child: child.map(|(ports, _, _)| ports),
             dark_outputs: 0,
         }
     }
 
-    fn describe(&mut self, id: &str) -> Result<(Ports, usize), ChildFailure> {
+    fn describe(&mut self, id: &str) -> Result<Described, ChildFailure> {
         let Some(source) = self.doc.resources.get(id) else {
             return Err(ChildFailure::Unavailable(format!(
                 "{id:?} is not in the resources table"
@@ -378,7 +395,7 @@ impl Children<'_> {
                     inputs: b.inputs,
                     outputs: b.outputs,
                 };
-                (ports, b.dark_outputs.len())
+                (ports, b.dark_outputs.len(), b.forwarded)
             })
             .map_err(|e| format!("{source:?} did not load: {e}"));
         self.described.insert(canonical, described.clone());

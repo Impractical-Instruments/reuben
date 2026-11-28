@@ -829,3 +829,79 @@ fn a_surviving_voicer_installs_with_zero_heap_allocation() {
 
     assert_install_step_heap_neutral(&mut coord, &mut slot, BLOCK);
 }
+
+/// A voice whose loudness is its forwarded `level` input, under a held tone.
+const LEVEL_VOICE_JSON: &str = r#"{ "format_version": 3, "instrument": "level-voice",
+  "interface": {
+    "inputs": {
+      "freq": { "type": "f32_buffer", "default": 440.0, "min": 20.0, "max": 20000.0 },
+      "gate": { "type": "f32", "default": 0.0, "min": 0.0, "max": 1.0 },
+      "level": { "type": "f32", "default": 1.0, "min": 0.0, "max": 1.0 } },
+    "outputs": { "audio": { "from": "/out.audio" }, "active": { "from": "/env.active" } } },
+  "nodes": [
+    { "type": "oscillator", "address": "/osc", "inputs": { "freq": { "from": "/freq" } } },
+    { "type": "envelope", "address": "/env",
+      "inputs": { "gate": { "from": "/gate" }, "sustain": 1.0, "attack": 0.001 } },
+    { "type": "mul_f32_signal", "address": "/vca", "inputs": { "a": { "from": "/osc" }, "b": { "from": "/env.cv" } } },
+    { "type": "mul_f32_signal", "address": "/lvl", "inputs": { "a": { "from": "/vca" }, "b": { "from": "/level" } } },
+    { "type": "output", "address": "/out", "inputs": { "audio": { "from": "/lvl" } } } ] }"#;
+
+/// A two-voice Voicer on [`LEVEL_VOICE_JSON`], with `level` set to `level` when it is `Some`.
+fn level_voicer_doc(level: Option<f32>) -> String {
+    let inputs = level.map_or(String::new(), |l| format!(r#""level": {l}"#));
+    format!(
+        r#"{{ "format_version": 3, "instrument": "top",
+             "resources": {{ "voice": "level-voice.json" }},
+             "interface": {{ "outputs": {{ "out": {{ "from": "/v.audio" }} }} }},
+             "nodes": [
+               {{ "type": "voicer", "address": "/v", "config": {{ "voices": 2 }},
+                  "voice": "voice", "inputs": {{ {inputs} }} }} ] }}"#
+    )
+}
+
+fn rms(buf: &[f32]) -> f32 {
+    (buf.iter().map(|s| s * s).sum::<f32>() / buf.len() as f32).sqrt()
+}
+
+/// Swap `doc` in, assert `/v` survives it, and render past the ramp.
+fn swap_keeping_the_voicer(coord: &mut Coordinator, slot: &mut RenderSlot, doc: &str) {
+    let report = coord.swap_document(doc);
+    assert!(report.report.ok, "swap should install: {:?}", report.report);
+    let diff = report.diff.as_ref().unwrap();
+    assert!(diff.state_reset.is_empty(), "/v survives: {diff:?}");
+    render(slot, 6 * slot.ramp_edge_frames());
+    assert!(!slot.is_ramping());
+}
+
+#[test]
+fn a_surviving_voicer_rebroadcasts_an_edited_literal_and_keeps_a_live_send() {
+    let mut r = MemoryResolver::new();
+    r.insert_text("level-voice.json", LEVEL_VOICE_JSON);
+    let (mut coord, mut slot) = setup_with(&level_voicer_doc(None), r);
+
+    slot.queue_osc("/v/notes", &[Arg::F32(57.0), Arg::F32(1.0)]);
+    slot.queue_osc("/v/notes", &[Arg::F32(64.0), Arg::F32(1.0)]);
+    render(&mut slot, 4_800);
+    let full = rms(&render(&mut slot, 9_600));
+    assert!(full > 0.1, "two held notes sound: {full}");
+
+    // A literal edit: the surviving Voicer's held notes take the new value.
+    swap_keeping_the_voicer(&mut coord, &mut slot, &level_voicer_doc(Some(0.25)));
+    let edited = rms(&render(&mut slot, 9_600));
+    assert!(
+        (edited / full - 0.25).abs() < 0.02,
+        "the edited literal reaches every held voice: {full} -> {edited}"
+    );
+
+    // A live send outlasts a Swap that leaves the input's document value as it was.
+    slot.queue_osc("/v/level/in", &[Arg::F32(0.5)]);
+    render(&mut slot, 4_800);
+    let live = rms(&render(&mut slot, 9_600));
+    assert!((live / full - 0.5).abs() < 0.02, "{full} -> {live}");
+    swap_keeping_the_voicer(&mut coord, &mut slot, &level_voicer_doc(Some(0.25)));
+    let kept = rms(&render(&mut slot, 9_600));
+    assert!(
+        (kept / full - 0.5).abs() < 0.02,
+        "the live value carries across the Swap: {live} -> {kept}"
+    );
+}

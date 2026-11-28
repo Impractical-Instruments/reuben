@@ -1297,3 +1297,97 @@ fn a_str_input_beside_a_missing_subpatch_warns_only_about_the_child() {
         loaded.warnings
     );
 }
+
+/// A voice whose loudness is the sum its forwarded `str` input `pat` names: `/st.total` scales the
+/// held tone. `freq`/`gate` are what the Voicer drives; the 1 ms release lets a released voice go
+/// quiet at once.
+const LOUDNESS_VOICE: &str = r#"{ "format_version": 3, "instrument": "loudness-voice",
+  "interface": {
+    "inputs": {
+      "freq": { "type": "f32_buffer", "default": 440.0, "min": 20.0, "max": 20000.0 },
+      "gate": { "type": "f32", "default": 0.0, "min": 0.0, "max": 1.0 },
+      "pat": { "type": "str", "default": "1" } },
+    "outputs": { "audio": { "from": "/out.audio" }, "active": { "from": "/env.active" } } },
+  "nodes": [
+    { "type": "oscillator", "address": "/osc", "inputs": { "freq": { "from": "/freq" } } },
+    { "type": "envelope", "address": "/env",
+      "inputs": { "gate": { "from": "/gate" }, "sustain": 1.0, "attack": 0.001, "release": 0.001 } },
+    { "type": "steps", "address": "/st", "inputs": { "steps": { "from": "/pat" } } },
+    { "type": "mul_f32_signal", "address": "/vca", "inputs": { "a": { "from": "/osc" }, "b": { "from": "/env.cv" } } },
+    { "type": "mul_f32_signal", "address": "/lvl", "inputs": { "a": { "from": "/vca" }, "b": { "from": "/st.total" } } },
+    { "type": "output", "address": "/out", "inputs": { "audio": { "from": "/lvl" } } } ] }"#;
+
+const LOUDNESS_HOST: &str = r#"{ "format_version": 3, "instrument": "host",
+  "resources": { "voice": "voice.json" },
+  "interface": { "inputs": { "notes": { "type": "note" } },
+                 "outputs": { "audio": { "from": "/v.audio" } } },
+  "nodes": [ { "type": "voicer", "address": "/v", "config": { "voices": 3 }, "voice": "voice",
+               "inputs": { "notes": { "from": "/notes" } } } ] }"#;
+
+fn loudness_engine() -> (Engine, RetireDrain) {
+    let mut r = MemoryResolver::new();
+    r.insert_text("voice.json", LOUDNESS_VOICE);
+    let graph = load_instrument(LOUDNESS_HOST, &registry(), &r)
+        .expect("loads")
+        .graph;
+    retiring(Engine::new(
+        Plan::instantiate(graph, AudioConfig::new(48_000.0, 64)).unwrap(),
+    ))
+}
+
+/// RMS of `blocks` blocks, asserting the render thread frees nothing in any of them and draining
+/// what it retired after each.
+fn quiet_render_rms(e: &mut Engine, retired: &RetireDrain, blocks: usize) -> f32 {
+    let mut out = vec![0.0f32; e.block_size() * e.channels()];
+    let mut sum = 0.0f64;
+    for _ in 0..blocks {
+        let frees = measure(|| e.fill(&mut out)).frees;
+        assert_eq!(frees, 0, "the render thread frees nothing");
+        retired.drain();
+        sum += out.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>();
+    }
+    (sum / (blocks * out.len()) as f64).sqrt() as f32
+}
+
+fn note_on(e: &mut Engine, midi: f32, velocity: f32) {
+    e.queue_osc("/notes/in", &[Arg::F32(midi), Arg::F32(velocity)]);
+}
+
+/// New text sent to a forwarded `str` input reaches both voices sounding and the voice allocated
+/// after it, compiled once off the render thread and shared, with nothing freed on render.
+#[test]
+fn a_forwarded_str_send_reaches_every_voice_and_frees_nothing_on_render() {
+    assert_counter_is_live();
+    // The reference: the third note alone at the default "1".
+    let (mut reference, ref_retired) = loudness_engine();
+    note_on(&mut reference, 69.0, 1.0);
+    quiet_render_rms(&mut reference, &ref_retired, 40);
+    let one_voice = quiet_render_rms(&mut reference, &ref_retired, 150);
+    assert!(one_voice > 0.1, "a held note sounds: {one_voice}");
+
+    let (mut e, retired) = loudness_engine();
+    note_on(&mut e, 57.0, 1.0);
+    note_on(&mut e, 64.0, 1.0);
+    quiet_render_rms(&mut e, &retired, 40);
+    let before = quiet_render_rms(&mut e, &retired, 150);
+
+    e.queue_osc("/v/pat/in", &[steps_arg("2 2")]);
+    quiet_render_rms(&mut e, &retired, 40);
+    let after = quiet_render_rms(&mut e, &retired, 150);
+    assert!(
+        (after / before - 4.0).abs() < 0.1,
+        "both sounding voices read the new text: {before} -> {after}"
+    );
+
+    // Voices 0 and 1 hold their notes, so this takes voice 2, which has never rendered.
+    note_on(&mut e, 69.0, 1.0);
+    quiet_render_rms(&mut e, &retired, 10);
+    note_on(&mut e, 57.0, 0.0);
+    note_on(&mut e, 64.0, 0.0);
+    quiet_render_rms(&mut e, &retired, 40);
+    let late = quiet_render_rms(&mut e, &retired, 150);
+    assert!(
+        (late / one_voice - 4.0).abs() < 0.1,
+        "the voice allocated after the send reads it too: {late} vs {one_voice}"
+    );
+}
