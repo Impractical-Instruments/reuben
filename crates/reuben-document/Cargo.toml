@@ -37,6 +37,10 @@ hound.workspace = true
 # and the loader that turns one into a Plan is this crate's.
 criterion = "0.8"
 gungraun = "0.19.4"
+# The library's generated graphs, for the construct case that builds one against loading its
+# document. A dev-dependency cycle cargo allows: that crate runs this one's codegen from its build
+# script, and links only reuben-core.
+reuben-codegen-check = { path = "../reuben-codegen-check" }
 
 # The OpDriver fidelity pin reaches `reuben_core::op_driver`, which is gated behind the bridge
 # feature. `required-features` so a bare `cargo test` skips it (no error) rather than failing to

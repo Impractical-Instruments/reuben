@@ -13,6 +13,7 @@
 //! touches belongs below, even when the thing that builds it lives here: `Manifest::diff` is the
 //! clearest case, producing a [`reuben_core::coordinator::MigrationTable`] the RT slot applies.
 
+pub mod codegen;
 pub mod contract;
 pub mod coordinator;
 pub mod describe;

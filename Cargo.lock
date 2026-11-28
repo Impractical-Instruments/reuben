@@ -3455,6 +3455,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "reuben-codegen-check"
+version = "0.0.0"
+dependencies = [
+ "reuben-api",
+ "reuben-core",
+ "reuben-document",
+]
+
+[[package]]
 name = "reuben-contract"
 version = "0.0.0"
 dependencies = [
@@ -3485,6 +3494,7 @@ dependencies = [
  "criterion",
  "gungraun",
  "hound",
+ "reuben-codegen-check",
  "reuben-contract",
  "reuben-core",
  "schemars",

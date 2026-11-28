@@ -93,16 +93,22 @@ FEATURES="bench"
 # `src/` alone would leave operator `Self::contract()` calls compiled against HEAD's macro.
 # reuben-core is named explicitly: the benches sit in reuben-document, but what they measure is
 # reuben-core's render and instantiate paths, so a perf change there must A/B with them.
-# reuben-native and reuben-api are excluded: neither is in `cargo bench -p reuben-document`'s build
-# graph. If a new crate joins the closure and is missed here, the baseline library build fails and
-# the hard-fail guard below trips (rather than masking it as a skip). Add it to ci.yml's `bench`
-# path filter too, or a PR that touches only that crate never runs this gate.
+# reuben-api is here for the construct layer's codegen cases: reuben-codegen-check, a bench
+# dev-dependency, runs the codegen from its build script through reuben-api's build-script entry
+# point, so HEAD's window compiled against a baseline reuben-document would not be a snapshot of
+# anything. reuben-codegen-check itself is harness, like `benches/`, and is not swapped: its `src/`
+# only includes what its `build.rs` writes, so swapping one without the other breaks the pair.
+# reuben-native is excluded: it is not in `cargo bench -p reuben-document`'s build graph. If a new
+# crate joins the closure and is missed here, the baseline library build fails and the hard-fail
+# guard below trips (rather than masking it as a skip). Add it to ci.yml's `bench` path filter too,
+# or a PR that touches only that crate never runs this gate.
 SRC=(
   "crates/${PKG}/src"
   "crates/${ENGINE_PKG}/src"
   crates/reuben-macros/src
   crates/reuben-contract/src
   crates/reuben-pattern/src
+  crates/reuben-api/src
 )
 # Version-locked fixtures the harness embeds via `include_str!`. Swapped with `src/` so each
 # side reads JSON valid for its own engine (see header). Space-separated list of pathspecs.

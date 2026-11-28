@@ -62,6 +62,9 @@ pub mod surface;
 pub mod tools;
 
 #[cfg(feature = "fs-resolver")]
+pub mod codegen;
+
+#[cfg(feature = "fs-resolver")]
 pub mod fs_resolver;
 
 #[cfg(feature = "render")]

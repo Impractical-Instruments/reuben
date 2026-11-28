@@ -1279,6 +1279,60 @@ impl LoadWarning {
 pub struct Loaded {
     pub graph: Graph,
     pub warnings: Vec<LoadWarning>,
+    /// What this load bound into its nodes' operator boxes. Empty unless the load captured them
+    /// ([`LoadCtx::capture`]).
+    pub(crate) bindings: Bindings,
+}
+
+/// What a load bound into each node's operator box, keyed by the node's address in the graph the
+/// [`Loaded`] holds. A bound box cannot be read back, so this is the only record of a binding a
+/// caller can re-emit — the codegen is that caller.
+#[derive(Default)]
+pub(crate) struct Bindings(pub(crate) BTreeMap<String, Bound>);
+
+/// One node's binding: a decoded sample, the voice patch a Voicer hosts `count` copies of, or the
+/// form an interface pipe's operator was built in.
+pub(crate) enum Bound {
+    Sample {
+        id: String,
+        buffer: Arc<SampleBuffer>,
+    },
+    Voices {
+        count: usize,
+        /// One of the bound copies: its graph after the voice pass cleared its channel bindings,
+        /// and that graph's own bindings.
+        patch: Box<Loaded>,
+    },
+    /// An interface pipe: [`Pipe::text`] when `text`, else [`Pipe::new`] of `kind`.
+    Pipe { kind: PortKind, text: bool },
+}
+
+impl Bindings {
+    fn copy(&self) -> Bindings {
+        let copy = |bound: &Bound| match bound {
+            Bound::Sample { id, buffer } => Bound::Sample {
+                id: id.clone(),
+                buffer: Arc::clone(buffer),
+            },
+            Bound::Voices { count, patch } => Bound::Voices {
+                count: *count,
+                patch: Box::new(patch.copy()),
+            },
+            Bound::Pipe { kind, text } => Bound::Pipe {
+                kind: *kind,
+                text: *text,
+            },
+        };
+        Bindings(self.0.iter().map(|(a, b)| (a.clone(), copy(b))).collect())
+    }
+
+    /// Take a spliced child's bindings, re-keyed under the address the splice prefixed its nodes
+    /// with.
+    fn splice(&mut self, child: Bindings, prefix: &str) {
+        for (address, bound) in child.0 {
+            self.0.insert(format!("{prefix}{address}"), bound);
+        }
+    }
 }
 
 impl Loaded {
@@ -1290,6 +1344,7 @@ impl Loaded {
         Loaded {
             graph: self.graph.spawn_copy(),
             warnings: self.warnings.clone(),
+            bindings: self.bindings.copy(),
         }
     }
 
@@ -1366,6 +1421,9 @@ struct LoadCtx {
     /// built under and the Voicer's address, for that document's voice pass to report rather than
     /// build again. Taken by the voice pass, so an entry lives no longer than one document's load.
     voice_errors: BTreeMap<(Vec<String>, String), LoadErrors>,
+    /// Record every binding into [`Loaded::bindings`]. Off for every load but the codegen's: a
+    /// voice binding's record is one more copy of the voice patch.
+    capture: bool,
 }
 
 /// The node addresses minted during one load, deduped by value — the table and its own index in
@@ -1431,6 +1489,22 @@ pub fn load_instrument(
     resolver: &dyn ResourceResolver,
 ) -> Result<Loaded, LoadErrors> {
     load_instrument_guarded(json, registry, resolver, &mut LoadCtx::default(), None)
+}
+
+/// [`load_instrument`], recording every binding it makes into [`Loaded::bindings`] — the load the
+/// codegen re-emits. Returns the document's `instrument` name with it.
+pub(crate) fn load_captured(
+    json: &str,
+    registry: &Registry,
+    resolver: &dyn ResourceResolver,
+) -> Result<(String, Loaded), LoadErrors> {
+    let mut ctx = LoadCtx {
+        capture: true,
+        ..LoadCtx::default()
+    };
+    let doc = NormalizedDoc::parse_with(json, registry, Some(resolver), &mut ctx, None)?;
+    let loaded = load_doc_guarded(&doc, registry, resolver, &mut ctx, None)?;
+    Ok((doc.instrument.clone(), loaded))
 }
 
 /// Warn [`LoadWarning::UnreadStrInput`] for each of `graph`'s own `str` interface inputs whose
@@ -1543,6 +1617,7 @@ fn load_doc_guarded(
     let Loaded {
         mut graph,
         mut warnings,
+        mut bindings,
     } = doc.build_found(registry, Some(resolver), ctx, referrer, &mut found);
     if referrer.is_none() {
         warn_unread_str_inputs(doc, &graph, &mut warnings);
@@ -1554,6 +1629,7 @@ fn load_doc_guarded(
     // share the buffer.
     let mut store = ResourceStore::new();
     let mut handles: BTreeMap<String, SampleId> = BTreeMap::new();
+    let mut captured: BTreeMap<String, Arc<SampleBuffer>> = BTreeMap::new();
     for n in &doc.nodes {
         let Some(id) = &n.sample else { continue };
         if handles.contains_key(id) {
@@ -1595,6 +1671,9 @@ fn load_doc_guarded(
                 }
             }
         };
+        if ctx.capture {
+            captured.insert(id.clone(), Arc::clone(&buffer));
+        }
         handles.insert(id.clone(), store.insert(id.clone(), buffer));
     }
 
@@ -1608,6 +1687,11 @@ fn load_doc_guarded(
         refs.set("sample", handle);
         if let Some(key) = graph.find(&n.address) {
             graph.nodes[key].op.bind_resources(&store, &refs);
+            if let Some(buffer) = captured.get(id) {
+                let (id, buffer) = (id.clone(), Arc::clone(buffer));
+                let bound = Bound::Sample { id, buffer };
+                bindings.0.insert(n.address.clone(), bound);
+            }
         }
     }
 
@@ -1727,6 +1811,18 @@ fn load_doc_guarded(
                     // Voicer drives (`freq`/`gate`).
                     let mut voice = loaded.graph;
                     voice.interface.input_channels.clear();
+                    if i == 0 && ctx.capture {
+                        let patch = Loaded {
+                            graph: voice.spawn_copy(),
+                            warnings: Vec::new(),
+                            bindings: loaded.bindings,
+                        };
+                        let bound = Bound::Voices {
+                            count: n_voices,
+                            patch: Box::new(patch),
+                        };
+                        bindings.0.insert(n.address.clone(), bound);
+                    }
                     voices.push(voice);
                 }
             }
@@ -1734,7 +1830,11 @@ fn load_doc_guarded(
         graph.nodes[key].op.bind_voices(voices);
     }
 
-    found.finish(Loaded { graph, warnings })
+    found.finish(Loaded {
+        graph,
+        warnings,
+        bindings,
+    })
 }
 
 /// The **canonical** source behind a node's resource `id` — the shared first step of every
@@ -1891,6 +1991,7 @@ fn resolve_instrument_slotted(
         Err(warning) => Ok(Loaded {
             graph: Graph::new(),
             warnings: vec![warning],
+            bindings: Bindings::default(),
         }),
     }
 }
@@ -2154,6 +2255,7 @@ impl InstrumentDoc {
         interface
             .dark_inputs
             .extend(self.migration.dark_inputs.iter().cloned());
+        let mut bindings = Bindings::default();
 
         // Pass 0 — interface input pipes: each `interface.inputs` entry **mints an
         // address in the flat node namespace** (`in` → `/in`) as a loader-built pass-through
@@ -2207,12 +2309,14 @@ impl InstrumentDoc {
                 // so unlike an operator type there is nothing registry-wide to share.
                 let descriptor = Arc::new(descriptor);
                 let bare_signal = kind == PortKind::Signal && descriptor.inputs[0].meta.is_none();
-                let op = match descriptor.inputs[0].ty {
-                    PortType::Str { .. } => Pipe::text(),
-                    _ => Pipe::new(kind),
-                };
+                let text = matches!(descriptor.inputs[0].ty, PortType::Str { .. });
+                let op = if text { Pipe::text() } else { Pipe::new(kind) };
                 let key =
                     graph.add_boxed(Arc::clone(&address), Box::new(op), Arc::clone(&descriptor));
+                if ctx.capture {
+                    let bound = Bound::Pipe { kind, text };
+                    bindings.0.insert(address.to_string(), bound);
+                }
                 // An enum or `str` pipe's declared default seeds the pipe's latch as a
                 // value-override; numeric pipes carry theirs inside the port's own meta. Seeded with what
                 // `pipe_descriptor` resolved, not with the symbol as written: `set_value` drops a
@@ -2547,7 +2651,10 @@ impl InstrumentDoc {
                 &mut addresses,
                 &mut ctx.addresses,
             ) {
-                Ok(face) => face,
+                Ok(face) => {
+                    bindings.splice(loaded.bindings, &n.address);
+                    face
+                }
                 Err(e) => {
                     found.push(site, e);
                     unchecked.insert(at);
@@ -2651,6 +2758,7 @@ impl InstrumentDoc {
                 (None, _) => Ok(Loaded {
                     graph: Graph::new(),
                     warnings: Vec::new(),
+                    bindings: Bindings::default(),
                 }),
                 (Some(id), Some(resolver)) => {
                     match self.source_of(id, resolver, referrer) {
@@ -2756,6 +2864,9 @@ impl InstrumentDoc {
                         minted = false;
                         break;
                     }
+                    if let Some(bound) = loaded.bindings.0.remove(&*pipe.address) {
+                        bindings.0.insert(address.to_string(), bound);
+                    }
                     pipe.address = address;
                     let key = graph.nodes.insert(pipe);
                     graph.connect(key, 0, voicer, base + i);
@@ -2813,6 +2924,7 @@ impl InstrumentDoc {
             dark,
             unchecked,
             interface,
+            bindings,
             top_level: ctx.loading.is_empty(),
         }
     }
@@ -2828,6 +2940,7 @@ impl InstrumentDoc {
             dark,
             unchecked,
             mut interface,
+            bindings,
             top_level,
         } = resolved;
 
@@ -2985,7 +3098,11 @@ impl InstrumentDoc {
         }
         graph.interface = interface;
 
-        Loaded { graph, warnings }
+        Loaded {
+            graph,
+            warnings,
+            bindings,
+        }
     }
     /// The flatten half of [`NormalizedDoc::from_graph`] — the one public export path, which
     /// routes this (current-shaped-by-construction) document through the mint. Kept here so the
@@ -3345,6 +3462,8 @@ struct Resolved {
     /// address an earlier entry already holds.
     unchecked: BTreeSet<usize>,
     interface: Interface,
+    /// The bindings of every child spliced in.
+    bindings: Bindings,
     /// Whether this is the root of the load — the document opened, validated or played, not a
     /// child spliced into a parent: the cycle guard's stack is empty only there. Decides the
     /// [`LoadWarning::InertStrOutput`] warning.

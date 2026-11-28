@@ -48,3 +48,7 @@ pub use reuben_document::format::FORMAT_VERSION;
 /// fills [`NewInstrument::name`] with for a caller that omitted it. A value, not a type: the
 /// engine's constant is the one authority on it.
 pub use reuben_document::SCAFFOLD_DEFAULT_NAME;
+
+/// What [`codegen_instrument`] makes: Rust source, and the decoded samples it embeds. The engine's,
+/// re-exported: they cross no wire, and a build writes them straight to disk.
+pub use reuben_document::codegen::{Generated as GeneratedGraph, SampleFile};

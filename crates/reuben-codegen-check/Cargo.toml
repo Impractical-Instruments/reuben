@@ -1,0 +1,26 @@
+[package]
+name = "reuben-codegen-check"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The generated graph of every library instrument and bench fixture, compiled the way a firmware crate compiles one, and checked against the loader."
+publish = false
+
+# What a firmware crate looks like: a `build.rs` that turns instrument documents into Rust at build
+# time, and a `no_std` library that links reuben-core and nothing above it. The document machinery
+# is a build dependency only, so it runs on the host and never reaches the library.
+
+[dependencies]
+reuben-core = { path = "../reuben-core" }
+
+[build-dependencies]
+# The build-script entry point of the codegen, and the filesystem resolver behind it.
+reuben-api = { path = "../reuben-api", features = ["fs-resolver"] }
+
+[dev-dependencies]
+# The loader the differential test holds every generated graph against, and the resolver it loads
+# through — the same one the build script generated through.
+reuben-document = { path = "../reuben-document" }
+reuben-api = { path = "../reuben-api", features = ["fs-resolver"] }
