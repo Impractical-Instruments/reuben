@@ -3494,6 +3494,7 @@ dependencies = [
  "criterion",
  "gungraun",
  "hound",
+ "reuben-codegen-check",
  "reuben-contract",
  "reuben-core",
  "schemars",

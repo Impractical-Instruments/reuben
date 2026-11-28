@@ -9,7 +9,10 @@
 
 mod common;
 
-use common::construct::{construct, deep_doc, nest_doc, wide_doc};
+use common::construct::{
+    construct, construct_document, construct_generated, deep_doc, generated_build, nest_doc,
+    wide_doc, Library,
+};
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use std::hint::black_box;
 
@@ -49,5 +52,21 @@ fn construct_bench(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, construct_bench);
+/// One library instrument loaded from its document against built by the code generated from it:
+/// the startup the codegen saves. Absolute times, not a sweep — the two read against each other.
+fn codegen_bench(c: &mut Criterion) {
+    let library = Library::read();
+    let build = generated_build();
+    let buffers = construct_document(&library);
+    let mut group = c.benchmark_group("construct_codegen");
+    group.bench_function("acid_techno_document", |b| {
+        b.iter(|| black_box(construct_document(&library)))
+    });
+    group.bench_function("acid_techno_generated", |b| {
+        b.iter(|| black_box(construct_generated(build, buffers)))
+    });
+    group.finish();
+}
+
+criterion_group!(benches, construct_bench, codegen_bench);
 criterion_main!(benches);

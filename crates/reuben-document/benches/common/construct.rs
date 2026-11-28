@@ -13,7 +13,10 @@
 //! They are emitted at `format_version` 2, the version the frozen fixtures already prove loadable
 //! across the engine revisions the gate compares.
 
-use reuben_core::{AudioConfig, Plan, Registry};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use reuben_core::{AudioConfig, Graph, Plan, Registry};
 use reuben_document::load_instrument;
 
 use super::{BLOCK_SIZE, SAMPLE_RATE};
@@ -201,5 +204,106 @@ pub fn construct(json: &str, expect_nodes: usize) -> usize {
     );
     let plan = Plan::instantiate(loaded.graph, AudioConfig::new(SAMPLE_RATE, BLOCK_SIZE))
         .expect("doc instantiates");
+    plan.num_buffers
+}
+
+/// The library instrument the codegen cases build both ways: the largest in the library, five
+/// Voicers each hosting a voice patch that nests a `subpatch` of its own, so a load resolves,
+/// parses and splices the most.
+pub const CODEGEN_INSTRUMENT: &str = "acid-techno.json";
+
+/// Every document under `instruments/`, read before the measured region so loading one does no
+/// IO: keyed by its path there, and resolved the way `FsResolver` resolves it — a nested document's
+/// own references beside it.
+pub struct Library(BTreeMap<String, String>);
+
+impl Library {
+    pub fn read() -> Library {
+        fn walk(root: &Path, dir: &Path, into: &mut BTreeMap<String, String>) {
+            for entry in std::fs::read_dir(dir).expect("read the library") {
+                let path = entry.expect("a library entry").path();
+                if path.is_dir() {
+                    walk(root, &path, into);
+                } else if path.extension().is_some_and(|e| e == "json") {
+                    let key = path.strip_prefix(root).expect("under the root");
+                    let key: Vec<_> = key.iter().map(|p| p.to_string_lossy()).collect();
+                    let text = std::fs::read_to_string(&path).expect("read a document");
+                    into.insert(key.join("/"), text);
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../instruments");
+        let mut texts = BTreeMap::new();
+        walk(&root, &root, &mut texts);
+        Library(texts)
+    }
+
+    pub fn document(&self, key: &str) -> &str {
+        &self.0[key]
+    }
+}
+
+impl reuben_document::resources::ResourceResolver for Library {
+    fn resolve(
+        &self,
+        source: &str,
+    ) -> Result<reuben_core::resources::SampleBuffer, reuben_document::resources::ResolveError>
+    {
+        Err(reuben_document::resources::ResolveError::NotFound(
+            source.to_string(),
+        ))
+    }
+    fn resolve_text(
+        &self,
+        source: &str,
+    ) -> Result<String, reuben_document::resources::ResolveError> {
+        self.0
+            .get(source)
+            .cloned()
+            .ok_or_else(|| reuben_document::resources::ResolveError::NotFound(source.to_string()))
+    }
+    fn canonical(&self, source: &str, referrer: Option<&str>) -> String {
+        match referrer.and_then(|r| r.rsplit_once('/')) {
+            Some((dir, _)) => format!("{dir}/{source}"),
+            None => source.to_string(),
+        }
+    }
+}
+
+/// The generated `build` for [`CODEGEN_INSTRUMENT`].
+pub fn generated_build() -> fn() -> Graph {
+    reuben_codegen_check::LIBRARY
+        .iter()
+        .find(|(path, _)| *path == CODEGEN_INSTRUMENT)
+        .expect("the codegen check generated the instrument")
+        .1
+}
+
+/// The document half of the codegen comparison: what an embedder pays at boot to load
+/// [`CODEGEN_INSTRUMENT`] — the registry, the parse, the build with every nested document, and
+/// Instantiate. Returns the Plan's arena buffer count, which the generated half must match.
+pub fn construct_document(library: &Library) -> usize {
+    let json = library.document(CODEGEN_INSTRUMENT);
+    let loaded = load_instrument(json, &Registry::builtin(), library).expect("doc loads");
+    assert!(
+        loaded.warnings.is_empty(),
+        "the workload degraded instead of loading: {:?}",
+        loaded.warnings
+    );
+    Plan::instantiate(loaded.graph, AudioConfig::new(SAMPLE_RATE, BLOCK_SIZE))
+        .expect("doc instantiates")
+        .num_buffers
+}
+
+/// The generated half: the same instrument built by the code its document generated, and
+/// Instantiate. `expect_buffers` is the document half's answer, so a generated graph that quietly
+/// built something smaller cannot read as a saving.
+pub fn construct_generated(build: fn() -> Graph, expect_buffers: usize) -> usize {
+    let plan = Plan::instantiate(build(), AudioConfig::new(SAMPLE_RATE, BLOCK_SIZE))
+        .expect("the generated graph instantiates");
+    assert_eq!(
+        plan.num_buffers, expect_buffers,
+        "the generated graph planned differently from its document"
+    );
     plan.num_buffers
 }

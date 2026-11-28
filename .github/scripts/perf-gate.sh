@@ -97,12 +97,18 @@ FEATURES="bench"
 # graph. If a new crate joins the closure and is missed here, the baseline library build fails and
 # the hard-fail guard below trips (rather than masking it as a skip). Add it to ci.yml's `bench`
 # path filter too, or a PR that touches only that crate never runs this gate.
+# reuben-codegen-check and reuben-api are here for the construct layer's codegen cases: the check
+# crate is a bench dev-dependency whose build script runs the codegen through reuben-api's
+# build-script entry point, so HEAD's window compiled against a baseline reuben-document would not
+# be a snapshot of anything.
 SRC=(
   "crates/${PKG}/src"
   "crates/${ENGINE_PKG}/src"
   crates/reuben-macros/src
   crates/reuben-contract/src
   crates/reuben-pattern/src
+  crates/reuben-api/src
+  crates/reuben-codegen-check/src
 )
 # Version-locked fixtures the harness embeds via `include_str!`. Swapped with `src/` so each
 # side reads JSON valid for its own engine (see header). Space-separated list of pathspecs.

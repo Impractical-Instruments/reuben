@@ -64,6 +64,13 @@ The criterion sweep reports `elem/s` per document node, so the number to watch i
 invisible: an absolute figure at a single node count cannot tell a linear build from a quadratic
 one, which is why nothing caught this until a browser harness tried 8 000 nodes.
 
+Two more cases measure what the codegen saves at startup: one library instrument
+(`acid-techno`) loaded from its document — registry, parse, build, Instantiate —
+(`acid_techno_document`) against built by the Rust generated from that document at build time
+(`acid_techno_generated`, through `reuben-codegen-check`). Neither id carries a node count, so the
+growth gate below leaves them alone; both are gated per case against the baseline. The criterion
+layer runs the same pair as the `construct_codegen` group.
+
 `perf-gate.sh` gates this layer twice — per-case against the baseline like everything else, *and*
 on the **growth factor** between consecutive sizes, which doubles: linear is 2.0, warn at 2.2,
 fail at 2.4. That second gate takes no baseline, so a build that is superlinear stays red however
