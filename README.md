@@ -196,20 +196,20 @@ The deterministic tier of the eval harness: each task's **reference solution** (
 
 | Task | Metric | Latest | vs prev | vs first | since |
 |---|---|---:|---:|---:|---|
-| `from_scratch` | grounding tokens | 31,509 | +2.8% | **+554.0%** | 2026-07-22 |
-| `from_scratch` | fixed grounding | 31,136 | +2.8% | **+553.2%** | 2026-07-22 |
-| `intent_fan_out` | grounding tokens | 31,727 | +2.8% | **+66.7%** | 2026-07-28 |
-| `intent_fan_out` | fixed grounding | 31,136 | +2.8% | **+65.8%** | 2026-07-28 |
-| `intent_word` | grounding tokens | 31,344 | +2.8% | **+65.9%** | 2026-07-28 |
-| `intent_word` | fixed grounding | 31,136 | +2.8% | **+65.8%** | 2026-07-28 |
+| `from_scratch` | grounding tokens | 31,509 | ±0.0% | **+554.0%** | 2026-07-22 |
+| `from_scratch` | fixed grounding | 31,136 | ±0.0% | **+553.2%** | 2026-07-22 |
+| `intent_fan_out` | grounding tokens | 31,727 | ±0.0% | **+66.7%** | 2026-07-28 |
+| `intent_fan_out` | fixed grounding | 31,136 | ±0.0% | **+65.8%** | 2026-07-28 |
+| `intent_word` | grounding tokens | 31,344 | ±0.0% | **+65.9%** | 2026-07-28 |
+| `intent_word` | fixed grounding | 31,136 | ±0.0% | **+65.8%** | 2026-07-28 |
 | `nudge` | grounding tokens | 19,324 | ±0.0% | **+207.6%** | 2026-07-22 |
 | `nudge` | fixed grounding | 17,808 | ±0.0% | **+273.6%** | 2026-07-22 |
-| `repair` | grounding tokens | 31,493 | +2.8% | **+553.1%** | 2026-07-22 |
-| `repair` | fixed grounding | 31,136 | +2.8% | **+553.2%** | 2026-07-22 |
-| `repair_and_note` | grounding tokens | 31,562 | +2.8% | **+47.3%** | 2026-11-19 |
-| `repair_and_note` | fixed grounding | 31,136 | +2.8% | **+47.3%** | 2026-11-19 |
-| `tweak` | grounding tokens | 31,293 | +2.8% | **+554.7%** | 2026-07-22 |
-| `tweak` | fixed grounding | 31,136 | +2.8% | **+553.2%** | 2026-07-22 |
+| `repair` | grounding tokens | 31,491 | ±0.0% | **+553.1%** | 2026-07-22 |
+| `repair` | fixed grounding | 31,136 | ±0.0% | **+553.2%** | 2026-07-22 |
+| `repair_and_note` | grounding tokens | 31,562 | ±0.0% | **+47.3%** | 2026-11-19 |
+| `repair_and_note` | fixed grounding | 31,136 | ±0.0% | **+47.3%** | 2026-11-19 |
+| `tweak` | grounding tokens | 31,293 | ±0.0% | **+554.7%** | 2026-07-22 |
+| `tweak` | fixed grounding | 31,136 | ±0.0% | **+553.2%** | 2026-07-22 |
 
 - **Fixed grounding** is what every turn of every task pays before the model does anything: the server `instructions` plus every tool schema. It creeps when a tool description or the authoring guide grows, and nothing else watches it.
 - A **reference-solution rewrite** landed at `4032dfd`, `8f63a21`. Every series steps there at once because the ideal call sequence itself changed; read that discontinuity as a re-baseline, not as the surface moving.
