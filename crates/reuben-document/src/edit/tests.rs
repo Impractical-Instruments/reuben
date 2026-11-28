@@ -1644,7 +1644,7 @@ fn a_node_resource_names_an_id_the_table_has_and_a_slot_that_exists() {
 
 // --- replace -------------------------------------------------------------------------------------
 
-/// Replace `/amp`'s type (or `address`'s) with `type_name`, nothing else named.
+/// Replace the type of the node at `address` with `type_name`, nothing else named.
 fn retype(
     address: &str,
     type_name: &str,
@@ -1680,20 +1680,18 @@ fn replace_keeps_every_wire_whose_port_matches_in_name_and_form() {
 }
 
 #[test]
-fn replace_severs_a_wire_whose_port_changes_form_and_reports_it() {
+fn replace_severs_a_wire_the_new_port_no_longer_accepts_and_reports_it() {
     let resolver = resolver_with(&seed());
     let replaced = retype("/amp", "mul_f32_value", &resolver).expect("the node exists");
     assert!(replaced.written, "{:?}", replaced.report);
+    // A Signal into a Value input has no implicit sample-and-hold.
     assert!(
-        noted(&replaced, "unwired /amp.a (was /osc)"),
+        noted(&replaced, "unwired /amp.a (was /osc): wire /osc.audio"),
         "{:?}",
         replaced.notes
     );
-    assert!(
-        noted(&replaced, "removed interface output `main` (fed from /amp)"),
-        "{:?}",
-        replaced.notes
-    );
+    // An interface output takes a Value feed as readily as a Signal one.
+    assert_eq!(replaced.notes.len(), 1, "{:?}", replaced.notes);
     let after = readback(&resolver);
     assert_eq!(after["nodes"][1]["type"], json!("mul_f32_value"));
     assert_eq!(after["nodes"][1]["inputs"].get("a"), None);
@@ -1702,7 +1700,105 @@ fn replace_severs_a_wire_whose_port_changes_form_and_reports_it() {
         json!(0.5),
         "a literal is not a wire"
     );
-    assert_eq!(after["interface"].get("outputs"), None, "{after}");
+    assert_eq!(after["interface"]["outputs"]["main"]["from"], json!("/amp"));
+}
+
+#[test]
+fn replace_severs_a_same_form_wire_whose_types_no_longer_fit() {
+    let doc = json!({
+        "format_version": 3,
+        "instrument": "test",
+        "nodes": [
+            { "type": "abs_i32_value", "address": "/n" },
+            { "type": "abs_i32_value", "address": "/m", "inputs": { "x": { "from": "/n" } } }
+        ]
+    });
+    let resolver = resolver_with(&doc.to_string());
+    // `out` stays a Value, but an `f32` into an `i32` input is lossy and never implicit.
+    let replaced = retype("/n", "abs_f32_value", &resolver).expect("the node exists");
+    assert!(replaced.written, "{:?}", replaced.report);
+    assert!(
+        noted(&replaced, "unwired /m.x (was /n)"),
+        "{:?}",
+        replaced.notes
+    );
+    assert_eq!(readback(&resolver)["nodes"][1].get("inputs"), None);
+}
+
+#[test]
+fn replace_keeps_a_wire_the_loader_bridges_across_forms() {
+    let doc = json!({
+        "format_version": 3,
+        "instrument": "test",
+        "nodes": [
+            { "type": "add_f32_value", "address": "/k" },
+            { "type": "mul_f32_value", "address": "/amp", "inputs": { "a": { "from": "/k" } } }
+        ]
+    });
+    let resolver = resolver_with(&doc.to_string());
+    // `a` turns from a Value into a Signal, and a Value source into a Signal input is the one
+    // implicit bridge.
+    let replaced = retype("/amp", "mul_f32_signal", &resolver).expect("the node exists");
+    assert!(replaced.written, "{:?}", replaced.report);
+    assert!(replaced.notes.is_empty(), "{:?}", replaced.notes);
+    assert_eq!(
+        readback(&resolver)["nodes"][1]["inputs"]["a"],
+        json!({ "from": "/k" })
+    );
+}
+
+#[test]
+fn replace_drops_a_bind_key_the_new_child_does_not_declare() {
+    let child = |resources: serde_json::Value| {
+        json!({
+            "format_version": 3,
+            "instrument": "child",
+            "resources": resources,
+            "nodes": [ { "type": "oscillator", "address": "/osc" } ],
+            "interface": { "outputs": { "out": { "from": "/osc.audio" } } }
+        })
+        .to_string()
+    };
+    let parent = json!({
+        "format_version": 3,
+        "instrument": "test",
+        "resources": { "low": "low.json", "high": "high.json", "snare": "snare.wav" },
+        "nodes": [ { "type": "subpatch", "address": "/p", "patch": "low",
+                     "bind": { "hit": "snare" } } ],
+        "interface": { "outputs": { "main": { "from": "/p.out" } } }
+    });
+    let mut resolver = resolver_with(&parent.to_string());
+    resolver.insert_text("low.json", child(json!({ "hit": "kick.wav" })));
+    resolver.insert_text("high.json", child(json!({})));
+    for key in ["kick.wav", "snare.wav"] {
+        resolver.insert_sample(
+            key,
+            reuben_core::resources::SampleBuffer::new(vec![vec![0.5, -0.5]], 48_000.0),
+        );
+    }
+
+    let replaced = replace_instrument_node(
+        SRC,
+        "/p",
+        None,
+        None,
+        None,
+        Some("high"),
+        &Registry::builtin(),
+        &resolver,
+    )
+    .expect("the node and the id exist");
+    assert!(replaced.written, "{:?}", replaced.report);
+    assert_eq!(
+        replaced.notes,
+        ["dropped /p's bind `hit` → `snare`: the new child declares no resource `hit`"]
+    );
+    let after = readback(&resolver);
+    assert_eq!(after["nodes"][0].get("bind"), None, "{after}");
+    assert_eq!(
+        after["interface"]["outputs"]["main"]["from"],
+        json!("/p.out")
+    );
 }
 
 #[test]

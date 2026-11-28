@@ -60,10 +60,9 @@ pub const RENAME_INSTRUMENT_NODE: &str =
      to the new address and reporting each rewire.";
 
 pub const REPLACE_INSTRUMENT_NODE: &str =
-    "Change a node's `type` and/or its sample/voice/patch resource id in one edit, keeping its \
-     address. A wire survives only where the new node has a port of the same name and form; \
-     each severed wire, and each input, constant or resource the new type lacks, is dropped \
-     and reported.";
+    "Change a node's `type` and/or sample/voice/patch resource id in one edit, keeping its \
+     address. A wire survives only where the new node has a same-named port that still accepts \
+     it; every wire, input, constant, resource or bind key it drops is reported.";
 
 pub const SET_INSTRUMENT_NODE_DESCRIPTION: &str =
     "Set (or, omitting `description`, clear) a node's note.";

@@ -232,8 +232,7 @@ pub struct RenameInstrumentNode {
     pub expect: Option<String>,
 }
 
-/// Arguments for `replace_instrument_node` — keeps the address and every wire the new node can
-/// still take, reports what it drops.
+/// Arguments for `replace_instrument_node`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReplaceInstrumentNode {

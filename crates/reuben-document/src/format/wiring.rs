@@ -5,7 +5,7 @@
 //! Only the type rule is answered. A wire that would close a cycle, or anything else a whole-
 //! document validation rejects for reasons other than port types, is the edit's to report.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fmt;
 
 use super::{
@@ -15,7 +15,6 @@ use super::{
 use crate::resources::ResourceResolver;
 use reuben_core::descriptor::PortType;
 use reuben_core::graph::NodeKey;
-use reuben_core::plan::PortKind;
 
 /// The end a wire leaves from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +82,54 @@ impl<'d> WirePorts<'d> {
         );
         found.finish(()).map_err(LoadErrors::into_first)?;
         Ok(WirePorts { doc, resolved })
+    }
+
+    /// [`resolve`](Self::resolve) that does not stop at an error: every error the load found is
+    /// handed back beside endpoints resolved as far as it got. An address an error left untyped
+    /// is dark, so [`check_ref`](Self::check_ref) passes a wire touching it unjudged.
+    pub fn resolve_partial(
+        doc: &'d NormalizedDoc,
+        registry: &Registry,
+        resolver: &dyn ResourceResolver,
+    ) -> (Self, Vec<LoadError>) {
+        let mut found = Found::default();
+        let resolved = doc.resolve_ports(
+            registry,
+            Some(resolver),
+            &mut LoadCtx::default(),
+            None,
+            &mut found,
+        );
+        let errors = match found.finish(()) {
+            Ok(()) => Vec::new(),
+            Err(errors) => errors.0,
+        };
+        (WirePorts { doc, resolved }, errors)
+    }
+
+    /// The ports of the document node at `address` — a `subpatch` node's from its child's
+    /// interface, a Voicer's with the inputs it forwards from its voice patch. `None` when no
+    /// document node is there, or its ports are unknown: an unknown type, a dark nest.
+    pub fn node_ports(&self, address: &str) -> Option<NodePorts> {
+        let r = &self.resolved;
+        if r.dark.contains(address) || !self.doc.nodes.iter().any(|n| n.address == address) {
+            return None;
+        }
+        if let Some(face) = r.faces.get(address) {
+            let inputs = (face.inputs.iter().map(|p| p.name.clone()))
+                .chain(face.dark_inputs.iter().cloned())
+                .chain(face.renamed_inputs.keys().cloned())
+                .collect();
+            let outputs = (face.outputs.iter().map(|p| p.name.clone()))
+                .chain(face.dark_outputs.iter().cloned())
+                .collect();
+            return Some(NodePorts { inputs, outputs });
+        }
+        let (_, desc) = r.by_addr.get(address)?;
+        Some(NodePorts {
+            inputs: desc.inputs.iter().map(|p| p.name.to_string()).collect(),
+            outputs: desc.outputs.iter().map(|p| p.name.to_string()).collect(),
+        })
     }
 
     /// Whether the loader would accept a wire `from` → `to`, judged on port types: `Ok` when it
@@ -236,63 +283,13 @@ impl<'d> WirePorts<'d> {
     }
 }
 
-/// One node's wireable ports as a load resolves them, each with its form. `None` is a port the
-/// node has whose form this load could not resolve: a dark port of a live `subpatch` or Voicer
-/// face.
+/// One node's wireable port names as a load resolves them. A dark port of a live `subpatch` or
+/// Voicer face is named too: the node has it, though this load could not type it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NodePorts {
-    pub inputs: BTreeMap<String, Option<PortKind>>,
-    pub outputs: BTreeMap<String, Option<PortKind>>,
-}
-
-impl NormalizedDoc {
-    /// The ports the node at `address` has, resolved as a load resolves them — a `subpatch`
-    /// node's from its child's interface, a Voicer's with the inputs it forwards from its voice
-    /// patch. Errors elsewhere in the document do not stop it; `None` when the node is absent or
-    /// its ports are unknown (an unknown type, a dark nest, an address an error left unresolved).
-    pub fn node_ports(
-        &self,
-        address: &str,
-        registry: &Registry,
-        resolver: &dyn ResourceResolver,
-    ) -> Option<NodePorts> {
-        let r = self.resolve_ports(
-            registry,
-            Some(resolver),
-            &mut LoadCtx::default(),
-            None,
-            &mut Found::default(),
-        );
-        if r.dark.contains(address) || !self.nodes.iter().any(|n| n.address == address) {
-            return None;
-        }
-        let known = |name: &str, ty: &PortType| (name.to_string(), Some(PortKind::of(ty)));
-        let dark = |name: &String| (name.clone(), None);
-        if let Some(face) = r.faces.get(address) {
-            let mut inputs: BTreeMap<String, Option<PortKind>> = (face.inputs.iter())
-                .map(|p| known(&p.name, &p.ty))
-                .chain(face.dark_inputs.iter().map(dark))
-                .collect();
-            // A host may still spell a child's pipe by the name its file had before a rename.
-            for (spelled, declared) in &face.renamed_inputs {
-                if let Some(form) = inputs.get(declared).copied() {
-                    inputs.insert(spelled.clone(), form);
-                }
-            }
-            return Some(NodePorts {
-                inputs,
-                outputs: (face.outputs.iter())
-                    .map(|p| known(&p.name, &p.ty))
-                    .chain(face.dark_outputs.iter().map(dark))
-                    .collect(),
-            });
-        }
-        let (_, desc) = r.by_addr.get(address)?;
-        Some(NodePorts {
-            inputs: (desc.inputs.iter()).map(|p| known(p.name, &p.ty)).collect(),
-            outputs: (desc.outputs.iter())
-                .map(|p| known(p.name, &p.ty))
-                .collect(),
-        })
-    }
+    /// Every input a wire or literal may name on the node — on a `subpatch` or Voicer face
+    /// including the spellings a child's pipe rename still answers to.
+    pub inputs: BTreeSet<String>,
+    /// Every output a wire-ref may read from the node.
+    pub outputs: BTreeSet<String>,
 }

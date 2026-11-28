@@ -55,33 +55,25 @@ pub enum PortKind {
     Event,
 }
 
+/// Classify an input/output port into its declared [`PortKind`] form. An `F32Buffer` is a
+/// Signal (a dense per-sample carrier); a vocab declared `is_event` (a `Note` stream) is an Event;
+/// everything latched — a bare `F32`, enums, `Harmony`, `I32`, `Str` — is a Value. The Phase-B flip
+/// is `F32 ⇒ Value`. A port that must carry a continuous signal with a scalar default
+/// (`oscillator.freq`, `filter.cutoff`, `envelope.cv`) is declared `f32_buffer`-with-meta, so it
+/// stays Signal and materializes from its default; every remaining bare `f32` is a held Value.
+///
+/// Event-ness reads the type's [`is_event`](PortType::Vocab) flag rather than the vocab name, so a
+/// second held struct vocab is classified by its declaration, not silently treated as an Event.
 pub(crate) fn port_kind(p: &Port) -> PortKind {
-    PortKind::of(&p.ty)
-}
-
-impl PortKind {
-    /// Classify a port's type into its declared form. An `F32Buffer` is a Signal (a dense
-    /// per-sample carrier); a vocab declared `is_event` (a `Note` stream) is an Event; everything
-    /// latched — a bare `F32`, enums, `Harmony`, `I32`, `Str` — is a Value. The Phase-B flip is
-    /// `F32 ⇒ Value`. A port that must carry a continuous signal with a scalar default
-    /// (`oscillator.freq`, `filter.cutoff`, `envelope.cv`) is declared `f32_buffer`-with-meta, so
-    /// it stays Signal and materializes from its default; every remaining bare `f32` is a held
-    /// Value.
-    ///
-    /// Event-ness reads the type's [`is_event`](PortType::Vocab) flag rather than the vocab name,
-    /// so a second held struct vocab is classified by its declaration, not silently treated as an
-    /// Event.
-    pub fn of(ty: &PortType) -> PortKind {
-        if ty.is_buffer() {
-            return PortKind::Signal;
-        }
-        match ty {
-            PortType::Vocab { is_event: true, .. } => PortKind::Event,
-            // A type-agnostic pass-through is an Event stream: routing then delivers the
-            // raw `Arg` unlatched and uncoerced, so the sink can re-emit it verbatim.
-            PortType::Arg => PortKind::Event,
-            _ => PortKind::Value,
-        }
+    if p.ty.is_buffer() {
+        return PortKind::Signal;
+    }
+    match &p.ty {
+        PortType::Vocab { is_event: true, .. } => PortKind::Event,
+        // A type-agnostic pass-through is an Event stream: routing then delivers the
+        // raw `Arg` unlatched and uncoerced, so the sink can re-emit it verbatim.
+        PortType::Arg => PortKind::Event,
+        _ => PortKind::Value,
     }
 }
 
