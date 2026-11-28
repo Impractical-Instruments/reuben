@@ -254,4 +254,14 @@ impl Pattern {
     pub fn max_cycle_work(&self) -> u32 {
         self.max_work
     }
+
+    /// Whether the seed passed to [`Pattern::cycle`] can change its notes: whether some `|`
+    /// chooses or some `?` removes a note with a probability strictly between 0 and 1.
+    pub fn is_random(&self) -> bool {
+        self.nodes.iter().any(|n| match n {
+            compile::Node::Choice { .. } => true,
+            compile::Node::Degrade { threshold, .. } => *threshold > 0 && *threshold < 1 << 64,
+            _ => false,
+        })
+    }
 }

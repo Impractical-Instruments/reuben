@@ -427,14 +427,15 @@ fn validate_port(at: Locus, label: &str, p: &PortSpec) -> Result<(), ContractErr
         }
         // An output would have the render thread mint the string it emits, and minting one
         // allocates. A string enters only from outside the graph: a document value or a live
-        // control message. Not a constant either: no Operator reads a constant's value, so a
-        // `str` one would validate, save and do nothing.
+        // control message. Not a constant either: an Operator reads a Constant's value only in
+        // `bind_constants`, and none reads text there, so a `str` one would validate, save and do
+        // nothing.
         PortTy::Str(prepare) => {
             if label != "input" {
                 let why = if label == "output" {
                     "an operator cannot build a string on the render thread without allocating"
                 } else {
-                    "no operator reads a constant's value; declare a `str` input"
+                    "no operator reads a text constant; declare a `str` input"
                 };
                 return Err(ContractError::new(
                     at,

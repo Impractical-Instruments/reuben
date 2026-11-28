@@ -471,7 +471,8 @@ fn a_moved_pattern_whose_choices_follow_its_address_is_reported() {
     assert!(result.written, "{result:#?}");
     assert!(
         (result.notes.iter())
-            .any(|n| n.contains("/k1_seq's random choices") && n.contains("/k1/seq")),
+            .any(|n| n.contains("/k1_seq will make different random choices")
+                && n.contains("/k1/seq")),
         "{:#?}",
         result.notes
     );

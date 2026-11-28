@@ -32,9 +32,9 @@ const SEPARATORS: [char; 2] = ['_', '-'];
 /// input pipes, when anything is already at `patch_source`, when `source` does not load, or when
 /// the patch would change apart from addresses: the host after the edit must flatten to the graph
 /// it flattened to before, with only the moved addresses changed. A moved `pattern` whose choices
-/// follow its address therefore passes, and is reported. The host is validated whole, as
-/// every edit is, and the child must load on its own; the child is written only alongside the
-/// host.
+/// follow its address therefore passes, and is reported with the `seed` that keeps them. The host
+/// is validated whole, as every edit is, and the child must load on its own; the child is written
+/// only alongside the host.
 pub fn encapsulate_instrument_nodes(
     source: &str,
     nodes: &[String],
@@ -211,57 +211,6 @@ pub(super) fn address_taken(doc: &InstrumentDoc, set: &[usize], address: &str) -
         (doc.interface.as_ref()).is_some_and(|iface| iface.inputs.contains_key(name))
     });
     held_outside || piped
-}
-
-/// A note for each `pattern` in the flattened `graph` whose address `moved` changes and whose
-/// choices may follow it: the Operator seeds `?` and `|` from its full flattened address, so one
-/// spliced in under a moved `subpatch` changes seed too. A pattern's choices are fixed only when
-/// nothing feeds its text and the text it holds uses neither; a fed text can change live.
-pub(super) fn address_seeded(graph: &Graph, moved: &[(String, String)]) -> Vec<String> {
-    let mut notes = Vec::new();
-    for (key, node) in &graph.nodes {
-        if node.descriptor.type_name != "pattern" {
-            continue;
-        }
-        let to = renamed(&node.address, moved);
-        if *to == *node.address {
-            continue;
-        }
-        let Some(pat) = node.descriptor.inputs.iter().position(|p| p.name == "pat") else {
-            continue;
-        };
-        let fed = (graph.connections.iter()).any(|c| c.dst == key && c.dst_port == pat);
-        let held = node.value_overrides.iter().find(|(port, _)| *port == pat);
-        let fixed = !fed
-            && match held {
-                None => true,
-                Some((_, Arg::Str(text))) => !text.contains(['?', '|']),
-                Some(_) => false,
-            };
-        if !fixed {
-            notes.push(format!(
-                "{}'s random choices (`?`, `|`) will differ at {to}: they follow the node's \
-                 address",
-                node.address
-            ));
-        }
-    }
-    notes
-}
-
-/// `address` after the edit: a `moved` node's new address, carried to everything spliced under it.
-pub(super) fn renamed(address: &str, moved: &[(String, String)]) -> String {
-    for (old, new) in moved {
-        if address == old {
-            return new.clone();
-        }
-        if let Some(rest) = address.strip_prefix(old.as_str()) {
-            if rest.starts_with('/') {
-                return format!("{new}{rest}");
-            }
-        }
-    }
-    address.to_string()
 }
 
 /// The first of `candidates` not `taken`, else the last one suffixed `_2`, `_3`, ….
@@ -774,8 +723,8 @@ impl ResourceResolver for Pending<'_> {
     }
 }
 
-/// `inner` with every sample read as empty: the flattened graphs are compared by what each node
-/// names, never by decoded audio, so decoding again would only cost.
+/// `inner` with every sample read as empty: a flattened graph read for what each node names, never
+/// for decoded audio, so decoding again would only cost.
 pub(super) struct Undecoded<'r>(pub(super) &'r dyn ResourceResolver);
 
 impl ResourceResolver for Undecoded<'_> {

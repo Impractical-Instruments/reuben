@@ -716,6 +716,14 @@ pub trait Operator: Send {
     /// [`Operator::on_instantiate`] error. Default no-op.
     fn bind_address(&mut self, _address: &str) {}
 
+    /// Receive this node's Constant overrides, `(slot in`
+    /// [`Descriptor::constants`](crate::descriptor::Descriptor::constants)`, value)`, once per
+    /// Plan build, right after [`Operator::bind_address`] and off the hot path. A slot absent here
+    /// is at its descriptor default. Changing a Constant rebuilds the node, so this sees each
+    /// node's set once. Default no-op: most Constants are the loader's to read (the Voicer's
+    /// `voices`), not the Operator's.
+    fn bind_constants(&mut self, _constants: &[(usize, Arg)]) {}
+
     /// Construct any config-dependent runtime state, after the engine fixes the [`AudioConfig`].
     /// Called once per node from [`Plan::instantiate`](crate::plan::Plan::instantiate)
     /// — the one place with the resolved config — **before** the node enters the execution image, so

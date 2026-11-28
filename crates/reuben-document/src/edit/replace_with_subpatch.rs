@@ -7,8 +7,7 @@ use std::collections::BTreeSet;
 use reuben_core::descriptor::{Port, PortType};
 
 use super::encapsulate::{
-    address_seeded, address_taken, free_name, local_names, pipe_for, same_flattened, selection,
-    Pending, Undecoded,
+    address_taken, free_name, local_names, pipe_for, same_flattened, selection, Pending, Undecoded,
 };
 use super::*;
 use crate::format::{load_instrument, parse_wire, widen_f32, LoadErrors};
@@ -140,7 +139,7 @@ pub fn replace_instrument_nodes_with_subpatch(
         }
     }
     let was: BTreeSet<String> = (before.graph.nodes.values())
-        .map(|n| super::encapsulate::renamed(&n.address, &moved))
+        .map(|n| renamed(&n.address, &moved))
         .collect();
     let pipes: BTreeSet<String> = (after.graph.nodes.values())
         .filter(|n| n.descriptor.type_name == "pipe" && !was.contains(&*n.address))
