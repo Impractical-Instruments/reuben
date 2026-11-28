@@ -1429,6 +1429,28 @@ mod tests {
     }
 
     #[test]
+    fn a_replace_promoting_a_literal_writes_the_child_and_the_host_together_and_goes_live() {
+        let s = serving();
+        let add = json!({"source": "top.json", "address": "/v2_osc", "type": "oscillator"});
+        assert_eq!(call(&s, "add_instrument_node", add).0["written"], true);
+        let set = json!({"source": "top.json", "address": "/v2_osc", "input": "freq",
+                         "value": 330.0});
+        assert_eq!(call(&s, "set_instrument_input", set).0["written"], true);
+        let (output, _) = call(
+            &s,
+            "replace_instrument_nodes_with_subpatch",
+            json!({"source": "top.json", "sets": [["/v2_osc"]], "patch": "v"}),
+        );
+        assert_eq!(output["written"], true, "{output}");
+        assert_eq!(json!(installed_hash(&s.state)), output["hash"]);
+        let child = s.files.get("v.json").expect("the child is still there");
+        assert!(child.contains(r#""freq""#), "{child}");
+        let top = s.files.get("top.json").unwrap();
+        assert!(top.contains(r#""/v2""#) && top.contains("330"), "{top}");
+        assert!(s.peak() > 0.0, "the nested oscillator still sounds");
+    }
+
+    #[test]
     fn an_encapsulate_naming_a_child_other_than_json_writes_nothing() {
         let s = serving();
         let line = Request::Call {

@@ -409,6 +409,16 @@ pub fn encapsulate_instrument_nodes(
     })
 }
 
+/// Replace sets of nodes, each the shape of an existing child, with `subpatch` nodes reading it.
+pub fn replace_instrument_nodes_with_subpatch(
+    args: &ReplaceInstrumentNodesWithSubpatch,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+        core_edit::replace_instrument_nodes_with_subpatch(src, &args.sets, &args.patch, reg, res)
+    })
+}
+
 /// Set (or clear) a node's description.
 pub fn set_instrument_node_description(
     args: &SetInstrumentNodeDescription,

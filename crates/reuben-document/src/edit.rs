@@ -41,8 +41,10 @@ use reuben_core::Registry;
 
 mod encapsulate;
 mod intent;
+mod replace_with_subpatch;
 
 pub use encapsulate::encapsulate_instrument_nodes;
+pub use replace_with_subpatch::replace_instrument_nodes_with_subpatch;
 
 /// The shape every document-manipulation verb returns — internal, and not the shape a door
 /// advertises: the window declares its own, and only that one is serialized onto a wire.

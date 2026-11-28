@@ -109,6 +109,7 @@ pub fn named_sources(tool: &str, args: &Value) -> Option<Vec<Named>> {
         | "remove_instrument_node"
         | "rename_instrument_node"
         | "replace_instrument_node"
+        | "replace_instrument_nodes_with_subpatch"
         | "set_instrument_node_description"
         | "set_instrument_input"
         | "set_instrument_inputs_by_intent"
@@ -252,6 +253,11 @@ pub fn call_scoped<R: Resources>(
             args,
             EncapsulateInstrumentNodes,
             encapsulate_instrument_nodes
+        ),
+        "replace_instrument_nodes_with_subpatch" => edit!(
+            args,
+            ReplaceInstrumentNodesWithSubpatch,
+            replace_instrument_nodes_with_subpatch
         ),
         "set_instrument_node_description" => edit!(
             args,

@@ -70,6 +70,12 @@ pub const ENCAPSULATE_INSTRUMENT_NODES: &str =
      resources move as they are. Refused unless the patch is unchanged apart from addresses; \
      reports every moved address.";
 
+pub const REPLACE_INSTRUMENT_NODES_WITH_SUBPATCH: &str =
+    "Replace each of `sets` with a subpatch node of the existing child `patch`. Each set must \
+     match the child's nodes by name, type, Constants and wiring. A literal that differs becomes \
+     a child input pipe defaulting to the child's value; a differing resource is bound. Refused \
+     unless the patch is unchanged apart from addresses; reports every moved address.";
+
 pub const SET_INSTRUMENT_NODE_DESCRIPTION: &str =
     "Set (or, omitting `description`, clear) a node's note.";
 

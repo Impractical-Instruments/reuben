@@ -137,6 +137,8 @@ roster! {
         authoring_prose::REPLACE_INSTRUMENT_NODE;
     ENCAPSULATE_INSTRUMENT_NODES = "encapsulate_instrument_nodes", Document,
         authoring_prose::ENCAPSULATE_INSTRUMENT_NODES;
+    REPLACE_INSTRUMENT_NODES_WITH_SUBPATCH = "replace_instrument_nodes_with_subpatch", Document,
+        authoring_prose::REPLACE_INSTRUMENT_NODES_WITH_SUBPATCH;
     SET_INSTRUMENT_NODE_DESCRIPTION = "set_instrument_node_description", Document,
         authoring_prose::SET_INSTRUMENT_NODE_DESCRIPTION;
 
