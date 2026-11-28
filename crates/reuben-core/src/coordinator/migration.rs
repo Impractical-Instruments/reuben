@@ -7,21 +7,28 @@ use alloc::vec::Vec;
 use crate::plan::LiveCarry;
 
 /// The precomputed **migration table**: the `(old index, new index)` survivor pairs the render
-/// side transplants by box swap, and the live input values it carries across. The survivor
-/// semantics — which nodes survive, which live values they keep, how indices map — stay off-thread
-/// with the Coordinator that built it.
+/// side transplants by box swap, the live input values it carries across, and the wired held
+/// latches it carries across. The survivor semantics — which nodes survive, which values they
+/// keep, how indices map — stay off-thread with the Coordinator that built it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MigrationTable {
     survivors: Vec<(usize, usize)>,
     live_values: Vec<LiveCarry>,
+    held_latches: Vec<LiveCarry>,
 }
 
 impl MigrationTable {
-    /// The pairing and carry rules are the builder's; this side takes the result as given.
-    pub fn new(survivors: Vec<(usize, usize)>, live_values: Vec<LiveCarry>) -> Self {
+    /// The pairing and carry rules are the builder's; this side takes the result as given. No
+    /// place may appear in both `live_values` and `held_latches`.
+    pub fn new(
+        survivors: Vec<(usize, usize)>,
+        live_values: Vec<LiveCarry>,
+        held_latches: Vec<LiveCarry>,
+    ) -> Self {
         Self {
             survivors,
             live_values,
+            held_latches,
         }
     }
 
@@ -31,12 +38,13 @@ impl MigrationTable {
         Self::default()
     }
 
-    /// This table with its survivor pairs and no live values: every input starts from the new
-    /// Engine's seed.
+    /// This table with its survivor pairs and no live values: every input a message sets starts
+    /// from the new Engine's seed. The held latches stay: they are what a surviving feeder last
+    /// sent, which is survivor state, not a live value.
     pub fn without_live_values(self) -> Self {
         Self {
-            survivors: self.survivors,
             live_values: Vec::new(),
+            ..self
         }
     }
 
@@ -49,6 +57,13 @@ impl MigrationTable {
     /// at most once per side.
     pub fn live_values(&self) -> &[LiveCarry] {
         &self.live_values
+    }
+
+    /// The wired held latches that carry into the fresh Engine instead of its seeds: each one a
+    /// surviving node's input, fed by the same wire from the same surviving node on both sides.
+    /// Each place appears at most once per side.
+    pub fn held_latches(&self) -> &[LiveCarry] {
+        &self.held_latches
     }
 
     /// Number of survivor pairs.

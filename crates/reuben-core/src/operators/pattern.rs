@@ -62,7 +62,8 @@
 //!
 //! **Swap.** The seed, the cached cycle, the current and waiting patterns, the held notes and the
 //! previous position all live in the box, so a surviving node carries them across a Swap. `value` is a held
-//! output published on change, so [`on_transplant`](Operator::on_transplant) re-announces it.
+//! output published on change, so [`on_transplant`](Operator::on_transplant) re-announces it for a
+//! consumer the Swap added, which starts at its default.
 //!
 //! # Randomness
 //!

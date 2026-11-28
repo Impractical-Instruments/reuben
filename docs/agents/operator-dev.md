@@ -47,12 +47,14 @@ per node from `Plan::instantiate` (the one place with the audio config) so confi
 built off the hot path — the Voicer's per-voice sub-`Plan` + arena, the Delay's line.
 
 A fourth default-no-op hook, `on_transplant(&mut self)`, runs on a **survivor** box just after it is
-transplanted across a hot-swap. A Swap
-rebuilds every wired input latch from the new document, so a downstream consumer's held-input latch
-resets to its default. An operator that publishes a **held output on change** (emit-on-change) against a baseline it keeps in its box would then see
-no change and stay silent, stranding that consumer on the default — a Swap would silently retranspose
-a `harmony`-driven voice. Such an operator clears its publish baseline here (`self.last = None`) so the
-first post-swap block re-asserts the current value; `harmony.rs` is the exemplar. RT-safe: it runs in
+transplanted across a hot-swap. A surviving consumer wired straight from a surviving box keeps the
+held value that box last sent it, but a consumer the Swap added, rebuilt or rewired starts its
+held-input latch at its default. An operator that publishes a **held output on change** (emit-on-change) against a baseline it keeps in its box would then see
+no change and stay silent, stranding that new consumer on the default — a Swap that adds a voice
+behind a `harmony` would play it in C major. Such an operator clears its publish baseline here
+(`self.last = None`) so the first post-swap block re-asserts the current value; `harmony.rs` is the
+exemplar. Don't do it for a level whose change is a trigger: a re-sent high gate is a rising edge to
+the new consumer, off the beat grid (`clock.rs` leaves `gate` alone for this reason). RT-safe: it runs in
 the render-callback transplant loop, so it must not allocate. Signal outputs (refreshed every block)
 and event outputs (append-only) need nothing.
 

@@ -746,12 +746,14 @@ pub trait Operator: Send {
     fn swap_hosted_probes(&mut self, _slots: &mut Option<Arc<ProbeSlots>>) {}
 
     /// Called on a **surviving** operator box just after it is transplanted into a freshly built
-    /// Plan across a Swap. A Swap resets every wired consumer's
-    /// held-input latch to its declared default, so an operator that publishes a held output only
-    /// **on change** (comparing against a dedup baseline it keeps in its box) must clear that
-    /// baseline here, or the first post-swap block stays silent and strands the consumer on the
-    /// default. Default no-op — only on-change held publishers need it; signal outputs (refreshed
-    /// every block) and event outputs (append-only) do not.
+    /// Plan across a Swap. A surviving consumer keeps what this box last sent it over a wire that
+    /// survived too, but a consumer the Swap added (or rebuilt, or rewired to this box) starts its
+    /// held input at the port's default. An operator that publishes a held output only **on
+    /// change** (comparing against a dedup baseline it keeps in its box) clears that baseline here
+    /// when a stranded default would be wrong, so the first post-swap block re-sends the current
+    /// value. A level whose change is a trigger (a gate) must not, since a re-sent high level is a
+    /// rising edge to that new consumer. Default no-op; signal outputs (refreshed every block) and
+    /// event outputs (append-only) need nothing.
     ///
     /// **RT-safe:** runs at the render-callback top inside the transplant loop, so it
     /// must not allocate — resetting a small dedup baseline (an `Option`) is the intended shape.
