@@ -27,11 +27,20 @@ const KNOB_SWEEP: f32 = 1.5 * std::f32::consts::PI;
 /// Pointer travel, in points, that takes a knob across its whole range.
 const KNOB_TRAVEL: f32 = 160.0;
 
-/// The panel's title row, with the toggle that shows the MIDI map table in `map_shown`.
-pub fn header(ui: &mut egui::Ui, from_surface: bool, running: bool, map_shown: &mut bool) {
+/// Which panels down the window's right edge are shown, as the controls panel's header toggles
+/// them.
+#[derive(Debug, Default)]
+pub struct Shown {
+    pub midi_map: bool,
+    pub pattern_file: bool,
+}
+
+/// The panel's title row, with the toggles in `shown`.
+pub fn header(ui: &mut egui::Ui, from_surface: bool, running: bool, shown: &mut Shown) {
     ui.horizontal(|ui| {
         theme::section(ui, "Controls");
-        ui.toggle_value(map_shown, "MIDI map");
+        ui.toggle_value(&mut shown.midi_map, "MIDI map");
+        ui.toggle_value(&mut shown.pattern_file, "Pattern file");
         ui.weak(match from_surface {
             true => "from the instrument's surface doc",
             false => "generated from the instrument's interface",

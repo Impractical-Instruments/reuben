@@ -5,6 +5,9 @@
 //! ([`Pattern::cycle`]). Parse and compile allocate and belong off the Render thread; the cycle
 //! query allocates nothing and writes into a buffer the caller owns.
 //!
+//! [`tokens`] classes the same text for highlighting as it is typed: lexically, so it answers for
+//! text `parse` refuses, and without allocating.
+//!
 //! ```
 //! use reuben_pattern::{Note, Pattern, Rational};
 //!
@@ -193,6 +196,7 @@ mod error;
 mod parse;
 mod query;
 mod time;
+mod tokens;
 
 use alloc::vec::Vec;
 
@@ -202,6 +206,7 @@ pub use error::Error;
 pub use parse::{parse, DEFAULT_OCTAVE, MAX_EXPANSION, MAX_INPUT, MAX_MODIFIERS, MAX_NESTING};
 pub use query::{CycleResult, Note, MAX_CYCLE, QUERY_BUDGET};
 pub use time::Rational;
+pub use tokens::{tokens, Class, Token, Tokens};
 
 /// The value a note carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

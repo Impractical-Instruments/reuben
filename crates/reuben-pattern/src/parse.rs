@@ -98,7 +98,49 @@ fn combine(body: Layers, span: Range<usize>, alt: bool) -> Option<Expr> {
     }
 }
 
-fn is_word_byte(b: u8) -> bool {
+/// A word's pitch class with its accidentals applied, and its octave if it writes one; `None` if
+/// it is not a note name: a letter `a`–`g`, accidentals (`#`/`s` sharp, `b`/`f` flat), then at
+/// most two octave digits.
+pub(crate) fn note_word(word: &[u8]) -> Option<(i64, Option<i64>)> {
+    let pc: i64 = match word.first()?.to_ascii_lowercase() {
+        b'c' => 0,
+        b'd' => 2,
+        b'e' => 4,
+        b'f' => 5,
+        b'g' => 7,
+        b'a' => 9,
+        b'b' => 11,
+        _ => return None,
+    };
+    let mut i = 1;
+    let mut acc: i64 = 0;
+    while i < word.len() {
+        match word[i] {
+            b'#' | b's' => acc += 1,
+            b'b' | b'f' => acc -= 1,
+            _ => break,
+        }
+        i += 1;
+    }
+    if i == word.len() {
+        return Some((pc + acc, None));
+    }
+    let digits = &word[i..];
+    if digits.len() > 2 || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let octave = digits.iter().fold(0, |o, d| o * 10 + i64::from(d - b'0'));
+    Some((pc + acc, Some(octave)))
+}
+
+/// The MIDI note number of `pitch` in `octave`, in scientific pitch notation, if it is one.
+pub(crate) fn midi(pitch: i64, octave: i64) -> Option<u8> {
+    u8::try_from((octave + 1) * 12 + pitch)
+        .ok()
+        .filter(|m| *m <= 127)
+}
+
+pub(crate) fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'#'
 }
 
@@ -652,45 +694,19 @@ impl<'a> Parser<'a> {
                 ),
             )
         };
-        let pc: i64 = match word[0].to_ascii_lowercase() {
-            b'c' => 0,
-            b'd' => 2,
-            b'e' => 4,
-            b'f' => 5,
-            b'g' => 7,
-            b'a' => 9,
-            b'b' => 11,
-            _ => return Err(unknown()),
+        let Some((pitch, octave)) = note_word(word) else {
+            return Err(unknown());
         };
-        let mut i = 1;
-        let mut acc: i64 = 0;
-        while i < word.len() {
-            match word[i] {
-                b'#' | b's' => acc += 1,
-                b'b' | b'f' => acc -= 1,
-                _ => break,
-            }
-            i += 1;
-        }
-        let octave = if i == word.len() {
+        let octave = match octave {
+            Some(octave) => octave,
             // `-1` directly after the name is the octave below 0, so MIDI 0-11 can be written.
-            if self.peek() == Some(b'-') && self.peek_at(1) == Some(b'1') {
+            None if self.peek() == Some(b'-') && self.peek_at(1) == Some(b'1') => {
                 self.pos += 2;
                 -1
-            } else {
-                DEFAULT_OCTAVE
             }
-        } else {
-            let digits = &word[i..];
-            if digits.len() > 2 || !digits.iter().all(u8::is_ascii_digit) {
-                return Err(unknown());
-            }
-            digits.iter().fold(0, |o, d| o * 10 + i64::from(d - b'0'))
+            None => DEFAULT_OCTAVE,
         };
-        let midi = (octave + 1) * 12 + pc + acc;
-        u8::try_from(midi)
-            .ok()
-            .filter(|m| *m <= 127)
+        midi(pitch, octave)
             .ok_or_else(|| Error::new(start..self.pos, "note outside the MIDI range 0-127"))
     }
 

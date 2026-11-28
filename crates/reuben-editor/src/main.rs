@@ -20,6 +20,7 @@ mod link;
 mod meter_strip;
 mod midi_map;
 mod names;
+mod pattern;
 mod pick;
 #[cfg(test)]
 mod reaches_no_files;
@@ -44,13 +45,14 @@ use reuben_native::engine_channel::SwapHold;
 use crate::audio::AudioSettings;
 use crate::canvas::Canvas;
 use crate::config::ConfigDir;
-use crate::controls::Controls;
+use crate::controls::{Controls, Shown};
 use crate::engine::{Engine, Level};
 use crate::follow::Follow;
 use crate::held_swap::HeldSwaps;
 use crate::inspector::Inspector;
 use crate::meter_strip::MeterStrip;
 use crate::midi_map::MidiMap;
+use crate::pattern::PatternPanel;
 use crate::session::{Session, Status, TrailAsk};
 use crate::start::{Choice, Start};
 
@@ -158,7 +160,8 @@ fn main() -> eframe::Result {
                 audio,
                 controls,
                 midi_map,
-                midi_map_shown: false,
+                shown: Shown::default(),
+                pattern: PatternPanel::new(ConfigDir::user()),
                 canvas,
                 inspector,
                 session,
@@ -247,8 +250,8 @@ struct Editor {
     audio: AudioSettings,
     controls: Controls,
     midi_map: MidiMap,
-    /// Whether the MIDI map table is shown, as the controls panel's header toggles it.
-    midi_map_shown: bool,
+    shown: Shown,
+    pattern: PatternPanel,
     canvas: Canvas,
     inspector: Inspector,
     session: Option<Session>,
@@ -384,6 +387,7 @@ impl Editor {
         for event in &events {
             self.controls.hear(event, session.top());
             self.midi_map.hear(event);
+            self.pattern.hear(event);
         }
         if self.midi_map.take_stale() {
             self.midi_map
@@ -400,6 +404,15 @@ impl Editor {
             self.controls
                 .reload(Some(session.top()), &|| self.engine.channel());
         }
+    }
+
+    /// Draw the pattern panel down the right of `ui`, for the open instrument.
+    fn pattern_panel(&mut self, ui: &mut egui::Ui) {
+        let sender = self.engine.live();
+        egui::Panel::right("pattern_file")
+            .resizable(true)
+            .default_size(460.0)
+            .show(ui, |ui| self.pattern.show(ui, sender.as_ref()));
     }
 
     /// Draw the MIDI map table down the right of `ui`, and write the edit asked of it to the map
@@ -469,16 +482,19 @@ impl eframe::App for Editor {
         // Before the central panel, which takes whatever space is left. The meters ride the
         // controls' right edge, or have the bottom edge to themselves while no instrument is open.
         let meters = &mut self.meters;
-        if !self
-            .controls
-            .show(ui, &self.engine, &mut self.midi_map_shown, |ui| {
-                meter_strip::show(ui, meters)
-            })
-        {
+        if !self.controls.show(ui, &self.engine, &mut self.shown, |ui| {
+            meter_strip::show(ui, meters)
+        }) {
             egui::Panel::bottom("meters").show(ui, |ui| meter_strip::show(ui, meters));
         }
-        if self.midi_map_shown {
+        if self.shown.midi_map {
             self.midi_map_table(ui);
+        }
+        // Whether or not it is shown: a save's sends land, and the file follows the instrument.
+        (self.pattern).instrument(self.session.as_ref().map(Session::top));
+        self.pattern.poll(self.engine.live().as_ref());
+        if self.shown.pattern_file {
+            self.pattern_panel(ui);
         }
         if let Some(session) = &mut self.session {
             let channel = || self.engine.channel();

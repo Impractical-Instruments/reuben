@@ -4,13 +4,15 @@
 use std::path::{Path, PathBuf};
 
 /// Files whose subject is a file the editor itself owns, not an instrument.
-const OWNERS: [&str; 3] = [
+const OWNERS: [&str; 4] = [
     // The editor's own config directory.
     "config.rs",
     // The `--io-map` file handed to the embedded engine.
     "audio.rs",
     // The standalone "Open file…" dialog.
     "pick.rs",
+    // The pattern panel's file: the player's own input file, not an instrument.
+    "pattern/file.rs",
 ];
 
 /// Modules compiled only for tests.

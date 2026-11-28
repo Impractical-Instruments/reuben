@@ -26,6 +26,8 @@
 mod model;
 mod view;
 
+pub use view::Shown;
+
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -37,7 +39,7 @@ use reuben_api::tools::names;
 
 use self::model::{Control, Gesture, Kind, Panel};
 use crate::engine::Engine;
-use crate::sends::Replies;
+use crate::sends::{self, Replies};
 
 /// The lowest key the on-screen keyboard starts on: C3.
 const DEFAULT_LOW_KEY: u8 = 48;
@@ -348,13 +350,13 @@ impl Controls {
     }
 
     /// Draw the panel along the bottom of `ui`, with `beside` down its right edge, and send what
-    /// the player did to `engine`. Its header toggles `map_shown`. Draws nothing when no instrument
+    /// the player did to `engine`. Its header toggles `shown`. Draws nothing when no instrument
     /// is open, and returns whether it drew.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         engine: &Engine,
-        map_shown: &mut bool,
+        shown: &mut Shown,
         beside: impl FnOnce(&mut egui::Ui),
     ) -> bool {
         self.heard();
@@ -380,7 +382,7 @@ impl Controls {
                         return;
                     }
                 };
-                view::header(ui, loaded.from_surface, live.is_some(), map_shown);
+                view::header(ui, loaded.from_surface, live.is_some(), shown);
                 if let Some(e) = &self.send_error {
                     ui.colored_label(ui.visuals().error_fg_color, format!("send failed: {e}"));
                 }
@@ -415,7 +417,7 @@ impl Controls {
 
     fn heard(&mut self) {
         if let Some(result) = self.replies.latest() {
-            self.send_error = result.err();
+            self.send_error = sends::failure(result);
         }
     }
 }
@@ -437,7 +439,11 @@ mod tests {
     use super::*;
     use reuben_api::engine::{ControlSendMessage, MAX_SEND_BATCH};
 
-    use crate::sends::send;
+    use crate::sends::{send, Reply};
+
+    fn queued() -> Reply {
+        Ok(reuben_api::engine::SendOutcome::Queued)
+    }
 
     const HANG_SECS: u64 = 20;
 
@@ -530,13 +536,19 @@ mod tests {
             let channel = engine.channel().expect("the engine is running");
 
             let fader = control(&loaded.panel, "level");
-            send(&channel, vec![fader.message(Gesture::Set(0.75)).unwrap()]).expect("sent");
+            assert_eq!(
+                send(&channel, vec![fader.message(Gesture::Set(0.75)).unwrap()]),
+                queued()
+            );
             await_echoes(&sink, "/level_echo", &[vec![Arg::F32(0.75)]]);
 
             let keyboard = control(&loaded.panel, "notes");
             for down in [true, false] {
                 let key = Gesture::Key { midi: 64, down };
-                send(&channel, vec![keyboard.message(key).unwrap()]).expect("sent");
+                assert_eq!(
+                    send(&channel, vec![keyboard.message(key).unwrap()]),
+                    queued()
+                );
             }
             await_echoes(
                 &sink,
@@ -554,7 +566,10 @@ mod tests {
             };
             for on in [true, false] {
                 let press = Gesture::Switch(on);
-                send(&channel, vec![chord.message(press).unwrap()]).expect("sent");
+                assert_eq!(
+                    send(&channel, vec![chord.message(press).unwrap()]),
+                    queued()
+                );
             }
             await_echoes(
                 &sink,
@@ -615,7 +630,7 @@ mod tests {
                         .collect();
                     if !messages.is_empty() {
                         let channel = engine.channel().expect("the engine is running");
-                        send(&channel, messages).unwrap_or_else(|e| panic!("{name}: {e}"));
+                        assert_eq!(send(&channel, messages), queued(), "{name}");
                     }
                     engine.shutdown();
                     loaded
@@ -840,7 +855,10 @@ mod tests {
             let loaded = loaded.expect("loads");
             let fader = control(&loaded.panel, "level");
             let messages = vec![fader.message(Gesture::Set(0.5)).unwrap(); MAX_SEND_BATCH + 1];
-            send(&engine.channel().expect("running"), messages).expect("sent");
+            assert_eq!(
+                send(&engine.channel().expect("running"), messages),
+                queued()
+            );
             engine.shutdown();
         });
         let _ = std::fs::remove_dir_all(&dir);

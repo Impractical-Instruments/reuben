@@ -79,3 +79,14 @@ proptest! {
         assert_query_allocates_nothing(&p, c, &mut buf);
     }
 }
+
+#[test]
+fn tokenizing_allocates_nothing() {
+    let src = "0 [3 5]*2 <7 ~> c4(3,8,2) {0 1}%4 bd é \"";
+    let n = allocations(|| {
+        for token in reuben_pattern::tokens(std::hint::black_box(src)) {
+            std::hint::black_box(token);
+        }
+    });
+    assert_eq!(n, 0, "tokenizing allocated {n} times");
+}
