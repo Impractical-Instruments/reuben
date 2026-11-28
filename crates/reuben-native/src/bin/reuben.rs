@@ -1,7 +1,7 @@
 //! `reuben` — the command-line entry point.
 //!
-//! Seven subcommands — `play`, `describe`, `validate`, `scaffold-operator`, `new-instrument`,
-//! `send`, `live` — each documented on its own `--help`. `play` is the server. `describe`,
+//! Nine subcommands — `play`, `describe`, `validate`, `codegen`, `scaffold-operator`,
+//! `new-instrument`, `send`, `send-midi`, `live` — each documented on its own `--help`. `play` is the server. `describe`,
 //! `validate` and `new-instrument` are its clients: they ask the running `reuben play` when one
 //! answers, and otherwise a temporary headless server they start in this process. `send` and
 //! `live` send text to the running `reuben play` and fail when none answers. A playing instrument
@@ -93,6 +93,18 @@ enum Command {
         json: bool,
         #[command(flatten)]
         server: ServerFlags,
+    },
+    /// Generate the Rust source that builds an instrument's graph — the source a firmware crate's
+    /// `build.rs` generates with `reuben_api::codegen::build_script`, here for inspection. Prints
+    /// the source; with `--out-dir`, writes it and the samples it embeds there instead. Every
+    /// resource is resolved now, and one that does not resolve fails the command. Reads the files
+    /// itself: no server is asked.
+    Codegen {
+        /// Instrument JSON to generate.
+        path: PathBuf,
+        /// Write `<stem>.rs` and its sample files into this directory instead of printing.
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
     },
     /// Generate a new Operator's Rust skeleton from a contract spec and wire its registration.
     ScaffoldOperator {
@@ -234,6 +246,7 @@ fn main() -> ExitCode {
         Command::Validate { path, json, server } => {
             cmd_validate(&path, json, &server, root.resolve())
         }
+        Command::Codegen { path, out_dir } => cmd_codegen(&path, out_dir.as_deref()),
         Command::ScaffoldOperator {
             spec,
             core_root,
@@ -502,6 +515,53 @@ fn cmd_new_instrument(
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+/// `codegen`: the generated source on stdout, or written with its samples into `out_dir`. Load
+/// warnings go to stderr either way.
+fn cmd_codegen(path: &Path, out_dir: Option<&Path>) -> ExitCode {
+    let stem = path
+        .file_stem()
+        .map_or_else(|| "instrument".into(), |s| s.to_string_lossy().into_owned());
+    let Some(out_dir) = out_dir else {
+        let source = path.display().to_string();
+        let store = reuben_api::FsResolver::for_document(&source);
+        return match authoring::codegen_instrument(&source, &stem, &store) {
+            Ok(generated) => {
+                for w in &generated.warnings {
+                    eprintln!("warning: {w}");
+                }
+                if !generated.samples.is_empty() {
+                    eprintln!(
+                        "note: the source embeds {} sample file(s) it expects beside it;                          `--out-dir` writes them",
+                        generated.samples.len()
+                    );
+                }
+                print!("{}", generated.source);
+                ExitCode::SUCCESS
+            }
+            Err(refusal) => {
+                eprintln!("error: {refusal}");
+                ExitCode::FAILURE
+            }
+        };
+    };
+    match reuben_api::codegen::generate_into(path, out_dir, &stem) {
+        Ok(written) => {
+            for w in &written.warnings {
+                eprintln!("warning: {w}");
+            }
+            println!("wrote {}", written.source.display());
+            for sample in &written.samples {
+                println!("wrote {}", sample.display());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(refusal) => {
+            eprintln!("error: {refusal}");
+            ExitCode::FAILURE
+        }
     }
 }
 

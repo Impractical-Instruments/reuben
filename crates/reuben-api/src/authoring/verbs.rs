@@ -15,6 +15,7 @@ use alloc::vec::Vec;
 use std::fmt;
 
 use reuben_core::Registry;
+use reuben_document::codegen::Generated as GeneratedGraph;
 use reuben_document::edit::{self as core_edit, EditError};
 use reuben_document::format::{self as core_format, Layout, WirePorts};
 use reuben_document::introspect::{self as core_introspect, PatchBoundary};
@@ -240,6 +241,24 @@ pub fn library_index_line(source: &str, resources: &dyn Resources) -> Result<Str
     let json = read_document(source, resources)?;
     core_introspect::library_index_line(&json, &Registry::builtin(), &resolver)
         .map_err(Refusal::new)
+}
+
+/// Generate the Rust source that builds `source`'s graph, its samples decoded for the source to
+/// embed — the codegen behind the `reuben codegen` subcommand and [`crate::codegen`]'s build-script
+/// entry point. `stem` names the file the caller writes the source to; the sample files it writes
+/// beside it are named after it.
+///
+/// Not a roster verb: no door serves it to a caller. What it makes is source for a build, and every
+/// resource it names is resolved now — one that does not resolve is a refusal rather than the
+/// silence a load degrades to.
+pub fn codegen_instrument(
+    source: &str,
+    stem: &str,
+    resources: &dyn Resources,
+) -> Result<GeneratedGraph, Refusal> {
+    let json = read_document(source, resources)?;
+    reuben_document::codegen::generate(&json, &Adapter(resources), stem)
+        .map_err(|e| Refusal::new(format!("cannot generate `{source}`: {e}")))
 }
 
 /// The content identity of a document a host is **holding** — the same opaque token a document

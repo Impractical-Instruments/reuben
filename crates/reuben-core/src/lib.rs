@@ -27,15 +27,17 @@ extern crate self as reuben_core;
 // crate, not just a `no_std` one, so this line does not become removable later.
 extern crate alloc;
 
-/// The two heap types the contract macros expand into, re-exported so their fully-qualified
-/// `::reuben_core::…` output stays self-contained. An operator-defining crate already depends on
-/// this one; routing `Box`/`Vec` through here means it does not additionally owe an
-/// `extern crate alloc;` of its own just to invoke the macro — `reuben-document`'s contract test is
-/// exactly such a crate. Exactly these two: the expansion builds its `Vec`s with `Vec::from` rather
-/// than `vec!` so no macro, and no whole `alloc` module, has to be re-exported to reach it.
+/// The heap types generated code names, re-exported so its fully-qualified `::reuben_core::…`
+/// output stays self-contained. An operator-defining crate already depends on this one; routing
+/// `Box`/`Vec` through here means it does not additionally owe an `extern crate alloc;` of its own
+/// just to invoke the contract macros — `reuben-document`'s contract test is exactly such a crate.
+/// `Arc` is here for the same reason, for the graph-building source `reuben-document`'s codegen
+/// emits, which a `no_std` firmware crate compiles. The expansions build their `Vec`s with
+/// `Vec::from` rather than `vec!` so no macro, and no whole `alloc` module, has to be re-exported.
 #[doc(hidden)]
 pub mod __alloc {
     pub use alloc::boxed::Box;
+    pub use alloc::sync::Arc;
     pub use alloc::vec::Vec;
 }
 

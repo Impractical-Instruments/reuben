@@ -10,6 +10,7 @@ members = [
     "crates/reuben-mcp",
     "crates/reuben-guide",
     "crates/reuben-pattern",
+    "crates/reuben-codegen-check",
     "crates/reuben-editor",
 ]
 # Every member but `reuben-editor`: a bare `cargo build`/`test`/`clippy` never compiles the egui
@@ -25,6 +26,7 @@ default-members = [
     "crates/reuben-mcp",
     "crates/reuben-guide",
     "crates/reuben-pattern",
+    "crates/reuben-codegen-check",
 ]
 
 [workspace.package]

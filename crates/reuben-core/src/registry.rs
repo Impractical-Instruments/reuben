@@ -11,6 +11,7 @@
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
+use alloc::string::String;
 use alloc::sync::Arc;
 
 use crate::descriptor::Descriptor;
@@ -24,6 +25,9 @@ pub(crate) struct OpReg {
     pub make: fn() -> Box<dyn Operator>,
     /// The operator's self-description (non-const: holds `Vec`s), hence a fn pointer not a value.
     pub descriptor: fn() -> Descriptor,
+    /// The Rust path of the type `make` builds, as the census site spelled it — token spacing
+    /// included, which [`builtin_rust_path`] strips.
+    pub path: &'static str,
 }
 
 /// One [`OpReg`] **value** for an operator type, as an expression.
@@ -36,6 +40,7 @@ macro_rules! op_reg {
         $crate::registry::OpReg {
             make: || $crate::__alloc::Box::new(<$t>::new()),
             descriptor: <$t as $crate::operator::Operator>::descriptor,
+            path: concat!(module_path!(), "::", stringify!($t)),
         }
     };
 }
@@ -229,6 +234,19 @@ impl Registry {
     pub fn type_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.entries.keys().copied()
     }
+}
+
+/// The Rust path of the built-in operator type registered as `type_name`, for code that names the
+/// type rather than looking it up: `reuben_core::operators::oscillator::Oscillator`. Its `new()` is
+/// what the registry's [`Entry::make`] calls. `None` for an alias, an embedder-registered type and
+/// an unknown name.
+pub fn builtin_rust_path(type_name: &str) -> Option<String> {
+    let reg = crate::operators::CENSUS
+        .iter()
+        .copied()
+        .flatten()
+        .find(|reg| (reg.descriptor)().type_name == type_name)?;
+    Some(reg.path.chars().filter(|c| !c.is_whitespace()).collect())
 }
 
 #[cfg(test)]
@@ -467,6 +485,29 @@ mod tests {
             1,
             "replace, not accumulate"
         );
+    }
+
+    #[test]
+    fn every_built_in_names_the_rust_type_its_constructor_builds() {
+        let r = Registry::builtin();
+        for name in r.type_names() {
+            let path = builtin_rust_path(name).unwrap_or_else(|| panic!("{name} has no path"));
+            assert!(
+                path.starts_with("reuben_core::operators::"),
+                "{name}: {path}"
+            );
+            assert!(!path.contains(char::is_whitespace), "{name}: {path:?}");
+        }
+        assert_eq!(
+            builtin_rust_path("oscillator").as_deref(),
+            Some("reuben_core::operators::oscillator::Oscillator")
+        );
+        assert_eq!(
+            builtin_rust_path("mix2").as_deref(),
+            Some("reuben_core::operators::mix::Mix2")
+        );
+        assert_eq!(builtin_rust_path("mix"), None, "an alias is not a type");
+        assert_eq!(builtin_rust_path("nope"), None);
     }
 
     #[test]

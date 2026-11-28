@@ -111,7 +111,7 @@ on the default synth by sending `/notes/in [midi, gate]` from any OSC sender: `[
 note-on A4, `[69.0, 0.0]` is note-off.
 
 `cargo reuben-play` is an alias for `cargo run -p reuben-native --bin reuben -- play`. The
-`reuben` binary has other subcommands (`describe`, `validate`, `new-instrument`,
+`reuben` binary has other subcommands (`describe`, `validate`, `new-instrument`, `codegen`,
 `scaffold-operator`); add `--help` to any of them.
 
 ### The editor

@@ -72,6 +72,7 @@ jobs:
               - 'crates/reuben-mcp/**'
               - 'crates/reuben-guide/**'
               - 'crates/reuben-pattern/**'
+              - 'crates/reuben-codegen-check/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
@@ -96,19 +97,23 @@ jobs:
             windows:
               - *workspace
             # The bare-metal cross build, and deliberately NARROWER than *workspace rather than
-            # riding it. The packages cross-built are reuben-core, reuben-api's render half and
-            # reuben-pattern, so only those and the crates below them can move this outcome.
-            # reuben-document is not here: it is an optional dependency of `authoring`, which the
-            # render-only build does not enable. reuben-native and reuben-mcp sit above the window and reach the
-            # bare-metal target by no path at all, and instruments/ is test DATA no cross build
-            # reads. .cargo/config.toml is here because it sets rustflags (scoped to x86_64 today,
-            # which is exactly the kind of scoping a later edit can widen by accident).
+            # riding it. The packages cross-built are reuben-core, reuben-api's render half,
+            # reuben-pattern and reuben-codegen-check, so only those and the crates below them can
+            # move this outcome. reuben-document and instruments/ are here for reuben-codegen-check
+            # alone: its build script runs the codegen over the library on the host, and the source
+            # that generates is what the target compiles. reuben-native and reuben-mcp sit above the
+            # window and reach the bare-metal target by no path at all. .cargo/config.toml is here
+            # because it sets rustflags (scoped to x86_64 today, which is exactly the kind of
+            # scoping a later edit can widen by accident).
             bare_metal:
               - 'crates/reuben-core/**'
               - 'crates/reuben-api/**'
               - 'crates/reuben-macros/**'
               - 'crates/reuben-contract/**'
               - 'crates/reuben-pattern/**'
+              - 'crates/reuben-document/**'
+              - 'crates/reuben-codegen-check/**'
+              - 'instruments/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
@@ -486,15 +491,15 @@ jobs:
           {
             echo "### bare-metal build (thumbv7em-none-eabihf)"
             echo
-            echo "Proves \`reuben-core\`, \`reuben-api\`'s render half and \`reuben-pattern\` **compile** with no \`std\` available."
+            echo "Proves \`reuben-core\`, \`reuben-api\`'s render half, \`reuben-pattern\` and the generated graph of every library instrument (\`reuben-codegen-check\`) **compile** with no \`std\` available."
             echo
             echo "- It cannot run tests: there is no host on the target."
             echo "- It cannot prove correctness there: Cortex-M7 is a different float environment."
           } >>"$GITHUB_STEP_SUMMARY"
 
       # `--release` because that is what an embedder ships. No more than these: the render half,
-      # and the window's render-only door onto it. Nothing above the window claims to reach this
-      # target.
+      # the window's render-only door onto it, and what the codegen generates for it. Nothing above
+      # the window claims to reach this target.
       - name: Cross-build reuben-core
         run: cargo build -p reuben-core --target thumbv7em-none-eabihf --release
 
@@ -507,6 +512,13 @@ jobs:
       # has to build wherever `reuben-core` does.
       - name: Cross-build reuben-pattern
         run: cargo build -p reuben-pattern --target thumbv7em-none-eabihf --release
+
+      # The codegen's output, compiled the way a firmware crate compiles it: its build script
+      # generates every library instrument's graph on the host, and the library that includes them
+      # links reuben-core alone. A generated graph that names `std`, or reaches for the document
+      # machinery, is a compile error here.
+      - name: Cross-build the generated library graphs (reuben-codegen-check)
+        run: cargo build -p reuben-codegen-check --target thumbv7em-none-eabihf --release
 
       # A REPORTED NUMBER, NEVER A THRESHOLD — nothing here fails on size. The embedder's 128 KB of
       # internal flash is a constraint the image is expected to exceed and to live in external QSPI
@@ -577,6 +589,9 @@ jobs:
       - name: Clippy reuben-pattern (cross target)
         run: cargo clippy -p reuben-pattern --target thumbv7em-none-eabihf --release -- -D warnings
 
+      - name: Clippy reuben-codegen-check (cross target)
+        run: cargo clippy -p reuben-codegen-check --target thumbv7em-none-eabihf --release -- -D warnings
+
       # Three readings, because they need different responses and only a reader can tell them apart.
       # Every command this job runs appears in the reproduce block, or a reader reproduces half.
       - name: How to read a red run
@@ -604,6 +619,8 @@ jobs:
             echo "    cargo clippy -p reuben-api --no-default-features --features render --target thumbv7em-none-eabihf --release -- -D warnings"
             echo "    cargo build  -p reuben-pattern --target thumbv7em-none-eabihf --release"
             echo "    cargo clippy -p reuben-pattern --target thumbv7em-none-eabihf --release -- -D warnings"
+            echo "    cargo build  -p reuben-codegen-check --target thumbv7em-none-eabihf --release"
+            echo "    cargo clippy -p reuben-codegen-check --target thumbv7em-none-eabihf --release -- -D warnings"
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
   bench:
