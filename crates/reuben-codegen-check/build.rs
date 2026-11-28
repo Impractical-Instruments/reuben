@@ -1,69 +1,118 @@
-//! Generate the graph of every instrument document under `instruments/`, and the index the library
-//! includes them through.
+//! Generate the graph of every instrument document under `instruments/` and under
+//! `reuben-document`'s frozen bench fixtures, and the index the library includes them through.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 fn main() {
-    let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../instruments");
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
-    // A document added or removed changes the index, not only the documents it lists.
-    println!("cargo:rerun-if-changed={}", library.display());
+    let mut index = String::new();
+    // The construct bench builds one of the fixtures both ways, so they are generated here beside
+    // the library rather than by the bench crate, which cannot run its own codegen from a build
+    // script.
+    for (set, root, list) in [
+        ("library", manifest.join("../../instruments"), "LIBRARY"),
+        (
+            "fixtures",
+            manifest.join("../reuben-document/benches/fixtures"),
+            "FIXTURES",
+        ),
+    ] {
+        generate_set(set, &root, list, &out_dir, &mut index);
+    }
+    writeln!(
+        index,
+        "/// A generated instrument's `build`.\npub type Build = fn() -> ::reuben_core::Graph;"
+    )
+    .unwrap();
+    std::fs::write(out_dir.join("index.rs"), index).expect("write the index");
+}
 
+/// Generate every document under `root` into module `set`, and list them in `const {list}`.
+fn generate_set(set: &str, root: &Path, list: &str, out_dir: &Path, index: &mut String) {
+    // A document added or removed changes the index, not only the documents it lists.
     let mut documents = Vec::new();
-    collect(&library, &library, &mut documents);
+    collect(root, root, &mut documents);
     documents.sort();
 
-    let mut index = String::new();
+    let mut modules: BTreeMap<String, &str> = BTreeMap::new();
     let mut entries = String::new();
+    writeln!(
+        index,
+        "/// Every document under `{}`, generated.\npub mod {set} {{",
+        root.display()
+    )
+    .unwrap();
     for relative in &documents {
         let module = module_name(relative);
+        if let Some(other) = modules.insert(module.clone(), relative) {
+            panic!("`{other}` and `{relative}` both name module `{module}`; rename one");
+        }
+        let stem = format!("{set}_{module}");
+        let written = reuben_api::codegen::generate_into(&root.join(relative), out_dir, &stem)
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
         // `generate_into` rather than `build_script`: the library's nesting-only patches warn
         // that they render silence on their own, which is true and expected here, and a build
         // script's warnings repeat on every build.
-        let written =
-            reuben_api::codegen::generate_into(&library.join(relative), &out_dir, &module)
-                .unwrap_or_else(|refusal| panic!("{refusal}"));
         for path in &written.read {
             println!("cargo:rerun-if-changed={}", path.display());
         }
         writeln!(
             index,
-            "/// `instruments/{relative}`, generated.\npub mod {module} {{\n    \
-             include!(concat!(env!(\"OUT_DIR\"), \"/{module}.rs\"));\n}}"
+            "    /// `{relative}`, generated.\n    pub mod {module} {{\n        \
+             include!(concat!(env!(\"OUT_DIR\"), \"/{stem}.rs\"));\n    }}"
         )
         .unwrap();
-        writeln!(entries, "    ({relative:?}, {module}::build),").unwrap();
+        writeln!(entries, "    ({relative:?}, {set}::{module}::build),").unwrap();
     }
+    writeln!(index, "}}").unwrap();
     writeln!(
         index,
-        "/// A generated instrument's `build`.\npub type Build = fn() -> ::reuben_core::Graph;\n\
-         /// Every generated instrument: its path under `instruments/`, and the function that builds \
-         its graph.\npub const LIBRARY: &[(&str, Build)] = &[\n{entries}];"
+        "/// Every document under `{}`: its path there, and the function that builds its graph.\n\
+         pub const {list}: &[(&str, Build)] = &[\n{entries}];",
+        root.display()
     )
     .unwrap();
-    std::fs::write(out_dir.join("library.rs"), index).expect("write the library index");
 }
 
 /// Every `.json` document under `dir`, as a `/`-separated path relative to `root`.
 fn collect(root: &Path, dir: &Path, into: &mut Vec<String>) {
     println!("cargo:rerun-if-changed={}", dir.display());
-    for entry in std::fs::read_dir(dir).expect("read the instrument library") {
-        let path = entry.expect("read a library entry").path();
+    for entry in std::fs::read_dir(dir).expect("read an instrument directory") {
+        let path = entry.expect("read a directory entry").path();
         if path.is_dir() {
             collect(root, &path, into);
         } else if path.extension().is_some_and(|e| e == "json") {
-            let relative = path.strip_prefix(root).expect("under the library root");
+            let relative = path.strip_prefix(root).expect("under the root");
             let parts: Vec<_> = relative.iter().map(|p| p.to_string_lossy()).collect();
             into.push(parts.join("/"));
         }
     }
 }
 
-/// `voices/kick-voice.json` → `voices_kick_voice`.
+/// `voices/kick-voice.json` → `voices_kick_voice`; a stem that would not be an identifier (a
+/// keyword, a leading digit) gets a `doc_` prefix.
 fn module_name(relative: &str) -> String {
     let stem = relative.strip_suffix(".json").unwrap_or(relative);
-    stem.chars()
+    let name: String = stem
+        .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect()
+        .collect();
+    let leading_digit = name.starts_with(|c: char| c.is_ascii_digit());
+    if name.is_empty() || name == "_" || leading_digit || KEYWORDS.contains(&name.as_str()) {
+        format!("doc_{name}")
+    } else {
+        name
+    }
 }
+
+/// Every Rust keyword, strict and reserved, in any edition.
+const KEYWORDS: &[&str] = &[
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
+    "false", "fn", "for", "gen", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut",
+    "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type",
+    "unsafe", "use", "where", "while", "abstract", "become", "box", "do", "final", "macro",
+    "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
+];

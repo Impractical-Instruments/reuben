@@ -60,7 +60,7 @@ synonyms.
 
 ## Repo map
 
-Ten crates. The engine is two of them — `reuben-core` (render) and `reuben-document` (authoring)
+Eleven crates. The engine is two of them — `reuben-core` (render) and `reuben-document` (authoring)
 — and together they are ~35k lines; enter through the module that owns the concept, not a search.
 
 | Crate | Owns |
@@ -75,6 +75,7 @@ Ten crates. The engine is two of them — `reuben-core` (render) and `reuben-doc
 | `reuben-editor` | The desktop instrument editor (eframe/egui). Outside `default-members`; its own CI job builds and lints it. |
 | `reuben-pattern` | The mini-notation pattern language: parser, compiler, and the allocation-free per-cycle note query, in exact rational time, that the `pattern` Operator's Render side calls. Builds without the standard library; depends on nothing in the workspace. |
 | `reuben-guide` | Docs tooling, not engine code: slices `docs/agents/authoring.md` into its per-delivery-lane cuts. Depends on nothing in the workspace. |
+| `reuben-codegen-check` | The codegen's proof, not shipped: its `build.rs` generates the graph-building Rust of every `instruments/` document and bench fixture, its `no_std` library compiles them against `reuben-core` alone (cross-built for bare metal), and its differential test holds each against the loader. |
 
 Inside `reuben-core` (the full version is the `crates/reuben-core/src/lib.rs` doc comment):
 data model `signal` (audio-rate) + `message` (OSC-shaped) · authoring `operator` +

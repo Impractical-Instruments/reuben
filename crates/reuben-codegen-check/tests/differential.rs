@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use reuben_api::fs_resolver::FsResolver;
 use reuben_api::resources::Resources;
-use reuben_codegen_check::LIBRARY;
+use reuben_codegen_check::{Build, FIXTURES, LIBRARY};
 use reuben_core::descriptor::PortType;
 use reuben_core::message::{Arg, Message};
 use reuben_core::render::Renderer;
@@ -26,6 +26,15 @@ fn library() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../instruments")
 }
 
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../reuben-document/benches/fixtures")
+}
+
+/// Each generated set, with the directory its documents are read from.
+fn sets() -> [(PathBuf, &'static [(&'static str, Build)]); 2] {
+    [(library(), LIBRARY), (fixtures(), FIXTURES)]
+}
+
 /// The window's filesystem store, presented as the loader's resolver seam.
 struct Fs(FsResolver);
 
@@ -41,9 +50,9 @@ impl ResourceResolver for Fs {
     }
 }
 
-/// The loader's graph for `relative`, resolved exactly as the build script resolved it.
-fn load(relative: &str) -> Graph {
-    let path = library().join(relative);
+/// The loader's graph for `relative` under `root`, resolved exactly as the build script resolved it.
+fn load(root: &Path, relative: &str) -> Graph {
+    let path = root.join(relative);
     let json = std::fs::read_to_string(&path).expect("read the document");
     let resolver = Fs(FsResolver::for_document(&path.display().to_string()));
     let loaded = reuben_document::load_instrument(&json, &Registry::builtin(), &resolver)
@@ -218,7 +227,7 @@ fn render(mut plan: Plan, schedule: &[Vec<Message>]) -> (Vec<u32>, Vec<String>) 
 }
 
 #[test]
-fn the_build_script_generated_every_document_in_the_library() {
+fn the_build_script_generated_every_document_in_both_sets() {
     fn walk(root: &Path, dir: &Path, into: &mut Vec<String>) {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
@@ -231,11 +240,13 @@ fn the_build_script_generated_every_document_in_the_library() {
             }
         }
     }
-    let mut on_disk = Vec::new();
-    walk(&library(), &library(), &mut on_disk);
-    on_disk.sort();
-    let generated: Vec<String> = LIBRARY.iter().map(|(p, _)| p.to_string()).collect();
-    assert_eq!(generated, on_disk);
+    for (root, set) in sets() {
+        let mut on_disk = Vec::new();
+        walk(&root, &root, &mut on_disk);
+        on_disk.sort();
+        let generated: Vec<String> = set.iter().map(|(p, _)| p.to_string()).collect();
+        assert_eq!(generated, on_disk, "{}", root.display());
+    }
 }
 
 #[test]
@@ -244,8 +255,15 @@ fn every_generated_graph_matches_its_document() {
     let mut failures = Vec::new();
     let mut sounding = 0;
     let mut silent = Vec::new();
-    for (relative, build) in LIBRARY {
-        let loaded = Plan::instantiate(load(relative), config).expect("the loaded graph plans");
+    let all: Vec<(PathBuf, &str, Build)> = (sets().into_iter())
+        .flat_map(|(root, set)| {
+            set.iter()
+                .map(move |&(rel, build)| (root.clone(), rel, build))
+        })
+        .collect();
+    for (root, relative, build) in &all {
+        let loaded =
+            Plan::instantiate(load(root, relative), config).expect("the loaded graph plans");
         let generated = Plan::instantiate(build(), config).expect("the generated graph plans");
 
         if fingerprint(&loaded) != fingerprint(&generated) {
@@ -284,8 +302,8 @@ fn every_generated_graph_matches_its_document() {
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
     // A comparison of two silences proves nothing about the graph between them.
     assert!(
-        sounding * 3 >= LIBRARY.len() * 2,
+        sounding * 3 >= all.len() * 2,
         "only {sounding} of {} instruments made a sound to compare; silent: {silent:?}",
-        LIBRARY.len()
+        all.len()
     );
 }

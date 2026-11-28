@@ -1290,7 +1290,8 @@ pub struct Loaded {
 #[derive(Default)]
 pub(crate) struct Bindings(pub(crate) BTreeMap<String, Bound>);
 
-/// One node's binding: a decoded sample, or the voice patch a Voicer hosts `count` copies of.
+/// One node's binding: a decoded sample, the voice patch a Voicer hosts `count` copies of, or the
+/// form an interface pipe's operator was built in.
 pub(crate) enum Bound {
     Sample {
         id: String,
@@ -1302,6 +1303,8 @@ pub(crate) enum Bound {
         /// and that graph's own bindings.
         patch: Box<Loaded>,
     },
+    /// An interface pipe: [`Pipe::text`] when `text`, else [`Pipe::new`] of `kind`.
+    Pipe { kind: PortKind, text: bool },
 }
 
 impl Bindings {
@@ -1314,6 +1317,10 @@ impl Bindings {
             Bound::Voices { count, patch } => Bound::Voices {
                 count: *count,
                 patch: Box::new(patch.copy()),
+            },
+            Bound::Pipe { kind, text } => Bound::Pipe {
+                kind: *kind,
+                text: *text,
             },
         };
         Bindings(self.0.iter().map(|(a, b)| (a.clone(), copy(b))).collect())
@@ -1485,17 +1492,19 @@ pub fn load_instrument(
 }
 
 /// [`load_instrument`], recording every binding it makes into [`Loaded::bindings`] — the load the
-/// codegen re-emits.
+/// codegen re-emits. Returns the document's `instrument` name with it.
 pub(crate) fn load_captured(
     json: &str,
     registry: &Registry,
     resolver: &dyn ResourceResolver,
-) -> Result<Loaded, LoadErrors> {
+) -> Result<(String, Loaded), LoadErrors> {
     let mut ctx = LoadCtx {
         capture: true,
         ..LoadCtx::default()
     };
-    load_instrument_guarded(json, registry, resolver, &mut ctx, None)
+    let doc = NormalizedDoc::parse_with(json, registry, Some(resolver), &mut ctx, None)?;
+    let loaded = load_doc_guarded(&doc, registry, resolver, &mut ctx, None)?;
+    Ok((doc.instrument.clone(), loaded))
 }
 
 /// Warn [`LoadWarning::UnreadStrInput`] for each of `graph`'s own `str` interface inputs whose
@@ -2300,12 +2309,14 @@ impl InstrumentDoc {
                 // so unlike an operator type there is nothing registry-wide to share.
                 let descriptor = Arc::new(descriptor);
                 let bare_signal = kind == PortKind::Signal && descriptor.inputs[0].meta.is_none();
-                let op = match descriptor.inputs[0].ty {
-                    PortType::Str { .. } => Pipe::text(),
-                    _ => Pipe::new(kind),
-                };
+                let text = matches!(descriptor.inputs[0].ty, PortType::Str { .. });
+                let op = if text { Pipe::text() } else { Pipe::new(kind) };
                 let key =
                     graph.add_boxed(Arc::clone(&address), Box::new(op), Arc::clone(&descriptor));
+                if ctx.capture {
+                    let bound = Bound::Pipe { kind, text };
+                    bindings.0.insert(address.to_string(), bound);
+                }
                 // An enum or `str` pipe's declared default seeds the pipe's latch as a
                 // value-override; numeric pipes carry theirs inside the port's own meta. Seeded with what
                 // `pipe_descriptor` resolved, not with the symbol as written: `set_value` drops a
@@ -2852,6 +2863,9 @@ impl InstrumentDoc {
                         found.push(site, LoadError::DuplicateAddress(address.to_string()));
                         minted = false;
                         break;
+                    }
+                    if let Some(bound) = loaded.bindings.0.remove(&*pipe.address) {
+                        bindings.0.insert(address.to_string(), bound);
                     }
                     pipe.address = address;
                     let key = graph.nodes.insert(pipe);

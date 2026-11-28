@@ -29,7 +29,7 @@ mod common;
 
 use common::construct::{
     construct, construct_document, construct_generated, deep_doc, generated_build, nest_doc,
-    wide_doc, Library,
+    wide_doc, Fixtures,
 };
 use gungraun::{library_benchmark, library_benchmark_group, main};
 use std::hint::black_box;
@@ -64,13 +64,13 @@ fn build((doc, nodes): (String, usize)) -> usize {
 }
 
 // The startup an embedder saves by generating its graph at build time instead of loading the
-// document at boot: one library instrument, loaded from its document here and built by the code
+// document at boot: one frozen fixture instrument, loaded from its document here and built by the code
 // generated from it in `generated`. Neither id carries a node count, so the growth gate, which
 // pairs `<shape>_n<nodes>` ids, leaves both alone.
 #[library_benchmark]
-#[bench::acid_techno_document(setup = Library::read)]
-fn document(library: Library) -> usize {
-    black_box(construct_document(&library))
+#[bench::acid_techno_document(setup = Fixtures::read)]
+fn document(fixtures: Fixtures) -> usize {
+    black_box(construct_document(&fixtures))
 }
 
 #[library_benchmark]
@@ -81,7 +81,7 @@ fn generated((build, buffers): (fn() -> reuben_core::Graph, usize)) -> usize {
 
 /// The generated build, and the buffer count its document plans to — measured outside the region.
 fn expected() -> (fn() -> reuben_core::Graph, usize) {
-    (generated_build(), construct_document(&Library::read()))
+    (generated_build(), construct_document(&Fixtures::read()))
 }
 
 library_benchmark_group!(name = construct_group; benchmarks = build, document, generated);

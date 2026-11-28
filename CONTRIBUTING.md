@@ -102,7 +102,8 @@ The packages that have to keep building for it are `reuben-core`, `reuben-api` w
 `--no-default-features --features render` — the render half of the window — `reuben-pattern`,
 whose compiled tree the `pattern` Operator walks on the Render thread, and `reuben-codegen-check`,
 the generated graph of every library instrument compiled as a firmware crate compiles one. Nothing
-above them does.
+above them does. Because that crate is a default member, a library document the codegen refuses (a
+resource that does not resolve, an operator it cannot name) breaks the default build, by design.
 
 **The gate passes.** The port is finished: `reuben-core`, `reuben-contract` and `reuben-api` all
 carry the `no_std` attribute, every dependency reaching **this target** arrives with its default

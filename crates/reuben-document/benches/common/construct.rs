@@ -207,21 +207,22 @@ pub fn construct(json: &str, expect_nodes: usize) -> usize {
     plan.num_buffers
 }
 
-/// The library instrument the codegen cases build both ways: the largest in the library, five
+/// The fixture the codegen cases build both ways: `acid-techno` frozen from the library, five
 /// Voicers each hosting a voice patch that nests a `subpatch` of its own, so a load resolves,
-/// parses and splices the most.
+/// parses and splices the most. Frozen with its voices under `benches/fixtures/`, like the macro
+/// workload, so a library edit cannot move the case.
 pub const CODEGEN_INSTRUMENT: &str = "acid-techno.json";
 
-/// Every document under `instruments/`, read before the measured region so loading one does no
-/// IO: keyed by its path there, and resolved the way `FsResolver` resolves it — a nested document's
-/// own references beside it.
-pub struct Library(BTreeMap<String, String>);
+/// Every document under `benches/fixtures/`, read before the measured region so loading one does
+/// no IO: keyed by its path there, and resolved the way `FsResolver` resolves it — a nested
+/// document's own references beside it.
+pub struct Fixtures(BTreeMap<String, String>);
 
-impl Library {
-    pub fn read() -> Library {
+impl Fixtures {
+    pub fn read() -> Fixtures {
         fn walk(root: &Path, dir: &Path, into: &mut BTreeMap<String, String>) {
-            for entry in std::fs::read_dir(dir).expect("read the library") {
-                let path = entry.expect("a library entry").path();
+            for entry in std::fs::read_dir(dir).expect("read the fixtures") {
+                let path = entry.expect("a fixture entry").path();
                 if path.is_dir() {
                     walk(root, &path, into);
                 } else if path.extension().is_some_and(|e| e == "json") {
@@ -232,10 +233,10 @@ impl Library {
                 }
             }
         }
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../instruments");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/fixtures");
         let mut texts = BTreeMap::new();
         walk(&root, &root, &mut texts);
-        Library(texts)
+        Fixtures(texts)
     }
 
     pub fn document(&self, key: &str) -> &str {
@@ -243,7 +244,7 @@ impl Library {
     }
 }
 
-impl reuben_document::resources::ResourceResolver for Library {
+impl reuben_document::resources::ResourceResolver for Fixtures {
     fn resolve(
         &self,
         source: &str,
@@ -272,19 +273,19 @@ impl reuben_document::resources::ResourceResolver for Library {
 
 /// The generated `build` for [`CODEGEN_INSTRUMENT`].
 pub fn generated_build() -> fn() -> Graph {
-    reuben_codegen_check::LIBRARY
+    reuben_codegen_check::FIXTURES
         .iter()
         .find(|(path, _)| *path == CODEGEN_INSTRUMENT)
-        .expect("the codegen check generated the instrument")
+        .expect("the codegen check generated the fixture")
         .1
 }
 
 /// The document half of the codegen comparison: what an embedder pays at boot to load
 /// [`CODEGEN_INSTRUMENT`] — the registry, the parse, the build with every nested document, and
 /// Instantiate. Returns the Plan's arena buffer count, which the generated half must match.
-pub fn construct_document(library: &Library) -> usize {
-    let json = library.document(CODEGEN_INSTRUMENT);
-    let loaded = load_instrument(json, &Registry::builtin(), library).expect("doc loads");
+pub fn construct_document(fixtures: &Fixtures) -> usize {
+    let json = fixtures.document(CODEGEN_INSTRUMENT);
+    let loaded = load_instrument(json, &Registry::builtin(), fixtures).expect("doc loads");
     assert!(
         loaded.warnings.is_empty(),
         "the workload degraded instead of loading: {:?}",

@@ -93,14 +93,13 @@ FEATURES="bench"
 # `src/` alone would leave operator `Self::contract()` calls compiled against HEAD's macro.
 # reuben-core is named explicitly: the benches sit in reuben-document, but what they measure is
 # reuben-core's render and instantiate paths, so a perf change there must A/B with them.
-# reuben-native and reuben-api are excluded: neither is in `cargo bench -p reuben-document`'s build
-# graph. If a new crate joins the closure and is missed here, the baseline library build fails and
-# the hard-fail guard below trips (rather than masking it as a skip). Add it to ci.yml's `bench`
-# path filter too, or a PR that touches only that crate never runs this gate.
 # reuben-codegen-check and reuben-api are here for the construct layer's codegen cases: the check
 # crate is a bench dev-dependency whose build script runs the codegen through reuben-api's
 # build-script entry point, so HEAD's window compiled against a baseline reuben-document would not
-# be a snapshot of anything.
+# be a snapshot of anything. reuben-native is excluded: it is not in `cargo bench -p
+# reuben-document`'s build graph. If a new crate joins the closure and is missed here, the baseline
+# library build fails and the hard-fail guard below trips (rather than masking it as a skip). Add it
+# to ci.yml's `bench` path filter too, or a PR that touches only that crate never runs this gate.
 SRC=(
   "crates/${PKG}/src"
   "crates/${ENGINE_PKG}/src"

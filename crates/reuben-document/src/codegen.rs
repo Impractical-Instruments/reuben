@@ -25,6 +25,7 @@ use reuben_core::descriptor::{Descriptor, F32Meta, I32Meta, Port, PortType};
 use reuben_core::graph::NodeKey;
 use reuben_core::message::Arg;
 use reuben_core::operators::voicer;
+use reuben_core::plan::PortKind;
 use reuben_core::registry::{builtin_rust_path, Registry};
 use reuben_core::resources::SampleBuffer;
 
@@ -93,7 +94,7 @@ pub fn generate(
     stem: &str,
 ) -> Result<Generated, CodegenError> {
     let registry = Registry::builtin();
-    let loaded = load_captured(json, &registry, resolver).map_err(CodegenError::Load)?;
+    let (name, loaded) = load_captured(json, &registry, resolver).map_err(CodegenError::Load)?;
     let unresolved: Vec<LoadWarning> = (loaded.warnings.iter())
         .filter(|w| unresolved(w))
         .cloned()
@@ -111,10 +112,6 @@ pub fn generate(
     };
     let top = emitter.graph(&loaded)?;
 
-    let name = serde_json::from_str::<serde_json::Value>(json)
-        .ok()
-        .and_then(|v| v.get("instrument")?.as_str().map(str::to_string))
-        .unwrap_or_default();
     let mut source = String::new();
     writeln!(
         source,
@@ -123,7 +120,7 @@ pub fn generate(
     )
     .unwrap();
     writeln!(source).unwrap();
-    writeln!(source, "/// The graph of instrument `{name}`.").unwrap();
+    writeln!(source, "/// The graph of instrument {name:?}.").unwrap();
     writeln!(
         source,
         "pub fn build() -> ::reuben_core::Graph {{\n    {top}()\n}}"
@@ -242,7 +239,10 @@ impl Emitter<'_> {
 
             let d = &node.descriptor;
             let (op, descriptor) = if d.type_name == "pipe" {
-                pipe(d).map_err(|r| unsupported(&r))?
+                let Some(&Bound::Pipe { kind, text }) = bound else {
+                    return Err(unsupported("the load recorded no operator for this pipe"));
+                };
+                pipe(d, kind, text).map_err(|r| unsupported(&r))?
             } else {
                 let entry = (self.registry.get(d.type_name))
                     .ok_or_else(|| unsupported("its operator type is not a built-in"))?;
@@ -350,21 +350,22 @@ impl Emitter<'_> {
                     }
                     .unwrap();
                 }
-                None => {}
+                Some(Bound::Pipe { .. }) | None => {}
             }
             vars.insert(key, var);
         }
 
-        let var = |k: &NodeKey| -> Result<&String, CodegenError> {
+        // `site` names what holds the key, for the error when the key names no node.
+        let var = |k: &NodeKey, site: &dyn Fn() -> String| -> Result<&String, CodegenError> {
             vars.get(k).ok_or_else(|| CodegenError::Unsupported {
-                node: String::new(),
-                reason: "a wire, tap or interface entry names a node the graph does not hold"
-                    .to_string(),
+                node: site(),
+                reason: "it names a node the graph does not hold".to_string(),
             })
         };
-        let address = |k: &NodeKey| &*graph.nodes[*k].address;
+        let address = |k: &NodeKey| graph.nodes.get(*k).map_or("?", |n| &*n.address);
         for c in &graph.connections {
-            let (src, dst) = (var(&c.src)?, var(&c.dst)?);
+            let wire = || format!("the wire {} -> {}", address(&c.src), address(&c.dst));
+            let (src, dst) = (var(&c.src, &wire)?, var(&c.dst, &wire)?);
             let out = port_name(&graph.nodes[c.src].descriptor.outputs, c.src_port);
             let inp = port_name(&graph.nodes[c.dst].descriptor.inputs, c.dst_port);
             writeln!(
@@ -378,7 +379,7 @@ impl Emitter<'_> {
             .unwrap();
         }
         for (k, port, channel) in &graph.outputs {
-            let n = var(k)?;
+            let n = var(k, &|| format!("the master tap on port {port}"))?;
             match channel {
                 Some(ch) => writeln!(b, "    g.tap_output_channel({n}, {port}usize, {ch});"),
                 None => writeln!(b, "    g.tap_output({n}, {port}usize);"),
@@ -392,7 +393,7 @@ impl Emitter<'_> {
             ("outputs", &interface.outputs),
         ] {
             for (name, (k, port)) in map {
-                let n = var(k)?;
+                let n = var(k, &|| format!("interface {side} entry {name:?}"))?;
                 writeln!(
                     b,
                     "    g.interface.{side}.insert({into}({name:?}), ({n}, {port}));"
@@ -463,9 +464,10 @@ fn same_descriptor(a: &Descriptor, b: &Descriptor) -> bool {
         && a.resources == b.resources
 }
 
-/// An interface pipe's operator and descriptor expressions, rebuilt from its descriptor — the
-/// declaration the loader minted it from is gone by now.
-fn pipe(d: &Descriptor) -> Result<(String, String), String> {
+/// An interface pipe's operator and descriptor expressions: the operator in the form the load built
+/// it, the descriptor rebuilt from its ports — the declaration the loader minted it from is gone by
+/// now.
+fn pipe(d: &Descriptor, kind: PortKind, text: bool) -> Result<(String, String), String> {
     let ([input], [output]) = (d.inputs.as_slice(), d.outputs.as_slice()) else {
         return Err("a pipe has one input and one output".to_string());
     };
@@ -474,13 +476,10 @@ fn pipe(d: &Descriptor) -> Result<(String, String), String> {
     }
     let (in_expr, out_expr) = (port_expr(input)?, port_expr(output)?);
     let pipe = core("operators::pipe::Pipe");
-    let op = match &input.ty {
-        PortType::Str { .. } => format!("{pipe}::text()"),
-        ty if ty.is_buffer() => format!("{pipe}::new({}::Signal)", core("plan::PortKind")),
-        PortType::Vocab { is_event: true, .. } => {
-            format!("{pipe}::new({}::Event)", core("plan::PortKind"))
-        }
-        _ => format!("{pipe}::new({}::Value)", core("plan::PortKind")),
+    let op = if text {
+        format!("{pipe}::text()")
+    } else {
+        format!("{pipe}::new({}::{kind:?})", core("plan::PortKind"))
     };
     let vec = core("__alloc::Vec");
     let descriptor = format!(
@@ -613,6 +612,7 @@ fn i32_lit(v: i32) -> String {
 mod tests {
     use super::*;
     use crate::resources::MemoryResolver;
+    use reuben_core::signal::AudioSample;
 
     const VOICE: &str = r#"{"format_version":4,"instrument":"tone",
         "interface":{"inputs":{"freq":{"type":"f32","default":220.0,"min":20.0,"max":2000.0},
@@ -670,6 +670,23 @@ mod tests {
     }
 
     #[test]
+    fn an_instrument_name_cannot_break_out_of_its_comment() {
+        let doc = host("tone.json").replace(
+            r#""instrument":"host""#,
+            r#""instrument":"x\npub fn injected() {}""#,
+        );
+        let g = generate(&doc, &library(), "host").expect("generates");
+        assert!(
+            !g.source.lines().any(|l| l.starts_with("pub fn injected")),
+            "{}",
+            g.source
+        );
+        assert!(g
+            .source
+            .contains(r#"/// The graph of instrument "x\npub fn injected() {}"."#));
+    }
+
+    #[test]
     fn the_same_document_generates_the_same_source() {
         let a = generate(&host("tone.json"), &library(), "host").expect("generates");
         let b = generate(&host("tone.json"), &library(), "host").expect("generates");
@@ -704,7 +721,7 @@ mod tests {
         assert_eq!(g.samples.len(), 1);
         assert_eq!(g.samples[0].name, "kit.sample0.f32");
         let (frames, _) = g.samples[0].bytes.as_chunks::<4>();
-        let floats: Vec<f32> = frames.iter().map(|&f| f32::from_le_bytes(f)).collect();
+        let floats: Vec<AudioSample> = frames.iter().map(|&f| f32::from_le_bytes(f)).collect();
         assert_eq!(floats, [0.5, -0.25, 1.0, 0.0], "channel by channel");
         assert!(
             g.source

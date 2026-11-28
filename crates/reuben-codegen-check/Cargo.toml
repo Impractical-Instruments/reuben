@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "The generated graph of every library instrument, compiled the way a firmware crate compiles one, and checked against the loader."
+description = "The generated graph of every library instrument and bench fixture, compiled the way a firmware crate compiles one, and checked against the loader."
 publish = false
 
 # What a firmware crate looks like: a `build.rs` that turns instrument documents into Rust at build

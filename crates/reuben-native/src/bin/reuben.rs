@@ -1,12 +1,12 @@
 //! `reuben` — the command-line entry point.
 //!
 //! Nine subcommands — `play`, `describe`, `validate`, `codegen`, `scaffold-operator`,
-//! `new-instrument`, `send`, `send-midi`, `live` — each documented on its own `--help`. `play` is the server. `describe`,
-//! `validate` and `new-instrument` are its clients: they ask the running `reuben play` when one
-//! answers, and otherwise a temporary headless server they start in this process. `send` and
-//! `live` send text to the running `reuben play` and fail when none answers. A playing instrument
-//! takes control at its interface inputs, `/<name>/in`; the default instrument plays notes at its
-//! `notes` input:
+//! `new-instrument`, `send`, `send-midi`, `live` — each documented on its own `--help`. `play` is
+//! the server. `describe`, `validate` and `new-instrument` are its clients: they ask the running
+//! `reuben play` when one answers, and otherwise a temporary headless server they start in this
+//! process. `codegen` is a build step and reads its files itself. `send` and `live` send text to
+//! the running `reuben play` and fail when none answers. A playing instrument takes control at its
+//! interface inputs, `/<name>/in`; the default instrument plays notes at its `notes` input:
 //!
 //! ```text
 //! /notes/in  [69.0, 1.0]   # note-on  (MIDI 69 = A4, gate 1)
@@ -97,8 +97,8 @@ enum Command {
     /// Generate the Rust source that builds an instrument's graph — the source a firmware crate's
     /// `build.rs` generates with `reuben_api::codegen::build_script`, here for inspection. Prints
     /// the source; with `--out-dir`, writes it and the samples it embeds there instead. Every
-    /// resource is resolved now, and one that does not resolve fails the command. Reads the files
-    /// itself: no server is asked.
+    /// resource is resolved now, and one that does not resolve fails the command. A build-time
+    /// tool, not an engine operation: it reads the files `build.rs` would read, and asks no server.
     Codegen {
         /// Instrument JSON to generate.
         path: PathBuf,
@@ -534,7 +534,8 @@ fn cmd_codegen(path: &Path, out_dir: Option<&Path>) -> ExitCode {
                 }
                 if !generated.samples.is_empty() {
                     eprintln!(
-                        "note: the source embeds {} sample file(s) it expects beside it;                          `--out-dir` writes them",
+                        "note: the source embeds {} sample file(s) it expects beside it; \
+                         `--out-dir` writes them",
                         generated.samples.len()
                     );
                 }
