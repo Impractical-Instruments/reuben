@@ -6,10 +6,17 @@ use reuben_api::authoring::{describe_operators, DescribeOperators, OperatorInfo}
 /// The most rows the palette lists at once; typing narrows the rest.
 const SHOWN: usize = 40;
 
+#[derive(Debug)]
 pub struct Palette {
     /// Type names, in registry order.
     types: Vec<String>,
     filter: String,
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Palette {
@@ -24,18 +31,24 @@ impl Palette {
         }
     }
 
-    /// The type names `filter` matches, in registry order.
-    fn matching(&self) -> Vec<&str> {
+    /// The type names `filter` matches other than `except`, in registry order.
+    fn matching(&self, except: &str) -> Vec<&str> {
         let filter = self.filter.trim().to_lowercase();
         self.types
             .iter()
             .map(String::as_str)
-            .filter(|name| name.contains(&filter))
+            .filter(|name| *name != except && name.contains(&filter))
             .collect()
     }
 
     /// The palette's contents, for a menu. Returns the type picked, which closes the menu.
     pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<String> {
+        self.ui_except(ui, "")
+    }
+
+    /// [`ui`](Self::ui) without the type `except`: a node being changed to another type is
+    /// already that one.
+    pub fn ui_except(&mut self, ui: &mut egui::Ui, except: &str) -> Option<String> {
         let field = ui.add(
             egui::TextEdit::singleline(&mut self.filter)
                 .hint_text("Filter operators")
@@ -44,7 +57,7 @@ impl Palette {
         if !field.has_focus() && self.filter.is_empty() {
             field.request_focus();
         }
-        let matching = self.matching();
+        let matching = self.matching(except);
         let first = matching.first().map(|name| name.to_string());
         if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             if let Some(first) = first {
@@ -107,11 +120,20 @@ mod tests {
     fn the_filter_matches_any_part_of_a_name_in_any_case() {
         let mut palette = Palette::new();
         palette.filter = " OSC".into();
-        let matching = palette.matching();
+        let matching = palette.matching("");
         assert!(matching.contains(&"oscillator"));
         assert!(matching.contains(&"osc_out"));
         assert!(!matching.contains(&"filter"));
         palette.filter.clear();
-        assert_eq!(palette.matching().len(), palette.types.len());
+        assert_eq!(palette.matching("").len(), palette.types.len());
+    }
+
+    #[test]
+    fn an_excepted_type_is_not_listed() {
+        let palette = Palette::new();
+        let matching = palette.matching("oscillator");
+        assert!(!matching.contains(&"oscillator"));
+        assert!(matching.contains(&"filter"));
+        assert_eq!(matching.len() + 1, palette.types.len());
     }
 }

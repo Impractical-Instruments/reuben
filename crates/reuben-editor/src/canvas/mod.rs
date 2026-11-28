@@ -26,7 +26,7 @@ mod geometry;
 mod gesture;
 mod graph;
 mod meters;
-mod palette;
+pub(crate) mod palette;
 mod place;
 mod view;
 
