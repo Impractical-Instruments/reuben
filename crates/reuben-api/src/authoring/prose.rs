@@ -183,9 +183,6 @@ pub const SET_INSTRUMENT_LAYOUT: &str = "Set the editor layout stored in an inst
 
 pub const SET_INSTRUMENT_RESOURCE: &str = "Set a resource entry's source by id.";
 
-pub const SET_INSTRUMENT_NODE_RESOURCE: &str =
-    "Point a node's resource reference at a resource id.";
-
 pub const WIRE_INSTRUMENT_INTERFACE_OUTPUT: &str =
     "Wire an internal port to an existing master-tap output pipe.";
 

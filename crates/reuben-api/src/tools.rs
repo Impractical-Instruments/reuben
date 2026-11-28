@@ -190,8 +190,6 @@ roster! {
         authoring_prose::SET_INSTRUMENT_LAYOUT;
     SET_INSTRUMENT_RESOURCE = "set_instrument_resource", Host,
         authoring_prose::SET_INSTRUMENT_RESOURCE;
-    SET_INSTRUMENT_NODE_RESOURCE = "set_instrument_node_resource", Host,
-        authoring_prose::SET_INSTRUMENT_NODE_RESOURCE;
     WIRE_INSTRUMENT_INTERFACE_OUTPUT = "wire_instrument_interface_output", Host,
         authoring_prose::WIRE_INSTRUMENT_INTERFACE_OUTPUT;
     WIRE_COMPATIBILITY = "wire_compatibility", Host, authoring_prose::WIRE_COMPATIBILITY;
@@ -323,7 +321,6 @@ mod tests {
                 "restore_instrument",
                 "set_instrument_layout",
                 "set_instrument_resource",
-                "set_instrument_node_resource",
                 "wire_instrument_interface_output",
                 "wire_compatibility",
             ]

@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use eframe::egui;
 use reuben_api::authoring::{
     describe_operators, AddInstrumentResource, DescribeOperators, InstrumentStructure,
-    RemoveInstrumentResource, ResourceEntry, SetInstrumentNodeResource, SetInstrumentResource,
+    RemoveInstrumentResource, ReplaceInstrumentNode, ResourceEntry, SetInstrumentResource,
     StructureNode,
 };
 use reuben_api::engine::{Channel, ListWhat};
@@ -74,16 +74,21 @@ impl ResourceEdit {
                     expect,
                 },
             ),
-            ResourceEdit::Slot { address, slot, id } => Verb::of(
-                names::SET_INSTRUMENT_NODE_RESOURCE,
-                &SetInstrumentNodeResource {
-                    source,
-                    address,
-                    slot,
-                    id,
-                    expect,
-                },
-            ),
+            ResourceEdit::Slot { address, slot, id } => {
+                let named = |of: &str| (slot == of).then(|| id.clone());
+                Verb::of(
+                    names::REPLACE_INSTRUMENT_NODE,
+                    &ReplaceInstrumentNode {
+                        source,
+                        address,
+                        sample: named("sample"),
+                        voice: named("voice"),
+                        patch: named("patch"),
+                        expect,
+                        ..Default::default()
+                    },
+                )
+            }
         }
     }
 }
@@ -835,6 +840,47 @@ mod tests {
                     if message.contains("source")),
                 "{:?}",
                 rig.session.feedback()
+            );
+        });
+    }
+
+    /// A repoint that cuts a wire is written, never refused, and the author is told what was cut.
+    #[test]
+    fn a_repoint_that_cuts_a_wire_is_written_and_says_so() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("resources_cut", "granular-cloud.json");
+            let space = std::fs::read_to_string(rig.lib.join("patches/space.json")).unwrap();
+            let mut bare: serde_json::Value = serde_json::from_str(&space).unwrap();
+            bare["interface"]["inputs"]
+                .as_object_mut()
+                .unwrap()
+                .remove("tone");
+            bare["nodes"][0]["inputs"]["cutoff"] = serde_json::json!(4000.0);
+            std::fs::write(rig.lib.join("patches/bare.json"), bare.to_string()).unwrap();
+            let mut inspector = Inspector::default();
+            landed(
+                &mut rig,
+                &mut inspector,
+                ResourceEdit::Add {
+                    id: "bare".into(),
+                    source: "patches/bare.json".into(),
+                },
+            );
+
+            landed(
+                &mut rig,
+                &mut inspector,
+                ResourceEdit::Slot {
+                    address: "/verb".into(),
+                    slot: "patch".into(),
+                    id: "bare".into(),
+                },
+            );
+            assert_eq!(readers(&viewed(&rig), "bare"), ["/verb"]);
+            let held = rig.session.feedback().expect("the cut is reported");
+            assert!(
+                held.details().iter().any(|line| line.contains("tone")),
+                "{held:?}"
             );
         });
     }

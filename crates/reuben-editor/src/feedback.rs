@@ -29,6 +29,9 @@ pub enum Feedback {
     },
     /// The verb could not run on `source`.
     Refused { source: String, message: String },
+    /// The edit was written, and the server reported what it did beyond what was asked: a wire
+    /// cut, a key dropped.
+    Noted { source: String, notes: Vec<String> },
 }
 
 impl Feedback {
@@ -41,7 +44,10 @@ impl Feedback {
     ) -> Option<Self> {
         let source = source.to_string();
         match result {
-            Ok(edit) if edit.written => None,
+            Ok(edit) if edit.written => (!edit.notes.is_empty()).then(|| Self::Noted {
+                source,
+                notes: edit.notes.clone(),
+            }),
             Ok(edit) if expect.is_some_and(|expect| expect != edit.hash) => {
                 Some(Self::Conflict { source })
             }
@@ -77,7 +83,7 @@ impl Feedback {
     pub fn outlived<'a>(&self, hash_of: impl Fn(&str) -> Option<&'a str>) -> bool {
         match self {
             Self::Rejected { source, hash, .. } => hash_of(source) != Some(hash.as_str()),
-            Self::Conflict { .. } | Self::Refused { .. } => false,
+            Self::Conflict { .. } | Self::Refused { .. } | Self::Noted { .. } => false,
         }
     }
 
@@ -109,20 +115,27 @@ impl Feedback {
                     file_name(source)
                 )
             }
+            Self::Noted { source, .. } => {
+                format!(
+                    "Your edit to {} was written, with changes:",
+                    file_name(source)
+                )
+            }
         }
     }
 
     /// The lines under the headline: each error of a rejected edit, at the node and port it names
     /// and marked when the document already had it, then what the verb noted.
     pub fn details(&self) -> Vec<String> {
-        let Self::Rejected {
-            errors,
-            pre_existing,
-            notes,
-            ..
-        } = self
-        else {
-            return Vec::new();
+        let (errors, pre_existing, notes) = match self {
+            Self::Rejected {
+                errors,
+                pre_existing,
+                notes,
+                ..
+            } => (errors, pre_existing, notes),
+            Self::Noted { notes, .. } => return notes.clone(),
+            Self::Conflict { .. } | Self::Refused { .. } => return Vec::new(),
         };
         let (own, already) = errors.split_at(errors.len() - pre_existing);
         (own.iter().map(located))
@@ -158,7 +171,7 @@ pub fn show(ui: &mut egui::Ui, feedback: &mut Option<Feedback>) {
         return;
     };
     let color = match shown {
-        Feedback::Conflict { .. } => ui.visuals().warn_fg_color,
+        Feedback::Conflict { .. } | Feedback::Noted { .. } => ui.visuals().warn_fg_color,
         Feedback::Rejected { .. } | Feedback::Refused { .. } => ui.visuals().error_fg_color,
     };
     let mut dismissed = false;
@@ -222,6 +235,18 @@ mod tests {
             Feedback::of("a.json", Some("h1"), &answered(true, "h2", vec![])),
             None
         );
+    }
+
+    #[test]
+    fn a_landed_edit_with_notes_holds_them_for_the_banner() {
+        let Ok(mut edit) = answered(true, "h2", vec![]) else {
+            unreachable!()
+        };
+        edit.notes = vec!["cut `/verb.tone`".to_string()];
+        let held = Feedback::of("dir/a.json", Some("h1"), &Ok(edit)).expect("held");
+        assert_eq!(held.details(), vec!["cut `/verb.tone`".to_string()]);
+        assert!(held.headline().contains("a.json"), "{}", held.headline());
+        assert!(held.rejected("dir/a.json").is_empty());
     }
 
     #[test]

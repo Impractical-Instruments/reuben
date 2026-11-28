@@ -128,7 +128,6 @@ pub fn named_sources(tool: &str, args: &Value) -> Option<Vec<Named>> {
         | names::CLEAR_INSTRUMENT_INTERFACE_META
         | names::WIRE_INSTRUMENT_INTERFACE_OUTPUT
         | names::REMOVE_INSTRUMENT_RESOURCE
-        | names::SET_INSTRUMENT_NODE_RESOURCE
         | names::SET_INSTRUMENT_LAYOUT
         | names::DESCRIBE_INSTRUMENT_SURFACE
         | names::SET_INSTRUMENT_SURFACE_CONTROL
@@ -327,11 +326,6 @@ pub fn call_scoped<R: Resources>(
         names::SET_INSTRUMENT_RESOURCE => {
             edit!(args, SetInstrumentResource, set_instrument_resource)
         }
-        names::SET_INSTRUMENT_NODE_RESOURCE => edit!(
-            args,
-            SetInstrumentNodeResource,
-            set_instrument_node_resource
-        ),
         names::SET_INSTRUMENT_LAYOUT => edit!(args, SetInstrumentLayout, set_instrument_layout),
 
         names::DESCRIBE_INSTRUMENT_SURFACE => {
