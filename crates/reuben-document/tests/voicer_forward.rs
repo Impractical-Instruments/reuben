@@ -3,7 +3,7 @@
 //! voice — the ones sounding and the ones allocated later.
 
 use reuben_core::message::{Arg, Message};
-use reuben_core::plan::Plan;
+use reuben_core::plan::{Plan, Unapplied};
 use reuben_core::render::Renderer;
 use reuben_core::vocab::pitch::{Note, Pitch};
 use reuben_core::{AudioConfig, Registry};
@@ -305,16 +305,17 @@ fn a_voicer_zoom_says_what_it_forwards_and_what_it_does_not() {
     assert_eq!(
         note,
         "note: its voice's value inputs are its own, set on every voice: level, wave; \
-         inputs it does not forward keep their defaults: drive"
+         not forwarded (a signal input keeps its default, a note input receives nothing): drive"
     );
 }
 
 #[test]
-fn a_voice_input_named_like_the_voicers_own_is_a_load_error() {
+fn a_voice_input_named_like_a_voicer_input_or_constant_is_a_load_error() {
     let voice = r#"{ "format_version": 3, "instrument": "clash-voice",
   "interface": { "inputs": {
     "harmony": { "type": "harmony" },
     "notes": { "type": "f32", "default": 0.0, "min": 0.0, "max": 1.0 },
+    "voices": { "type": "i32", "default": 1, "min": 1, "max": 8 },
     "level": { "type": "f32", "default": 1.0, "min": 0.0, "max": 1.0 } } },
   "nodes": [] }"#;
     let mut r = MemoryResolver::new();
@@ -332,7 +333,7 @@ fn a_voice_input_named_like_the_voicers_own_is_a_load_error() {
             _ => None,
         })
         .collect();
-    assert_eq!(taken, ["harmony", "notes"], "{errors:?}");
+    assert_eq!(taken, ["harmony", "notes", "voices"], "{errors:?}");
     let shown = errors.to_string();
     assert!(
         shown.contains(r#"voice patch "voice""#) && shown.contains(r#""harmony""#),
@@ -351,10 +352,18 @@ fn a_note_pipe_named_notes_is_not_forwarded_so_it_does_not_clash() {
         .expect("an Event pipe is not forwarded");
 }
 
+/// `/v/fwd1` is an input the forwarded pipe feeds: the send thread refuses it as wired, and
+/// render routing, reached without that check, drops it.
 #[test]
-fn a_send_to_a_hidden_forward_input_is_dropped() {
+fn a_send_to_a_hidden_forward_input_is_refused_and_dropped() {
     let json = host("", "");
     let mut plan = plan_of(&json);
+    let inputs = plan.prepared_routes().inputs();
+    assert_eq!(
+        inputs.check("/v/fwd1", &[Arg::F32(0.25)]),
+        Err(Unapplied::Wired)
+    );
+    assert_eq!(inputs.check("/v/level/in", &[Arg::F32(0.25)]), Ok(()));
     let mut r = Renderer::new(&plan);
     rms(&mut r, &mut plan, &[note(57.0, 1.0)], 0.05);
     let before = rms(&mut r, &mut plan, &[], 0.2);

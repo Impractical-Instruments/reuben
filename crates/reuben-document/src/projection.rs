@@ -1449,8 +1449,8 @@ fn render_list<T>(items: &[T], f: impl Fn(&T) -> String) -> String {
 }
 
 /// Which of a Voicer's voice inputs its `boundary:` line lists are this node's own inputs, and
-/// which keep their defaults: every input the Voicer neither forwards nor drives per voice. `None`
-/// when the voice declares nothing past `freq`/`gate`.
+/// which it neither forwards nor drives per voice. `None` when the voice declares nothing past
+/// `freq`/`gate`.
 fn forwarding_note(b: &PatchBoundary) -> Option<String> {
     let names = |forwarded: bool| -> Vec<String> {
         (b.inputs.iter())
@@ -1469,7 +1469,7 @@ fn forwarding_note(b: &PatchBoundary) -> Option<String> {
     }
     if !kept.is_empty() {
         clauses.push(format!(
-            "inputs it does not forward keep their defaults: {}",
+            "not forwarded (a signal input keeps its default, a note input receives nothing): {}",
             kept.join(", ")
         ));
     }

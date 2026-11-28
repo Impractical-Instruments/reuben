@@ -30,8 +30,8 @@
 //!   pipe `/<voicer>/<name>` it adds beside the node, which is what an author wires, sets and
 //!   sends to; the Voicer writes the latest value into that input of every voice it renders.
 //!   Like any input, each still has an OSC address, `/<voicer>/fwdN`, which no describe,
-//!   projection or wiring target advertises. A send there is a write to a fed input, so routing
-//!   drops it as it drops any.
+//!   projection or wiring target advertises. The pipe feeds it, so the send thread refuses a send
+//!   there as it refuses one to any wired input, and render routing drops one that reaches it.
 //!
 //! Every voice measures into one probe slot set, exposed by [`Operator::hosted_probes`] and
 //! committed once per `process`. A Voicer inside a voice patch exposes only the inner slot set of
@@ -96,10 +96,12 @@ pub fn drives(name: &str) -> bool {
     matches!(name, "freq" | "gate")
 }
 
-/// Whether `name` is one of the Voicer's own inputs, so a forwarded input of that name would have
-/// no name of its own on the node. The loader refuses a voice patch that forwards one.
+/// Whether `name` is one of the Voicer's own inputs or Constants, so a forwarded input of that
+/// name would have no name of its own on the node. The loader refuses a voice patch that forwards
+/// one.
 pub fn own_input(name: &str) -> bool {
-    Voicer::contract().inputs.iter().any(|p| p.name == name)
+    let own = Voicer::contract();
+    own.inputs.iter().chain(&own.constants).any(|p| p.name == name)
 }
 
 /// The interface inputs of `voice` a Voicer forwards, in name order: every Value input it does not
