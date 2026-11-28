@@ -3704,3 +3704,143 @@ fn a_legacy_mix_file_hashes_as_its_mix16_form_so_no_hash_check_mismatches() {
     .expect("the legacy file is the source the hash names");
     assert!(restored.written, "{restored:?}");
 }
+
+// --- a `pattern`'s seed across a move ------------------------------------------------------------
+
+/// A Clock driving a `pattern` at `/drums` whose drawn values set an oscillator's pitch, so its
+/// `?` and `|` choices are heard. `pat` is its text and `config` its `config` block.
+fn seed_with_pattern(pat: serde_json::Value, config: serde_json::Value) -> String {
+    json!({
+        "format_version": 4,
+        "instrument": "test",
+        "interface": {
+            "inputs": { "text": { "type": "str", "default": "[100|200|300|400]*8 500?" } },
+            "outputs": { "main": { "from": "/osc" } }
+        },
+        "nodes": [
+            { "type": "clock", "address": "/clock", "inputs": { "tempo": 240.0 } },
+            { "type": "pattern", "address": "/drums", "config": config,
+              "inputs": { "pat": pat, "mode": "Value",
+                          "phase": { "from": "/clock.phase" }, "beat": { "from": "/clock.beat" } } },
+            { "type": "oscillator", "address": "/osc", "inputs": { "freq": { "from": "/drums.value" } } }
+        ]
+    })
+    .to_string()
+}
+
+/// The master output `resolver`'s document renders over 600 blocks of 128 frames: about four
+/// pattern cycles at the Clock's 240 BPM.
+fn rendered(resolver: &MemoryResolver) -> Vec<u32> {
+    use reuben_core::plan::Plan;
+    use reuben_core::render::Renderer;
+    use reuben_core::AudioConfig;
+    let text = resolver.resolve_text(SRC).expect("readable");
+    let loaded =
+        crate::format::load_instrument(&text, &Registry::builtin(), resolver).expect("loads");
+    let mut plan = Plan::instantiate(loaded.graph, AudioConfig::new(48_000.0, 128)).expect("plans");
+    let mut renderer = Renderer::new(&plan);
+    let mut master = vec![vec![0.0; 128]; plan.config.channels];
+    let mut out = Vec::new();
+    for _ in 0..600 {
+        renderer.render_block_multi(&mut plan, &[], &[], &mut master, &mut Vec::new());
+        out.extend(master[0].iter().map(|s| s.to_bits()));
+    }
+    out
+}
+
+#[test]
+fn renaming_a_random_pattern_reports_the_seed_that_restores_its_render() {
+    use reuben_core::operators::pattern::address_seed;
+    let registry = Registry::builtin();
+    let seed = address_seed("/drums");
+    for pat in [
+        json!("[100|200|300|400]*8 500?"),
+        json!({ "from": "/text" }),
+    ] {
+        let resolver = resolver_with(&seed_with_pattern(pat.clone(), json!({})));
+        let before = rendered(&resolver);
+        let result =
+            rename_instrument_node(SRC, "/drums", "/hats", &registry, &resolver).expect("rename");
+        assert!(result.written, "{result:?}");
+        assert!(
+            result.notes.contains(&format!(
+                "/drums will make different random choices (`?`, `|`) at /hats; set its `seed` \
+                 to {seed} to keep them"
+            )),
+            "{pat}: {:?}",
+            result.notes
+        );
+        assert!(
+            readback(&resolver)["nodes"][1].get("config").is_none(),
+            "nothing is pinned"
+        );
+        assert_ne!(
+            before,
+            rendered(&resolver),
+            "{pat}: the render tells the new choices"
+        );
+
+        set_instrument_constant(SRC, "/hats", "seed", json!(seed), &registry, &resolver)
+            .expect("set the reported seed");
+        assert_eq!(before, rendered(&resolver), "{pat}");
+    }
+}
+
+#[test]
+fn renaming_a_pattern_whose_choices_stay_reports_no_seed() {
+    let registry = Registry::builtin();
+    for (pat, config) in [
+        (json!("100 200 300"), json!({})),
+        (json!("[100|200] 300?"), json!({ "seed": 7 })),
+    ] {
+        let resolver = resolver_with(&seed_with_pattern(pat.clone(), config.clone()));
+        let result =
+            rename_instrument_node(SRC, "/drums", "/hats", &registry, &resolver).expect("rename");
+        assert!(result.written, "{result:?}");
+        assert!(
+            !result.notes.iter().any(|n| n.contains("random choices")),
+            "{:?}",
+            result.notes
+        );
+        let after = readback(&resolver);
+        let held = after["nodes"][1]
+            .get("config")
+            .cloned()
+            .unwrap_or(json!({}));
+        let seed = |c: &serde_json::Value| c.get("seed").and_then(serde_json::Value::as_f64);
+        assert_eq!(
+            seed(&held),
+            seed(&config),
+            "the node moves as it was: {pat}"
+        );
+    }
+}
+
+#[test]
+fn a_pattern_seed_is_a_number_that_sets_and_removes_like_any_constant() {
+    let registry = Registry::builtin();
+    let resolver = resolver_with(&seed_with_pattern(
+        json!("[100|200|300|400]*8 500?"),
+        json!({}),
+    ));
+    let unseeded = rendered(&resolver);
+    set_instrument_constant(SRC, "/drums", "seed", json!(-5), &registry, &resolver)
+        .expect("a seed is accepted");
+    assert_eq!(
+        readback(&resolver)["nodes"][1]["config"]["seed"],
+        json!(-5.0)
+    );
+    assert_ne!(
+        unseeded,
+        rendered(&resolver),
+        "the seed replaces the address"
+    );
+
+    let text = set_instrument_constant(SRC, "/drums", "seed", json!("take2"), &registry, &resolver)
+        .expect("a refused edit still reports");
+    assert!(!text.written, "a seed is a number: {text:?}");
+
+    remove_instrument_constant(SRC, "/drums", "seed", &registry, &resolver).expect("removes");
+    assert!(readback(&resolver)["nodes"][1].get("config").is_none());
+    assert_eq!(unseeded, rendered(&resolver));
+}

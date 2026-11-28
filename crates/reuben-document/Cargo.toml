@@ -24,6 +24,8 @@ bench = ["reuben-core/bench"]
 reuben-core = { path = "../reuben-core" }
 # The type-wide NUMBER_MIN/NUMBER_MAX sentinels the authoring surface bounds against.
 reuben-contract = { path = "../reuben-contract" }
+# Whether a `pattern` node's text draws on its seed, which decides whether a move pins it.
+reuben-pattern = { path = "../reuben-pattern" }
 slotmap.workspace = true
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true

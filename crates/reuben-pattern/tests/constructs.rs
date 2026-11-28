@@ -313,6 +313,27 @@ fn choice_is_per_cycle_and_seeded() {
 }
 
 #[test]
+fn a_pattern_is_random_when_its_notes_depend_on_the_seed() {
+    let random = |src: &str| Pattern::new(src).unwrap().is_random();
+    for src in ["0?", "0 1?0.3", "0 | 1", "[0|1] 2", "<0 [1|2]>", "0*8?0.5"] {
+        assert!(random(src), "{src}");
+    }
+    // `?0` keeps every note and `?1` none: neither draws.
+    for src in [
+        "",
+        "0 1 2",
+        "<0 1> [2,3]",
+        "{0 1 2}%4",
+        "0(3,8)",
+        "0*8?0",
+        "0*8?1",
+    ] {
+        assert!(!random(src), "{src}");
+    }
+    assert!(!Pattern::silence().is_random());
+}
+
+#[test]
 fn compile_limits_are_errors_with_spans() {
     let e = Pattern::new("0 [1*1048576]*2").unwrap_err();
     assert!(e.message.contains("too far"), "{e}");

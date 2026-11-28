@@ -18,6 +18,8 @@
 //!   releases where the `2` starts).
 //! - output `value` (`f32`, held): in `Value` mode the atom's number at each onset. A rest holds the
 //!   last value, and so does every other mode.
+//! - Constant `seed` (`i32`): the seed `?` and `|` draw from. Unset, it is derived from the node's
+//!   address ([`address_seed`]).
 //!
 //! An atom the mode cannot read — a note name outside `Midi` mode, or a degree that is not a whole
 //! number — is skipped and counted (`pattern_atoms_skipped` in the engine diagnostics).
@@ -67,13 +69,15 @@
 //!
 //! # Randomness
 //!
-//! `?` and `|` draw from a hash of the cycle, the structure, and a seed fixed per node: the FNV-1a
-//! hash of the node's address within the Instrument (`/hats`, or `/a/hats` inside a subpatch),
-//! taken when the Plan is built ([`Operator::bind_address`]). So a node makes the same choices on
-//! every run and every reload, and a performance replays identically; two nodes with the same
-//! pattern shape (`"0*16?"` on one, `"2*16?"` on another) choose independently. Renaming a node
-//! changes its choices. The voices a Voicer hosts share their voice patch's addresses, and so
-//! their seeds.
+//! `?` and `|` draw from a hash of the cycle, the structure, and a 32-bit seed fixed per node: the
+//! `seed` Constant, or, unset, [`address_seed`] of the node's address within the Instrument
+//! (`/hats`, or `/a/hats` inside a subpatch), taken when the Plan is built
+//! ([`Operator::bind_address`], [`Operator::bind_constants`]). The two feed the query alike, so a
+//! `seed` equal to the derived one plays the same choices as none. So a node makes the same choices
+//! on every run and every reload, and a performance replays identically; two nodes with the same
+//! pattern shape (`"0*16?"` on one, `"2*16?"` on another) choose independently unless given one
+//! `seed`. Moving an unseeded node changes its choices. The voices a Voicer hosts share their voice
+//! patch's addresses, and so their seeds.
 //!
 //! # Stack
 //!
@@ -108,6 +112,7 @@ crate::operator_contract!(Pattern {
                beats_per_cycle: i32 { 1..=256, default 4 } },
     outputs: { notes: note,
                value: f32 { min..=max, default 0.0 } },
+    constants: { seed: i32 { -2147483648..=2147483647, default 0 } },
 });
 
 /// Compile pattern text into the payload the render thread plays. Off the render thread: it
@@ -126,13 +131,14 @@ const CYCLE_CAP: usize = 64;
 /// Notes sounding at once. Firing one more first releases the oldest.
 const HELD_CAP: usize = 32;
 
-/// The FNV-1a hash of `address`: fixed across runs, platforms and builds, unlike a std hasher.
-fn address_seed(address: &str) -> u64 {
+/// The seed a `pattern` at `address` draws from while its `seed` is unset: the upper 32 bits of the
+/// FNV-1a hash of the address, fixed across runs, platforms and builds, unlike a std hasher. The
+/// upper bits because FNV-1a's multiply carries its mixing upward; the low bits vary least.
+pub fn address_seed(address: &str) -> i32 {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
-    address
-        .bytes()
-        .fold(OFFSET, |h, b| (h ^ u64::from(b)).wrapping_mul(PRIME))
+    let hash = (address.bytes()).fold(OFFSET, |h, b| (h ^ u64::from(b)).wrapping_mul(PRIME));
+    (hash >> 32) as u32 as i32
 }
 
 /// The largest f32 below `1.0`, the ceiling on a `phase` read: a Clock never emits more, and a
@@ -191,8 +197,9 @@ struct Held {
 }
 
 pub struct Pattern {
-    /// The seed for `?` and `|`, from the node's address; see the module docs.
-    seed: u64,
+    /// The seed for `?` and `|`, from the `seed` Constant or else the node's address; see the
+    /// module docs.
+    seed: i32,
     /// The pattern playing. `None` until the first call adopts the input's value.
     current: Option<Prepared>,
     /// A pattern waiting for the next cycle start.
@@ -296,7 +303,7 @@ impl Pattern {
         let Some(pattern) = self.current.as_ref().and_then(|p| p.payload::<Compiled>()) else {
             return;
         };
-        let res = pattern.cycle(cycle, self.seed, &mut self.query);
+        let res = pattern.cycle(cycle, u64::from(self.seed as u32), &mut self.query);
         if res.dropped > 0 || res.overflowed > 0 || res.exhausted {
             counts.pattern_queries_truncated += 1;
         }
@@ -481,6 +488,12 @@ impl Operator for Pattern {
 
     fn bind_address(&mut self, address: &str) {
         self.seed = address_seed(address);
+    }
+
+    fn bind_constants(&mut self, constants: &[(usize, Arg)]) {
+        if let Some((_, Arg::I32(seed))) = constants.iter().find(|(slot, _)| *slot == C_SEED) {
+            self.seed = *seed;
+        }
     }
 
     fn on_transplant(&mut self) {
@@ -938,13 +951,17 @@ mod tests {
         assert!(values_before(&evs, usize::MAX).is_empty(), "then nothing repeats");
     }
 
-    /// The onset frames of `text` played by a pattern node at `address`, over four cycles.
-    fn onsets_at(address: &str, text: &str) -> Vec<usize> {
+    /// The note-ons of `text` played by a pattern node at `address`, its `seed` Constant set when
+    /// `seed` is `Some`, over four cycles.
+    fn notes_at(address: &str, seed: Option<i32>, text: &str) -> Vec<(usize, Pitch)> {
         let mut g = Graph::new();
         let clk = g.add("/clk", Clock::new());
         g.set_value(clk, "tempo", &Arg::F32(TEMPO));
         let pat = g.add(address, Pattern::new());
         g.set_value(pat, "pat", &Arg::Str(text.into()));
+        if let Some(seed) = seed {
+            g.set_constant(pat, "seed", &Arg::I32(seed));
+        }
         g.connect(clk, OUT_PHASE, pat, IN_PHASE);
         g.connect(clk, OUT_BEAT, pat, IN_BEAT);
         let notes = g.add("/notes", OscOut::new());
@@ -961,8 +978,12 @@ mod tests {
         let end = b(16);
         (notes_before(&r.run_to(end, &[]), end).into_iter())
             .filter(|e| e.2)
-            .map(|e| e.0)
+            .map(|e| (e.0, e.1))
             .collect()
+    }
+
+    fn onsets_at(address: &str, text: &str) -> Vec<usize> {
+        notes_at(address, None, text).into_iter().map(|n| n.0).collect()
     }
 
     #[test]
@@ -981,6 +1002,39 @@ mod tests {
             hats,
             onsets_at("/hats", "2*16?"),
             "the choices follow the node and the shape, not the values"
+        );
+    }
+
+    const RANDOM: &str = "0*16? [1|2|3]*4";
+
+    #[test]
+    fn the_address_seed_is_the_upper_half_of_the_fnv1a_hash() {
+        assert_eq!(address_seed(""), 0xcbf2_9ce4_u32 as i32, "FNV-1a's offset basis");
+        assert_ne!(address_seed("/hats"), address_seed("/snare"));
+    }
+
+    #[test]
+    fn a_seed_equal_to_the_address_seed_plays_as_no_seed() {
+        let unset = notes_at("/hats", None, RANDOM);
+        assert!(unset.len() > 8 && unset.len() < 64, "{unset:?}");
+        assert_eq!(notes_at("/hats", Some(address_seed("/hats")), RANDOM), unset);
+        assert_ne!(
+            notes_at("/hats", Some(address_seed("/hats").wrapping_add(1)), RANDOM),
+            unset,
+            "the seed decides the choices"
+        );
+    }
+
+    #[test]
+    fn two_nodes_given_one_seed_make_the_same_choices() {
+        assert_eq!(
+            notes_at("/hats", Some(123_456), RANDOM),
+            notes_at("/kit/snare", Some(123_456), RANDOM)
+        );
+        assert_ne!(
+            notes_at("/hats", None, RANDOM),
+            notes_at("/kit/snare", None, RANDOM),
+            "unseeded, each draws from its own address"
         );
     }
 

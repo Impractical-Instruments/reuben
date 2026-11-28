@@ -928,7 +928,8 @@ pub fn remove_instrument_node(
 /// Rename a node, **rewiring** every consumer to the new address (the cascade posture of
 /// [`remove_instrument_node`], but preserving rather than dropping the connections). Refuses if the
 /// target address is already taken — by a node, or by the `/<name>` an interface input pipe mints.
-/// Renaming a node to the address it already has is a no-op, reported in `notes`.
+/// Renaming a node to the address it already has is a no-op, reported in `notes`. A `pattern` whose
+/// choices follow its address is reported with the `seed` that keeps them.
 pub fn rename_instrument_node(
     source: &str,
     from: &str,
@@ -970,6 +971,9 @@ pub fn rename_instrument_node(
         }
         doc.nodes[idx].address = to.to_string();
         let mut notes = Vec::new();
+        if draws_from_address(&doc.nodes[idx]) {
+            notes.push(moved_seed_note(from, to));
+        }
         for node in &mut doc.nodes {
             for (input, v) in node.inputs.iter_mut() {
                 if let InputValue::Wire { from: wf } = v {
@@ -1002,6 +1006,30 @@ pub fn rename_instrument_node(
             notes,
         })
     })
+}
+
+/// Whether `node` is a `pattern` whose `?` and `|` choices follow its address: it has no `seed`,
+/// and its text is fed (it can change live) or draws.
+fn draws_from_address(node: &NodeDoc) -> bool {
+    node.type_name == "pattern"
+        && !node.config.contains_key("seed")
+        && match node.inputs.get("pat") {
+            Some(InputValue::Wire { .. }) => true,
+            Some(InputValue::Symbol(text)) => {
+                reuben_pattern::Pattern::new(text).is_ok_and(|p| p.is_random())
+            }
+            Some(InputValue::Number(_)) | None => false,
+        }
+}
+
+/// The note for a `pattern` moving from `from` to `to` whose choices follow its address: the
+/// `seed` that keeps them, the one `from` derives.
+pub(crate) fn moved_seed_note(from: &str, to: &str) -> String {
+    let seed = reuben_core::operators::pattern::address_seed(from);
+    format!(
+        "{from} will make different random choices (`?`, `|`) at {to}; set its `seed` to {seed} \
+         to keep them"
+    )
 }
 
 /// The resource slots a node reads through, in the order the document spells them.

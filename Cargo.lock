@@ -3505,6 +3505,7 @@ dependencies = [
  "reuben-codegen-check",
  "reuben-contract",
  "reuben-core",
+ "reuben-pattern",
  "schemars",
  "serde",
  "serde_json",

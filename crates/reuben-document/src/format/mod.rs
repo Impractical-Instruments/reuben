@@ -3708,8 +3708,13 @@ fn coerce_literal(
             if !port.accepts_number_literal() {
                 return Err(wrong_form(got_number(*v)));
             }
-            port.coerce(&Arg::F32(*v as f32))
-                .ok_or_else(|| bad_value(got_number(*v)))
+            // An integer port takes the number as an integer: through `f32` it would lose every
+            // integer past 2^24 (a `pattern` seed).
+            let raw = match port.ty {
+                PortType::I32 { .. } => Arg::I32(v.round() as i32),
+                _ => Arg::F32(*v as f32),
+            };
+            port.coerce(&raw).ok_or_else(|| bad_value(got_number(*v)))
         }
         // Through `coerce` like every other literal, so a `str` port stores exactly the
         // `Arg::Str` it validated. No length cap: the text is the value.
@@ -4635,6 +4640,23 @@ mod tests {
             other => panic!("voices constant should be I32 with meta, got {other:?}"),
         };
         assert_eq!(voice_count(&g.nodes[key]), default);
+    }
+
+    #[test]
+    fn an_integer_config_past_f32_precision_loads_exactly() {
+        for seed in [1_052_977_273, -2_147_483_648, 2_147_483_647] {
+            let json = format!(
+                r#"{{"instrument":"t","nodes":[
+                    {{"type":"pattern","address":"/p","config":{{"seed":{seed}}}}}]}}"#
+            );
+            let g = load(&json, &reg()).expect("load");
+            let key = g.find("/p").unwrap();
+            let slot = g.nodes[key].descriptor.constant_index("seed").unwrap();
+            assert_eq!(
+                g.nodes[key].constant_overrides,
+                vec![(slot, Arg::I32(seed))]
+            );
+        }
     }
 
     #[test]

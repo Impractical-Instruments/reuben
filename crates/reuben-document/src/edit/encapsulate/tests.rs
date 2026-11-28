@@ -15,6 +15,7 @@ use super::encapsulate_instrument_nodes;
 use crate::edit::{EditError, EditResult};
 use crate::format::load_instrument;
 use crate::resources::{Created, MemoryResolver, ResolveError, ResourceResolver};
+use reuben_core::operators::pattern::address_seed;
 
 const HOST: &str = "host.json";
 const CHILD: &str = "k0.json";
@@ -563,7 +564,7 @@ fn a_document_nesting_the_host_still_binds_a_moved_resource() {
 }
 
 #[test]
-fn a_moved_pattern_whose_choices_follow_its_address_is_reported() {
+fn a_moved_pattern_whose_choices_follow_its_address_is_reported_with_its_seed() {
     let doc = json!({
         "format_version": 4,
         "instrument": "patterns",
@@ -579,12 +580,14 @@ fn a_moved_pattern_whose_choices_follow_its_address_is_reported() {
               "phase": { "from": "/clock.phase" } } },
             { "type": "pattern", "address": "/p_live", "inputs": { "pat": { "from": "/text" },
               "phase": { "from": "/clock.phase" } } },
+            { "type": "pattern", "address": "/p_fixed", "config": { "seed": 7 },
+              "inputs": { "pat": "0 [2|4] 5?", "phase": { "from": "/clock.phase" } } },
             { "type": "oscillator", "address": "/p_osc" }
         ]
     });
     let mut r = MemoryResolver::new();
     r.insert_text(HOST, doc.to_string());
-    let nodes: Vec<String> = ["/p_dice", "/p_plain", "/p_live", "/p_osc"]
+    let nodes: Vec<String> = ["/p_dice", "/p_plain", "/p_live", "/p_fixed", "/p_osc"]
         .iter()
         .map(|s| s.to_string())
         .collect();
@@ -596,13 +599,80 @@ fn a_moved_pattern_whose_choices_follow_its_address_is_reported() {
             .iter()
             .any(|n| n.contains(address) && n.contains("random choices"))
     };
-    assert!(about("/p_dice"), "{:#?}", result.notes);
+    let seed = address_seed("/p_dice");
+    assert!(
+        result.notes.contains(&format!(
+            "/p_dice will make different random choices (`?`, `|`) at /p/dice; set its `seed` to \
+             {seed} to keep them"
+        )),
+        "{:#?}",
+        result.notes
+    );
     assert!(
         about("/p_live"),
         "its text can change, so it may use randomness"
     );
     assert!(!about("/p_plain"), "{:#?}", result.notes);
+    assert!(
+        !about("/p_fixed"),
+        "a set seed moves with it: {:#?}",
+        result.notes
+    );
     assert!(!about("/p_osc"));
+    let child = read(&r, CHILD);
+    assert!(
+        !child.to_string().contains(&seed.to_string()),
+        "nothing is pinned: {child:#}"
+    );
+}
+
+/// [`melody`] playing a dense random pattern fast, so `|` and `?` draw many times in the
+/// rendered span.
+fn random_melody() -> MemoryResolver {
+    let mut doc = read(&melody(), HOST);
+    doc["interface"]["inputs"]["pattern"]["default"] = json!("[0|2|4|7]*8 5?");
+    doc["interface"]["inputs"]["tempo"]["default"] = json!(240.0);
+    let mut r = melody();
+    r.insert_text(HOST, doc.to_string());
+    r
+}
+
+#[test]
+fn setting_the_reported_seed_after_a_move_restores_the_render_bit_identically() {
+    let blocks = 600;
+    let r = random_melody();
+    let before = render_for(&r.resolve_text(HOST).unwrap(), &r, blocks);
+    assert!(before.iter().flatten().any(|s| *s != 0.0));
+    let nodes: Vec<String> = ["/melody", "/harmony"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let result = encapsulate(&r, &nodes, Some("/m")).expect("the verb runs");
+    assert!(result.written, "{result:#?}");
+    let seed = address_seed("/melody");
+    assert!(
+        (result.notes.iter())
+            .any(|n| n.starts_with("/melody will make") && n.contains(&format!("to {seed} "))),
+        "{:#?}",
+        result.notes
+    );
+    let host = r.resolve_text(HOST).unwrap();
+    assert_ne!(
+        bits(&before),
+        bits(&render_for(&host, &r, blocks)),
+        "the render is long enough for the new choices to tell"
+    );
+
+    crate::edit::set_instrument_constant(
+        CHILD,
+        "/melody",
+        "seed",
+        json!(seed),
+        &Registry::builtin(),
+        &r,
+    )
+    .expect("the child takes the seed");
+    assert_eq!(bits(&before), bits(&render_for(&host, &r, blocks)));
 }
 
 /// `instruments/pattern-melody.json` with its voice: a clock's `i32` beat, the host's `str`

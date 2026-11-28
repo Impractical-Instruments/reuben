@@ -1130,6 +1130,7 @@ impl Plan {
             // path.
             let mut op = node.op;
             op.bind_address(&node.address);
+            op.bind_constants(&node.constant_overrides);
             op.on_instantiate(&config)?;
             debug_assert!(
                 probe.is_some() || !node.descriptor.outputs.iter().any(|p| p.ty.is_buffer()),

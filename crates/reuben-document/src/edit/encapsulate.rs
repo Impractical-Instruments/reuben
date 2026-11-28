@@ -32,7 +32,8 @@ const SEPARATORS: [char; 2] = ['_', '-'];
 /// input pipes, when anything is already at `patch_source`, when `source` does not load, or when
 /// the patch would change apart from addresses: the host after the edit must flatten to the graph
 /// it flattened to before, with only the moved addresses changed. A moved `pattern` whose choices
-/// follow its address therefore passes, and is reported. The host is validated whole, as
+/// follow its address therefore passes, and is reported with the `seed` that keeps them. The host
+/// is validated whole, as
 /// every edit is, and the child must load on its own; the child is written only alongside the
 /// host.
 pub fn encapsulate_instrument_nodes(
@@ -214,13 +215,19 @@ pub(super) fn address_taken(doc: &InstrumentDoc, set: &[usize], address: &str) -
 }
 
 /// A note for each `pattern` in the flattened `graph` whose address `moved` changes and whose
-/// choices may follow it: the Operator seeds `?` and `|` from its full flattened address, so one
-/// spliced in under a moved `subpatch` changes seed too. A pattern's choices are fixed only when
-/// nothing feeds its text and the text it holds uses neither; a fed text can change live.
+/// choices may follow it: unseeded, the Operator seeds `?` and `|` from its full flattened address,
+/// so one spliced in under a moved `subpatch` changes seed too. A pattern's choices are fixed when
+/// it has a `seed`, or when nothing feeds its text and the text it holds draws nothing; a fed text
+/// can change live.
 pub(super) fn address_seeded(graph: &Graph, moved: &[(String, String)]) -> Vec<String> {
     let mut notes = Vec::new();
     for (key, node) in &graph.nodes {
         if node.descriptor.type_name != "pattern" {
+            continue;
+        }
+        let seeded = (node.descriptor.constant_index("seed"))
+            .is_some_and(|slot| node.constant_overrides.iter().any(|(s, _)| *s == slot));
+        if seeded {
             continue;
         }
         let to = renamed(&node.address, moved);
@@ -235,15 +242,13 @@ pub(super) fn address_seeded(graph: &Graph, moved: &[(String, String)]) -> Vec<S
         let fixed = !fed
             && match held {
                 None => true,
-                Some((_, Arg::Str(text))) => !text.contains(['?', '|']),
+                Some((_, Arg::Str(text))) => {
+                    !reuben_pattern::Pattern::new(text).is_ok_and(|p| p.is_random())
+                }
                 Some(_) => false,
             };
         if !fixed {
-            notes.push(format!(
-                "{}'s random choices (`?`, `|`) will differ at {to}: they follow the node's \
-                 address",
-                node.address
-            ));
+            notes.push(moved_seed_note(&node.address, &to));
         }
     }
     notes

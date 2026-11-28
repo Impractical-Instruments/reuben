@@ -38,15 +38,16 @@ pub trait Operator: Send {
 }
 ```
 
-Three optional lifecycle hooks, all default no-ops: `bind_voices(Vec<Graph>)` receives the Voicer's
+Four optional lifecycle hooks, all default no-ops: `bind_voices(Vec<Graph>)` receives the Voicer's
 N built voice sub-patches at load, `bind_address(&str)` receives the node's address within the
 Instrument once per Plan build, just before `on_instantiate` and off the render thread (for state
 derived from which node it is, such as a deterministic seed, or to name the node in an
-`on_instantiate` error), and `on_instantiate(&AudioConfig) -> Result<(), PlanError>` runs
+`on_instantiate` error), `bind_constants(&[(usize, Arg)])` receives the node's set `Constant`s
+right after it (`pattern` reads its `seed` there), and `on_instantiate(&AudioConfig) -> Result<(), PlanError>` runs
 per node from `Plan::instantiate` (the one place with the audio config) so config-dependent state is
 built off the hot path — the Voicer's per-voice sub-`Plan` + arena, the Delay's line.
 
-A fourth default-no-op hook, `on_transplant(&mut self)`, runs on a **survivor** box just after it is
+A fifth default-no-op hook, `on_transplant(&mut self)`, runs on a **survivor** box just after it is
 transplanted across a hot-swap. A surviving consumer wired straight from a surviving box keeps the
 held value that box last sent it, but a consumer the Swap added, rebuilt or rewired starts its
 held-input latch at its default. An operator that publishes a **held output on change** (emit-on-change) against a baseline it keeps in its box would then see
@@ -204,7 +205,8 @@ impl Operator for Filter {
 - **`constants: { name: i32 { LO..=HI, default D } }`** — instantiate-time `Constant`s
   (the Voicer's `voices`); the loader
   routes them to the patch's `config` block. Constants keep bare `usize` `C_*` ordinals — they are
-  never read in `process`, so they get no handle.
+  never read in `process`, so they get no handle; an Operator that needs one reads it in
+  `bind_constants`.
 
 Other notes:
 
