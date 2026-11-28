@@ -75,8 +75,8 @@ pub enum Recipe {
     /// `in` is a `Note` port (the `osc_out` sink; `unpack_note`, whose event drives its latch).
     Value,
     /// `Default`, plus every numbered source input (`in1`, `in2`, …) held at a constant 0.5 — for
-    /// the `mix` bus, which skips a silent source, so a default-held bench would sum nothing — and
-    /// the first half of its numbered `gain` inputs (of its width) driven per sample, so the bench pays for both
+    /// a `mix` bus, which skips a silent source, so a default-held bench would sum nothing — and
+    /// the first half of its numbered `gain` inputs driven per sample, so the bench pays for both
     /// the held-gain and the per-sample-gain paths.
     Sources,
     /// `Default`, plus a pattern set on `pat` and a clock driven into `phase` and `beat` (a beat
@@ -310,6 +310,7 @@ fn apply_recipe(driver: &mut OpDriver, desc: &Descriptor, recipe: Recipe) {
             }
             let frames = BLOCKS * BLOCK_SIZE;
             let swept: Vec<f32> = (0..frames).map(|f| 0.5 + (f % 64) as f32 / 64.0).collect();
+            // Half the gains: the inputs are N sources plus N gains, so N / 2 is a quarter of them.
             let half = desc.inputs.len() / 4;
             for (i, p) in desc.inputs.iter().enumerate() {
                 let first_half = p

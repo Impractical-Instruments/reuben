@@ -143,7 +143,8 @@ impl Registry {
 
     /// Let documents name `alias` for the registered type `target`. A lookup of `alias` returns
     /// `target`'s entry, so a node loaded through it carries `target`'s descriptor, and the
-    /// loader's normalization rewrites it to `target`'s name (see [`canonical_name`](Self::canonical_name)); enumeration never lists `alias`.
+    /// loader's normalization rewrites it to `target`'s name (see
+    /// [`canonical_name`](Self::canonical_name)); enumeration never lists `alias`.
     ///
     /// Panics if `target` is not registered or `alias` is already a registered type — both are
     /// programming errors in whoever declared the alias.

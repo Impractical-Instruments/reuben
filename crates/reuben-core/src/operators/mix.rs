@@ -9,7 +9,7 @@
 //! channel level directly. A gain at or below 0, or NaN, mutes its source outright (even an
 //! inf or NaN source); above 4 it is held at 4. A bus of fewer sources than its width wires
 //! `in1`..`inM` and leaves the rest unwired: an unwired Signal input reads silence, so it
-//! contributes nothing. A stereo bus is two `mix` nodes, one per side.
+//! contributes nothing. A stereo bus is two `mix` nodes of the same width, one per side.
 //!
 //! The width is a type, not a config value, because a [`Descriptor`] is a function of the
 //! operator type, not the node. Widening a bus is a remove and re-add as a wider type, which
