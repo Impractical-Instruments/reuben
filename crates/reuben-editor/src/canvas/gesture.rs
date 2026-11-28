@@ -560,6 +560,24 @@ mod tests {
         });
     }
 
+    /// Deleting a wired node writes it and its cascade notes ride the answer, but only a
+    /// rejection or refusal shows a banner.
+    #[test]
+    fn deleting_a_wired_node_shows_no_banner() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("gesture_delete_wired", "default.json");
+            let channel = rig.channel_source();
+            let removed = Gesture::Remove {
+                address: "/voicer".into(),
+            }
+            .apply(&mut rig.session, &channel)
+            .expect("the verb ran");
+            assert!(removed.written, "{:?}", removed.report);
+            assert!(!removed.notes.is_empty(), "the cascade is noted");
+            assert_eq!(rig.session.feedback(), None);
+        });
+    }
+
     #[test]
     fn a_gesture_made_against_a_view_the_file_has_moved_on_from_is_a_conflict() {
         within(HANG_SECS, || {

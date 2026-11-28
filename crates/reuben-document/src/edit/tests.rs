@@ -1569,8 +1569,17 @@ fn a_node_reads_another_resource_through_its_slot() {
     let registry = Registry::builtin();
     let resolver = sampled();
 
-    let set = set_instrument_node_resource(SRC, "/hit", "sample", "snare", &registry, &resolver)
-        .expect("the node and the id exist");
+    let set = replace_instrument_node(
+        SRC,
+        "/hit",
+        None,
+        Some("snare"),
+        None,
+        None,
+        &registry,
+        &resolver,
+    )
+    .expect("the node and the id exist");
     assert!(set.written, "{:?}", set.report);
     assert_eq!(readback(&resolver)["nodes"][0]["sample"], json!("snare"));
 
@@ -1601,16 +1610,34 @@ fn a_subpatch_reads_another_document_through_its_patch_slot() {
     resolver.insert_text("low.json", child(110.0));
     resolver.insert_text("high.json", child(880.0));
 
-    let set = set_instrument_node_resource(SRC, "/p", "patch", "high", &registry, &resolver)
-        .expect("the node and the id exist");
+    let set = replace_instrument_node(
+        SRC,
+        "/p",
+        None,
+        None,
+        None,
+        Some("high"),
+        &registry,
+        &resolver,
+    )
+    .expect("the node and the id exist");
     assert!(set.written, "{:?}", set.report);
     assert!(set.report.warnings.is_empty(), "{:?}", set.report);
     assert_eq!(readback(&resolver)["nodes"][0]["patch"], json!("high"));
 
     // An id naming no document leaves the subpatch dark, as a missing patch does at load: written,
     // with the warning on the node.
-    let dark = set_instrument_node_resource(SRC, "/p", "patch", "kick", &registry, &resolver)
-        .expect("the id exists");
+    let dark = replace_instrument_node(
+        SRC,
+        "/p",
+        None,
+        None,
+        None,
+        Some("kick"),
+        &registry,
+        &resolver,
+    )
+    .expect("the id exists");
     assert!(dark.written);
     assert!(
         (dark.report.warnings.iter()).any(|w| w.node.as_deref() == Some("/p")),
@@ -1620,24 +1647,38 @@ fn a_subpatch_reads_another_document_through_its_patch_slot() {
 }
 
 #[test]
-fn a_node_resource_names_an_id_the_table_has_and_a_slot_that_exists() {
+fn a_node_resource_names_an_id_the_table_has_on_a_node_that_exists() {
     let registry = Registry::builtin();
     let resolver = sampled();
     let before = readback(&resolver);
-    for (address, slot, id, named) in [
-        ("/hit", "sample", "ghost", "ghost"),
-        ("/hit", "track", "snare", "track"),
-        ("/ghost", "sample", "snare", "ghost"),
-    ] {
-        let refused = set_instrument_node_resource(SRC, address, slot, id, &registry, &resolver);
+    for (address, id, named) in [("/hit", "ghost", "ghost"), ("/ghost", "snare", "ghost")] {
+        let refused = replace_instrument_node(
+            SRC,
+            address,
+            None,
+            Some(id),
+            None,
+            None,
+            &registry,
+            &resolver,
+        );
         assert!(
             matches!(&refused, Err(EditError::Target(why)) if why.contains(named)),
             "{refused:?}"
         );
     }
     // A slot the node's type does not read is the validation's to reject.
-    let wrong = set_instrument_node_resource(SRC, "/hit", "patch", "snare", &registry, &resolver)
-        .expect("the slot is a resource slot");
+    let wrong = replace_instrument_node(
+        SRC,
+        "/hit",
+        None,
+        None,
+        None,
+        Some("snare"),
+        &registry,
+        &resolver,
+    )
+    .expect("the node and the id exist");
     assert!(!wrong.written);
     assert_eq!(readback(&resolver), before);
 }
