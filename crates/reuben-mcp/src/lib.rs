@@ -611,6 +611,21 @@ impl ReubenServer {
     }
 
     #[tool(
+        name = "replace_instrument_nodes_with_subpatch",
+        output_schema = edit_result_schema()
+    )]
+    async fn replace_instrument_nodes_with_subpatch(
+        &self,
+        Parameters(p): Parameters<authoring::ReplaceInstrumentNodesWithSubpatch>,
+    ) -> Result<CallToolResult, McpError> {
+        answered(engine::call_tool(
+            names::REPLACE_INSTRUMENT_NODES_WITH_SUBPATCH,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(
         name = "set_instrument_node_description",
         output_schema = edit_result_schema()
     )]

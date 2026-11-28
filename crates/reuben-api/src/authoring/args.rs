@@ -276,6 +276,21 @@ pub struct EncapsulateInstrumentNodes {
     pub expect: Option<String>,
 }
 
+/// Arguments for `replace_instrument_nodes_with_subpatch`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceInstrumentNodesWithSubpatch {
+    /// The document to edit.
+    pub source: String,
+    /// The node sets, each named as the child's nodes behind a shared prefix (`/k3_osc` ↔
+    /// `/osc`); each becomes a subpatch node at that prefix (`/k3`).
+    pub sets: Vec<Vec<String>>,
+    /// The host's resource id for the child.
+    pub patch: String,
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
 /// Arguments for `set_instrument_node_description`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]

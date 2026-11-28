@@ -143,7 +143,7 @@ pub fn encapsulate_instrument_nodes(
 }
 
 /// The indices of `nodes` in `doc`, in document order.
-fn selection(doc: &InstrumentDoc, nodes: &[String]) -> Result<Vec<usize>, EditError> {
+pub(super) fn selection(doc: &InstrumentDoc, nodes: &[String]) -> Result<Vec<usize>, EditError> {
     if nodes.is_empty() {
         return Err(EditError::Target(
             "name at least one node to encapsulate".to_string(),
@@ -180,11 +180,44 @@ fn shared_prefix(names: &[&str]) -> Option<usize> {
         })
 }
 
+/// The name prefix `set`'s nodes share, and each node's address inside the child: its name with
+/// that prefix stripped (`/k0_osc` → `/osc`), or whole when stripping would leave two the same or
+/// one empty.
+pub(super) fn local_names(doc: &InstrumentDoc, set: &[usize]) -> (Option<String>, Vec<String>) {
+    let names: Vec<&str> = set
+        .iter()
+        .map(|&i| doc.nodes[i].address.trim_start_matches('/'))
+        .collect();
+    let prefix = shared_prefix(&names);
+    let stripped: Vec<String> = match prefix {
+        Some(p) => names.iter().map(|n| n[p + 1..].to_string()).collect(),
+        None => Vec::new(),
+    };
+    let distinct = stripped.iter().collect::<BTreeSet<_>>().len() == names.len();
+    let locals: Vec<String> = if distinct && stripped.iter().all(|n| !n.is_empty()) {
+        stripped.iter().map(|n| format!("/{n}")).collect()
+    } else {
+        names.iter().map(|n| format!("/{n}")).collect()
+    };
+    (prefix.map(|p| names[0][..p].to_string()), locals)
+}
+
+/// Whether `address` already names something in `doc` other than one of `set`'s nodes: another
+/// node, or the address one of its interface input pipes mints.
+pub(super) fn address_taken(doc: &InstrumentDoc, set: &[usize], address: &str) -> bool {
+    let held_outside =
+        (doc.nodes.iter().enumerate()).any(|(i, n)| n.address == address && !set.contains(&i));
+    let piped = address.strip_prefix('/').is_some_and(|name| {
+        (doc.interface.as_ref()).is_some_and(|iface| iface.inputs.contains_key(name))
+    });
+    held_outside || piped
+}
+
 /// A note for each `pattern` in the flattened `graph` whose address `moved` changes and whose
 /// choices may follow it: the Operator seeds `?` and `|` from its full flattened address, so one
 /// spliced in under a moved `subpatch` changes seed too. A pattern's choices are fixed only when
 /// nothing feeds its text and the text it holds uses neither; a fed text can change live.
-fn address_seeded(graph: &Graph, moved: &[(String, String)]) -> Vec<String> {
+pub(super) fn address_seeded(graph: &Graph, moved: &[(String, String)]) -> Vec<String> {
     let mut notes = Vec::new();
     for (key, node) in &graph.nodes {
         if node.descriptor.type_name != "pattern" {
@@ -217,7 +250,7 @@ fn address_seeded(graph: &Graph, moved: &[(String, String)]) -> Vec<String> {
 }
 
 /// `address` after the edit: a `moved` node's new address, carried to everything spliced under it.
-fn renamed(address: &str, moved: &[(String, String)]) -> String {
+pub(super) fn renamed(address: &str, moved: &[(String, String)]) -> String {
     for (old, new) in moved {
         if address == old {
             return new.clone();
@@ -232,7 +265,7 @@ fn renamed(address: &str, moved: &[(String, String)]) -> String {
 }
 
 /// The first of `candidates` not `taken`, else the last one suffixed `_2`, `_3`, ….
-fn free_name(candidates: &[String], taken: impl Fn(&str) -> bool) -> String {
+pub(super) fn free_name(candidates: &[String], taken: impl Fn(&str) -> bool) -> String {
     if let Some(free) = candidates.iter().find(|c| !taken(c)) {
         return free.clone();
     }
@@ -248,7 +281,7 @@ fn free_name(candidates: &[String], taken: impl Fn(&str) -> bool) -> String {
 /// value it carries is never clamped by a range the host did not have; fed from an operator, it
 /// declares the port's own default, which instantiate seeds the port with when the pipe
 /// dissolves, exactly as the port held before.
-fn pipe_for(port: &Port, host: Option<&InputPipeDoc>) -> Option<InputPipeDoc> {
+pub(super) fn pipe_for(port: &Port, host: Option<&InputPipeDoc>) -> Option<InputPipeDoc> {
     let mut pipe = InputPipeDoc {
         ty: pipe_type_name(&port.ty)?,
         ..Default::default()
@@ -315,24 +348,10 @@ impl Cut {
         patch_name: &str,
         wires: &WirePorts,
     ) -> Result<Cut, EditError> {
-        let names: Vec<&str> = set
-            .iter()
-            .map(|&i| doc.nodes[i].address.trim_start_matches('/'))
-            .collect();
-        let prefix = shared_prefix(&names);
-        let stripped: Vec<String> = match prefix {
-            Some(p) => names.iter().map(|n| n[p + 1..].to_string()).collect(),
-            None => Vec::new(),
-        };
-        let distinct = stripped.iter().collect::<BTreeSet<_>>().len() == names.len();
-        let locals: Vec<String> = if distinct && stripped.iter().all(|n| !n.is_empty()) {
-            stripped.iter().map(|n| format!("/{n}")).collect()
-        } else {
-            names.iter().map(|n| format!("/{n}")).collect()
-        };
+        let (prefix, locals) = local_names(doc, set);
         let sub = match (address, prefix) {
             (Some(a), _) => a.to_string(),
-            (None, Some(p)) => format!("/{}", &names[0][..p]),
+            (None, Some(p)) => format!("/{p}"),
             (None, None) => {
                 return Err(EditError::Target(
                     "the nodes share no name prefix (like `k0` in `/k0_osc` and `/k0_pan`) to \
@@ -341,15 +360,7 @@ impl Cut {
                 ))
             }
         };
-        let held_outside = doc
-            .nodes
-            .iter()
-            .enumerate()
-            .any(|(i, n)| n.address == sub && !set.contains(&i));
-        let piped = sub.strip_prefix('/').is_some_and(|name| {
-            (doc.interface.as_ref()).is_some_and(|iface| iface.inputs.contains_key(name))
-        });
-        if held_outside || piped {
+        if address_taken(doc, set, &sub) {
             return Err(EditError::Target(format!(
                 "`{sub}` is already an address in the host outside the set; pass another \
                  `address`"
@@ -735,10 +746,10 @@ fn relative(dir: &str, target: &str) -> String {
 
 /// `inner` with the child's text served at its source before it is written, and the host's write
 /// held back until the child can be written beside it.
-struct Pending<'r> {
-    inner: &'r dyn ResourceResolver,
-    child: (String, String),
-    held: RefCell<Option<(String, String)>>,
+pub(super) struct Pending<'r> {
+    pub(super) inner: &'r dyn ResourceResolver,
+    pub(super) child: (String, String),
+    pub(super) held: RefCell<Option<(String, String)>>,
 }
 
 impl ResourceResolver for Pending<'_> {
@@ -765,7 +776,7 @@ impl ResourceResolver for Pending<'_> {
 
 /// `inner` with every sample read as empty: the flattened graphs are compared by what each node
 /// names, never by decoded audio, so decoding again would only cost.
-struct Undecoded<'r>(&'r dyn ResourceResolver);
+pub(super) struct Undecoded<'r>(pub(super) &'r dyn ResourceResolver);
 
 impl ResourceResolver for Undecoded<'_> {
     fn resolve(&self, _source: &str) -> Result<SampleBuffer, ResolveError> {
@@ -792,28 +803,65 @@ struct Shape {
 }
 
 impl Shape {
-    fn of(node: &Node) -> Shape {
-        let sorted = |v: &[(usize, Arg)]| {
-            let mut v = v.to_vec();
+    /// `seeded` are the values dissolved pipes land on this node's inputs, over its own. A value
+    /// or Constant equal to its port's default is dropped, since instantiate seeds an unset port
+    /// with it.
+    fn of(node: &Node, seeded: &[(usize, Arg)]) -> Shape {
+        let set = |set: Vec<&(usize, Arg)>, ports: &[Port]| {
+            let mut v: Vec<(usize, Arg)> = (set.into_iter())
+                .filter(|(port, arg)| ports.get(*port).and_then(port_default).as_ref() != Some(arg))
+                .cloned()
+                .collect();
             v.sort_by_key(|(port, _)| *port);
             v
         };
+        let values = (node.value_overrides.iter())
+            .filter(|(port, _)| seeded.iter().all(|(p, _)| p != port))
+            .chain(seeded)
+            .collect();
         Shape {
             type_name: node.descriptor.type_name,
-            values: sorted(&node.value_overrides),
-            constants: sorted(&node.constant_overrides),
+            values: set(values, &node.descriptor.inputs),
+            constants: set(
+                node.constant_overrides.iter().collect(),
+                &node.descriptor.constants,
+            ),
             sample: node.sample_id.clone(),
             voice: node.voice_id.clone(),
         }
     }
 }
 
+/// What instantiate seeds `port` with when nothing sets it, where that is a value.
+fn port_default(port: &Port) -> Option<Arg> {
+    match &port.ty {
+        PortType::F32 | PortType::F32Buffer => port.meta.as_ref().map(|m| Arg::F32(m.default)),
+        PortType::I32 { meta: Some(m) } => Some(Arg::I32(m.default)),
+        PortType::Vocab {
+            enum_meta: Some(e), ..
+        } => e.resolve_arg(&Arg::I32(e.default as i32)),
+        _ => None,
+    }
+}
+
+/// What the unfed pipe `pipe` holds at rest and hands its consumer as it dissolves: the value set
+/// on it, else its declared default. `None` for a pipe that holds nothing (a note or bare signal
+/// pipe).
+fn pipe_seed(pipe: &Node) -> Option<Arg> {
+    let port = pipe.descriptor.inputs.first()?;
+    if let Some((_, arg)) = pipe.value_overrides.iter().find(|(p, _)| *p == 0) {
+        return Some(arg.clone());
+    }
+    port_default(port)
+}
+
 type Edge = (String, usize, String, usize);
 
 /// Whether `after` flattens to `before` with each `moved` address (and everything spliced under
 /// it) renamed, once each child input pipe at an address in `pipes` is spliced out of the wiring,
-/// as instantiate dissolves a pipe with one consumer. `Err` names the first difference.
-fn same_flattened(
+/// as instantiate dissolves a pipe with one consumer: a fed pipe hands its consumer its feeder,
+/// an unfed one the value it holds. `Err` names the first difference.
+pub(super) fn same_flattened(
     before: &Graph,
     after: &Graph,
     moved: &[(String, String)],
@@ -822,12 +870,34 @@ fn same_flattened(
     let renamed = |address: &str| renamed(address, moved);
     let at = |g: &Graph, key| g.nodes[key].address.to_string();
 
+    let mut seeded: BTreeMap<String, Vec<(usize, Arg)>> = BTreeMap::new();
+    for (key, pipe) in &after.nodes {
+        let fed = after.connections.iter().any(|c| c.dst == key);
+        if fed || !pipes.contains(&*pipe.address) {
+            continue;
+        }
+        let Some(seed) = pipe_seed(pipe) else {
+            continue;
+        };
+        for c in after.connections.iter().filter(|c| c.src == key) {
+            let consumer = &after.nodes[c.dst];
+            let landed = match consumer.descriptor.inputs[c.dst_port].ty.is_buffer() {
+                true => seed.as_f32().map(Arg::F32),
+                false => Some(seed.clone()),
+            };
+            let values = seeded.entry(consumer.address.to_string()).or_default();
+            values.extend(landed.map(|arg| (c.dst_port, arg)));
+        }
+    }
     let shapes_before: BTreeMap<String, Shape> = (before.nodes.values())
-        .map(|n| (renamed(&n.address), Shape::of(n)))
+        .map(|n| (renamed(&n.address), Shape::of(n, &[])))
         .collect();
     let shapes_after: BTreeMap<String, Shape> = (after.nodes.values())
         .filter(|n| !pipes.contains(&*n.address))
-        .map(|n| (n.address.to_string(), Shape::of(n)))
+        .map(|n| {
+            let seeded = seeded.get(&*n.address).map_or(&[][..], Vec::as_slice);
+            (n.address.to_string(), Shape::of(n, seeded))
+        })
         .collect();
     let keys: BTreeSet<&String> = shapes_before.keys().chain(shapes_after.keys()).collect();
     for key in keys {
