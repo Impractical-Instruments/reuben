@@ -14,8 +14,8 @@ mod resources;
 mod view;
 
 use reuben_api::authoring::{
-    RemoveInstrumentConstant, SetInstrumentConstant, SetInstrumentDescription, SetInstrumentInput,
-    SetInstrumentName, SetInstrumentNodeDescription,
+    RemoveInstrumentConstant, ReplaceInstrumentNode, SetInstrumentConstant,
+    SetInstrumentDescription, SetInstrumentInput, SetInstrumentName, SetInstrumentNodeDescription,
 };
 use reuben_api::engine::{Channel, ControlSendMessage};
 use reuben_api::tools::names;
@@ -24,6 +24,7 @@ use serde_json::Value;
 use self::interface::{Adding, PipeEdit};
 use self::model::{fields, pipe_field, Control, Drafts, Holds, Step, Target};
 use self::resources::ResourceEdit;
+use crate::canvas::palette::Palette;
 use crate::edit::{self, Verb};
 use crate::feedback::Feedback;
 use crate::sends::{self, Live, Replies};
@@ -52,6 +53,12 @@ enum Edit {
     Description(String),
     Pipe(PipeEdit),
     Resource(ResourceEdit),
+    /// The node at `address` changed to the operator type `type_name`, keeping each wire that
+    /// still fits.
+    Retype {
+        address: String,
+        type_name: String,
+    },
 }
 
 impl Edit {
@@ -116,6 +123,16 @@ impl Edit {
             ),
             Edit::Pipe(edit) => edit.verb(source, expect),
             Edit::Resource(edit) => edit.verb(source, expect),
+            Edit::Retype { address, type_name } => Verb::of(
+                names::REPLACE_INSTRUMENT_NODE,
+                &ReplaceInstrumentNode {
+                    source,
+                    address,
+                    type_name: Some(type_name),
+                    expect,
+                    ..Default::default()
+                },
+            ),
         }
     }
 }
@@ -127,6 +144,8 @@ pub struct Inspector {
     drafts: Drafts,
     adding: Adding,
     resource: resources::Draft,
+    /// The types a node can be changed to, from the header's type menu.
+    retype: Palette,
     /// Why the last live send did not reach the engine, until an edit or a send does.
     error: Option<String>,
     replies: Replies,
@@ -247,7 +266,11 @@ impl Inspector {
         };
         self.error = None;
         let landed = matches!(&result, Ok(result) if result.written);
-        if let (Edit::Resource(ResourceEdit::Slot { .. }), Ok(result)) = (&added, &result) {
+        let costs = matches!(
+            &added,
+            Edit::Resource(ResourceEdit::Slot { .. }) | Edit::Retype { .. }
+        );
+        if let (true, Ok(result)) = (costs, &result) {
             if let Some(noted) = Feedback::noted(&source, result) {
                 *session.feedback_mut() = Some(noted);
             }
@@ -1228,6 +1251,96 @@ mod tests {
             );
             assert!(landed);
             assert_eq!(rig.session.feedback(), None, "a landed edit lets it go");
+        });
+    }
+
+    /// Change `/filter` to `to` through the inspector's commit, against the document on screen.
+    fn retyped(rig: &mut Rig, to: &str) -> bool {
+        let channel = rig.channel_source();
+        let edit = Edit::Retype {
+            address: "/filter".into(),
+            type_name: to.into(),
+        };
+        Inspector::default().commit(edit, None, &mut rig.session, &channel)
+    }
+
+    fn feeding(rig: &Rig, address: &str, input: &str) -> Option<InputValue> {
+        (node(rig, address).inputs.into_iter())
+            .find(|i| i.name == input)
+            .map(|i| i.value)
+    }
+
+    fn reads_filter(rig: &Rig) -> bool {
+        matches!(
+            feeding(rig, "/trim", "a"),
+            Some(InputValue::Wire { from: WireSource::NodeOutput { node, .. } }) if node == "/filter"
+        )
+    }
+
+    #[test]
+    fn a_type_change_keeps_a_wire_that_still_fits() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("retype_keeps", INSTRUMENT);
+            assert!(
+                retyped(&mut rig, "djfilter"),
+                "{:?}",
+                rig.session.feedback()
+            );
+            assert_eq!(node(&rig, "/filter").type_name, "djfilter");
+            assert!(
+                matches!(
+                    feeding(&rig, "/filter", "audio"),
+                    Some(InputValue::Wire { from: WireSource::NodeOutput { node, .. } }) if node == "/voicer"
+                ),
+                "the same-named signal input stays wired"
+            );
+            assert!(reads_filter(&rig), "what read the old output reads the new");
+        });
+    }
+
+    #[test]
+    fn a_type_change_that_cuts_a_wire_is_written_and_says_so() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("retype_cuts", INSTRUMENT);
+            assert!(
+                retyped(&mut rig, "saturator"),
+                "{:?}",
+                rig.session.feedback()
+            );
+            assert!(
+                !matches!(
+                    feeding(&rig, "/filter", "cutoff"),
+                    Some(InputValue::Wire { .. })
+                ),
+                "saturator has no `cutoff` to wire"
+            );
+            let held = rig.session.feedback().expect("the cut is reported");
+            assert!(matches!(held, Feedback::Noted { .. }), "{held:?}");
+            assert!(
+                held.details().iter().any(|line| line.contains("cutoff")),
+                "{held:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn undoing_a_type_change_restores_the_type_and_its_wires() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("retype_undo", INSTRUMENT);
+            let before = node(&rig, "/filter");
+            assert!(
+                retyped(&mut rig, "saturator"),
+                "{:?}",
+                rig.session.feedback()
+            );
+            let channel = rig.channel_source();
+            let restored =
+                edit::restore(&mut rig.session, &channel, crate::session::Direction::Undo);
+            assert!(matches!(restored, edit::Restored::Landed), "{restored:?}");
+            let after = node(&rig, "/filter");
+            assert_eq!(after.type_name, before.type_name);
+            assert_eq!(after.inputs, before.inputs);
+            assert!(reads_filter(&rig));
         });
     }
 }

@@ -184,7 +184,15 @@ fn node(
     asks: &mut Vec<Ask>,
 ) {
     ui.heading(&node.address);
-    ui.weak(&node.type_name);
+    ui.menu_button(egui::RichText::new(&node.type_name).weak(), |ui| {
+        if let Some(type_name) = inspector.retype.ui_except(ui, &node.type_name) {
+            let edit = Edit::Retype {
+                address: node.address.clone(),
+                type_name,
+            };
+            asks.push(Ask::Edit(edit, Some(hash.to_string())));
+        }
+    });
     listed(ui, problems);
     let current = Current {
         text: node.description.as_deref().unwrap_or(""),
