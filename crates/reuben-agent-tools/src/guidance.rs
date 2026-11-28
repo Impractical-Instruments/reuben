@@ -7,8 +7,8 @@
 
 use reuben_api::authoring::{Answer, Refusal};
 use reuben_api::engine::{
-    is_engine_unanswered, is_engine_unreachable, EngineStatus, SwapResult, ENGINE_UNREACHABLE,
-    NOT_OFFERED,
+    is_engine_unanswered, is_engine_unreachable, is_no_document_open, is_not_offered, EngineStatus,
+    SwapResult, ENGINE_UNREACHABLE, NOT_OFFERED, NO_DOCUMENT_OPEN,
 };
 
 use crate::names;
@@ -40,6 +40,19 @@ fn where_the_names_are() -> String {
     )
 }
 
+/// The advice for an edit with nothing open to edit.
+fn open_one_first() -> String {
+    format!("open one with `{}` to edit it", names::OPEN_INSTRUMENT)
+}
+
+/// The next step for an open the host held for its user.
+fn check_later(requested: &str) -> String {
+    format!(
+        "check {} later: its source becomes {requested} if they accept",
+        names::GET_CURRENT_INSTRUMENT
+    )
+}
+
 /// The next step for a conflict on the `expect` guard.
 fn reconcile() -> String {
     format!(
@@ -55,7 +68,13 @@ pub fn guide_message(message: &str) -> String {
         format!("{message} {START_THE_ENGINE}")
     } else if is_engine_unanswered(message) {
         format!("{message} {}", reread_before_retrying())
-    } else if message.contains(NOT_OFFERED) {
+    } else if is_no_document_open(message) {
+        message.replacen(
+            NO_DOCUMENT_OPEN,
+            &format!("{NO_DOCUMENT_OPEN}; {}", open_one_first()),
+            1,
+        )
+    } else if is_not_offered(message) {
         message.replacen(
             NOT_OFFERED,
             &format!("{NOT_OFFERED}; {}", where_the_names_are()),
@@ -81,6 +100,22 @@ pub fn guide_status(answer: &mut Answer<EngineStatus>) {
     }
 }
 
+/// A document verb's answer, whose rejected edit may say there was nothing open to edit: the
+/// advice goes onto each error of its report.
+pub fn guide_edit(answer: &mut Answer<serde_json::Value>) {
+    let errors = answer
+        .output
+        .pointer_mut("/report/errors")
+        .and_then(serde_json::Value::as_array_mut);
+    for error in errors.into_iter().flatten() {
+        if let Some(message) = error.get_mut("message") {
+            if let Some(text) = message.as_str() {
+                *message = serde_json::Value::String(guide_message(text));
+            }
+        }
+    }
+}
+
 /// An `open_instrument` answer with the advice for what it reports: where the offered names are for
 /// a name not offered, and how to reconcile for a guard miss.
 pub fn guide_swap(answer: &mut Answer<SwapResult>) {
@@ -89,5 +124,8 @@ pub fn guide_swap(answer: &mut Answer<SwapResult>) {
     }
     if answer.output.conflict.is_some() {
         answer.summary = format!("{} — {}", answer.summary, reconcile());
+    }
+    if let Some(held) = &answer.output.held {
+        answer.summary = format!("{} — {}", answer.summary, check_later(&held.requested));
     }
 }

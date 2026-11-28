@@ -13,6 +13,4 @@ description = "The tools reuben advertises to an AI agent: the roster, the sente
 # The window's authoring half only: the guidance rewrites its answer and refusal types, and the
 # roster's tests hold every entry to the window's dispatcher.
 reuben-api = { path = "../reuben-api", default-features = false, features = ["authoring"] }
-
-[dev-dependencies]
 serde_json = { workspace = true }

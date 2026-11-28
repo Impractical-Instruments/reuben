@@ -1,6 +1,6 @@
 //! The one sentence each engine verb is advertised by.
 //!
-//! Same rule as the authoring half's prose: every string here ships to a model, so no rustdoc link
+//! Same rule as `authoring_prose`: every string here ships to a model, so no rustdoc link
 //! syntax, no issue numbers, no crate paths. Notes for humans go in `//` comments. Guarded over the
 //! real advertised surface by `advertised_prose_is_model_facing`.
 

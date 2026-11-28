@@ -13,6 +13,9 @@ pub const ENGINE_UNANSWERED: &str = "The engine took the request but gave no ans
 /// What a refusal says of a name outside what the host offers, after the name.
 pub const NOT_OFFERED: &str = "is not offered by this server";
 
+/// What the server says of an edit when no instrument document is open.
+pub const NO_DOCUMENT_OPEN: &str = "no instrument document is open";
+
 /// Whether `message` is the no-engine refusal.
 pub fn is_engine_unreachable(message: &str) -> bool {
     message.starts_with(ENGINE_UNREACHABLE)
@@ -21,6 +24,11 @@ pub fn is_engine_unreachable(message: &str) -> bool {
 /// Whether `message` is the refusal of a request the engine took and did not answer.
 pub fn is_engine_unanswered(message: &str) -> bool {
     message.starts_with(ENGINE_UNANSWERED)
+}
+
+/// Whether `message` says an edit found no open document.
+pub fn is_no_document_open(message: &str) -> bool {
+    message.contains(NO_DOCUMENT_OPEN)
 }
 
 /// Whether `message` refuses a name the host does not offer.

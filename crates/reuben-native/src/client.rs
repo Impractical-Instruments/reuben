@@ -12,12 +12,10 @@ use reuben_api::engine::{
     ENGINE_UNREACHABLE,
 };
 
+use reuben_agent_tools::guidance::START_THE_ENGINE;
+
 use crate::engine::{start_headless, EngineConfig, Instrument, RunningEngine, StartError};
 use crate::engine_channel::lexical_absolute;
-
-/// What the command line tells a user whose engine is not there, after the window's own statement
-/// that it is not.
-pub const START_THE_ENGINE: &str = "Start it in another terminal with `reuben play`, then retry.";
 
 /// A validate decodes every sample, and on a large library instrument that takes seconds.
 pub const CLI_READ_TIMEOUT: Duration = Duration::from_secs(30);

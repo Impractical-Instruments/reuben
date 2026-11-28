@@ -501,10 +501,7 @@ fn edit_or_refuse(
         return not_written(
             state,
             source,
-            vec![diag(
-                "no instrument document is open; open one with `open_instrument` to edit it"
-                    .to_string(),
-            )],
+            vec![diag(super::super::NO_DOCUMENT_OPEN.to_string())],
             Vec::new(),
         );
     };
@@ -1655,7 +1652,7 @@ mod tests {
             output["report"]["errors"][0]["message"]
                 .as_str()
                 .unwrap()
-                .contains("no instrument document is open; open one with `open_instrument`"),
+                .contains(crate::engine::NO_DOCUMENT_OPEN),
             "{output}"
         );
     }

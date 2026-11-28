@@ -59,8 +59,8 @@ pub use channel::{
 };
 pub use events::{Bus, Subscription};
 pub use messages::{
-    is_engine_unanswered, is_engine_unreachable, is_not_offered, ENGINE_UNANSWERED,
-    ENGINE_UNREACHABLE, NOT_OFFERED,
+    is_engine_unanswered, is_engine_unreachable, is_no_document_open, is_not_offered,
+    ENGINE_UNANSWERED, ENGINE_UNREACHABLE, NOT_OFFERED, NO_DOCUMENT_OPEN,
 };
 pub use result::{
     CurrentInstrument, EngineStatus, InstrumentList, SendOutput, SidecarInfo, StatusEndpoints,

@@ -160,8 +160,7 @@ fn open_answer(outcome: Result<SwapOutcome, ChannelError>) -> Result<Answer<Swap
             let summary = format!(
                 "not installed yet: the engine is embedded in reuben-editor, whose user has been \
                  asked whether to open {requested}; {playing} keeps playing. Not a failure and not \
-                 worth retrying — check get_current_instrument later: its source becomes \
-                 {requested} if they accept",
+                 worth retrying",
                 requested = held.requested
             );
             Ok(Answer {
@@ -793,17 +792,14 @@ mod tests {
         let held = answer.output.held.as_ref().expect("held payload");
         assert_eq!(held.requested, "groovebox");
         assert!(!answer.output.report.report.ok, "nothing installed");
-        for expected in [
-            "not installed yet",
-            "acid-techno keeps playing",
-            "get_current_instrument",
-        ] {
+        for expected in ["not installed yet", "acid-techno keeps playing"] {
             assert!(
                 answer.summary.contains(expected),
                 "{expected:?} missing from {}",
                 answer.summary
             );
         }
+        assert!(!answer.summary.contains("get_current_instrument"));
     }
 
     #[test]

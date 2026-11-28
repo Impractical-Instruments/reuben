@@ -204,3 +204,36 @@ fn the_advertised_meters_name_the_constants() {
         assert!(tool.contains(&spelled), "{spelled} not in {tool}");
     }
 }
+
+#[test]
+fn a_held_open_is_told_where_to_look_later() {
+    use reuben_api::engine::HeldSwap;
+    let mut answer = Answer {
+        output: SwapResult::held(HeldSwap {
+            requested: "b.json".to_string(),
+            playing: Some("a.json".to_string()),
+            content_hash: "h".to_string(),
+        }),
+        summary: "not installed yet".to_string(),
+    };
+    guide_swap(&mut answer);
+    assert_eq!(
+        answer.summary,
+        "not installed yet — check get_current_instrument later: its source becomes b.json if they accept"
+    );
+}
+
+#[test]
+fn an_edit_with_nothing_open_is_told_to_open_one() {
+    use reuben_agent_tools::guidance::guide_edit;
+    use reuben_api::engine::NO_DOCUMENT_OPEN;
+    let mut answer = Answer {
+        output: json!({ "report": { "errors": [{ "message": NO_DOCUMENT_OPEN }] } }),
+        summary: String::new(),
+    };
+    guide_edit(&mut answer);
+    assert_eq!(
+        answer.output["report"]["errors"][0]["message"],
+        "no instrument document is open; open one with `open_instrument` to edit it"
+    );
+}
