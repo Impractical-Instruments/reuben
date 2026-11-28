@@ -15,10 +15,11 @@
 //! It tracks the **set of held roots** so overlapping chords sound and release independently, and
 //! captures each root's tone count at press time, so a mid-hold `size` change can't orphan a
 //! note-off. A re-press of a held root releases its old chord before sounding the new one, so
-//! every note-on is paired with exactly one note-off. Past twelve held roots, a press first
-//! releases the least recently pressed root's tones, so no tone hangs and nothing grows on the
-//! render thread. Emits one note stream, upstream of the
-//! Voicer that fans it out to voices.
+//! every note-on is paired with exactly one note-off. A degree two held chords share is sounded
+//! once: its note-on goes out when the first chord claims it, its note-off when the last lets
+//! go, so the Voicer never doubles a pitch. Past twelve held roots, a press first releases the
+//! least recently pressed root's tones, so no tone hangs and nothing grows on the render thread.
+//! Emits one note stream, upstream of the Voicer that fans it out to voices.
 //!
 //! - input 0: `set` (`Note`) — a degree note; velocity > 0 = note-on, else note-off. The degree
 //!   is the chord root.
@@ -86,11 +87,21 @@ impl Chord {
         Self::default()
     }
 
-    /// Emit a note-off for each of `h`'s tones at `frame`.
-    fn release(io: &mut Io, frame: usize, h: &Held) {
+    /// Whether any held chord sounds `degree`. A degree's reference count is the number of held
+    /// chords listing it, so this is "count > 0" over at most [`MAX_HELD`] x [`MAX_TONES`] tones.
+    fn sounded(held: &[Held], degree: i32) -> bool {
+        held.iter()
+            .any(|h| h.tones.iter().take(h.count).any(|&t| t == degree))
+    }
+
+    /// Emit a note-off at `frame` for each of `h`'s tones that no chord in `held` still sounds.
+    /// `h` must already be out of `held`.
+    fn release(io: &mut Io, frame: usize, held: &[Held], h: &Held) {
         for &t in h.tones.iter().take(h.count) {
-            io.write(OUT_DEGREES)
-                .emit(frame, Note::new(Pitch::Degree(t), 0.0));
+            if !Self::sounded(held, t) {
+                io.write(OUT_DEGREES)
+                    .emit(frame, Note::new(Pitch::Degree(t), 0.0));
+            }
         }
     }
 }
@@ -140,28 +151,29 @@ impl Operator for Chord {
                 let held = self.held.iter().any(|h| h.root == root);
                 if !held && self.held.len() == MAX_HELD {
                     let oldest = self.held.remove(0);
-                    Self::release(io, frame, &oldest);
+                    Self::release(io, frame, &self.held, &oldest);
                 }
-                // A re-press re-sounds the root: it releases its whole old chord and goes last, as the
-                // most recently pressed. Every old tone needs its note-off here, shared or not: the
-                // Voicer gives each note-on its own voice, and the eventual release sends one
-                // note-off per tone of the new record only.
+                // A re-press re-sounds the root: it releases its old chord (the tones no other held
+                // chord sounds) and goes last, as the most recently pressed.
                 if let Some(idx) = self.held.iter().position(|h| h.root == root) {
                     let old = self.held.remove(idx);
-                    Self::release(io, frame, &old);
+                    Self::release(io, frame, &self.held, &old);
                 }
-                // Emit a note-on per chord tone, and remember the tone set for release.
+                // Emit a note-on per chord tone no held chord already sounds, and remember the full
+                // tone set for release.
                 let (tones, count) = chord_tones(root, size);
                 for &t in tones.iter().take(count) {
-                    io.write(OUT_DEGREES)
-                        .emit(frame, Note::new(Pitch::Degree(t), 1.0));
+                    if !Self::sounded(&self.held, t) {
+                        io.write(OUT_DEGREES)
+                            .emit(frame, Note::new(Pitch::Degree(t), 1.0));
+                    }
                 }
                 self.held.push(Held { root, tones, count });
             } else {
-                // Release: emit a note-off for each tone of the matching held root, if any.
+                // Release the matching held root, if any.
                 if let Some(idx) = self.held.iter().position(|h| h.root == root) {
                     let h = self.held.remove(idx);
-                    Self::release(io, frame, &h);
+                    Self::release(io, frame, &self.held, &h);
                 }
             }
         }
@@ -421,6 +433,66 @@ mod tests {
         );
         let (ons, offs) = ons_offs(&emits);
         assert_eq!(ons, offs, "every note-on has exactly one note-off");
+    }
+
+    /// `(degree, velocity)` pairs of the emits at `frame`, in emit order.
+    fn at(emits: &[Emit], frame: usize) -> Vec<(i32, f32)> {
+        emits
+            .iter()
+            .filter(|e| e.frame == frame)
+            .map(|e| (deg(e), vel(e)))
+            .collect()
+    }
+
+    #[test]
+    fn a_degree_shared_by_two_held_chords_is_emitted_once() {
+        // Root 0 = 0,2,4; root 2 = 2,4,6. Degrees 2 and 4 are already sounding at frame 10, so
+        // only 6 is a note-on.
+        let emits = run(128, 3.0, &[set(0, 1.0, 0), set(2, 1.0, 10)]);
+        assert_eq!(at(&emits, 0), vec![(0, 1.0), (2, 1.0), (4, 1.0)]);
+        assert_eq!(at(&emits, 10), vec![(6, 1.0)]);
+    }
+
+    #[test]
+    fn releasing_one_chord_keeps_the_degrees_another_still_holds() {
+        let emits = run(
+            256,
+            3.0,
+            &[set(0, 1.0, 0), set(2, 1.0, 10), set(0, 0.0, 20), set(2, 0.0, 30)],
+        );
+        assert_eq!(at(&emits, 20), vec![(0, 0.0)]);
+        assert_eq!(at(&emits, 30), vec![(2, 0.0), (4, 0.0), (6, 0.0)]);
+        let (ons, offs) = ons_offs(&emits);
+        assert_eq!(ons, offs, "every note-on has exactly one note-off");
+    }
+
+    #[test]
+    fn a_re_press_releases_the_old_chord_and_resounds_the_degrees_it_alone_held() {
+        // Root 0 and root 2 held; root 0 re-pressed. Its old degrees go off only where root 2 does
+        // not hold them, and the new chord sounds only what is then silent.
+        let emits = run(
+            128,
+            3.0,
+            &[set(0, 1.0, 0), set(2, 1.0, 10), set(0, 1.0, 20), set(0, 0.0, 30), set(2, 0.0, 40)],
+        );
+        assert_eq!(at(&emits, 20), vec![(0, 0.0), (0, 1.0)]);
+        assert_eq!(at(&emits, 30), vec![(0, 0.0)]);
+        assert_eq!(at(&emits, 40), vec![(2, 0.0), (4, 0.0), (6, 0.0)]);
+        let (ons, offs) = ons_offs(&emits);
+        assert_eq!(ons, offs, "every note-on has exactly one note-off");
+    }
+
+    #[test]
+    fn eviction_releases_only_degrees_no_other_held_chord_sounds() {
+        // Roots 0,2,4,...,22 held (twelve); each chord shares its upper two tones with the next.
+        // A thirteenth press evicts root 0: of 0,2,4 only degree 0 is sounded by no other chord.
+        let mut events: Vec<_> = (0..MAX_HELD as i32).map(|r| set(2 * r, 1.0, r as usize)).collect();
+        events.push(set(100, 1.0, 100));
+        let emits = run(128, 3.0, &events);
+        assert_eq!(
+            at(&emits, 100),
+            vec![(0, 0.0), (100, 1.0), (102, 1.0), (104, 1.0)]
+        );
     }
 
     /// Hand-rolled single-block runner for the tests that change the held `size` between blocks
