@@ -1,8 +1,9 @@
 //! The installed-Plan **manifest** and the swap **survivor key** — per node, its fully-qualified
 //! address, operator type, and instantiate-time identity fingerprint (a content hash over its
-//! normalized `config` plus everything it resolved at Instantiate) — and every input latch a live
-//! message can set, with what it holds at rest. [`Manifest::diff`] turns two manifests into the
-//! migration table the render side transplants by box swap.
+//! normalized `config` plus everything it resolved at Instantiate) — every input latch a live
+//! message can set, with what it holds at rest, and every input latch one node's output feeds.
+//! [`Manifest::diff`] turns two manifests into the migration table the render side transplants by
+//! box swap.
 //!
 //! This is off-thread load-time work (no RT constraint) and, like the rest of core, OS-free.
 
@@ -12,8 +13,9 @@ use crate::format::{NodeDoc, NormalizedDoc, ResourceSource};
 use crate::resources::ResourceResolver;
 use crate::DiffSummary;
 use reuben_core::coordinator::MigrationTable;
-use reuben_core::descriptor::{Descriptor, PortType};
-use reuben_core::plan::{InterfaceAt, LatchRoute, LiveCarry, LiveSlot, Plan};
+use reuben_core::descriptor::{Descriptor, Port, PortType};
+use reuben_core::message::Arg;
+use reuben_core::plan::{InterfaceAt, LatchRoute, LiveCarry, LiveSlot, Plan, PortKind};
 use reuben_core::registry::Registry;
 use reuben_core::resources::SampleBuffer;
 
@@ -42,6 +44,27 @@ pub struct Manifest {
     /// Every unwired input latch, by the address a live message names it with. Read from the Plan
     /// before it renders ([`Plan::live_slots`]), so each `seed` is the document's value.
     pub slots: Vec<LiveSlot>,
+    /// Every non-Event input latch exactly one node output feeds, read from the Plan before it
+    /// renders, so each `seed` is what the latch holds until its feeder first sends.
+    pub wired: Vec<WiredLatch>,
+    /// Per dissolved interface pipe ([`InterfaceAt::Alias`] index), the `(node, port)` latch its
+    /// value lands in.
+    pub aliases: Vec<(usize, usize)>,
+}
+
+/// An input latch one node's message output feeds, by Plan indices.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WiredLatch {
+    /// The consumer's Plan index.
+    pub node: usize,
+    /// The consumer's input port.
+    pub port: usize,
+    /// The feeder's Plan index and (all-outputs) output port.
+    pub feeder: (usize, usize),
+    /// What the latch holds before the feeder first sends.
+    pub seed: Arg,
+    /// The feeder's output port and the consumer's input port.
+    pub ports: (Port, Port),
 }
 
 impl Manifest {
@@ -63,6 +86,14 @@ impl Manifest {
     ///
     /// Everything else takes the new document's value, including a value that compares unequal
     /// to itself (a NaN seed).
+    ///
+    /// Separately, a **wired held latch** keeps what its feeder last sent when its node and its
+    /// feeder both survive, the same output port feeds the same input port on both sides, both
+    /// ports are unchanged, and so is the latch's seed. A surviving feeder decides what it sends
+    /// next against state its box kept, and the latch holds the last thing it sent, so the
+    /// consumer sees exactly the changes it would have seen had no Swap happened. A consumer that
+    /// does not survive starts from its seed: its box is fresh, and an edge it detects against a
+    /// carried level would be off the producer's grid.
     pub fn diff(&self, new: &Manifest) -> (MigrationTable, DiffSummary) {
         // Addresses are unique within a Plan (the loader rejects duplicates), so an address keys a
         // node unambiguously. Old side maps address -> (plan index, identity).
@@ -111,8 +142,73 @@ impl Manifest {
             added,
             removed,
         };
-        let live_values = self.carried(new, &survivors);
-        (MigrationTable::new(survivors, live_values), diff)
+        let surviving: BTreeSet<(usize, usize)> = survivors.iter().copied().collect();
+        let live_values = self.carried(new, &surviving);
+        let held_latches = self.held(new, &surviving);
+        debug_assert!(
+            self.disjoint(new, &live_values, &held_latches),
+            "a latch both carried as a live value and held: {live_values:?} {held_latches:?}"
+        );
+        let table = MigrationTable::new(survivors, live_values).with_held_latches(held_latches);
+        (table, diff)
+    }
+
+    /// Whether no latch on either side is a place both `live` and `held` write.
+    fn disjoint(&self, new: &Manifest, live: &[LiveCarry], held: &[LiveCarry]) -> bool {
+        // `false` marks a place in the old Plan, `true` one in the new.
+        let places = |carries: &[LiveCarry]| {
+            let mut set: BTreeSet<(bool, (usize, usize))> = BTreeSet::new();
+            for c in carries {
+                let (from, to) = match *c {
+                    LiveCarry::Latch { from, to } => (Some(from), Some(to)),
+                    LiveCarry::Interface { from, to } => {
+                        (self.interface_latch(from), new.interface_latch(to))
+                    }
+                };
+                set.extend(from.map(|p| (false, p)));
+                set.extend(to.map(|p| (true, p)));
+            }
+            set
+        };
+        places(live).is_disjoint(&places(held))
+    }
+
+    /// The node latch where this Plan keeps interface input `at`'s value.
+    fn interface_latch(&self, at: InterfaceAt) -> Option<(usize, usize)> {
+        match at {
+            InterfaceAt::Pipe(node) => Some((node, 0)),
+            InterfaceAt::Alias(i) => self.aliases.get(i).copied(),
+        }
+    }
+
+    /// The wired held latches [`Manifest::diff`] carries (see there for the rule). A latch is keyed
+    /// by its node's address and port, which name one place per side, so no place is written
+    /// twice; and none is one [`Manifest::carried`] writes, which writes only latches nothing feeds
+    /// and the consumers of dissolved pipes nothing feeds, whose feeder is no node.
+    fn held(&self, new: &Manifest, survivors: &BTreeSet<(usize, usize)>) -> Vec<LiveCarry> {
+        let old_by_place: BTreeMap<(&str, usize), &WiredLatch> = (self.wired.iter())
+            .map(|w| ((self.nodes[w.node].address.as_str(), w.port), w))
+            .collect();
+        let mut carried = Vec::new();
+        for nw in &new.wired {
+            let place = (new.nodes[nw.node].address.as_str(), nw.port);
+            let Some(ow) = old_by_place.get(&place) else {
+                continue;
+            };
+            // A survivor pair shares its address, so these name the same consumer and feeder.
+            let kept = survivors.contains(&(ow.node, nw.node))
+                && survivors.contains(&(ow.feeder.0, nw.feeder.0))
+                && ow.feeder.1 == nw.feeder.1
+                && ow.ports == nw.ports
+                && ow.seed == nw.seed;
+            if kept {
+                carried.push(LiveCarry::Latch {
+                    from: (ow.node, ow.port),
+                    to: (nw.node, nw.port),
+                });
+            }
+        }
+        carried
     }
 
     /// The addresses of this (new) manifest's interface inputs that `carried` lands no live value
@@ -134,10 +230,9 @@ impl Manifest {
 
     /// The live values [`Manifest::diff`] carries (see there for the rule). An address names one
     /// place per side and pairs once, so no place is written twice.
-    fn carried(&self, new: &Manifest, survivors: &[(usize, usize)]) -> Vec<LiveCarry> {
+    fn carried(&self, new: &Manifest, survivors: &BTreeSet<(usize, usize)>) -> Vec<LiveCarry> {
         let old_by_addr: BTreeMap<&str, &LiveSlot> =
             self.slots.iter().map(|s| (s.address.as_str(), s)).collect();
-        let survivors: BTreeSet<(usize, usize)> = survivors.iter().copied().collect();
         let mut carried = Vec::new();
         for ns in &new.slots {
             let Some(os) = old_by_addr.get(ns.address.as_str()) else {
@@ -229,7 +324,45 @@ pub fn build_manifest(
     Manifest {
         nodes,
         slots: plan.live_slots(),
+        wired: wired_latches(plan),
+        aliases: (plan.input_aliases().iter())
+            .map(|a| (a.node, a.dst_port))
+            .collect(),
     }
+}
+
+/// Every non-Event input latch of `plan` exactly one node output feeds, in (node, port) order. An
+/// input more than one wire feeds holds whichever sent last, which no single feeder's survival
+/// accounts for, so it is left out.
+fn wired_latches(plan: &Plan) -> Vec<WiredLatch> {
+    let nodes = plan.nodes();
+    let mut feeders: BTreeMap<(usize, usize), Vec<(usize, usize)>> = BTreeMap::new();
+    for (src, n) in nodes.iter().enumerate() {
+        for (out, targets) in n.out_targets.iter().enumerate() {
+            for &(dst, port) in targets {
+                feeders.entry((dst, port)).or_default().push((src, out));
+            }
+        }
+    }
+    (feeders.into_iter())
+        .filter_map(|((node, port), feeders)| {
+            let [feeder] = feeders[..] else { return None };
+            let consumer = nodes.get(node)?;
+            if consumer.input_kinds.get(port) == Some(&PortKind::Event) {
+                return None;
+            }
+            Some(WiredLatch {
+                node,
+                port,
+                feeder,
+                seed: consumer.latch.get(port)?.clone(),
+                ports: (
+                    nodes[feeder.0].descriptor.outputs.get(feeder.1)?.clone(),
+                    consumer.descriptor.inputs.get(port)?.clone(),
+                ),
+            })
+        })
+        .collect()
 }
 
 /// Depth cap for the recursive content walk. A document that successfully built has no resource
@@ -928,6 +1061,8 @@ mod tests {
                 fingerprint: Some(1),
             }],
             slots: vec![slot(route)],
+            wired: Vec::new(),
+            aliases: vec![(0, 0)],
         };
         let node = LatchRoute::Node { node: 0, port: 0 };
         let pipe = LatchRoute::Interface(InterfaceAt::Pipe(0));
@@ -946,5 +1081,134 @@ mod tests {
         ] {
             assert_eq!(carries(old, new), expected, "{old:?} -> {new:?}");
         }
+    }
+
+    /// `/m.b` is wired from `feeder`'s held `out`; `/k` and `/k2` compute `a · b` from constants,
+    /// `/k`'s `b` being `kb`. `consumer` names the node reading it.
+    fn held_doc(feeder: &str, consumer: &str, kb: f32) -> String {
+        format!(
+            r#"{{ "format_version": 3, "instrument": "p",
+                 "interface": {{ "outputs": {{ "out": {{ "from": "/out.audio" }} }} }},
+                 "nodes": [
+                   {{ "type": "mul_f32_value", "address": "/k", "inputs": {{ "a": 1.0, "b": {kb} }} }},
+                   {{ "type": "mul_f32_value", "address": "/k2", "inputs": {{ "a": 1.0, "b": 1.0 }} }},
+                   {{ "type": "mul_f32_signal", "address": "{consumer}",
+                      "inputs": {{ "a": 0.5, "b": {{ "from": "{feeder}.out" }} }} }},
+                   {{ "type": "output", "address": "/out",
+                      "inputs": {{ "audio": {{ "from": "{consumer}.out" }} }} }} ] }}"#
+        )
+    }
+
+    /// The `(consumer address, port)` places whose wired latch `table` carries onto the same
+    /// place.
+    fn held_places(old: &Manifest, new: &Manifest, table: &MigrationTable) -> Vec<(String, usize)> {
+        (table.held_latches().iter())
+            .map(|c| match *c {
+                LiveCarry::Latch {
+                    from: (o, op),
+                    to: (n, np),
+                } => {
+                    assert_eq!(old.nodes[o].address, new.nodes[n].address);
+                    assert_eq!(op, np);
+                    (new.nodes[n].address.clone(), np)
+                }
+                LiveCarry::Interface { .. } => panic!("a held latch is a node's latch"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_wired_latch_carries_while_its_node_its_feeder_and_its_wire_survive() {
+        let resolver = MemoryResolver::new();
+        let base = manifest_for(&held_doc("/k", "/m", 1.0), &resolver);
+        let held = |new: &str| {
+            let new = manifest_for(new, &resolver);
+            held_places(&base, &new, &base.diff(&new).0)
+        };
+        // `mul_f32_signal` declares `a` (port 0) then `b` (port 1).
+        let b = vec![("/m".to_string(), 1)];
+        assert_eq!(held(&held_doc("/k", "/m", 1.0)), b, "nothing edited");
+        assert_eq!(
+            held(&held_doc("/k", "/m", 2.0)),
+            b,
+            "the feeder's own input edited: it survives and decides what it sends next"
+        );
+        assert!(
+            held(&held_doc("/k2", "/m", 1.0)).is_empty(),
+            "rewired to another feeder"
+        );
+        assert!(
+            held(&held_doc("/k", "/n", 1.0)).is_empty(),
+            "the consumer renamed: a new consumer starts from its seed"
+        );
+        let renamed_feeder = held_doc("/k", "/m", 1.0)
+            .replace(r#""address": "/k","#, r#""address": "/j","#)
+            .replace(r#""from": "/k.out""#, r#""from": "/j.out""#);
+        assert!(renamed_feeder.contains(r#""from": "/j.out""#));
+        assert!(
+            held(&renamed_feeder).is_empty(),
+            "a new feeder sends from scratch"
+        );
+    }
+
+    #[test]
+    fn a_wired_latch_is_never_a_live_value_and_outlasts_dropping_them() {
+        let resolver = MemoryResolver::new();
+        let base = manifest_for(&held_doc("/k", "/m", 1.0), &resolver);
+        let (table, _) = base.diff(&base);
+        let live: Vec<_> = (table.live_values().iter())
+            .filter_map(|c| match *c {
+                LiveCarry::Latch { to, .. } => Some(to),
+                LiveCarry::Interface { .. } => None,
+            })
+            .collect();
+        for c in table.held_latches() {
+            let LiveCarry::Latch { to, .. } = *c else {
+                panic!("a held latch is a node's latch")
+            };
+            assert!(!live.contains(&to), "{to:?} carried twice");
+        }
+        let opened = table.without_live_values();
+        assert_eq!(
+            held_places(&base, &base, &opened),
+            vec![("/m".to_string(), 1)],
+            "opening drops live values, not what a surviving feeder sent"
+        );
+    }
+
+    #[test]
+    fn a_wired_latch_whose_feeder_changed_fingerprint_starts_from_its_seed() {
+        let resolver = MemoryResolver::new();
+        let base = manifest_for(&held_doc("/k", "/m", 1.0), &resolver);
+        let mut rebuilt = base.clone();
+        let k = (rebuilt.nodes.iter_mut())
+            .find(|n| n.address == "/k")
+            .expect("the feeder is a node");
+        k.fingerprint = k.fingerprint.map(|f| f ^ 1);
+        let (table, diff) = base.diff(&rebuilt);
+        assert_eq!(diff.state_reset, vec!["/k".to_string()]);
+        assert!(
+            held_places(&base, &rebuilt, &table).is_empty(),
+            "a rebuilt feeder sends from scratch"
+        );
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "both carried as a live value and held")]
+    fn a_latch_carried_both_ways_trips_the_disjointness_check() {
+        // Not a shape a Plan builds: one latch offered as a live value and fed by a wire.
+        let mut m = manifest_for(&held_doc("/k", "/m", 1.0), &MemoryResolver::new());
+        let w = m.wired[0].clone();
+        m.slots.push(LiveSlot {
+            address: "/overlap".to_string(),
+            seed: w.seed.clone(),
+            typed_by: w.ports.1.clone(),
+            route: LatchRoute::Node {
+                node: w.node,
+                port: w.port,
+            },
+        });
+        let _ = m.diff(&m);
     }
 }

@@ -580,8 +580,10 @@ fn build_engine(
 mod tests {
     use super::*;
     use crate::resources::MemoryResolver;
+    use crate::DiffSummary;
     use reuben_core::coordinator::{MigrationTable, RenderMailbox};
     use reuben_core::message::Arg;
+    use reuben_core::plan::LiveCarry;
     use reuben_core::resources::SampleBuffer;
     use std::sync::{Arc, Mutex};
 
@@ -628,6 +630,9 @@ mod tests {
                 bundle
                     .engine
                     .carry_live_values(&mut self.engine, bundle.migration.live_values());
+                bundle
+                    .engine
+                    .carry_live_values(&mut self.engine, bundle.migration.held_latches());
                 let dropped = self.engine.take_dropped_wired_writes();
                 bundle.engine.credit_dropped_wired_writes(dropped);
                 let dropped = self.engine.take_dropped_unprepared();
@@ -657,6 +662,14 @@ mod tests {
             let mut buf = vec![0.0f32; frames * ch];
             self.engine.fill(&mut buf);
             buf.iter().fold(0.0f32, |m, &s| m.max(s.abs()))
+        }
+
+        /// Render `frames` and return channel 0 of the last frame.
+        fn render_last(&mut self, frames: usize) -> f32 {
+            let ch = self.engine.channels();
+            let mut buf = vec![0.0f32; frames * ch];
+            self.engine.fill(&mut buf);
+            buf[(frames - 1) * ch]
         }
     }
 
@@ -2370,6 +2383,203 @@ mod tests {
             second.report.ok,
             "second swap installs: {:?}",
             second.report
+        );
+    }
+
+    /// 120 BPM: a beat every 24 000 frames, `/clk.gate` high for the first 12 000.
+    const GATE_HIGH: usize = 12_000;
+
+    /// `/clk.gate` drives each envelope in `envs`; `listen` (one of them) is the master output, so
+    /// a rendered sample is its level. `/x` is an unrelated node whose `b` an edit changes.
+    fn gated_doc(envs: &[&str], listen: &str, x_b: f32) -> String {
+        let envs: String = (envs.iter())
+            .map(|a| {
+                format!(
+                    r#"{{ "type": "envelope", "address": "{a}",
+                         "inputs": {{ "gate": {{ "from": "/clk.gate" }}, "attack": 0.001,
+                                      "decay": 0.001, "sustain": 0.8, "release": 0.05 }} }},"#
+                )
+            })
+            .collect();
+        format!(
+            r#"{{ "format_version": 3, "instrument": "g",
+                 "interface": {{ "outputs": {{ "out": {{ "from": "/out.audio" }} }} }},
+                 "nodes": [
+                   {{ "type": "clock", "address": "/clk", "inputs": {{ "tempo": 120.0 }} }},
+                   {envs}
+                   {{ "type": "mul_f32_value", "address": "/x",
+                      "inputs": {{ "a": 1.0, "b": {x_b} }} }},
+                   {{ "type": "output", "address": "/out",
+                      "inputs": {{ "audio": {{ "from": "{listen}.cv" }} }} }} ] }}"#
+        )
+    }
+
+    /// Install `initial`, render `before` frames, swap to `edited`, and return the level of the
+    /// last of `after` further frames.
+    fn level_after_gated_swap(initial: &str, before: usize, edited: &str, after: usize) -> f32 {
+        level_after_gated_swap_in(MemoryResolver::new(), initial, before, edited, after)
+    }
+
+    fn level_after_gated_swap_in(
+        resolver: MemoryResolver,
+        initial: &str,
+        before: usize,
+        edited: &str,
+        after: usize,
+    ) -> f32 {
+        let (mut coord, side, _w) =
+            Coordinator::install_initial(initial, Registry::builtin(), Box::new(resolver), cfg())
+                .expect("initial install");
+        let mut rig = RenderRig::new(side);
+        rig.render_peak(before);
+        let report = coord.swap_document(edited);
+        assert!(report.report.ok, "swap should succeed: {:?}", report.report);
+        let diff = report
+            .diff
+            .as_ref()
+            .expect("an installed swap reports its diff");
+        assert!(
+            diff.state_reset.is_empty(),
+            "every kept node survives: {diff:?}"
+        );
+        rig.poll_install();
+        coord.try_reclaim();
+        rig.render_last(after)
+    }
+
+    #[test]
+    fn a_surviving_envelope_on_a_high_clock_gate_holds_across_an_unrelated_edit() {
+        // The edit lands in the high half of the first beat; 0.05 s of release would take the
+        // envelope from sustain to silence well before the gate's real fall.
+        let level = level_after_gated_swap(
+            &gated_doc(&["/env"], "/env", 1.0),
+            6_016,
+            &gated_doc(&["/env"], "/env", 2.0),
+            GATE_HIGH - 6_016 - 512,
+        );
+        assert!(
+            close(level, 0.8),
+            "the envelope holds sustain while the gate stays high: level {level}"
+        );
+    }
+
+    #[test]
+    fn an_envelope_added_while_the_clock_gate_is_high_waits_for_the_next_rising_edge() {
+        // A new consumer starts at its default, so a gate already high is no rising edge for it.
+        let idle = level_after_gated_swap(
+            &gated_doc(&["/env"], "/env", 1.0),
+            6_016,
+            &gated_doc(&["/env", "/env2"], "/env2", 1.0),
+            GATE_HIGH - 6_016 - 512,
+        );
+        assert_eq!(idle, 0.0, "the new envelope stays idle: level {idle}");
+        let attacked = level_after_gated_swap(
+            &gated_doc(&["/env"], "/env", 1.0),
+            6_016,
+            &gated_doc(&["/env", "/env2"], "/env2", 1.0),
+            2 * GATE_HIGH - 6_016 + 512,
+        );
+        assert!(
+            close(attacked, 0.8),
+            "the new envelope attacks on the next beat: level {attacked}"
+        );
+    }
+
+    #[test]
+    fn a_surviving_envelope_inside_a_subpatch_holds_across_an_unrelated_edit() {
+        // The child's `gate` boundary has one consumer, so it dissolves: `/clk.gate` feeds
+        // `/s/env.gate` directly.
+        let child = r#"{ "format_version": 3, "instrument": "c",
+            "interface": {
+              "inputs": { "gate": { "type": "f32", "default": 0.0 } },
+              "outputs": { "out": { "from": "/env.cv" } } },
+            "nodes": [
+              { "type": "envelope", "address": "/env",
+                "inputs": { "gate": { "from": "/gate" }, "attack": 0.001, "decay": 0.001,
+                            "sustain": 0.8, "release": 0.05 } } ] }"#;
+        let host = |x_b: f32| {
+            format!(
+                r#"{{ "format_version": 4, "instrument": "h",
+                     "resources": {{ "child": "lib/child" }},
+                     "interface": {{ "outputs": {{ "out": {{ "from": "/out.audio" }} }} }},
+                     "nodes": [
+                       {{ "type": "clock", "address": "/clk", "inputs": {{ "tempo": 120.0 }} }},
+                       {{ "type": "subpatch", "address": "/s", "patch": "child",
+                          "inputs": {{ "gate": {{ "from": "/clk.gate" }} }} }},
+                       {{ "type": "mul_f32_value", "address": "/x",
+                          "inputs": {{ "a": 1.0, "b": {x_b} }} }},
+                       {{ "type": "output", "address": "/out",
+                          "inputs": {{ "audio": {{ "from": "/s.out" }} }} }} ] }}"#
+            )
+        };
+        let mut lib = MemoryResolver::new();
+        lib.insert_text("lib/child", child);
+        let level =
+            level_after_gated_swap_in(lib, &host(1.0), 6_016, &host(2.0), GATE_HIGH - 6_016 - 512);
+        assert!(
+            close(level, 0.8),
+            "the envelope holds sustain while the gate stays high: level {level}"
+        );
+    }
+
+    /// `/m.b` is wired from `/k.out`, where `/k` is a held-Value node of type `k_type`; `m_a` is
+    /// `/m`'s unrelated constant.
+    fn feeder_doc(k_type: &str, m_a: f32) -> String {
+        format!(
+            r#"{{ "format_version": 3, "instrument": "f",
+                 "interface": {{ "outputs": {{ "out": {{ "from": "/out.audio" }} }} }},
+                 "nodes": [
+                   {{ "type": "{k_type}", "address": "/k", "inputs": {{ "a": 0.25, "b": 0.5 }} }},
+                   {{ "type": "mul_f32_signal", "address": "/m",
+                      "inputs": {{ "a": {m_a}, "b": {{ "from": "/k.out" }} }} }},
+                   {{ "type": "output", "address": "/out",
+                      "inputs": {{ "audio": {{ "from": "/m.out" }} }} }} ] }}"#
+        )
+    }
+
+    /// Swap `initial` to `edited` and return the Swap's diff and the wired latches its migration
+    /// table holds.
+    fn held_by_swap(initial: &str, edited: &str) -> (DiffSummary, Vec<LiveCarry>) {
+        let (mut coord, side, _w) = Coordinator::install_initial(
+            initial,
+            Registry::builtin(),
+            Box::new(MemoryResolver::new()),
+            cfg(),
+        )
+        .expect("initial install");
+        let mut rig = RenderRig::new(side);
+        rig.render_peak(256);
+        let report = coord.swap_document(edited);
+        assert!(report.report.ok, "swap should succeed: {:?}", report.report);
+        let bundle = rig
+            .mailbox
+            .take_install()
+            .expect("the swap filled the slot");
+        (
+            report.diff.expect("an installed swap reports its diff"),
+            bundle.migration.held_latches().to_vec(),
+        )
+    }
+
+    #[test]
+    fn a_surviving_consumer_of_a_rebuilt_feeder_starts_from_its_seed() {
+        // No held-Value Operator takes a config today, so an operator-type change at the same
+        // address is how a feeder fails to survive while its wire and ports stay the same:
+        // `mul_f32_value` and `add_f32_value` declare identical `out` ports.
+        let initial = feeder_doc("mul_f32_value", 1.0);
+        let (kept, held) = held_by_swap(&initial, &feeder_doc("mul_f32_value", 0.5));
+        assert!(kept.state_reset.is_empty(), "{kept:?}");
+        assert_eq!(
+            held.len(),
+            1,
+            "a surviving feeder's latch carries: {held:?}"
+        );
+        let (rebuilt, held) = held_by_swap(&initial, &feeder_doc("add_f32_value", 1.0));
+        assert_eq!(rebuilt.state_reset, vec!["/k".to_string()]);
+        assert!(!rebuilt.state_reset.contains(&"/m".to_string()));
+        assert!(
+            held.is_empty(),
+            "a rebuilt feeder's consumer resets: {held:?}"
         );
     }
 }

@@ -168,3 +168,59 @@ fn carrying_live_values_across_a_swap_never_allocates_or_frees() {
         "level=0.7 carried through: peak {peak}"
     );
 }
+
+/// `/clk.gate` (30 BPM: high for the first 48 000 frames of each beat) drives `/env`, whose level is
+/// the master output; `/x` is an unrelated node whose `b` an edit changes.
+fn gated_doc(x_b: f32) -> String {
+    format!(
+        r#"{{ "format_version": 3, "instrument": "g",
+             "interface": {{ "outputs": {{ "out": {{ "from": "/out.audio" }} }} }},
+             "nodes": [
+               {{ "type": "clock", "address": "/clk", "inputs": {{ "tempo": 30.0 }} }},
+               {{ "type": "envelope", "address": "/env",
+                  "inputs": {{ "gate": {{ "from": "/clk.gate" }}, "attack": 0.001,
+                               "decay": 0.001, "sustain": 0.8, "release": 0.05 }} }},
+               {{ "type": "mul_f32_value", "address": "/x", "inputs": {{ "a": 1.0, "b": {x_b} }} }},
+               {{ "type": "output", "address": "/out",
+                  "inputs": {{ "audio": {{ "from": "/env.cv" }} }} }} ] }}"#
+    )
+}
+
+#[test]
+fn carrying_a_wired_held_latch_across_a_swap_never_allocates_or_frees() {
+    let (one, two) = (gated_doc(1.0), gated_doc(2.0));
+    let (mut coord, side, _w) = Coordinator::install_initial(
+        &one,
+        Registry::builtin(),
+        Box::new(MemoryResolver::new()),
+        cfg(),
+    )
+    .expect("initial install");
+    let mut slot = RenderSlot::new(side);
+    let ch = slot.channels();
+    let mut out = vec![0.0f32; 16 * BLOCK * ch];
+    for _ in 0..4 {
+        slot.fill(&mut out);
+    }
+    assert_counter_is_live();
+
+    // Every swap lands, and the envelope is heard, inside the gate's first high half.
+    let mut block = vec![0.0f32; BLOCK * ch];
+    for next in [&two, &one, &two] {
+        let report = coord.swap_document(next);
+        assert!(report.report.ok, "swap should install: {:?}", report.report);
+        assert!(report.diff.as_ref().unwrap().state_reset.is_empty());
+        assert_install_step_heap_neutral(&mut coord, &mut slot, BLOCK);
+        let after = measure(|| {
+            for _ in 0..24 {
+                slot.fill(&mut block);
+            }
+        });
+        assert_eq!((after.allocs, after.frees), (0, 0), "post-install blocks");
+        let level = block[(BLOCK - 1) * ch];
+        assert!(
+            (level - 0.8).abs() < 1e-4,
+            "the surviving envelope holds sustain under a high gate: level {level}"
+        );
+    }
+}

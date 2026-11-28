@@ -424,6 +424,11 @@ impl RenderSlot {
         bundle
             .engine
             .carry_live_values(&mut self.engine, bundle.migration.live_values());
+        // A surviving consumer keeps what a surviving feeder last sent it over a surviving wire,
+        // so it sees no change the feeder did not make.
+        bundle
+            .engine
+            .carry_live_values(&mut self.engine, bundle.migration.held_latches());
         // The retiring Engine's uncollected drop count goes on under the fresh one.
         let dropped = self.engine.take_dropped_wired_writes();
         bundle.engine.credit_dropped_wired_writes(dropped);

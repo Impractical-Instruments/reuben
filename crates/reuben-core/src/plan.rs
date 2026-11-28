@@ -1372,8 +1372,8 @@ impl Plan {
             cold.swap_hosted_probes(&mut slots);
             live.swap_hosted_probes(&mut slots);
             cold.swap_hosted_probes(&mut slots);
-            // Re-assert on-change held outputs so a consumer isn't stranded on the post-transplant
-            // reset default. RT-safe: no allocation.
+            // Re-assert on-change held outputs so a consumer the Swap added isn't stranded on its
+            // default. RT-safe: no allocation.
             self.nodes[new_index].op.on_transplant();
         }
     }

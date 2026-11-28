@@ -19,15 +19,20 @@
 //!   original once-per-beat gate, high for the first half of the beat. At `division` N the gate
 //!   pulses N times per beat — a 16th-note grid is `division` 4. Emitted only on change (at each
 //!   edge), and never announced: a consumer added in a Swap starts with its edge flag low, so an
-//!   announced high level would be a rising edge at the Swap frame, off the beat grid. Known
-//!   limitation: a Swap resets each consumer's held `gate` input to that port's own default, which
-//!   holds until the next edge. It matters when that default differs from the live level. For an
-//!   edge consumer (default 0.0) that means a Swap landing while `gate` is high: a new one waits for
-//!   the next rising edge, and a surviving one sees a falling edge at the Swap. For example,
-//!   `envelope` releases early, a looping `sample` starts its release early, `euclid` sends its
-//!   gate-off early if the current step is a pulse, and `sequencer` sends the held step's note-off
-//!   early. A plain Value consumer whose default is nonzero (say a `gain` of 1.0) latches that
-//!   default after a Swap even while `gate` is low, until the next edge.
+//!   announced high level would be a rising edge at the Swap frame, off the beat grid. A consumer
+//!   that survives a Swap, wired straight from a surviving Clock on both sides, keeps the level it
+//!   last latched, so it sees exactly the edges it would have seen without the Swap. Known
+//!   limitation: every other consumer's held `gate` input starts at its seed (the port's own
+//!   default, or the default of a dissolved boundary pipe in front of it), which holds until the
+//!   next edge. That is one the Swap added, rebuilt or rewired; one fed through an interface pipe
+//!   that renders as a node of its own (a subpatch boundary that fans out), since that pipe is
+//!   rebuilt at every Swap; and one behind a dissolved boundary pipe whose default the edit
+//!   changed, since its seed changed with it. It matters when that seed differs from the live
+//!   level. For an edge consumer (seed 0.0) that means a Swap landing while `gate` is high: a new
+//!   one waits for the next rising edge, and a surviving one that resets sees a falling edge at
+//!   the Swap (`envelope` releases early, `euclid` sends its gate-off early). A plain Value
+//!   consumer whose seed is nonzero (say a `gain` of 1.0) latches it after a Swap even while
+//!   `gate` is low, until the next edge.
 //! - input 1: `tempo` (BPM).
 //! - input 2: `division` (`i32`) — gate subdivisions per beat (1 = once per beat, default; 4 =
 //!   16ths). Its `1` floor lives in the port contract (`I32Meta` min), so the gate can never
@@ -42,8 +47,9 @@
 //!   input's declared range: the `*_i32_value` arithmetic operators declare ±1,000,000, so a `beat`
 //!   routed through one pins at 1,000,000 (about 5.8 days at 120 BPM).
 //!
-//! **Announcing `beat`.** Every Swap builds a Plan whose wired held latches start at their
-//! defaults: a new consumer's, and a surviving consumer's too. So the Clock *announces* `beat`'s current value
+//! **Announcing `beat`.** A Swap starts a new consumer's held latch at its default, and a
+//! surviving consumer's too wherever it does not keep its latch (see `gate`). So the Clock
+//! *announces* `beat`'s current value
 //! at frame 0 of its first `process` call after construction and of its first call after
 //! `on_transplant` (a surviving Clock is transplanted into the new Plan). The Clock renders before
 //! its consumers, so each reads the right beat in its first block after the Swap, and nothing

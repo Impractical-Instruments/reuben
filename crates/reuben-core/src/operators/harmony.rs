@@ -139,11 +139,12 @@ impl Operator for HarmonyOp {
     }
 
     fn on_transplant(&mut self) {
-        // Surviving a Swap, this box kept its emit-on-change baseline, but the downstream `harmony`
-        // consumer latch was rebuilt to Harmony::default(). Clear the baseline so the
-        // first post-swap block re-publishes the current context — otherwise the voice it drives is
-        // silently retransposed onto the default (C major, root 60). The latched `chord` is real
-        // survivor state and is preserved; only the publish baseline resets. RT-safe: one field write.
+        // Surviving a Swap, this box kept its emit-on-change baseline, but a consumer the Swap
+        // added or rewired here starts at Harmony::default(). Clear the baseline so the first
+        // post-swap block re-publishes the current context — otherwise the voice it drives is
+        // silently transposed onto the default (C major, root 60) until the context next changes.
+        // The latched `chord` is real survivor state and is preserved; only the publish baseline
+        // resets. RT-safe: one field write.
         self.last = None;
     }
 }
@@ -182,8 +183,8 @@ mod tests {
 
     #[test]
     fn on_transplant_re_publishes_the_current_context_not_the_default() {
-        // A Swap transplants this surviving `harmony` box while the downstream consumer's held
-        // `harmony` latch is rebuilt to Harmony::default() (C major, root 60). Because the op
+        // A Swap transplants this surviving `harmony` box while a consumer it added starts its
+        // held `harmony` latch at Harmony::default() (C major, root 60). Because the op
         // publishes on change against a baseline in its box, a plain post-swap block
         // would see no change and stay silent — stranding the consumer on that default and silently
         // retransposing the voice. `on_transplant` must clear the baseline so the first post-swap
