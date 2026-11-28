@@ -717,6 +717,13 @@ pub enum LoadError {
         count: usize,
         limit: usize,
     },
+    /// A Voicer's voice patch declares a Value input named like one of the Voicer's own inputs,
+    /// so forwarding it would leave it no name on the node. `voice` is the node's `voice` id.
+    ForwardedInputTaken {
+        node: String,
+        voice: String,
+        input: String,
+    },
     /// An instrument-resource `source` is referenced again while it is still being loaded — a
     /// `voice`/`patch` chain that (directly or transitively) contains itself.
     /// Loading it would recurse forever, so the cycle is a structural error, fatal like the
@@ -879,8 +886,13 @@ impl fmt::Display for LoadError {
                 limit,
             } => write!(
                 f,
-                "voicer {node:?}: voice patch {voice:?} declares {count} value inputs besides \
-                 `freq`/`gate`, and a voicer forwards at most {limit}"
+                "voicer {node:?}: voice patch {voice:?} declares {count} value inputs to forward \
+                 (every value input but `freq`/`gate`), and a voicer forwards at most {limit}"
+            ),
+            LoadError::ForwardedInputTaken { node, voice, input } => write!(
+                f,
+                "voicer {node:?}: voice patch {voice:?} declares a value input {input:?}, which a \
+                 voicer forwards, but the voicer has its own {input:?} input — rename the voice's"
             ),
             LoadError::CyclicResource { source } => write!(
                 f,
@@ -2680,17 +2692,37 @@ impl InstrumentDoc {
                 .map(|f| (f.name.to_string(), f.node, f.port))
                 .collect();
             face.dark_inputs = (loaded.graph.interface.dark_inputs.iter())
-                .filter(|name| voicer::forwards_name(name))
+                .filter(|name| !voicer::drives(name))
                 .cloned()
                 .collect();
             face.renamed_inputs = renamed_pipes(&loaded.warnings);
+            let voice = n.voice.clone().unwrap_or_default();
+            let taken: Vec<&String> = (forwarded.iter())
+                .map(|(name, _, _)| name)
+                .filter(|name| voicer::own_input(name))
+                .collect();
+            for input in &taken {
+                found.push(
+                    site,
+                    LoadError::ForwardedInputTaken {
+                        node: n.address.clone(),
+                        voice: voice.clone(),
+                        input: (*input).clone(),
+                    },
+                );
+            }
             let limit = voicer::FORWARD_PORTS.len();
+            if !taken.is_empty() {
+                unchecked.insert(at);
+                dark.insert(n.address.clone());
+                continue;
+            }
             if forwarded.len() > limit {
                 found.push(
                     site,
                     LoadError::TooManyForwardedInputs {
                         node: n.address.clone(),
-                        voice: n.voice.clone().unwrap_or_default(),
+                        voice,
                         count: forwarded.len(),
                         limit,
                     },

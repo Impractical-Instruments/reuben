@@ -1448,18 +1448,18 @@ fn render_list<T>(items: &[T], f: impl Fn(&T) -> String) -> String {
     items.iter().map(f).collect::<Vec<_>>().join(", ")
 }
 
-/// Which of a Voicer's voice inputs its `boundary:` line lists are this node's own inputs, and why
-/// the rest are not: the Voicer forwards every Value input but `freq`/`gate`, and no Signal one.
-/// `None` when the voice declares nothing past `freq`/`gate`.
+/// Which of a Voicer's voice inputs its `boundary:` line lists are this node's own inputs, and
+/// which keep their defaults: every input the Voicer neither forwards nor drives per voice. `None`
+/// when the voice declares nothing past `freq`/`gate`.
 fn forwarding_note(b: &PatchBoundary) -> Option<String> {
-    let names = |signal: bool| -> Vec<String> {
+    let names = |forwarded: bool| -> Vec<String> {
         (b.inputs.iter())
-            .filter(|p| voicer::forwards_name(&p.name))
-            .filter(|p| (p.kind == "signal") == signal && !matches!(p.kind.as_str(), "message"))
+            .filter(|p| !voicer::drives(&p.name))
+            .filter(|p| b.forwarded.contains(&p.name) == forwarded)
             .map(|p| token(&p.name))
             .collect()
     };
-    let (forwarded, kept) = (names(false), names(true));
+    let (forwarded, kept) = (names(true), names(false));
     let mut clauses = Vec::new();
     if !forwarded.is_empty() {
         clauses.push(format!(
@@ -1469,7 +1469,7 @@ fn forwarding_note(b: &PatchBoundary) -> Option<String> {
     }
     if !kept.is_empty() {
         clauses.push(format!(
-            "signal inputs are not forwarded and keep their defaults: {}",
+            "inputs it does not forward keep their defaults: {}",
             kept.join(", ")
         ));
     }

@@ -530,8 +530,9 @@ input pipe of the voice (`f32`, `i32`, `str`, an enum, `harmony`, `pitch`) is **
 an input of the Voicer node, named and typed as a `subpatch` of the same patch would name and type
 it. Wire it (`"cutoff": {"from": "/lfo.out"}`), set it (`"cutoff": 2500`) or send it
 (`/voicer/cutoff/in`), and every voice gets the value, including voices that start sounding later.
-A **signal** input pipe other than `freq` is not forwarded and keeps its default. A voice may
-forward at most 16 inputs; more is a load error. Hosted this way, any `channel` binding on a
+**Signal** and **note** input pipes are not forwarded: a signal pipe other than `freq` keeps its
+default, and a note pipe receives nothing. A voice may forward at most 16 inputs, and none named like the Voicer's own `notes` or `harmony`;
+either is a load error naming the voice patch. Hosted this way, any `channel` binding on a
 voice's pipes is inert, exactly as for a nested subpatch.
 (`interface` is real wiring the engine type-checks — the contract a surface doc binds to,
 never surface metadata itself.) See `instruments/default.json` + `instruments/voices/default-voice.json`.

@@ -285,7 +285,10 @@ fn more_forwarded_inputs_than_the_voicer_carries_is_a_load_error() {
         "{errors:?}"
     );
     let shown = errors.to_string();
-    assert!(shown.contains("16") && shown.contains("voice"), "{shown}");
+    assert!(
+        shown.contains("17 value inputs to forward") && shown.contains("at most 16"),
+        "{shown}"
+    );
 }
 
 #[test]
@@ -302,6 +305,65 @@ fn a_voicer_zoom_says_what_it_forwards_and_what_it_does_not() {
     assert_eq!(
         note,
         "note: its voice's value inputs are its own, set on every voice: level, wave; \
-         signal inputs are not forwarded and keep their defaults: drive"
+         inputs it does not forward keep their defaults: drive"
     );
+}
+
+#[test]
+fn a_voice_input_named_like_the_voicers_own_is_a_load_error() {
+    let voice = r#"{ "format_version": 3, "instrument": "clash-voice",
+  "interface": { "inputs": {
+    "harmony": { "type": "harmony" },
+    "notes": { "type": "f32", "default": 0.0, "min": 0.0, "max": 1.0 },
+    "level": { "type": "f32", "default": 1.0, "min": 0.0, "max": 1.0 } } },
+  "nodes": [] }"#;
+    let mut r = MemoryResolver::new();
+    r.insert_text("voice.json", voice);
+    let errors = load_instrument(&host("", ""), &Registry::builtin(), &r)
+        .err()
+        .expect("refused");
+    let taken: Vec<&str> = (&errors)
+        .into_iter()
+        .filter_map(|e| match e {
+            LoadError::ForwardedInputTaken { node, voice, input } => {
+                assert_eq!((node.as_str(), voice.as_str()), ("/v", "voice"));
+                Some(input.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(taken, ["harmony", "notes"], "{errors:?}");
+    let shown = errors.to_string();
+    assert!(
+        shown.contains(r#"voice patch "voice""#) && shown.contains(r#""harmony""#),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_note_pipe_named_notes_is_not_forwarded_so_it_does_not_clash() {
+    let voice = r#"{ "format_version": 3, "instrument": "note-voice",
+  "interface": { "inputs": { "notes": { "type": "note" } } },
+  "nodes": [] }"#;
+    let mut r = MemoryResolver::new();
+    r.insert_text("voice.json", voice);
+    load_instrument(&host("", ""), &Registry::builtin(), &r)
+        .expect("an Event pipe is not forwarded");
+}
+
+#[test]
+fn a_send_to_a_hidden_forward_input_is_dropped() {
+    let json = host("", "");
+    let mut plan = plan_of(&json);
+    let mut r = Renderer::new(&plan);
+    rms(&mut r, &mut plan, &[note(57.0, 1.0)], 0.05);
+    let before = rms(&mut r, &mut plan, &[], 0.2);
+    rms(
+        &mut r,
+        &mut plan,
+        &[Message::new("/v/fwd1", Arg::F32(0.25), 0)],
+        0.05,
+    );
+    let after = rms(&mut r, &mut plan, &[], 0.2);
+    assert!((after / before - 1.0).abs() < 0.01, "{before} -> {after}");
 }

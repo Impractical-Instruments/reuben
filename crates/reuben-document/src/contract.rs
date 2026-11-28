@@ -96,6 +96,9 @@ impl Diag {
             | LoadError::UnknownResource { node, .. }
             | LoadError::UnknownBinding { node, .. }
             | LoadError::TooManyForwardedInputs { node, .. } => (Some(node.clone()), None),
+            LoadError::ForwardedInputTaken { node, input, .. } => {
+                (Some(node.clone()), Some(input.clone()))
+            }
             // A boundary-named problem: the offending "node" is the interface entry itself.
             LoadError::InterfaceOverride { name, .. }
             | LoadError::InterfacePipe { name, .. }

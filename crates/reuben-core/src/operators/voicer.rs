@@ -29,6 +29,9 @@
 //!   [forwarded](forwarded_inputs) voice input, typed as that input. The loader feeds each from a
 //!   pipe `/<voicer>/<name>` it adds beside the node, which is what an author wires, sets and
 //!   sends to; the Voicer writes the latest value into that input of every voice it renders.
+//!   Like any input, each still has an OSC address, `/<voicer>/fwdN`, which no describe,
+//!   projection or wiring target advertises. A send there is a write to a fed input, so routing
+//!   drops it as it drops any.
 //!
 //! Every voice measures into one probe slot set, exposed by [`Operator::hosted_probes`] and
 //! committed once per `process`. A Voicer inside a voice patch exposes only the inner slot set of
@@ -88,20 +91,26 @@ pub struct Forwarded<'g> {
     pub port: Port,
 }
 
-/// Whether a Voicer forwards a voice interface input named `name`, if it is a Value input. Not
-/// `freq` or `gate`, which it drives per voice, and not a name its own inputs already take.
-pub fn forwards_name(name: &str) -> bool {
-    !matches!(name, "freq" | "gate") && !Voicer::contract().inputs.iter().any(|p| p.name == name)
+/// Whether the Voicer drives a voice input of this name itself, per voice, rather than forwarding.
+pub fn drives(name: &str) -> bool {
+    matches!(name, "freq" | "gate")
 }
 
-/// The interface inputs of `voice` a Voicer forwards, in name order: every Value input whose name
-/// it [forwards](forwards_name). Signal and Event inputs are not forwarded.
+/// Whether `name` is one of the Voicer's own inputs, so a forwarded input of that name would have
+/// no name of its own on the node. The loader refuses a voice patch that forwards one.
+pub fn own_input(name: &str) -> bool {
+    Voicer::contract().inputs.iter().any(|p| p.name == name)
+}
+
+/// The interface inputs of `voice` a Voicer forwards, in name order: every Value input it does not
+/// [drive](drives). Signal and Event inputs are not forwarded. The one statement of what a Voicer
+/// forwards: every view that lists forwarded inputs reads it from here.
 pub fn forwarded_inputs(voice: &Graph) -> Vec<Forwarded<'_>> {
     voice
         .interface
         .inputs
         .iter()
-        .filter(|(name, _)| forwards_name(name))
+        .filter(|(name, _)| !drives(name))
         .filter_map(|(name, &(node, port))| {
             let p = voice.nodes.get(node)?.descriptor.inputs.get(port)?;
             if port_kind(p) != PortKind::Value {
@@ -327,6 +336,25 @@ struct Forward {
     changed: u64,
 }
 
+impl Forward {
+    /// Take `arg`, the hidden input's value this block. A value equal to the one held is not a
+    /// change: a Swap re-prepares an unchanged `str` under a new reference, and sending it again
+    /// would replace every voice's value with an equal one. It is still held from here on, so the
+    /// next block's test is a reference compare. Returns the value it replaces, for retiring.
+    fn observe(&mut self, arg: &Arg, generation: &mut u64) -> Option<Arg> {
+        let changed = match &self.latest {
+            Some(last) if unchanged(last, arg) => return None,
+            Some(last) => !same_value(last, arg),
+            None => !self.rest.as_ref().is_some_and(|rest| same_value(rest, arg)),
+        };
+        if changed {
+            *generation += 1;
+            self.changed = *generation;
+        }
+        self.latest.replace(arg.clone())
+    }
+}
+
 /// The `/<node>/<port>` message address of a voice patch's named `interface` **input**, used to
 /// resolve once against the voice plans. `None` if the patch declares no such interface input.
 fn iface_input_addr(g: &Graph, name: &str) -> Option<String> {
@@ -503,15 +531,7 @@ impl Operator for Voicer {
             let Some(arg) = io.latch_arg(FORWARD_BASE + i) else {
                 continue;
             };
-            match &f.latest {
-                Some(last) if unchanged(last, arg) => continue,
-                None if f.rest.as_ref().is_some_and(|rest| same_value(rest, arg)) => {}
-                _ => {
-                    self.generation += 1;
-                    f.changed = self.generation;
-                }
-            }
-            if let Some(replaced) = f.latest.replace(arg.clone()) {
+            if let Some(replaced) = f.observe(arg, &mut self.generation) {
                 io.retire(replaced);
             }
         }
@@ -774,6 +794,52 @@ mod tests {
         assert!(!same_note(Pitch::Degree(0), Pitch::Absolute(60.0)));
         assert!(same_note(Pitch::Degree(2), Pitch::Degree(2)));
         assert!(same_note(Pitch::Absolute(60.0), Pitch::Absolute(60.0)));
+    }
+
+    // --- forwarded values ---
+
+    fn steps(source: &str) -> Arg {
+        fn parse(_: &str) -> Result<crate::prepare::Prepared, crate::prepare::PrepareError> {
+            Ok(crate::prepare::Prepared::new(()))
+        }
+        let preparer = crate::prepare::Preparer::new("test::steps", parse);
+        Arg::Prepared(preparer.prepare(&source.into()).expect("prepares"))
+    }
+
+    fn forward(rest: Option<Arg>) -> Forward {
+        Forward {
+            target: None,
+            latest: None,
+            rest,
+            changed: 0,
+        }
+    }
+
+    #[test]
+    fn an_equal_value_under_a_new_reference_is_held_but_not_sent_again() {
+        let mut generation = 0;
+        let mut f = forward(None);
+        assert!(f.observe(&steps("1 2"), &mut generation).is_none());
+        assert_eq!((generation, f.changed), (1, 1), "a first value is a change");
+
+        let again = steps("1 2");
+        assert!(f.observe(&again, &mut generation).is_some(), "the old reference retires");
+        assert_eq!(generation, 1, "an equal text is no change");
+        assert!(matches!((&f.latest, &again),
+            (Some(Arg::Prepared(a)), Arg::Prepared(b)) if a.ptr_eq(b)));
+
+        f.observe(&steps("3"), &mut generation);
+        assert_eq!((generation, f.changed), (2, 2), "a new text is a change");
+    }
+
+    #[test]
+    fn a_first_value_equal_to_the_voices_rest_is_not_a_change() {
+        let mut generation = 0;
+        let mut f = forward(Some(Arg::F32(1.0)));
+        f.observe(&Arg::F32(1.0), &mut generation);
+        assert_eq!(generation, 0);
+        f.observe(&Arg::F32(0.5), &mut generation);
+        assert_eq!((generation, f.changed), (1, 1));
     }
 
     // --- probes: every voice of one Voicer folds into one slot set ---

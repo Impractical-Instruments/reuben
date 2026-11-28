@@ -15,7 +15,6 @@ use crate::format::{
 use crate::introspect::{curve, describe, describe_patch, validate_doc_with, PortInfo};
 use crate::projection::Rebased;
 use crate::resources::ResourceResolver;
-use reuben_core::operators::voicer;
 use reuben_core::registry::Registry;
 
 /// Everything [`read`] answers about one document.
@@ -279,13 +278,17 @@ enum ChildFailure {
     Broken(String),
 }
 
+/// A described child: its interface, how many outputs it declares that this load could not type,
+/// and the inputs a Voicer hosting it forwards.
+type Described = (Ports, usize, Vec<String>);
+
 /// The children one read describes, each once however many nodes reference it.
 struct Children<'a> {
     doc: &'a NormalizedDoc,
     registry: &'a Registry,
     resolver: &'a dyn ResourceResolver,
     /// Canonical child source → its interface and dark output count.
-    described: BTreeMap<String, Result<(Ports, usize), String>>,
+    described: BTreeMap<String, Result<Described, String>>,
 }
 
 impl Children<'_> {
@@ -333,7 +336,7 @@ impl Children<'_> {
         });
         if descriptor.has_resource("patch") {
             return match child {
-                Some((ports, dark_outputs)) => Face {
+                Some((ports, dark_outputs, _)) => Face {
                     child: Some(ports.clone()),
                     ports,
                     dark_outputs,
@@ -353,21 +356,21 @@ impl Children<'_> {
         if descriptor.has_resource("voice") {
             // A Voicer's forwarded inputs, between its own runtime inputs and its Constants.
             let forwarded = (child.iter())
-                .flat_map(|(child, _)| &child.inputs)
-                .filter(|p| voicer::forwards_name(&p.name))
-                .filter(|p| !matches!(p.kind.as_str(), "signal" | "message" | "arg"))
+                .flat_map(|(child, _, forwarded)| {
+                    (child.inputs.iter()).filter(|p| forwarded.contains(&p.name))
+                })
                 .cloned();
             let at = ports.inputs.iter().take_while(|p| !p.constant).count();
             ports.inputs.splice(at..at, forwarded);
         }
         Face {
             ports,
-            child: child.map(|(ports, _)| ports),
+            child: child.map(|(ports, _, _)| ports),
             dark_outputs: 0,
         }
     }
 
-    fn describe(&mut self, id: &str) -> Result<(Ports, usize), ChildFailure> {
+    fn describe(&mut self, id: &str) -> Result<Described, ChildFailure> {
         let Some(source) = self.doc.resources.get(id) else {
             return Err(ChildFailure::Unavailable(format!(
                 "{id:?} is not in the resources table"
@@ -392,7 +395,7 @@ impl Children<'_> {
                     inputs: b.inputs,
                     outputs: b.outputs,
                 };
-                (ports, b.dark_outputs.len())
+                (ports, b.dark_outputs.len(), b.forwarded)
             })
             .map_err(|e| format!("{source:?} did not load: {e}"));
         self.described.insert(canonical, described.clone());

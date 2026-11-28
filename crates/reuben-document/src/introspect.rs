@@ -12,6 +12,7 @@ use crate::format::{
 };
 use crate::resources::ResourceResolver;
 use reuben_core::descriptor::{Curve, Descriptor, Port, PortType};
+use reuben_core::operators::voicer;
 use reuben_core::plan::{InputChannelReason, Plan, PlanError, PortPosition};
 use reuben_core::registry::Registry;
 use reuben_core::AudioConfig;
@@ -315,6 +316,11 @@ pub struct PatchBoundary {
     /// named one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<Diag>,
+    /// The inputs a Voicer hosting this document as its voice forwards, by name
+    /// ([`voicer::forwarded_inputs`]). Read by the views that list a Voicer's ports; not part of
+    /// the boundary itself.
+    #[serde(skip)]
+    pub forwarded: Vec<String>,
 }
 
 impl PatchBoundary {
@@ -426,6 +432,9 @@ pub fn describe_patch(
         dark_inputs: b.dark_inputs,
         dark_outputs: b.dark_outputs,
         warnings: loaded.warnings.iter().map(Diag::from_warning).collect(),
+        forwarded: (voicer::forwarded_inputs(&loaded.graph).iter())
+            .map(|f| f.name.to_string())
+            .collect(),
     })
 }
 
@@ -649,6 +658,7 @@ impl Fault {
                 LoadError::UnknownResource { slot, .. } => Some(slot.clone()),
                 LoadError::UnknownBinding { key, .. } => Some(key.clone()),
                 LoadError::TooManyForwardedInputs { voice, .. } => Some(voice.clone()),
+                LoadError::ForwardedInputTaken { input, .. } => Some(input.clone()),
                 LoadError::InvalidAddress { rule, .. }
                 | LoadError::InvalidPipeName { rule, .. } => Some((*rule).to_string()),
                 LoadError::InputSetTwice { to, .. } => Some(to.clone()),
