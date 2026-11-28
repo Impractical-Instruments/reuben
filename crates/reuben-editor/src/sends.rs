@@ -3,7 +3,8 @@
 //! An embedded engine takes a send without waiting, so it is sent where it is made. To an attached
 //! engine a send is a round trip over its engine channel, which a stopped `reuben play` holds
 //! for the channel's read budget; those are queued for a worker that owns the link's channel, and
-//! the panel that made them hears how they went on a later frame.
+//! the panel that made them hears how they went on a later frame. Work that is more than one batch
+//! of values, such as a pattern file's save, rides the same queue as a [`Job`].
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,8 +13,16 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use reuben_api::engine::{
-    send_live_controls, Channel, ControlSendMessage, SendLiveControls, MAX_SEND_BATCH,
+    control_messages, unsent, Channel, ControlSendMessage, SendLiveControls, SendOutcome,
+    MAX_SEND_BATCH,
 };
+
+/// How a send went: the engine's answer, the refusal and its span included, or why no answer came.
+pub type Reply = Result<SendOutcome, String>;
+
+/// Work for the engine run where control values are sent, in order with them: given the channel,
+/// it returns whether the engine answered. Dropped unrun when the worker closes first.
+pub type Job = Box<dyn FnOnce(&Channel) -> bool + Send>;
 
 /// Where live control values go now.
 pub enum Live {
@@ -37,31 +46,56 @@ impl Live {
             Self::Queued(shared) => shared.queue(messages, replies),
         }
     }
+
+    /// Run `job`: before this returns when sends are made now, and after what was queued before
+    /// it when queued.
+    pub fn run(&self, job: Job) {
+        match self {
+            Self::Now(channel) => {
+                job(channel);
+            }
+            Self::Queued(shared) => shared.queue_job(job),
+        }
+    }
+}
+
+/// What the window says of a [`Reply`]: nothing for a send the engine queued, else why it did not.
+pub fn failure(reply: Reply) -> Option<String> {
+    match reply {
+        Ok(SendOutcome::Queued) => None,
+        Ok(SendOutcome::Refused(refusal)) if refusal.text.is_empty() => Some(refusal.to_string()),
+        Ok(SendOutcome::Refused(refusal)) => Some(format!("{refusal}\n{}", refusal.marked())),
+        Err(why) => Some(why),
+    }
 }
 
 /// What one panel hears about the sends it made.
 #[derive(Debug)]
 pub struct Replies {
     id: u64,
-    tx: Sender<Result<(), String>>,
-    rx: Receiver<Result<(), String>>,
+    tx: Sender<Reply>,
+    rx: Receiver<Reply>,
 }
 
 impl Default for Replies {
     fn default() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
         let (tx, rx) = mpsc::channel();
         Self {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            id: next_id(),
             tx,
             rx,
         }
     }
 }
 
+fn next_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Replies {
     /// How the newest send heard of since the last call went; `None` when none was. Never waits.
-    pub fn latest(&self) -> Option<Result<(), String>> {
+    pub fn latest(&self) -> Option<Reply> {
         self.rx.try_iter().last()
     }
 }
@@ -97,23 +131,35 @@ impl Drop for Sends {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Shared {
     queue: Mutex<Queue>,
     ready: Condvar,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct Queue {
     pending: Vec<Pending>,
     closed: bool,
 }
 
-#[derive(Debug)]
-struct Pending {
-    message: ControlSendMessage,
-    replies: u64,
-    tx: Sender<Result<(), String>>,
+enum Pending {
+    Message {
+        message: ControlSendMessage,
+        replies: u64,
+        tx: Sender<Reply>,
+    },
+    Job(Job),
+}
+
+impl Pending {
+    /// The panel whose run of messages this joins, or `None` for a job, which is a run of its own.
+    fn replies(&self) -> Option<u64> {
+        match self {
+            Self::Message { replies, .. } => Some(*replies),
+            Self::Job(_) => None,
+        }
+    }
 }
 
 impl Shared {
@@ -126,13 +172,18 @@ impl Shared {
         let mut queue = self.lock();
         queue
             .pending
-            .extend(messages.into_iter().map(|message| Pending {
+            .extend(messages.into_iter().map(|message| Pending::Message {
                 message,
                 replies: replies.id,
                 tx: replies.tx.clone(),
             }));
         coalesce(&mut queue.pending);
         drop(queue);
+        self.ready.notify_one();
+    }
+
+    fn queue_job(&self, job: Job) {
+        self.lock().pending.push(Pending::Job(job));
         self.ready.notify_one();
     }
 
@@ -166,7 +217,13 @@ fn coalesce(pending: &mut Vec<Pending>) {
     let mut seen = HashSet::new();
     let mut kept: Vec<Pending> = Vec::with_capacity(pending.len());
     for p in pending.drain(..).rev() {
-        if !setting(&p.message) || seen.insert(p.message.address.clone()) {
+        let superseded = match &p {
+            Pending::Message { message, .. } => {
+                setting(message) && !seen.insert(message.address.clone())
+            }
+            Pending::Job(_) => false,
+        };
+        if !superseded {
             kept.push(p);
         }
     }
@@ -204,49 +261,77 @@ fn work(channel: &Channel, shared: &Shared, wake: impl Fn()) {
         // reported to another.
         let mut pending = pending.into_iter().peekable();
         while let Some(first) = pending.next() {
-            let mut run = vec![first];
-            while let Some(next) = pending.next_if(|p| p.replies == run[0].replies) {
-                run.push(next);
-            }
-            let tx = run[0].tx.clone();
-            let mut run = run.into_iter();
-            let mut sent = Ok(());
+            let (messages, replies, tx) = match first {
+                Pending::Job(job) => {
+                    failed = !job(channel);
+                    wake();
+                    if failed {
+                        shared.requeue(pending.collect());
+                        break;
+                    }
+                    continue;
+                }
+                Pending::Message {
+                    message,
+                    replies,
+                    tx,
+                } => {
+                    let mut run = vec![message];
+                    while let Some(next) = pending.next_if(|p| p.replies() == Some(replies)) {
+                        if let Pending::Message { message, .. } = next {
+                            run.push(message);
+                        }
+                    }
+                    (run, replies, tx)
+                }
+            };
+            let mut run = messages.into_iter();
+            let mut sent = Ok(SendOutcome::Queued);
             loop {
                 let batch: Vec<_> = run.by_ref().take(MAX_SEND_BATCH).collect();
                 if batch.is_empty() {
                     break;
                 }
-                let messages = batch.into_iter().map(|p| p.message).collect();
-                sent = send(channel, messages);
-                if sent.is_err() {
+                sent = send(channel, batch);
+                if !matches!(sent, Ok(SendOutcome::Queued)) {
                     break;
                 }
             }
             failed = sent.is_err();
+            let stopped = !matches!(sent, Ok(SendOutcome::Queued));
             let _ = tx.send(sent);
             wake();
-            if failed {
-                // The batch that failed may yet be applied, so it is not sent again; what was
-                // behind it waits for the engine to answer.
-                shared.requeue(run.chain(pending).collect());
+            if stopped {
+                // A batch that failed may yet be applied, and a refused one was not, so neither is
+                // sent again; what was behind it waits for the engine to answer.
+                let unsent = run.map(|message| Pending::Message {
+                    message,
+                    replies,
+                    tx: tx.clone(),
+                });
+                shared.requeue(unsent.chain(pending).collect());
                 break;
             }
         }
     }
 }
 
-/// Send `messages` to the engine as live control values, in order.
-pub fn send(channel: &Channel, messages: Vec<ControlSendMessage>) -> Result<(), String> {
-    for batch in messages.chunks(MAX_SEND_BATCH) {
-        send_live_controls(
-            &SendLiveControls {
-                messages: batch.to_vec(),
-            },
-            channel,
-        )
+/// Send `messages` to the engine as live control values, in order, until one is refused.
+pub fn send(channel: &Channel, messages: Vec<ControlSendMessage>) -> Reply {
+    for (at, batch) in messages.chunks(MAX_SEND_BATCH).enumerate() {
+        let batch = control_messages(&SendLiveControls {
+            messages: batch.to_vec(),
+        })
         .map_err(|refusal| refusal.message)?;
+        match channel.send(batch).map_err(|why| unsent(why).message)? {
+            SendOutcome::Queued => {}
+            SendOutcome::Refused(mut refusal) => {
+                refusal.message += at * MAX_SEND_BATCH;
+                return Ok(SendOutcome::Refused(refusal));
+            }
+        }
     }
-    Ok(())
+    Ok(SendOutcome::Queued)
 }
 
 #[cfg(test)]
@@ -254,7 +339,10 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
 
-    use reuben_api::engine::{Request, Response, Transport};
+    use reuben_api::engine::{Request, Response, SendRefusal, Transport};
+
+    /// The one address [`Stalling`] refuses, as an input refuses text that does not compile.
+    const REFUSING: &str = "/refusing/in";
     use serde_json::{json, Value};
 
     use super::*;
@@ -265,6 +353,7 @@ mod tests {
     struct Stalling {
         held: AtomicBool,
         down: AtomicBool,
+        erring: AtomicBool,
         fail: AtomicU64,
         attempts: AtomicU64,
         taken: Mutex<Vec<(String, Vec<Value>)>>,
@@ -286,6 +375,10 @@ mod tests {
             if self.0.down.load(Ordering::Acquire) {
                 return Err(std::io::ErrorKind::TimedOut.into());
             }
+            if self.0.erring.load(Ordering::Acquire) {
+                let message = "the server could not read it".to_string();
+                return Ok(Response::Error { message }.to_ndjson());
+            }
             let messages = match request {
                 Ok(Request::Send { messages }) => messages,
                 Ok(Request::Ping) => return Ok(Response::Pong.to_ndjson()),
@@ -295,6 +388,18 @@ mod tests {
                 (self.0.fail).try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
             if failing.is_ok() {
                 return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            if let Some(at) = (messages.iter()).position(|m| m.address == REFUSING) {
+                return Ok(Response::SendRefused(SendRefusal {
+                    message: at,
+                    address: REFUSING.to_string(),
+                    text: "0 [1".to_string(),
+                    offset: 0,
+                    start: 2,
+                    end: 3,
+                    error: "unclosed '['".to_string(),
+                })
+                .to_ndjson());
             }
             let mut taken = self.0.taken.lock().unwrap();
             for m in messages {
@@ -373,7 +478,9 @@ mod tests {
             ],
             "the stale values in between were dropped"
         );
-        wait_for("the reply", || replies.latest() == Some(Ok(())));
+        wait_for("the reply", || {
+            replies.latest() == Some(Ok(SendOutcome::Queued))
+        });
     }
 
     #[test]
@@ -426,7 +533,9 @@ mod tests {
         wait_for("the inspector's reply", || {
             matches!(inspector.latest(), Some(Err(_)))
         });
-        wait_for("the controls' reply", || controls.latest() == Some(Ok(())));
+        wait_for("the controls' reply", || {
+            controls.latest() == Some(Ok(SendOutcome::Queued))
+        });
     }
 
     #[test]
@@ -435,7 +544,7 @@ mod tests {
         let live = Live::Now(Channel::new(Handle(Arc::clone(&engine))));
         let replies = Replies::default();
         live.send(vec![set("/a/in", 0.5)], &replies);
-        assert_eq!(replies.latest(), Some(Ok(())));
+        assert_eq!(replies.latest(), Some(Ok(SendOutcome::Queued)));
     }
 
     #[test]
@@ -495,5 +604,118 @@ mod tests {
             taken[3],
             ("/keys/in".to_string(), vec![json!(60.0), json!(0.0)])
         );
+    }
+
+    #[test]
+    fn a_refused_send_is_heard_with_its_span() {
+        let (engine, sends) = stalled();
+        let replies = Replies::default();
+        let refused = ControlSendMessage {
+            address: REFUSING.into(),
+            args: vec![json!("0 [1")],
+        };
+        sends
+            .live()
+            .send(vec![set("/a/in", 0.5), refused], &replies);
+        engine.held.store(false, Ordering::Release);
+        wait_for("the refusal", || {
+            matches!(
+                replies.latest(),
+                Some(Ok(SendOutcome::Refused(SendRefusal {
+                    message: 1,
+                    start: 2,
+                    end: 3,
+                    ..
+                })))
+            )
+        });
+        assert!(
+            engine.taken.lock().unwrap().is_empty(),
+            "nothing was applied"
+        );
+    }
+
+    #[test]
+    fn a_job_runs_on_the_worker_after_what_was_queued_before_it() {
+        let (engine, sends) = stalled();
+        let replies = Replies::default();
+        let live = sends.live();
+        live.send(vec![set("/a/in", 0.5)], &replies);
+        let ran = Arc::new(Mutex::new(None));
+        let started = Instant::now();
+        live.run(Box::new({
+            let (engine, ran) = (Arc::clone(&engine), Arc::clone(&ran));
+            move |channel| {
+                *ran.lock().unwrap() = Some((
+                    std::thread::current().id(),
+                    engine.exchanges.load(Ordering::Acquire),
+                ));
+                channel.ping().is_ok()
+            }
+        }));
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "the job waited"
+        );
+        assert_eq!(*ran.lock().unwrap(), None, "the engine is still held");
+
+        engine.held.store(false, Ordering::Release);
+        wait_for("the job", || ran.lock().unwrap().is_some());
+        let (thread, exchanges) = ran.lock().unwrap().expect("ran");
+        assert_ne!(thread, std::thread::current().id());
+        assert_eq!(exchanges, 1, "the value queued before it was sent first");
+    }
+
+    #[test]
+    fn a_job_the_worker_never_runs_is_dropped_when_it_closes() {
+        let (engine, sends) = stalled();
+        let replies = Replies::default();
+        sends.live().send(vec![set("/a/in", 0.5)], &replies);
+        wait_for("the first send to be taken", || {
+            sends.shared.lock().pending.is_empty()
+        });
+        let kept = Arc::new(());
+        sends.live().run(Box::new({
+            let kept = Arc::clone(&kept);
+            move |_| {
+                drop(kept);
+                panic!("a closed worker runs nothing");
+            }
+        }));
+        drop(sends);
+        engine.held.store(false, Ordering::Release);
+        wait_for("the job to be dropped", || Arc::strong_count(&kept) == 1);
+    }
+
+    #[test]
+    fn a_send_that_fails_says_so_as_send_live_controls_does() {
+        let engine = Arc::new(Stalling::default());
+        let channel = Channel::new(Handle(Arc::clone(&engine)));
+        let said = || {
+            let messages = vec![set("/a/in", 0.5)];
+            let verb = reuben_api::engine::send_live_controls(
+                &SendLiveControls {
+                    messages: messages.clone(),
+                },
+                &channel,
+            );
+            let ours = failure(send(&channel, messages));
+            (ours, verb.err().map(|refusal| refusal.message))
+        };
+        engine.erring.store(true, Ordering::Release);
+        let (ours, verb) = said();
+        assert_eq!(ours, verb);
+        assert_eq!(
+            ours.as_deref(),
+            Some(
+                "the engine is reachable but the control messages were not accepted: engine \
+                 channel error: the server could not read it"
+            )
+        );
+        engine.erring.store(false, Ordering::Release);
+        engine.down.store(true, Ordering::Release);
+        let (ours, verb) = said();
+        assert!(ours.is_some());
+        assert_eq!(ours, verb, "an engine that does not answer");
     }
 }

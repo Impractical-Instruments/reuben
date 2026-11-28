@@ -188,27 +188,65 @@ pub fn parse_pattern_file(source: &str) -> Vec<Entry> {
 }
 
 /// The send on 1-based `line` of a pattern file, parsed as `reuben live` parses it, or the
-/// `<file>:<line>:<col>: error: …` report of why that line is not one. An address another line also
-/// sets is no concern of this line's.
-pub fn pattern_line(file: &str, source: &str, line: usize) -> Result<PatternLine, String> {
+/// 1-based column and message of why that line is not one. An address another line also sets is no
+/// concern of this line's.
+pub fn pattern_entry(source: &str, line: usize) -> Result<PatternLine, (usize, String)> {
     let Some(raw) = source.lines().nth(line.wrapping_sub(1)) else {
-        return Err(format!(
-            "{file}:{line}:1: error: the file has {} lines",
-            source.lines().count()
-        ));
+        return Err((1, format!("the file has {} lines", source.lines().count())));
     };
     match parse_line(line, raw) {
         Some(Entry::Send(l)) => Ok(l),
         Some(Entry::Malformed {
             column, message, ..
-        }) => Err(format!("{file}:{line}:{column}: error: {message}")),
+        }) => Err((column, message)),
         None => {
             let what = skipped(raw).unwrap_or("not a send");
-            Err(format!(
-                "{file}:{line}:1: error: line {line} is {what}, not a send"
-            ))
+            Err((1, format!("line {line} is {what}, not a send")))
         }
     }
+}
+
+/// [`pattern_entry`], with why the line is not a send as a `<file>:<line>:<col>: error: …` report.
+pub fn pattern_line(file: &str, source: &str, line: usize) -> Result<PatternLine, String> {
+    pattern_entry(source, line)
+        .map_err(|(column, message)| format!("{file}:{line}:{column}: error: {message}"))
+}
+
+/// What became of one line of a pattern file that a save or a send reached.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    /// The engine queued the line's text. `fixed` when the address's previous send was refused.
+    Queued { line: PatternLine, fixed: bool },
+    /// The engine refused the line's text, and its address plays what it played.
+    Refused {
+        line: PatternLine,
+        refusal: SendRefusal,
+    },
+    /// The line is not a send. See [`Entry::Malformed`].
+    Malformed {
+        line: usize,
+        column: usize,
+        message: String,
+    },
+    /// The engine stopped answering. Nothing after this was sent; the next save sends it.
+    Unanswered(String),
+}
+
+/// What one of the engine's events means for a pattern file's sends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notice {
+    /// A Swap dropped the send of the line at 1-based `line` and `column`; it is sent again on the
+    /// next save.
+    Dropped {
+        address: String,
+        line: usize,
+        column: usize,
+    },
+    /// An edit reset the live value `address` held; it is sent again on the next save.
+    Reset { address: String },
+    /// `name` was opened in place of what the sends were made to; every line is sent on the next
+    /// save.
+    Reopened { name: String },
 }
 
 /// What `reuben live` remembers between saves of one pattern file.
@@ -235,28 +273,13 @@ impl Live {
     }
 
     /// Send each line of `source` whose text differs from what its address last queued, or whose
-    /// last send was refused, one `send` per line, and report each between a
-    /// `reuben live: sending <file>` line and a `reuben live: done` line. A refused line leaves its
-    /// address playing what it played. An engine that stops answering ends the batch early; what
-    /// was not sent is sent on the next save.
-    pub fn save(
-        &mut self,
-        source: &str,
-        channel: &Channel,
-        out: &mut impl Write,
-    ) -> io::Result<()> {
-        let file = &self.file;
-        writeln!(out, "reuben live: sending {file}")?;
+    /// last send was refused, one `send` per line, and say what became of each line it reached, in
+    /// order. A refused line leaves its address playing what it played. An engine that stops
+    /// answering ends the batch early; what was not sent is sent on the next save.
+    pub fn send_changed(&mut self, source: &str, channel: &Channel) -> Vec<Outcome> {
         let entries = parse_pattern_file(source);
-        self.at = entries
-            .iter()
-            .filter_map(|entry| match entry {
-                Entry::Send(l) => Some((l.address.clone(), (l.line, l.column))),
-                Entry::Malformed { .. } => None,
-            })
-            .collect();
-        self.failing.retain(|address| self.at.contains_key(address));
-        let (mut queued, mut errors) = (0, 0);
+        self.locate(&entries);
+        let mut outcomes = Vec::new();
         for entry in entries {
             let l = match entry {
                 Entry::Send(l) => l,
@@ -265,44 +288,114 @@ impl Live {
                     column,
                     message,
                 } => {
-                    errors += 1;
-                    writeln!(out, "{file}:{line}:{column}: error: {message}")?;
+                    outcomes.push(Outcome::Malformed {
+                        line,
+                        column,
+                        message,
+                    });
                     continue;
                 }
             };
             if !self.failing.contains(&l.address) && self.sent.get(&l.address) == Some(&l.text) {
                 continue;
             }
-            match send_text(channel, &l.address, &l.text) {
-                Ok(SendOutcome::Queued) => {
+            let outcome = self.send(l, channel);
+            let unanswered = matches!(outcome, Outcome::Unanswered(_));
+            outcomes.push(outcome);
+            if unanswered {
+                break;
+            }
+        }
+        outcomes
+    }
+
+    /// Send the line at 1-based `line` of `source` whatever it last sent, and remember it as a save
+    /// would, so the next save does not send it again unchanged.
+    pub fn send_line(&mut self, source: &str, line: usize, channel: &Channel) -> Outcome {
+        match pattern_entry(source, line) {
+            Ok(l) => {
+                self.locate(&parse_pattern_file(source));
+                self.at.insert(l.address.clone(), (l.line, l.column));
+                self.send(l, channel)
+            }
+            Err((column, message)) => Outcome::Malformed {
+                line,
+                column,
+                message,
+            },
+        }
+    }
+
+    /// Take where each address sits from `entries`, the whole file as just sent, so a dropped
+    /// send is named at its line in that text.
+    fn locate(&mut self, entries: &[Entry]) {
+        self.at = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Send(l) => Some((l.address.clone(), (l.line, l.column))),
+                Entry::Malformed { .. } => None,
+            })
+            .collect();
+        self.failing.retain(|address| self.at.contains_key(address));
+    }
+
+    fn send(&mut self, l: PatternLine, channel: &Channel) -> Outcome {
+        match send_text(channel, &l.address, &l.text) {
+            Ok(SendOutcome::Queued) => {
+                let fixed = self.failing.remove(&l.address);
+                self.sent.insert(l.address.clone(), l.text.clone());
+                Outcome::Queued { line: l, fixed }
+            }
+            Ok(SendOutcome::Refused(refusal)) => {
+                self.failing.insert(l.address.clone());
+                Outcome::Refused { line: l, refusal }
+            }
+            Err(e) => Outcome::Unanswered(e.to_string()),
+        }
+    }
+
+    /// [`send_changed`](Self::send_changed), reported between a `reuben live: sending <file>` line
+    /// and a `reuben live: done` line.
+    pub fn save(
+        &mut self,
+        source: &str,
+        channel: &Channel,
+        out: &mut impl Write,
+    ) -> io::Result<()> {
+        writeln!(out, "reuben live: sending {}", self.file)?;
+        let outcomes = self.send_changed(source, channel);
+        let file = &self.file;
+        let (mut queued, mut errors) = (0, 0);
+        for outcome in outcomes {
+            match outcome {
+                Outcome::Queued { line, fixed } => {
                     queued += 1;
-                    let fixed = if self.failing.remove(&l.address) {
-                        "fixed, "
-                    } else {
-                        ""
-                    };
+                    let fixed = if fixed { "fixed, " } else { "" };
                     // No location prefix: an error list reads every `file:line:col:` line as a
                     // problem, so only errors and warnings carry one.
                     writeln!(
                         out,
                         "reuben live: {fixed}queued {} (line {})",
-                        l.address, l.line
+                        line.address, line.line
                     )?;
-                    self.sent.insert(l.address, l.text);
                 }
-                Ok(SendOutcome::Refused(refusal)) => {
+                Outcome::Refused { line: l, refusal } => {
                     errors += 1;
                     writeln!(
                         out,
                         "{}",
                         refusal_report(file, l.line, l.address_column, l.column, &l.text, &refusal)
                     )?;
-                    self.failing.insert(l.address);
                 }
-                Err(e) => {
-                    writeln!(out, "reuben live: {e}")?;
-                    break;
+                Outcome::Malformed {
+                    line,
+                    column,
+                    message,
+                } => {
+                    errors += 1;
+                    writeln!(out, "{file}:{line}:{column}: error: {message}")?;
                 }
+                Outcome::Unanswered(e) => writeln!(out, "reuben live: {e}")?,
             }
         }
         let s = if errors == 1 { "" } else { "s" };
@@ -313,31 +406,27 @@ impl Live {
         out.flush()
     }
 
-    /// React to one of the engine's events: a send a Swap made stale is named so the performer
-    /// resends it, and any address whose live value the engine let go is sent again on the next
-    /// save even if its line is unchanged.
-    pub fn event(&mut self, event: &Event, out: &mut impl Write) -> io::Result<()> {
-        let file = &self.file;
+    /// Take in one of the engine's events: a send a Swap made stale, and any address whose live
+    /// value the engine let go, is sent again on the next save even if its line is unchanged. Says
+    /// what the event means for the lines last sent.
+    pub fn hear(&mut self, event: &Event) -> Vec<Notice> {
+        let mut notices = Vec::new();
         match event {
             Event::SendsDropped { addresses } => {
                 for address in addresses {
                     self.sent.remove(address);
-                    let Some((line, column)) = self.at.get(address) else {
-                        continue;
-                    };
-                    writeln!(
-                        out,
-                        "{file}:{line}:{column}: warning: dropped: instrument changed, resend \
-                         {address}"
-                    )?;
+                    if let Some(&(line, column)) = self.at.get(address) {
+                        notices.push(Notice::Dropped {
+                            address: address.clone(),
+                            line,
+                            column,
+                        });
+                    }
                 }
             }
             Event::Opened { name, .. } => {
                 if !self.sent.is_empty() {
-                    writeln!(
-                        out,
-                        "reuben live: {name} was opened; every line is sent on the next save"
-                    )?;
+                    notices.push(Notice::Reopened { name: name.clone() });
                 }
                 self.sent.clear();
             }
@@ -352,13 +441,39 @@ impl Live {
                 };
                 for address in gone {
                     self.sent.remove(&address);
-                    writeln!(
-                        out,
-                        "reuben live: an edit reset {address}; it is sent on the next save"
-                    )?;
+                    notices.push(Notice::Reset { address });
                 }
             }
             Event::Invalid { .. } | Event::SurfaceChanged { .. } => {}
+        }
+        notices
+    }
+
+    /// [`hear`](Self::hear), reported to `out`: a dropped send is named at its line so the
+    /// performer resends it.
+    pub fn event(&mut self, event: &Event, out: &mut impl Write) -> io::Result<()> {
+        let notices = self.hear(event);
+        let file = &self.file;
+        for notice in notices {
+            match notice {
+                Notice::Dropped {
+                    address,
+                    line,
+                    column,
+                } => writeln!(
+                    out,
+                    "{file}:{line}:{column}: warning: dropped: instrument changed, resend \
+                     {address}"
+                )?,
+                Notice::Reopened { name } => writeln!(
+                    out,
+                    "reuben live: {name} was opened; every line is sent on the next save"
+                )?,
+                Notice::Reset { address } => writeln!(
+                    out,
+                    "reuben live: an edit reset {address}; it is sent on the next save"
+                )?,
+            }
         }
         out.flush()
     }
@@ -640,6 +755,225 @@ mod tests {
             "a line that comes back is resent too"
         );
         assert!(live.sent.contains_key("/b"));
+    }
+
+    /// An engine that queues every text but one containing `bad`, which it refuses at that word,
+    /// and keeps the address of each send it took. While `down`, nothing answers.
+    #[derive(Debug, Default)]
+    struct Fake {
+        taken: std::sync::Mutex<Vec<String>>,
+        down: std::sync::atomic::AtomicBool,
+    }
+
+    #[derive(Debug)]
+    struct FakeLink(std::sync::Arc<Fake>);
+
+    impl reuben_api::engine::Transport for FakeLink {
+        fn round_trip(&self, line: &str, _: Duration) -> io::Result<String> {
+            use reuben_api::engine::{Request, Response};
+            if self.0.down.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(io::ErrorKind::ConnectionRefused.into());
+            }
+            let Ok(Request::Send { messages }) = serde_json::from_str(line) else {
+                panic!("not a send: {line}");
+            };
+            let m = &messages[0];
+            let [ControlArg::Str(text)] = m.args.as_slice() else {
+                panic!("not one string: {line}");
+            };
+            if let Some(at) = text.find("bad") {
+                return Ok(Response::SendRefused(SendRefusal {
+                    message: 0,
+                    address: m.address.clone(),
+                    text: text.clone(),
+                    offset: 0,
+                    start: at,
+                    end: at + 3,
+                    error: "unknown word".to_string(),
+                })
+                .to_ndjson());
+            }
+            self.0.taken.lock().unwrap().push(m.address.clone());
+            Ok(Response::Sent.to_ndjson())
+        }
+
+        fn endpoint(&self) -> &str {
+            "fake"
+        }
+    }
+
+    fn fake() -> (std::sync::Arc<Fake>, Channel) {
+        let engine = std::sync::Arc::new(Fake::default());
+        let channel = Channel::new(FakeLink(std::sync::Arc::clone(&engine)));
+        (engine, channel)
+    }
+
+    fn at(line: usize, address: &str, column: usize, text: &str) -> PatternLine {
+        PatternLine {
+            line,
+            address_column: 1,
+            column,
+            address: address.to_string(),
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_save_returns_what_became_of_each_line_it_sent() {
+        let (engine, channel) = fake();
+        let mut live = Live::new("s.rpat");
+        let source = "/a 1\n/b bad 2\nnope\n/c 3\n";
+        assert_eq!(
+            live.send_changed(source, &channel),
+            vec![
+                Outcome::Queued {
+                    line: at(1, "/a", 4, "1"),
+                    fixed: false
+                },
+                Outcome::Refused {
+                    line: at(2, "/b", 4, "bad 2"),
+                    refusal: SendRefusal {
+                        message: 0,
+                        address: "/b".to_string(),
+                        text: "bad 2".to_string(),
+                        offset: 0,
+                        start: 0,
+                        end: 3,
+                        error: "unknown word".to_string(),
+                    },
+                },
+                Outcome::Malformed {
+                    line: 3,
+                    column: 1,
+                    message: "expected an address starting with `/`, found `nope`".to_string(),
+                },
+                Outcome::Queued {
+                    line: at(4, "/c", 4, "3"),
+                    fixed: false
+                },
+            ]
+        );
+
+        let fixed = "/a 1\n/b 2\n/c 3\n";
+        assert_eq!(
+            live.send_changed(fixed, &channel),
+            vec![Outcome::Queued {
+                line: at(2, "/b", 4, "2"),
+                fixed: true
+            }],
+            "only the line that changed or was refused is sent again"
+        );
+        assert_eq!(*engine.taken.lock().unwrap(), ["/a", "/c", "/b"]);
+    }
+
+    #[test]
+    fn an_engine_that_stops_answering_ends_the_save_and_what_it_missed_goes_next_time() {
+        let (engine, channel) = fake();
+        let mut live = Live::new("s.rpat");
+        engine
+            .down
+            .store(true, std::sync::atomic::Ordering::Release);
+        let outcomes = live.send_changed("/a 1\n/b 2\n", &channel);
+        assert!(
+            matches!(outcomes.as_slice(), [Outcome::Unanswered(_)]),
+            "{outcomes:?}"
+        );
+        engine
+            .down
+            .store(false, std::sync::atomic::Ordering::Release);
+        assert_eq!(live.send_changed("/a 1\n/b 2\n", &channel).len(), 2);
+    }
+
+    #[test]
+    fn sending_one_line_sends_it_alone_and_the_next_save_knows() {
+        let (engine, channel) = fake();
+        let mut live = Live::new("s.rpat");
+        let source = "# c\n/a 1\n/b 2\n";
+        assert_eq!(
+            live.send_line(source, 2, &channel),
+            Outcome::Queued {
+                line: at(2, "/a", 4, "1"),
+                fixed: false
+            }
+        );
+        assert_eq!(
+            live.send_line(source, 2, &channel),
+            Outcome::Queued {
+                line: at(2, "/a", 4, "1"),
+                fixed: false
+            },
+            "a line asked for is sent whether or not it changed"
+        );
+        assert_eq!(
+            live.send_line(source, 1, &channel),
+            Outcome::Malformed {
+                line: 1,
+                column: 1,
+                message: "line 1 is a comment, not a send".to_string(),
+            }
+        );
+        assert_eq!(
+            live.send_changed(source, &channel),
+            vec![Outcome::Queued {
+                line: at(3, "/b", 4, "2"),
+                fixed: false
+            }],
+            "the line already sent is not sent again"
+        );
+        assert_eq!(*engine.taken.lock().unwrap(), ["/a", "/a", "/b"]);
+
+        let refused = live.send_line("/b bad\n", 1, &channel);
+        assert!(matches!(refused, Outcome::Refused { .. }), "{refused:?}");
+        assert_eq!(
+            live.send_changed("/a 1\n/b bad\n", &channel).len(),
+            1,
+            "a line whose own send was refused goes again on the next save"
+        );
+    }
+
+    #[test]
+    fn after_a_line_send_a_dropped_send_is_named_at_its_line_in_that_text() {
+        let (_, channel) = fake();
+        let mut live = Live::new("s.rpat");
+        live.send_changed("/a 1\n/b 2\n/c 3\n", &channel);
+        // A line inserted above them all, then only `/a`'s line sent.
+        let moved = "/z 0\n/a 1\n/b 2\n/c 3\n";
+        live.send_line(moved, 2, &channel);
+        assert_eq!(
+            live.hear(&Event::SendsDropped {
+                addresses: vec!["/c".to_string()],
+            }),
+            vec![Notice::Dropped {
+                address: "/c".to_string(),
+                line: 4,
+                column: 4,
+            }]
+        );
+    }
+
+    #[test]
+    fn a_dropped_send_is_heard_as_data_at_its_line() {
+        let (_, channel) = fake();
+        let mut live = Live::new("s.rpat");
+        live.send_changed("\n  /a 1\n", &channel);
+        assert_eq!(
+            live.hear(&Event::SendsDropped {
+                addresses: vec!["/a".to_string(), "/gone".to_string()],
+            }),
+            vec![Notice::Dropped {
+                address: "/a".to_string(),
+                line: 2,
+                column: 6,
+            }]
+        );
+        assert_eq!(
+            live.hear(&Event::Opened {
+                name: "x".to_string(),
+                hash: "h".to_string(),
+            }),
+            vec![],
+            "nothing was sent since the drop, so an open forgets nothing"
+        );
     }
 
     #[test]

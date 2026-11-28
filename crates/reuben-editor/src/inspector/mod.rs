@@ -25,7 +25,7 @@ use self::interface::{Adding, PipeEdit};
 use self::model::{fields, pipe_field, Control, Drafts, Holds, Step, Target};
 use self::resources::ResourceEdit;
 use crate::edit::{self, Verb};
-use crate::sends::{Live, Replies};
+use crate::sends::{self, Live, Replies};
 use crate::session::Session;
 
 pub(crate) use self::resources::relative_source;
@@ -219,7 +219,7 @@ impl Inspector {
     /// is answered on a later frame.
     fn heard(&mut self) {
         if let Some(result) = self.replies.latest() {
-            self.error = result.err();
+            self.error = sends::failure(result);
         }
     }
 

@@ -20,6 +20,7 @@ mod link;
 mod meter_strip;
 mod midi_map;
 mod names;
+mod pattern;
 mod pick;
 #[cfg(test)]
 mod reaches_no_files;
@@ -51,6 +52,7 @@ use crate::held_swap::HeldSwaps;
 use crate::inspector::Inspector;
 use crate::meter_strip::MeterStrip;
 use crate::midi_map::MidiMap;
+use crate::pattern::PatternPanel;
 use crate::session::{Session, Status, TrailAsk};
 use crate::start::{Choice, Start};
 
@@ -159,6 +161,8 @@ fn main() -> eframe::Result {
                 controls,
                 midi_map,
                 midi_map_shown: false,
+                pattern_shown: false,
+                pattern: PatternPanel::new(ConfigDir::user()),
                 canvas,
                 inspector,
                 session,
@@ -249,6 +253,10 @@ struct Editor {
     midi_map: MidiMap,
     /// Whether the MIDI map table is shown, as the controls panel's header toggles it.
     midi_map_shown: bool,
+    /// Whether the pattern panel is shown, as the top bar toggles it: there whether or not an
+    /// instrument loaded, since the pattern file is no part of the document.
+    pattern_shown: bool,
+    pattern: PatternPanel,
     canvas: Canvas,
     inspector: Inspector,
     session: Option<Session>,
@@ -384,6 +392,7 @@ impl Editor {
         for event in &events {
             self.controls.hear(event, session.top());
             self.midi_map.hear(event);
+            self.pattern.hear(event);
         }
         if self.midi_map.take_stale() {
             self.midi_map
@@ -400,6 +409,15 @@ impl Editor {
             self.controls
                 .reload(Some(session.top()), &|| self.engine.channel());
         }
+    }
+
+    /// Draw the pattern panel down the right of `ui`, for the open instrument.
+    fn pattern_panel(&mut self, ui: &mut egui::Ui) {
+        let sender = self.engine.live();
+        egui::Panel::right("pattern_file")
+            .resizable(true)
+            .default_size(460.0)
+            .show(ui, |ui| self.pattern.show(ui, sender.as_ref()));
     }
 
     /// Draw the MIDI map table down the right of `ui`, and write the edit asked of it to the map
@@ -450,6 +468,7 @@ impl eframe::App for Editor {
                         clicked = session::bar(ui, session);
                     }
                 });
+                ui.toggle_value(&mut self.pattern_shown, "Pattern panel");
             });
         });
         let probes = match self.metered() && !self.start.shown() {
@@ -479,6 +498,12 @@ impl eframe::App for Editor {
         }
         if self.midi_map_shown {
             self.midi_map_table(ui);
+        }
+        // Whether or not it is shown: a save's sends land, and the file follows the instrument.
+        (self.pattern).instrument(self.session.as_ref().map(Session::top));
+        self.pattern.poll(self.engine.live().as_ref());
+        if self.pattern_shown {
+            self.pattern_panel(ui);
         }
         if let Some(session) = &mut self.session {
             let channel = || self.engine.channel();

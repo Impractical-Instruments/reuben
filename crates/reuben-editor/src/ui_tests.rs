@@ -78,6 +78,8 @@ fn editor(top: &Path, config: &TempConfig) -> Editor {
         controls,
         midi_map,
         midi_map_shown: false,
+        pattern_shown: false,
+        pattern: PatternPanel::new(config.dir()),
         canvas,
         inspector,
         session: Some(session),
@@ -298,6 +300,8 @@ fn attached_with(
         controls: Controls::open(None, &|| None),
         midi_map: MidiMap::default(),
         midi_map_shown: false,
+        pattern_shown: false,
+        pattern: PatternPanel::new(config.dir()),
         canvas: Canvas::empty(),
         inspector: Inspector::default(),
         session,
@@ -1434,4 +1438,203 @@ fn only_a_cc_row_has_a_cc_field() {
         "a pressure row has no CC field to type in"
     );
     harness.state_mut().engine.shutdown();
+}
+
+/// Write an instrument at `lib/patterned.json` whose `pattern` interface input feeds a `pattern`
+/// node, so a string sent to `/pattern/in` is compiled, or refused, as pattern text.
+fn patterned(scratch: &Scratch) -> PathBuf {
+    let lib = scratch.path("lib");
+    std::fs::create_dir_all(&lib).expect("create the library directory");
+    let top = lib.join("patterned.json");
+    let text = json!({
+        "format_version": 3,
+        "instrument": "patterned",
+        "interface": {
+            "inputs": {"pattern": {"type": "str", "default": "0"}},
+            "outputs": {"out": {"from": "/osc.audio"}}
+        },
+        "nodes": [
+            {"type": "clock", "address": "/clock"},
+            {
+                "type": "pattern",
+                "address": "/melody",
+                "inputs": {
+                    "pat": {"from": "/pattern"},
+                    "beat": {"from": "/clock.beat"},
+                    "phase": {"from": "/clock.phase"}
+                }
+            },
+            {"type": "oscillator", "address": "/osc"}
+        ]
+    })
+    .to_string();
+    std::fs::write(&top, text).expect("write the instrument");
+    top
+}
+
+/// The editor playing [`patterned`], its pattern panel shown through the top bar's toggle and open on
+/// a pattern file in `scratch` holding `text`, the text box focused with the caret at its start.
+fn pattern_panel(
+    scratch: &Scratch,
+    config: &TempConfig,
+    text: &str,
+) -> (Harness<'static, Editor>, PathBuf) {
+    let top = patterned(scratch);
+    let mut harness = harness(editor(&top, config));
+    harness.get_by_label("Pattern panel").click();
+    harness.run_steps(2);
+    let file = scratch.path("live.rpat");
+    std::fs::write(&file, text).expect("seed the pattern file");
+    harness.state_mut().pattern.open(file.clone());
+    harness.run_steps(2);
+    harness.get_by_label("Pattern text").focus();
+    harness.run_steps(2);
+    assert!(harness.get_by_label("Pattern text").is_focused());
+    // Focus puts the caret at the end.
+    for _ in 0..text.lines().count() {
+        harness.key_press(egui::Key::ArrowUp);
+    }
+    harness.key_press(egui::Key::Home);
+    harness.run_steps(1);
+    (harness, file)
+}
+
+fn pattern_marks(harness: &Harness<'_, Editor>) -> Vec<(usize, std::ops::Range<usize>)> {
+    (harness.state().pattern.model().marks().iter())
+        .map(|m| (m.line, m.span.clone()))
+        .collect()
+}
+
+#[test]
+fn typing_then_saving_writes_the_bytes_typed_and_sends_the_line() {
+    use reuben_native::test_support::within;
+    within(crate::engine::test_support::HANG_SECS, || {
+        let scratch = Scratch::new("ui_pattern_save");
+        let config = TempConfig::new();
+        let (mut harness, file) = pattern_panel(&scratch, &config, "");
+
+        harness
+            .get_by_label("Pattern text")
+            .type_text("/pattern/in  0 [1 2]*2 ");
+        harness.run_steps(2);
+        assert!(
+            harness.query_by_label("unsaved").is_some(),
+            "the dirty mark"
+        );
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+        harness.run_steps(2);
+
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "/pattern/in  0 [1 2]*2 "
+        );
+        assert!(harness.query_by_label("unsaved").is_none());
+        assert!(
+            harness
+                .query_by_label("queued /pattern/in (line 1)")
+                .is_some(),
+            "the engine queued the line"
+        );
+        assert_eq!(pattern_marks(&harness), []);
+        harness.state_mut().engine.shutdown();
+    });
+}
+
+#[test]
+fn ctrl_enter_sends_only_the_caret_line() {
+    use reuben_native::test_support::within;
+    within(crate::engine::test_support::HANG_SECS, || {
+        let scratch = Scratch::new("ui_pattern_line");
+        let config = TempConfig::new();
+        // The second line's address reaches no input, so the engine refuses it if it is sent.
+        let (mut harness, _) = pattern_panel(&scratch, &config, "/pattern/in 0 1\n/nowhere/in 3\n");
+
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+        harness.run_steps(2);
+        assert!(harness
+            .query_by_label("queued /pattern/in (line 1)")
+            .is_some());
+        assert_eq!(pattern_marks(&harness), [], "the line below was not sent");
+        assert_eq!(
+            harness.state().pattern.model().buffer(),
+            "/pattern/in 0 1\n/nowhere/in 3\n",
+            "no newline was typed"
+        );
+
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run_steps(1);
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+        harness.run_steps(2);
+        assert_eq!(
+            pattern_marks(&harness),
+            [(1, 0..11)],
+            "the address was refused"
+        );
+        harness.state_mut().engine.shutdown();
+    });
+}
+
+#[test]
+fn a_refused_line_is_marked_and_the_mark_clears_when_the_line_is_edited() {
+    use reuben_native::test_support::within;
+    within(crate::engine::test_support::HANG_SECS, || {
+        let scratch = Scratch::new("ui_pattern_refused");
+        let config = TempConfig::new();
+        let (mut harness, _) =
+            pattern_panel(&scratch, &config, "# a tune\n/pattern/in 0 [1\n# the end\n");
+
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().pattern.model().buffer(),
+            "# a tune\n/pattern/in 0 [1\n# the end\n"
+        );
+        assert!(harness.get_by_label("Pattern text").is_focused());
+        // `unclosed '['`, at the bracket.
+        assert_eq!(pattern_marks(&harness), [(1, 14..15)]);
+        // Beneath its own line, the second: in the row of room under it, after two rows of text.
+        // The message is set in the text's font, so its height is a row's.
+        let text_box = harness.get_by_label("Pattern text").rect();
+        let message = harness.get_by_label_contains("unclosed").rect();
+        let row = message.height();
+        let below = message.top() - text_box.top();
+        assert!(
+            (2.0 * row..2.0 * row + 8.0).contains(&below),
+            "the message is {below} below the box's top; a row is {row}"
+        );
+        assert!(
+            message.left() < text_box.left() + 8.0,
+            "under the line's start"
+        );
+
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(1);
+        assert!(
+            harness.get_by_label("Pattern text").is_focused(),
+            "Escape does nothing"
+        );
+        harness.key_press(egui::Key::ArrowDown);
+        harness.key_press(egui::Key::End);
+        harness.run_steps(1);
+        harness.get_by_label("Pattern text").type_text("]");
+        harness.run_steps(2);
+        assert_eq!(
+            pattern_marks(&harness),
+            [],
+            "editing the line clears its mark"
+        );
+        harness.state_mut().engine.shutdown();
+    });
+}
+
+#[test]
+fn the_pattern_panel_opens_with_no_instrument_loaded() {
+    let config = TempConfig::new();
+    // Nothing listens there: no engine, no session, no controls panel.
+    let mut harness = harness(attached("127.0.0.1:1".to_string(), &config, None));
+    assert!(harness.query_by_label("MIDI map").is_none());
+    harness.get_by_label("Pattern panel").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("PATTERN FILE").is_some());
+    assert!(harness.query_by_label("Open…").is_some());
 }

@@ -1,6 +1,7 @@
-//! The native file dialog behind "Open file…". It blocks the UI thread until the user answers, and
-//! returns `None` when they cancel. No test can drive it, so its caller takes the path it returns
-//! as an argument and is tested with a path of its own.
+//! The native file dialogs behind "Open file…" and the pattern panel's "Open…" and "New…". Each
+//! blocks the UI thread until the user answers, and returns `None` when they cancel. No test can
+//! drive one, so its caller takes the path it returns as an argument and is tested with a path of
+//! its own.
 
 use std::path::{Path, PathBuf};
 
@@ -12,4 +13,25 @@ pub fn instrument_to_open(dir: Option<&Path>) -> Option<PathBuf> {
         None => dialog,
     }
     .pick_file()
+}
+
+/// Ask for an existing pattern file, starting in `dir`.
+pub fn pattern_to_open(dir: Option<&Path>) -> Option<PathBuf> {
+    pattern_dialog(dir).pick_file()
+}
+
+/// Ask where a new pattern file goes, starting in `dir`. The dialog asks before naming a file that
+/// is there already.
+pub fn pattern_to_create(dir: Option<&Path>) -> Option<PathBuf> {
+    pattern_dialog(dir)
+        .set_file_name("patterns.rpat")
+        .save_file()
+}
+
+fn pattern_dialog(dir: Option<&Path>) -> rfd::FileDialog {
+    let dialog = rfd::FileDialog::new().add_filter("Pattern file", &["rpat"]);
+    match dir {
+        Some(dir) => dialog.set_directory(dir),
+        None => dialog,
+    }
 }

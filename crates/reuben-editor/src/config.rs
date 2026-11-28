@@ -5,6 +5,7 @@
 //! Nothing here can stop the editor: a missing file is the default value, an unreadable one is the
 //! default value and a warning to show, and a failed save is an error for the caller to show.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -99,6 +100,44 @@ impl ConfigDir {
             let _ = std::fs::remove_file(&scratch);
         }
         saved
+    }
+}
+
+/// The pattern file the pattern panel last had open for each instrument, stored in
+/// `pattern-files.json`. Keyed on the server's name for the instrument alone, so two engines that
+/// each serve an instrument of the same name share one entry.
+pub struct PatternFiles {
+    dir: ConfigDir,
+    stored: StoredPatternFiles,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(default)]
+struct StoredPatternFiles {
+    by_instrument: BTreeMap<String, PathBuf>,
+}
+
+impl PatternFiles {
+    const FILE: &str = "pattern-files.json";
+
+    /// The stored choices, and the warning loading them made, if any.
+    pub fn load(dir: ConfigDir) -> (Self, Option<String>) {
+        let (stored, warning) = dir.load(Self::FILE);
+        (Self { dir, stored }, warning)
+    }
+
+    /// The file last chosen for `instrument`.
+    pub fn of(&self, instrument: &str) -> Option<&Path> {
+        self.stored
+            .by_instrument
+            .get(instrument)
+            .map(PathBuf::as_path)
+    }
+
+    /// Store `file` as the choice for `instrument`.
+    pub fn choose(&mut self, instrument: &str, file: &Path) -> io::Result<()> {
+        (self.stored.by_instrument).insert(instrument.to_string(), file.to_path_buf());
+        self.dir.save(Self::FILE, &self.stored)
     }
 }
 
@@ -233,5 +272,24 @@ mod tests {
         let nowhere = ConfigDir::from_env(None, None);
         assert_eq!(nowhere.load::<Doc>("doc.json"), (Doc::default(), None));
         assert!(nowhere.save("doc.json", &doc()).is_err());
+    }
+
+    #[test]
+    fn a_pattern_file_is_remembered_per_instrument_name() {
+        let temp = TempConfig::new();
+        let (mut files, warning) = PatternFiles::load(temp.dir());
+        assert_eq!(warning, None);
+        assert_eq!(files.of("lab"), None);
+        files.choose("lab", Path::new("/p/lab.rpat")).expect("save");
+        files
+            .choose("melody", Path::new("/p/m.rpat"))
+            .expect("save");
+        files
+            .choose("lab", Path::new("/p/lab2.rpat"))
+            .expect("save");
+
+        let (files, _) = PatternFiles::load(temp.dir());
+        assert_eq!(files.of("lab"), Some(Path::new("/p/lab2.rpat")));
+        assert_eq!(files.of("melody"), Some(Path::new("/p/m.rpat")));
     }
 }

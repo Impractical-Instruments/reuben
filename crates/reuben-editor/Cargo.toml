@@ -21,6 +21,9 @@ reuben-api = { path = "../reuben-api", features = ["tcp"] }
 serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 rfd.workspace = true
+# The pattern panel's highlighting reads text the way the `pattern` Operator's parser does. A leaf
+# crate: nothing of the engine is reached through it.
+reuben-pattern = { path = "../reuben-pattern" }
 
 [dev-dependencies]
 # The tests reach the embedded engine the way the sidecar does: reuben-mcp's own link over the

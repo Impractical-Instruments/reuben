@@ -46,6 +46,19 @@ const BLUE: Color32 = Color32::from_rgb(0x18, 0x5D, 0x85);
 const WARN: Color32 = Color32::from_rgb(0x7A, 0x50, 0x00);
 const ERROR: Color32 = Color32::from_rgb(0xB0, 0x10, 0x2E);
 
+/// The pattern panel's highlighting: what sounds is ink, when it sounds is colour.
+pub const PATTERN_INK: Color32 = INK;
+/// Rests and comments.
+pub const PATTERN_WEAK: Color32 = WEAK;
+/// Brackets, separators and addresses.
+pub const PATTERN_STRUCTURE: Color32 = BLUE;
+/// Modifiers and their arguments.
+pub const PATTERN_MODIFIER: Color32 = RUST;
+/// The underline under a span the engine refused.
+pub const PATTERN_ERROR: Color32 = ERROR;
+/// Behind the bracket the caret touches and its partner.
+pub const PATTERN_MATCH: Color32 = WASH;
+
 /// The controls panel's keyboard.
 pub const KEY_WHITE: Color32 = CARD;
 pub const KEY_BLACK: Color32 = INK;

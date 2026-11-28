@@ -37,29 +37,7 @@ pub fn send_live_controls(
     args: &SendLiveControls,
     channel: &Channel,
 ) -> Result<Answer<SendOutput>, Refusal> {
-    // Belt-and-braces against a client that skips schema validation: refusing here costs no round
-    // trip. The server enforces both bounds too, in the same words — it cannot trust that a client
-    // checked.
-    if args.messages.is_empty() {
-        return Err(Refusal::new(EMPTY_BATCH_REFUSAL));
-    }
-    if args.messages.len() > MAX_SEND_BATCH {
-        return Err(Refusal::new(over_long_batch_refusal(args.messages.len())));
-    }
-    let mut messages = Vec::with_capacity(args.messages.len());
-    for (i, message) in args.messages.iter().enumerate() {
-        let converted = control_args(&message.args).map_err(|why| {
-            Refusal::new(format!(
-                "message {i} (`{}`) has an unsupported argument: {why}",
-                message.address
-            ))
-        })?;
-        messages.push(ControlMessage {
-            address: message.address.clone(),
-            args: converted,
-        });
-    }
-
+    let messages = control_messages(args)?;
     let sent = messages.len();
     match channel.send(messages) {
         Ok(SendOutcome::Queued) => Ok(Answer {
@@ -72,11 +50,17 @@ pub fn send_live_controls(
         Ok(SendOutcome::Refused(refusal)) => {
             Err(Refusal::new(format!("{refusal}\n{}", refusal.marked())))
         }
-        Err(why) => Err(refuse(
-            "the engine is reachable but the control messages were not accepted",
-            why,
-        )),
+        Err(why) => Err(unsent(why)),
     }
+}
+
+/// The refusal [`send_live_controls`] makes of a batch the exchange failed to deliver, for a
+/// client that sends through [`Channel::send`] itself.
+pub fn unsent(why: ChannelError) -> Refusal {
+    refuse(
+        "the engine is reachable but the control messages were not accepted",
+        why,
+    )
 }
 
 /// Is there an engine, and where? **Never a refusal**: a dead engine is the answer, and the
@@ -348,6 +332,35 @@ fn refuse(context: &str, why: ChannelError) -> Refusal {
         ChannelError::NoAnswer(guidance) => Refusal::new(guidance),
         why => Refusal::new(format!("{context}: {why}")),
     }
+}
+
+/// `args` as the messages [`Channel::send`] takes, or the refusal [`send_live_controls`] makes of
+/// a batch that is empty, too long, or has an argument no control atom carries: for a client that
+/// sends through the channel itself and reads the structured [`SendOutcome`].
+pub fn control_messages(args: &SendLiveControls) -> Result<Vec<ControlMessage>, Refusal> {
+    // Belt-and-braces against a client that skips schema validation: refusing here costs no round
+    // trip. The server enforces both bounds too, in the same words — it cannot trust that a client
+    // checked.
+    if args.messages.is_empty() {
+        return Err(Refusal::new(EMPTY_BATCH_REFUSAL));
+    }
+    if args.messages.len() > MAX_SEND_BATCH {
+        return Err(Refusal::new(over_long_batch_refusal(args.messages.len())));
+    }
+    let mut messages = Vec::with_capacity(args.messages.len());
+    for (i, message) in args.messages.iter().enumerate() {
+        let converted = control_args(&message.args).map_err(|why| {
+            Refusal::new(format!(
+                "message {i} (`{}`) has an unsupported argument: {why}",
+                message.address
+            ))
+        })?;
+        messages.push(ControlMessage {
+            address: message.address.clone(),
+            args: converted,
+        });
+    }
+    Ok(messages)
 }
 
 /// Convert a `send` message's JSON args into the wire's flat control atoms.
