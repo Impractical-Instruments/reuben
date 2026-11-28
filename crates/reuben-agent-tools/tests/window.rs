@@ -1,0 +1,206 @@
+//! The roster held to the window it advertises: every entry is something the window serves, and
+//! the window gives advice only for the stems it exports.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use reuben_agent_tools::guidance::{
+    engine_unreachable, guide_message, guide_refusal, guide_status, guide_swap, START_THE_ENGINE,
+};
+use reuben_agent_tools::{names, ContractKind, CONTRACTS};
+use reuben_api::authoring::{
+    call, named_sources, Answer, DocumentHistory, Refusal, ResolveError, Resources, SampleBuffer,
+};
+use reuben_api::engine::wire::{Conflict, SwapReport};
+use reuben_api::engine::{
+    EngineStatus, SidecarInfo, StatusEndpoints, SwapResult, ENGINE_UNANSWERED, ENGINE_UNREACHABLE,
+    NOT_OFFERED,
+};
+use serde_json::json;
+
+#[derive(Default)]
+struct MemoryStore {
+    texts: RefCell<BTreeMap<String, String>>,
+}
+
+impl Resources for MemoryStore {
+    fn read_samples(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
+        Err(ResolveError::NotFound(source.to_string()))
+    }
+
+    fn read_text(&self, source: &str) -> Result<String, ResolveError> {
+        self.texts
+            .borrow()
+            .get(source)
+            .cloned()
+            .ok_or_else(|| ResolveError::NotFound(source.to_string()))
+    }
+
+    fn write_text(&self, source: &str, text: &str) -> Result<(), ResolveError> {
+        self.texts
+            .borrow_mut()
+            .insert(source.to_string(), text.to_string());
+        Ok(())
+    }
+
+    fn canonical(&self, source: &str, _referrer: Option<&str>) -> String {
+        source.to_string()
+    }
+}
+
+#[test]
+fn every_non_engine_contract_dispatches() {
+    let store = DocumentHistory::new(MemoryStore::default());
+    for contract in CONTRACTS.iter().filter(|c| c.kind != ContractKind::Engine) {
+        if let Err(refusal) = call(contract.name, json!({}), &store) {
+            assert!(
+                !refusal.message.contains("unknown tool"),
+                "`{}` has no dispatch arm: {refusal}",
+                contract.name
+            );
+        }
+    }
+}
+
+#[test]
+fn every_non_engine_contract_has_a_named_sources_arm() {
+    for contract in CONTRACTS.iter().filter(|c| c.kind != ContractKind::Engine) {
+        assert!(
+            named_sources(contract.name, &json!({})).is_some(),
+            "`{}` has no named_sources arm",
+            contract.name
+        );
+    }
+}
+
+/// The window's `call` serves an engine verb nowhere, so a roster entry of kind Engine that it did
+/// serve would be advertised twice.
+#[test]
+fn an_engine_contract_is_refused_by_call() {
+    let store = DocumentHistory::new(MemoryStore::default());
+    for contract in CONTRACTS.iter().filter(|c| c.kind == ContractKind::Engine) {
+        let refusal = call(contract.name, json!({}), &store).expect_err(contract.name);
+        assert!(refusal.message.contains("not served by call"), "{refusal}");
+    }
+}
+
+#[test]
+fn an_unreachable_engine_is_told_how_to_start_one() {
+    let told = guide_refusal(Refusal {
+        message: ENGINE_UNREACHABLE.to_string(),
+    });
+    assert_eq!(told.message, engine_unreachable());
+    assert_eq!(
+        told.message,
+        "The reuben engine is not reachable. Start it in another terminal with `reuben play`, then retry."
+    );
+}
+
+#[test]
+fn an_unanswered_request_is_told_to_reread_not_to_start_anything() {
+    let told = guide_message(&format!(
+        "{ENGINE_UNANSWERED} 5 s, so it may have been applied."
+    ));
+    assert_eq!(
+        told,
+        "The engine took the request but gave no answer within 5 s, so it may have been applied. \
+         Re-read with get_current_instrument or describe_instrument before retrying."
+    );
+    assert!(!told.contains(START_THE_ENGINE));
+}
+
+#[test]
+fn a_name_not_offered_is_told_where_the_names_are() {
+    assert_eq!(
+        guide_message(&format!("`a.json` {NOT_OFFERED}")),
+        "`a.json` is not offered by this server; call `list_instruments` to see the names it offers"
+    );
+}
+
+#[test]
+fn any_other_message_is_left_alone() {
+    assert_eq!(guide_message("`x` is not a node"), "`x` is not a node");
+}
+
+fn status(reachable: bool) -> Answer<EngineStatus> {
+    Answer {
+        output: EngineStatus {
+            reachable,
+            endpoints: StatusEndpoints {
+                engine: "127.0.0.1:1".to_string(),
+            },
+            sidecar: SidecarInfo {
+                version: "0".to_string(),
+                format_version: 3,
+            },
+            guidance: None,
+        },
+        summary: if reachable {
+            "up"
+        } else {
+            "engine not reachable"
+        }
+        .to_string(),
+    }
+}
+
+#[test]
+fn a_dead_engine_status_carries_the_fix_and_a_live_one_is_untouched() {
+    let mut dead = status(false);
+    guide_status(&mut dead);
+    assert_eq!(dead.output.guidance, Some(engine_unreachable()));
+    assert_eq!(dead.summary, "engine not reachable — start `reuben play`");
+
+    let mut live = status(true);
+    guide_status(&mut live);
+    assert_eq!(live.output.guidance, None);
+    assert_eq!(live.summary, "up");
+}
+
+#[test]
+fn a_guard_miss_is_told_to_reconcile() {
+    let conflict = Conflict {
+        expected: "a".to_string(),
+        actual: "b".to_string(),
+    };
+    let mut answer = Answer {
+        output: SwapResult::conflict(conflict),
+        summary: "open rejected by the expect guard".to_string(),
+    };
+    guide_swap(&mut answer);
+    assert_eq!(
+        answer.summary,
+        "open rejected by the expect guard — re-read with get_current_instrument and reconcile"
+    );
+
+    let mut installed = Answer {
+        output: SwapResult::installed(SwapReport::rejected("h".to_string())),
+        summary: "opened".to_string(),
+    };
+    guide_swap(&mut installed);
+    assert_eq!(installed.summary, "opened");
+}
+
+/// The roster's own sentence for the level meters spells the numbers the window computes with, so a
+/// change to one cannot leave the other advertising a figure that is no longer true.
+#[test]
+fn the_advertised_meters_name_the_constants() {
+    use reuben_api::engine::wire::{
+        LOAD_PEAK_FALL_SECS, LOAD_WINDOW_SECS, METER_FLOOR_DBFS, PEAK_FALL_DB_PER_SEC,
+        RMS_WINDOW_SECS,
+    };
+    let tool = CONTRACTS
+        .iter()
+        .find(|c| c.name == names::GET_ENGINE_METERS)
+        .expect("on the roster")
+        .description;
+    for spelled in [
+        format!("load averages over {LOAD_WINDOW_SECS} s"),
+        format!("peak_load falls back over {LOAD_PEAK_FALL_SECS} s"),
+        format!("{METER_FLOOR_DBFS} floor"),
+        format!("{PEAK_FALL_DB_PER_SEC} dB a second"),
+        format!("{RMS_WINDOW_SECS} s"),
+    ] {
+        assert!(tool.contains(&spelled), "{spelled} not in {tool}");
+    }
+}

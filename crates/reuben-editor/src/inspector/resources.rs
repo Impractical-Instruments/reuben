@@ -12,13 +12,13 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::OnceLock;
 
 use eframe::egui;
+use reuben_agent_tools::names;
 use reuben_api::authoring::{
     describe_operators, AddInstrumentResource, DescribeOperators, InstrumentStructure,
     RemoveInstrumentResource, ReplaceInstrumentNode, ResourceEntry, SetInstrumentResource,
     StructureNode,
 };
 use reuben_api::engine::{Channel, ListWhat};
-use reuben_api::tools::names;
 
 use super::view::Ask;
 use super::{Edit, Inspector};

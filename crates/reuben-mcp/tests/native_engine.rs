@@ -10,11 +10,11 @@ use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
+use reuben_agent_tools::names;
 use reuben_api::engine::{
     get_engine_status, open_instrument, send_live_controls, OpenInstrument, SendLiveControls,
     IN_PROCESS_ENDPOINT,
 };
-use reuben_api::tools::names;
 use reuben_mcp::{EngineLink, ENGINE_ADDR_ENV};
 use reuben_native::engine::{EngineConfig, Instrument};
 use reuben_native::test_support::{start_headless, timed_teardown, within};

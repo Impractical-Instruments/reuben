@@ -19,10 +19,13 @@ name = "reuben-mcp"
 path = "src/main.rs"
 
 [dependencies]
-# The window, and nothing behind it. Every tool this door advertises — the operator listing, the
-# document verbs, the engine verbs and the roster they are declared in — comes through here. No
-# resolver: the engine owns the instrument files and runs every document verb against them. The
-# sidecar drives no audio, so it takes no render half.
+# The roster this door advertises, the sentence each tool is advertised by, and the guidance added
+# beside the window's refusals.
+reuben-agent-tools = { path = "../reuben-agent-tools" }
+# The window, and nothing behind it. Every tool this door serves — the operator listing, the
+# document verbs and the engine verbs — comes through here. No resolver: the engine owns the
+# instrument files and runs every document verb against them. The sidecar drives no audio, so it
+# takes no render half.
 reuben-api = { path = "../reuben-api", default-features = false, features = [
     "authoring",
     "tcp",

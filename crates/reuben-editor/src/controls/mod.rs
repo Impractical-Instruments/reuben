@@ -30,10 +30,10 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use eframe::egui;
+use reuben_agent_tools::names;
 use reuben_api::authoring::{Boundary, DescribeBoundary, DescribeInstrumentSurface, SurfaceView};
 use reuben_api::engine::{call_tool, Channel, Event};
 use reuben_api::surface::{SurfaceDoc, SurfaceKind};
-use reuben_api::tools::names;
 
 use self::model::{Control, Gesture, Kind, Panel};
 use crate::engine::Engine;

@@ -10,11 +10,11 @@ use std::path::Path;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
+use reuben_agent_tools::names;
 use reuben_api::engine::{
     Channel, Event, ListWhat, TcpTransport, Token, DEFAULT_CONNECT_TIMEOUT, REFUSED_TOKEN,
     TOKEN_REQUIRED,
 };
-use reuben_api::tools::names;
 use reuben_native::engine::{EngineConfig, Instrument};
 use reuben_native::test_support::{start_headless, timed_teardown, within};
 

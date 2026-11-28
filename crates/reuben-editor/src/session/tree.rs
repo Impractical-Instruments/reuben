@@ -3,11 +3,11 @@
 
 use std::path::Path;
 
+use reuben_agent_tools::names;
 use reuben_api::authoring::{
     InstrumentStructure, InstrumentTree, ReadInstrumentTree, ResourceEntry, StructureNode,
 };
 use reuben_api::engine::{call_tool, Channel};
-use reuben_api::tools::names;
 
 /// The node slot whose document runs as a voice: a Plan of its own, hosted by the node.
 const VOICE_SLOT: &str = "voice";

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use reuben_api::authoring::{Diag, Report};
 use reuben_api::engine::{
     ChannelLevel, Conflict, DiagnosticsReport, DiffSummary, DocumentSnapshot, MetersReport,
-    RenderLoad, Request, Response, SwapReport, MAX_LINE_BYTES,
+    RenderLoad, Request, Response, SwapReport, ENGINE_UNREACHABLE, MAX_LINE_BYTES,
 };
 
 use reuben_mcp::{Channel, EngineLink, SwapOutcome, TcpTransport, DEFAULT_CONNECT_TIMEOUT};
@@ -306,7 +306,7 @@ fn a_reply_line_past_the_cap_fails_instead_of_buffering_without_end() {
 }
 
 #[test]
-fn dead_port_fails_fast_with_start_reuben_play_guidance() {
+fn dead_port_fails_fast_as_unreachable() {
     // An unreachable engine is a fail-fast with actionable guidance, never a hang or
     // a panic. The watchdog is generous — a refused connect returns immediately — so blowing it
     // means the client hung, which is itself the failure this test guards against.
@@ -316,10 +316,10 @@ fn dead_port_fails_fast_with_start_reuben_play_guidance() {
             .ping()
             .expect_err("a dead port must fail, not succeed")
     });
-    let message = err.to_string();
+    assert!(err.is_unreachable(), "{err}");
     assert!(
-        message.contains("reuben play"),
-        "the error must name the fix (`reuben play`): {message}"
+        err.to_string().starts_with(ENGINE_UNREACHABLE),
+        "the error says what is wrong: {err}"
     );
 }
 
@@ -351,7 +351,7 @@ fn wedged_server_read_times_out_instead_of_hanging() {
             .expect_err("a wedged server must time out, not hang")
     });
     assert!(
-        err.to_string().contains("reuben play"),
+        err.is_unreachable(),
         "a read timeout is still an unreachable-engine failure: {err}"
     );
 }

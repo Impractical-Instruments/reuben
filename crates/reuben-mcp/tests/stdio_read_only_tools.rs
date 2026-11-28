@@ -14,8 +14,8 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use reuben_api::engine::ENGINE_UNREACHABLE_GUIDANCE;
-use reuben_api::tools::names;
+use reuben_agent_tools::guidance::engine_unreachable;
+use reuben_agent_tools::names;
 use reuben_mcp::ENGINE_ADDR_ENV;
 
 /// A loopback address nothing listens on: bound for a free port, then released.
@@ -206,7 +206,7 @@ fn document_reads_with_no_engine_are_iserror_with_guidance() {
         assert!(is_error(&result), "{tool}: {result}");
         assert_eq!(
             result["content"][0]["text"],
-            serde_json::json!(ENGINE_UNREACHABLE_GUIDANCE),
+            serde_json::json!(engine_unreachable()),
             "{tool}: {result}"
         );
     }
@@ -227,7 +227,7 @@ fn there_is_no_inline_document_arm() {
     );
     assert_ne!(
         inline["content"][0]["text"],
-        serde_json::json!(ENGINE_UNREACHABLE_GUIDANCE),
+        serde_json::json!(engine_unreachable()),
         "the arguments are refused before an engine is dialed: {inline}"
     );
 }
@@ -289,9 +289,9 @@ fn read_only_tools_advertise_output_schemas() {
     // The read-only tools are exactly the Pure contracts, derived from the single-source roster
     // rather than a hand-typed list — so a new tool is a CONTRACTS entry rather
     // than editing a parallel literal here.
-    let read_only = reuben_api::tools::CONTRACTS
+    let read_only = reuben_agent_tools::CONTRACTS
         .iter()
-        .filter(|c| c.kind == reuben_api::tools::ContractKind::Pure)
+        .filter(|c| c.kind == reuben_agent_tools::ContractKind::Pure)
         .map(|c| c.name);
     for name in read_only {
         let tool = tools

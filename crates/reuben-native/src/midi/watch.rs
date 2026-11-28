@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
+use reuben_agent_tools::names;
 use reuben_api::authoring::{Boundary, DescribeBoundary};
 use reuben_api::engine::{call_tool, Channel};
-use reuben_api::tools::names;
 
 use super::router::SharedRouter;
 use super::routes::{build_routes, RouteTable};

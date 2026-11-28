@@ -16,6 +16,8 @@ reuben-native = { path = "../reuben-native" }
 # The controls panel reads an instrument's interface and sends live control values through the
 # window. `tcp` is the transport an editor attached to a running `reuben play` dials it with.
 reuben-api = { path = "../reuben-api", features = ["tcp"] }
+# The verb names the window's `call` is addressed by. Only the names: the editor advertises no roster.
+reuben-agent-tools = { path = "../reuben-agent-tools" }
 # The per-user state under the config directory (the stored audio device choice) and the
 # surface-doc reader are both JSON.
 serde = { workspace = true, features = ["std"] }

@@ -21,7 +21,7 @@ use std::fmt;
 use std::io;
 use std::time::Duration;
 
-use super::prose::ENGINE_UNREACHABLE_GUIDANCE;
+use super::messages::{ENGINE_UNANSWERED, ENGINE_UNREACHABLE};
 use super::wire::{
     over_long_probe_set_refusal, Conflict, ControlArg, ControlMessage, DiagnosticsReport,
     DocumentSnapshot, Event, HeldSwap, Library, ListWhat, MetersReport, Request, Response,
@@ -50,10 +50,10 @@ const DEFAULT_PING_READ_TIMEOUT: Duration = Duration::from_secs(1);
 #[derive(Debug)]
 pub enum ChannelError {
     /// The engine could not be reached (connect refused, address unresolved, a write timeout, or a
-    /// liveness `ping` that went unanswered). Carries the "start `reuben play`" guidance.
+    /// liveness `ping` that went unanswered). Begins with [`ENGINE_UNREACHABLE`].
     Unreachable(String),
     /// The request was written but no answer came within the read budget: the engine may still
-    /// apply it. Carries the guidance to re-read before retrying.
+    /// apply it. Begins with [`ENGINE_UNANSWERED`].
     NoAnswer(String),
     /// The request produced no domain answer: the server framed a [`Response::Error`] (e.g. an
     /// unreadable request, or a not-yet-wired verb), or the client refused it before sending
@@ -64,17 +64,15 @@ pub enum ChannelError {
 }
 
 impl ChannelError {
-    /// Build the unreachable error, prefixing the shared guidance so any caller that surfaces the
-    /// message is actionable. Keeps the cause for debugging.
+    /// Build the unreachable error: the shared stem, then the cause for debugging.
     fn unreachable(cause: impl fmt::Display) -> Self {
-        ChannelError::Unreachable(format!("{ENGINE_UNREACHABLE_GUIDANCE} (cause: {cause})"))
+        ChannelError::Unreachable(format!("{ENGINE_UNREACHABLE} (cause: {cause})"))
     }
 
     /// The no-answer error for a request whose answer did not come within `budget`.
     fn no_answer(budget: Duration) -> Self {
         ChannelError::NoAnswer(format!(
-            "The engine took the request but gave no answer within {} s, so it may have been \
-             applied. Re-read with get_current_instrument or describe_instrument before retrying.",
+            "{ENGINE_UNANSWERED} {} s, so it may have been applied.",
             budget.as_secs_f32()
         ))
     }
@@ -427,14 +425,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unreachable_error_carries_the_start_reuben_play_guidance() {
+    fn unreachable_error_says_what_is_wrong_and_keeps_the_cause() {
         let err = ChannelError::unreachable("connection refused");
         assert!(err.is_unreachable());
         let shown = err.to_string();
-        assert!(
-            shown.contains("reuben play"),
-            "unreachable must name the fix: {shown}"
-        );
+        assert!(shown.starts_with(ENGINE_UNREACHABLE), "{shown}");
         assert!(
             shown.contains("connection refused"),
             "unreachable should preserve the cause for debugging: {shown}"
@@ -600,7 +595,7 @@ mod tests {
             assert!(!err.is_unreachable());
             let shown = err.to_string();
             assert!(shown.contains("may have been applied"), "{shown}");
-            assert!(!shown.contains("reuben play"), "{shown}");
+            assert!(shown.starts_with(ENGINE_UNANSWERED), "{shown}");
         }
     }
 

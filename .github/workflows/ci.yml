@@ -68,6 +68,7 @@ jobs:
               - 'crates/reuben-core/**'
               - 'crates/reuben-document/**'
               - 'crates/reuben-api/**'
+              - 'crates/reuben-agent-tools/**'
               - 'crates/reuben-native/**'
               - 'crates/reuben-mcp/**'
               - 'crates/reuben-guide/**'

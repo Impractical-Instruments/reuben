@@ -1,0 +1,18 @@
+[package]
+name = "reuben-agent-tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The tools reuben advertises to an AI agent: the roster, the sentence each is advertised by, and the next-step guidance an agent is given beside the window's neutral refusals."
+
+# A roster is the set of tools offered to one kind of consumer, so it lives beside those consumers
+# and not in `reuben-api`, whose own consumers are code that will not compile without the verbs.
+[dependencies]
+# The window's authoring half only: the guidance rewrites its answer and refusal types, and the
+# roster's tests hold every entry to the window's dispatcher.
+reuben-api = { path = "../reuben-api", default-features = false, features = ["authoring"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }

@@ -14,9 +14,9 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use reuben_agent_tools::names;
 use reuben_api::authoring::{Report, ValidateInstrument};
 use reuben_api::engine::{call_tool, Channel, Installed, SwapOutcome, Token};
-use reuben_api::tools::names;
 use reuben_native::engine::{self, EngineConfig, Instrument, RunningEngine, StartError};
 use reuben_native::engine_channel::input_stream_fits;
 use reuben_native::profile::DeviceProfile;

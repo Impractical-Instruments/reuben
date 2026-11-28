@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use reuben_api::tools::names;
+use reuben_agent_tools::names;
 
 /// Drive the shim through initialize → initialized → `extra` requests over stdio and return the
 /// raw stdout. Requests are buffered into the child's stdin, which is then closed; on EOF the shim
@@ -110,7 +110,7 @@ fn advertises_the_window_prose() {
         .unwrap_or_else(|| panic!("tools/list result missing a tools array:\n{response}"));
 
     let served = reuben_mcp::tool_names();
-    for contract in reuben_api::tools::CONTRACTS
+    for contract in reuben_agent_tools::CONTRACTS
         .iter()
         .filter(|c| served.contains(&c.name))
     {

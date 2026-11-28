@@ -13,7 +13,6 @@ use serde_json::Value;
 use super::history::restore_instrument_through;
 use super::*;
 use crate::resources::{ScopedTo, Undecoded};
-use crate::tools::names;
 
 /// What the caller must do with a verb's result beyond relaying it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,53 +85,51 @@ pub fn named_sources(tool: &str, args: &Value) -> Option<Vec<Named>> {
         named
     };
     Some(match tool {
-        names::DESCRIBE_OPERATORS => Vec::new(),
-        names::ENCAPSULATE_INSTRUMENT_NODES => ["source", "patch_source"]
+        "describe_operators" => Vec::new(),
+        "encapsulate_instrument_nodes" => ["source", "patch_source"]
             .into_iter()
             .filter_map(|key| text(key).map(Named::Document))
             .collect(),
-        names::COPY_INSTRUMENT => ["from", "to"]
+        "copy_instrument" => ["from", "to"]
             .into_iter()
             .filter_map(|key| text(key).map(Named::Document))
             .collect(),
-        names::ADD_INSTRUMENT_RESOURCE | names::SET_INSTRUMENT_RESOURCE => {
-            with_reference("resource_source")
-        }
-        names::DESCRIBE_INSTRUMENT
-        | names::VALIDATE_INSTRUMENT
-        | names::DESCRIBE_BOUNDARY
-        | names::WIRE_COMPATIBILITY
-        | names::READ_INSTRUMENT
-        | names::READ_INSTRUMENT_TREE
-        | names::NEW_INSTRUMENT
-        | names::RESTORE_INSTRUMENT
-        | names::SET_INSTRUMENT_NAME
-        | names::SET_INSTRUMENT_DESCRIPTION
-        | names::ADD_INSTRUMENT_NODE
-        | names::REMOVE_INSTRUMENT_NODE
-        | names::RENAME_INSTRUMENT_NODE
-        | names::REPLACE_INSTRUMENT_NODE
-        | names::SET_INSTRUMENT_NODE_DESCRIPTION
-        | names::SET_INSTRUMENT_INPUT
-        | names::SET_INSTRUMENT_INPUTS_BY_INTENT
-        | names::WIRE_INSTRUMENT_INPUT
-        | names::UNWIRE_INSTRUMENT_INPUT
-        | names::SET_INSTRUMENT_CONSTANT
-        | names::REMOVE_INSTRUMENT_CONSTANT
-        | names::ADD_INSTRUMENT_INTERFACE_INPUT
-        | names::ADD_INSTRUMENT_INTERFACE_OUTPUT
-        | names::REMOVE_INSTRUMENT_INTERFACE_INPUT
-        | names::REMOVE_INSTRUMENT_INTERFACE_OUTPUT
-        | names::SET_INSTRUMENT_INTERFACE_INPUT_META
-        | names::SET_INSTRUMENT_INTERFACE_OUTPUT_META
-        | names::CLEAR_INSTRUMENT_INTERFACE_META
-        | names::WIRE_INSTRUMENT_INTERFACE_OUTPUT
-        | names::REMOVE_INSTRUMENT_RESOURCE
-        | names::SET_INSTRUMENT_LAYOUT
-        | names::DESCRIBE_INSTRUMENT_SURFACE
-        | names::SET_INSTRUMENT_SURFACE_CONTROL
-        | names::REMOVE_INSTRUMENT_SURFACE_CONTROL
-        | names::MOVE_INSTRUMENT_SURFACE_CONTROL => document(),
+        "add_instrument_resource" | "set_instrument_resource" => with_reference("resource_source"),
+        "describe_instrument"
+        | "validate_instrument"
+        | "describe_boundary"
+        | "wire_compatibility"
+        | "read_instrument"
+        | "read_instrument_tree"
+        | "new_instrument"
+        | "restore_instrument"
+        | "set_instrument_name"
+        | "set_instrument_description"
+        | "add_instrument_node"
+        | "remove_instrument_node"
+        | "rename_instrument_node"
+        | "replace_instrument_node"
+        | "set_instrument_node_description"
+        | "set_instrument_input"
+        | "set_instrument_inputs_by_intent"
+        | "wire_instrument_input"
+        | "unwire_instrument_input"
+        | "set_instrument_constant"
+        | "remove_instrument_constant"
+        | "add_instrument_interface_input"
+        | "add_instrument_interface_output"
+        | "remove_instrument_interface_input"
+        | "remove_instrument_interface_output"
+        | "set_instrument_interface_input_meta"
+        | "set_instrument_interface_output_meta"
+        | "clear_instrument_interface_meta"
+        | "wire_instrument_interface_output"
+        | "remove_instrument_resource"
+        | "set_instrument_layout"
+        | "describe_instrument_surface"
+        | "set_instrument_surface_control"
+        | "remove_instrument_surface_control"
+        | "move_instrument_surface_control" => document(),
         _ => return None,
     })
 }
@@ -201,39 +198,39 @@ pub fn call_scoped<R: Resources>(
         };
     }
     match tool {
-        names::DESCRIBE_OPERATORS => run::<DescribeOperators, _>(args, read, describe_operators),
-        names::DESCRIBE_INSTRUMENT => {
+        "describe_operators" => run::<DescribeOperators, _>(args, read, describe_operators),
+        "describe_instrument" => {
             run::<DescribeInstrument, _>(args, read, |a| describe_instrument(a, &Undecoded(res)))
         }
-        names::VALIDATE_INSTRUMENT => {
+        "validate_instrument" => {
             run::<ValidateInstrument, _>(args, read, |a| validate_instrument(a, res))
         }
-        names::DESCRIBE_BOUNDARY => {
+        "describe_boundary" => {
             run::<DescribeBoundary, _>(args, read, |a| describe_boundary(a, &Undecoded(res)))
         }
-        names::WIRE_COMPATIBILITY => {
+        "wire_compatibility" => {
             run::<WireCompatibility, _>(args, read, |a| wire_compatibility(a, res))
         }
-        names::READ_INSTRUMENT => run::<ReadInstrument, _>(args, read, |a| read_instrument(a, res)),
-        names::READ_INSTRUMENT_TREE => {
+        "read_instrument" => run::<ReadInstrument, _>(args, read, |a| read_instrument(a, res)),
+        "read_instrument_tree" => {
             run::<ReadInstrumentTree, _>(args, read, |a| read_instrument_tree(a, res))
         }
 
-        names::NEW_INSTRUMENT => run::<NewInstrument, _>(
+        "new_instrument" => run::<NewInstrument, _>(
             args,
             |a| CallKind::Create {
                 source: a.source.clone(),
             },
             |a| new_instrument(a, res),
         ),
-        names::COPY_INSTRUMENT => run::<CopyInstrument, _>(
+        "copy_instrument" => run::<CopyInstrument, _>(
             args,
             |a| CallKind::Create {
                 source: a.to.clone(),
             },
             |a| copy_instrument(a, res),
         ),
-        names::RESTORE_INSTRUMENT => run::<RestoreInstrument, _>(
+        "restore_instrument" => run::<RestoreInstrument, _>(
             args,
             |a| CallKind::Edit {
                 source: a.source.clone(),
@@ -241,119 +238,119 @@ pub fn call_scoped<R: Resources>(
             |a| restore_instrument_through(a, store, res),
         ),
 
-        names::SET_INSTRUMENT_NAME => edit!(args, SetInstrumentName, set_instrument_name),
-        names::SET_INSTRUMENT_DESCRIPTION => {
+        "set_instrument_name" => edit!(args, SetInstrumentName, set_instrument_name),
+        "set_instrument_description" => {
             edit!(args, SetInstrumentDescription, set_instrument_description)
         }
-        names::ADD_INSTRUMENT_NODE => edit!(args, AddInstrumentNode, add_instrument_node),
-        names::REMOVE_INSTRUMENT_NODE => edit!(args, RemoveInstrumentNode, remove_instrument_node),
-        names::RENAME_INSTRUMENT_NODE => edit!(args, RenameInstrumentNode, rename_instrument_node),
-        names::REPLACE_INSTRUMENT_NODE => {
+        "add_instrument_node" => edit!(args, AddInstrumentNode, add_instrument_node),
+        "remove_instrument_node" => edit!(args, RemoveInstrumentNode, remove_instrument_node),
+        "rename_instrument_node" => edit!(args, RenameInstrumentNode, rename_instrument_node),
+        "replace_instrument_node" => {
             edit!(args, ReplaceInstrumentNode, replace_instrument_node)
         }
-        names::ENCAPSULATE_INSTRUMENT_NODES => edit!(
+        "encapsulate_instrument_nodes" => edit!(
             args,
             EncapsulateInstrumentNodes,
             encapsulate_instrument_nodes
         ),
-        names::SET_INSTRUMENT_NODE_DESCRIPTION => edit!(
+        "set_instrument_node_description" => edit!(
             args,
             SetInstrumentNodeDescription,
             set_instrument_node_description
         ),
-        names::SET_INSTRUMENT_INPUT => edit!(args, SetInstrumentInput, set_instrument_input),
-        names::SET_INSTRUMENT_INPUTS_BY_INTENT => edit!(
+        "set_instrument_input" => edit!(args, SetInstrumentInput, set_instrument_input),
+        "set_instrument_inputs_by_intent" => edit!(
             args,
             SetInstrumentInputsByIntent,
             set_instrument_inputs_by_intent
         ),
-        names::WIRE_INSTRUMENT_INPUT => edit!(args, WireInstrumentInput, wire_instrument_input),
-        names::UNWIRE_INSTRUMENT_INPUT => {
+        "wire_instrument_input" => edit!(args, WireInstrumentInput, wire_instrument_input),
+        "unwire_instrument_input" => {
             edit!(args, UnwireInstrumentInput, unwire_instrument_input)
         }
-        names::SET_INSTRUMENT_CONSTANT => {
+        "set_instrument_constant" => {
             edit!(args, SetInstrumentConstant, set_instrument_constant)
         }
-        names::REMOVE_INSTRUMENT_CONSTANT => {
+        "remove_instrument_constant" => {
             edit!(args, RemoveInstrumentConstant, remove_instrument_constant)
         }
-        names::ADD_INSTRUMENT_INTERFACE_INPUT => edit!(
+        "add_instrument_interface_input" => edit!(
             args,
             AddInstrumentInterfaceInput,
             add_instrument_interface_input
         ),
-        names::ADD_INSTRUMENT_INTERFACE_OUTPUT => edit!(
+        "add_instrument_interface_output" => edit!(
             args,
             AddInstrumentInterfaceOutput,
             add_instrument_interface_output
         ),
-        names::REMOVE_INSTRUMENT_INTERFACE_INPUT => edit!(
+        "remove_instrument_interface_input" => edit!(
             args,
             RemoveInstrumentInterfacePipe,
             remove_instrument_interface_input
         ),
-        names::REMOVE_INSTRUMENT_INTERFACE_OUTPUT => edit!(
+        "remove_instrument_interface_output" => edit!(
             args,
             RemoveInstrumentInterfacePipe,
             remove_instrument_interface_output
         ),
-        names::SET_INSTRUMENT_INTERFACE_INPUT_META => edit!(
+        "set_instrument_interface_input_meta" => edit!(
             args,
             SetInstrumentInterfaceInputMeta,
             set_instrument_interface_input_meta
         ),
-        names::SET_INSTRUMENT_INTERFACE_OUTPUT_META => edit!(
+        "set_instrument_interface_output_meta" => edit!(
             args,
             SetInstrumentInterfaceOutputMeta,
             set_instrument_interface_output_meta
         ),
-        names::CLEAR_INSTRUMENT_INTERFACE_META => edit!(
+        "clear_instrument_interface_meta" => edit!(
             args,
             ClearInstrumentInterfaceMeta,
             clear_instrument_interface_meta
         ),
-        names::WIRE_INSTRUMENT_INTERFACE_OUTPUT => edit!(
+        "wire_instrument_interface_output" => edit!(
             args,
             WireInstrumentInterfaceOutput,
             wire_instrument_interface_output
         ),
-        names::ADD_INSTRUMENT_RESOURCE => {
+        "add_instrument_resource" => {
             edit!(args, AddInstrumentResource, add_instrument_resource)
         }
-        names::REMOVE_INSTRUMENT_RESOURCE => {
+        "remove_instrument_resource" => {
             edit!(args, RemoveInstrumentResource, remove_instrument_resource)
         }
-        names::SET_INSTRUMENT_RESOURCE => {
+        "set_instrument_resource" => {
             edit!(args, SetInstrumentResource, set_instrument_resource)
         }
-        names::SET_INSTRUMENT_LAYOUT => edit!(args, SetInstrumentLayout, set_instrument_layout),
+        "set_instrument_layout" => edit!(args, SetInstrumentLayout, set_instrument_layout),
 
-        names::DESCRIBE_INSTRUMENT_SURFACE => {
+        "describe_instrument_surface" => {
             run::<DescribeInstrumentSurface, _>(args, read, |a| describe_instrument_surface(a, res))
         }
-        names::SET_INSTRUMENT_SURFACE_CONTROL => surface_edit!(
+        "set_instrument_surface_control" => surface_edit!(
             args,
             SetInstrumentSurfaceControl,
             set_instrument_surface_control
         ),
-        names::REMOVE_INSTRUMENT_SURFACE_CONTROL => surface_edit!(
+        "remove_instrument_surface_control" => surface_edit!(
             args,
             RemoveInstrumentSurfaceControl,
             remove_instrument_surface_control
         ),
-        names::MOVE_INSTRUMENT_SURFACE_CONTROL => surface_edit!(
+        "move_instrument_surface_control" => surface_edit!(
             args,
             MoveInstrumentSurfaceControl,
             move_instrument_surface_control
         ),
 
-        names::SEND_LIVE_CONTROLS
-        | names::GET_ENGINE_STATUS
-        | names::GET_CURRENT_INSTRUMENT
-        | names::GET_ENGINE_DIAGNOSTICS
-        | names::GET_ENGINE_METERS
-        | names::OPEN_INSTRUMENT
-        | names::LIST_INSTRUMENTS => Err(Refusal::new(format!(
+        "send_live_controls"
+        | "get_engine_status"
+        | "get_current_instrument"
+        | "get_engine_diagnostics"
+        | "get_engine_meters"
+        | "open_instrument"
+        | "list_instruments" => Err(Refusal::new(format!(
             "`{tool}` is an engine verb, not served by call"
         ))),
         other => Err(Refusal::new(format!("unknown tool `{other}`"))),
@@ -370,7 +367,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::tools::{ContractKind, CONTRACTS};
 
     #[derive(Default)]
     struct MemoryStore {
@@ -405,7 +401,7 @@ mod tests {
     fn store_with_doc_at_a() -> DocumentHistory<MemoryStore> {
         let store = DocumentHistory::new(MemoryStore::default());
         let made = call(
-            names::NEW_INSTRUMENT,
+            "new_instrument",
             json!({"source": "a", "name": "t"}),
             &store,
         )
@@ -415,29 +411,8 @@ mod tests {
     }
 
     #[test]
-    fn every_non_engine_contract_dispatches() {
-        let store = DocumentHistory::new(MemoryStore::default());
-        for contract in CONTRACTS.iter().filter(|c| c.kind != ContractKind::Engine) {
-            if let Err(refusal) = call(contract.name, json!({}), &store) {
-                assert!(
-                    !refusal.message.contains("unknown tool"),
-                    "`{}` has no dispatch arm: {refusal}",
-                    contract.name
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn every_non_engine_contract_has_a_named_sources_arm() {
-        for contract in CONTRACTS.iter().filter(|c| c.kind != ContractKind::Engine) {
-            assert!(
-                named_sources(contract.name, &json!({})).is_some(),
-                "`{}` has no named_sources arm",
-                contract.name
-            );
-        }
-        assert_eq!(named_sources(names::OPEN_INSTRUMENT, &json!({})), None);
+    fn an_engine_verb_names_no_sources() {
+        assert_eq!(named_sources("open_instrument", &json!({})), None);
     }
 
     #[test]
@@ -445,23 +420,23 @@ mod tests {
         let doc = |s: &str| Named::Document(s.to_string());
         let args = json!({"source": "a.json", "from": "/osc", "to": "/osc2"});
         assert_eq!(
-            named_sources(names::RENAME_INSTRUMENT_NODE, &args),
+            named_sources("rename_instrument_node", &args),
             Some(vec![doc("a.json")])
         );
         assert_eq!(
             named_sources(
-                names::RESTORE_INSTRUMENT,
+                "restore_instrument",
                 &json!({"source": "a.json", "to": "00c0ffee"})
             ),
             Some(vec![doc("a.json")])
         );
         assert_eq!(
-            named_sources(names::COPY_INSTRUMENT, &json!({"from": "a", "to": "b"})),
+            named_sources("copy_instrument", &json!({"from": "a", "to": "b"})),
             Some(vec![doc("a"), doc("b")])
         );
         assert_eq!(
             named_sources(
-                names::ADD_INSTRUMENT_RESOURCE,
+                "add_instrument_resource",
                 &json!({"source": "a.json", "id": "k", "resource_source": "k.wav"})
             ),
             Some(vec![
@@ -477,7 +452,7 @@ mod tests {
     #[test]
     fn engine_contract_is_refused() {
         let store = DocumentHistory::new(MemoryStore::default());
-        let refusal = call(names::OPEN_INSTRUMENT, json!({}), &store).unwrap_err();
+        let refusal = call("open_instrument", json!({}), &store).unwrap_err();
         assert!(refusal.message.contains("not served by call"), "{refusal}");
     }
 
@@ -494,7 +469,7 @@ mod tests {
     fn edit_is_classified_with_its_source() {
         let store = store_with_doc_at_a();
         let called = call(
-            names::SET_INSTRUMENT_NAME,
+            "set_instrument_name",
             json!({"source": "a", "name": "x"}),
             &store,
         )
@@ -507,7 +482,7 @@ mod tests {
     fn create_is_classified() {
         let store = DocumentHistory::new(MemoryStore::default());
         let called = call(
-            names::NEW_INSTRUMENT,
+            "new_instrument",
             json!({"source": "b", "name": "t"}),
             &store,
         )
@@ -518,26 +493,21 @@ mod tests {
     #[test]
     fn copy_is_a_create_at_its_destination() {
         let store = store_with_doc_at_a();
-        let called = call(
-            names::COPY_INSTRUMENT,
-            json!({"from": "a", "to": "c"}),
-            &store,
-        )
-        .unwrap();
+        let called = call("copy_instrument", json!({"from": "a", "to": "c"}), &store).unwrap();
         assert_eq!(called.kind, CallKind::Create { source: "c".into() });
     }
 
     #[test]
     fn a_read_is_classified_read() {
         let store = store_with_doc_at_a();
-        let called = call(names::VALIDATE_INSTRUMENT, json!({"source": "a"}), &store).unwrap();
+        let called = call("validate_instrument", json!({"source": "a"}), &store).unwrap();
         assert_eq!(called.kind, CallKind::Read);
     }
 
     #[test]
     fn malformed_arguments_carry_serdes_message() {
         let store = DocumentHistory::new(MemoryStore::default());
-        let refusal = call(names::SET_INSTRUMENT_NAME, json!({"source": 3}), &store).unwrap_err();
+        let refusal = call("set_instrument_name", json!({"source": 3}), &store).unwrap_err();
         assert!(refusal.message.contains("invalid type"), "{refusal}");
     }
 }

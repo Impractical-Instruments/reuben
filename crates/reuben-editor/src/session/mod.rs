@@ -795,12 +795,12 @@ mod tests {
     use std::path::Path;
     use std::time::{Duration, Instant};
 
+    use reuben_agent_tools::names;
     use reuben_api::authoring::{
         EditResult, LayoutPosition, LayoutTarget, RenameInstrumentNode, SetInstrumentDescription,
         SetInstrumentInput, SetInstrumentLayout, WireInstrumentInput,
     };
     use reuben_api::engine::{call_tool, TcpTransport, DEFAULT_CONNECT_TIMEOUT};
-    use reuben_api::tools::names;
     use reuben_native::engine::{EngineConfig, RunningEngine};
     use reuben_native::test_support::{start_headless, within};
     use serde_json::json;

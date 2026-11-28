@@ -8,9 +8,9 @@
 
 use std::path::Path;
 
+use reuben_agent_tools::names;
 use reuben_api::authoring::{CopyInstrument, EditResult, Refusal, SetInstrumentResource};
 use reuben_api::engine::{Channel, ListWhat};
-use reuben_api::tools::names;
 
 use super::{call, write, Verb};
 use crate::feedback::Feedback;

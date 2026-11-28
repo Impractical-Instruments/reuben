@@ -13,7 +13,6 @@
 mod args;
 mod call;
 mod history;
-pub mod prose;
 mod result;
 mod surface_verbs;
 mod verbs;

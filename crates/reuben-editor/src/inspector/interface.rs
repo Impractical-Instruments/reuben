@@ -8,13 +8,13 @@
 //! effectively unbounded, and an undeclared curve is the curve of the port the pipe feeds.
 
 use eframe::egui;
+use reuben_agent_tools::names;
 use reuben_api::authoring::{
     AddInstrumentInterfaceInput, AddInstrumentInterfaceOutput, ClearInstrumentInterfaceMeta,
     InstrumentStructure, InterfaceInput, InterfaceOutput, MetaField, PipeDirection,
     RemoveInstrumentInterfacePipe, SetInstrumentInterfaceInputMeta,
     SetInstrumentInterfaceOutputMeta, WireInstrumentInterfaceOutput,
 };
-use reuben_api::tools::names;
 use serde_json::Value;
 
 use super::model::{pipe_field, wire_source};
