@@ -71,6 +71,7 @@ in: notes<-/kick
 out: audio->/kick_amp.a, audio->/pad_pump.sidechain
 res: voice=kick-voice -> voices/kick-voice.json
 boundary: kick-voice (attack:value s 0.001..5=0.001, base:value Hz 20..1000=48, decay:value s 0.001..5=0.1, gate:value 0..1=0, release:value s 0.001..5=0.08, sustain:value 0..1=0, sweep:value Hz 0..2000=220) -> active:value active 0..1=0, audio:signal
+note: its voice's value inputs are its own, set on every voice: attack, base, decay, release, sustain, sweep
 /out output
 in: audio<-/master_sat
 out: audio->pipe:out

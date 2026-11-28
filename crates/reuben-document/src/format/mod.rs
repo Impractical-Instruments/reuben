@@ -22,9 +22,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::resources::ResourceResolver;
 use reuben_core::descriptor::{Curve, Descriptor, F32Meta, I32Meta, Port, PortType};
-use reuben_core::graph::{Graph, Interface, Node};
+use reuben_core::graph::{Graph, Interface, Node, NodeKey};
 use reuben_core::message::Arg;
 use reuben_core::operators::pipe::Pipe;
+use reuben_core::operators::voicer;
 use reuben_core::plan::PortKind;
 use reuben_core::registry::Registry;
 use reuben_core::resources::{ResolvedRefs, ResourceStore, SampleBuffer, SampleId};
@@ -708,6 +709,14 @@ pub enum LoadError {
     /// A `subpatch` node's `bind` names a `key` the child's `resources` table does not declare —
     /// a binding can only override a default the child already has.
     UnknownBinding { node: String, key: String },
+    /// A Voicer's voice patch declares more forwardable Value inputs than the Voicer has hidden
+    /// inputs to carry them. `voice` is the node's `voice` resource id.
+    TooManyForwardedInputs {
+        node: String,
+        voice: String,
+        count: usize,
+        limit: usize,
+    },
     /// An instrument-resource `source` is referenced again while it is still being loaded — a
     /// `voice`/`patch` chain that (directly or transitively) contains itself.
     /// Loading it would recurse forever, so the cycle is a structural error, fatal like the
@@ -862,6 +871,16 @@ impl fmt::Display for LoadError {
                 f,
                 "node {node:?}: bind key {key:?} is not in the child's resources table — a \
                  binding overrides a resource the child declares, so declare a default for it there"
+            ),
+            LoadError::TooManyForwardedInputs {
+                node,
+                voice,
+                count,
+                limit,
+            } => write!(
+                f,
+                "voicer {node:?}: voice patch {voice:?} declares {count} value inputs besides \
+                 `freq`/`gate`, and a voicer forwards at most {limit}"
             ),
             LoadError::CyclicResource { source } => write!(
                 f,
@@ -1331,6 +1350,10 @@ struct LoadCtx {
     /// one, which used to re-read by omission. Availability is singled out above precisely
     /// because it was the one thing *both* paths re-evaluated per site.
     built: BTreeMap<String, Loaded>,
+    /// A voice patch the forwarding pass failed to build, keyed by the cycle-guard stack it was
+    /// built under and the Voicer's address, for that document's voice pass to report rather than
+    /// build again. Taken by the voice pass, so an entry lives no longer than one document's load.
+    voice_errors: BTreeMap<(Vec<String>, String), LoadErrors>,
 }
 
 /// The node addresses minted during one load, deduped by value — the table and its own index in
@@ -1611,6 +1634,11 @@ fn load_doc_guarded(
                 }
             }
             Some(canon) => {
+                let early = (ctx.loading.clone(), n.address.clone());
+                if let Some(errors) = ctx.voice_errors.remove(&early) {
+                    found.nested(Site::Node(at), &n.address, errors);
+                    continue 'voicers;
+                }
                 for i in 0..n_voices {
                     // Every copy is the same build, so a broken patch is reported once.
                     let loaded = match resolve_instrument_slotted(
@@ -1654,8 +1682,8 @@ fn load_doc_guarded(
                         warnings
                             .extend(loaded.warnings.into_iter().map(|w| w.nested_in(&n.address)));
                         // A hosted voice's **bare signal** input pipe is never fed: the Voicer
-                        // drives the message pipes it knows by name (`freq`/`gate`) and nothing
-                        // else reaches a hosted boundary, so the pipe renders silence — warn,
+                        // drives `freq`/`gate` and forwards Value pipes, and nothing else reaches
+                        // a hosted boundary, so the pipe renders silence — warn,
                         // exactly as the subpatch face does ("nested/hosted").
                         // A channel-bound bare pipe warns here *and* `InertChannelBinding`
                         // below, matching the subpatch path: the two warnings say different
@@ -2305,6 +2333,9 @@ impl InstrumentDoc {
             }
 
             // `inputs`: a Constant here is an error; literals apply now, wire-refs in pass 2.
+            // A name a Voicer does not declare may be one it forwards, which only the voice
+            // forwarding pass below knows.
+            let forwards = descriptor.has_resource("voice");
             for (name, value) in &n.inputs {
                 if descriptor.is_constant(name) {
                     found.push(
@@ -2314,6 +2345,9 @@ impl InstrumentDoc {
                             name: name.clone(),
                         },
                     );
+                    continue;
+                }
+                if forwards && !descriptor.inputs.iter().any(|p| p.name == name) {
                     continue;
                 }
                 match literal_arg(&descriptor, name, value, &n.address, name) {
@@ -2510,20 +2544,7 @@ impl InstrumentDoc {
                 }
             };
             face.renamed_inputs = renamed_inputs;
-            // Renames are one-to-one, so the only two keys that can reach one pipe are its new
-            // name and the old one it replaced.
-            for (from, to) in &face.renamed_inputs {
-                if n.inputs.contains_key(from) && n.inputs.contains_key(to) {
-                    found.push(
-                        site,
-                        LoadError::InputSetTwice {
-                            node: n.address.clone(),
-                            from: from.clone(),
-                            to: to.clone(),
-                        },
-                    );
-                }
-            }
+            check_renamed_once(n, &face, site, found);
 
             // Boundary literals (`"wet": 0.3`): validated against the face and the
             // inner port the interface names, then applied as that inner node's value-override.
@@ -2569,6 +2590,187 @@ impl InstrumentDoc {
                 }
             }
             faces.insert(n.address.clone(), face);
+        }
+
+        // Voice forwarding pass: a Voicer's voice patch is built here, ahead of the voice pass that
+        // binds its pool, so its forwarded inputs exist for pass 2. Each one becomes a pipe
+        // `/<voicer>/<name>` in this graph, moved out of that build as the subpatch splice moves a
+        // child's, and wired into the Voicer's hidden input for it. The Voicer gets a face: its
+        // own ports plus those pipes, so wires, literals and sends reach a forwarded input exactly
+        // as they reach a subpatch's.
+        for (at, n) in self.nodes.iter().enumerate() {
+            let site = Site::Node(at);
+            if unchecked.contains(&at) || dark.contains(&n.address) {
+                continue;
+            }
+            let Some((voicer, descriptor)) = by_addr.get(n.address.as_str()).cloned() else {
+                continue;
+            };
+            if !descriptor.has_resource("voice") {
+                continue;
+            }
+            // Pass 1 checked these: the Voicer's own inputs, and its Constants misplaced here.
+            let own = |name: &str| {
+                descriptor.is_constant(name) || descriptor.inputs.iter().any(|p| p.name == name)
+            };
+            let mut face = BoundaryFace {
+                inputs: (descriptor.inputs.iter().enumerate())
+                    .map(|(port, p)| FacePort {
+                        name: p.name.to_string(),
+                        ty: p.ty.clone(),
+                        node: voicer,
+                        port,
+                    })
+                    .collect(),
+                outputs: (descriptor.outputs.iter().enumerate())
+                    .map(|(port, p)| FacePort {
+                        name: p.name.to_string(),
+                        ty: p.ty.clone(),
+                        node: voicer,
+                        port,
+                    })
+                    .collect(),
+                dark_inputs: BTreeSet::new(),
+                dark_outputs: BTreeSet::new(),
+                renamed_inputs: BTreeMap::new(),
+            };
+            let voice = match (&n.voice, resolver) {
+                // No voice: nothing is forwarded, and a name the Voicer lacks is unknown.
+                (None, _) => Ok(Loaded {
+                    graph: Graph::new(),
+                    warnings: Vec::new(),
+                }),
+                (Some(id), Some(resolver)) => {
+                    match self.source_of(id, resolver, referrer) {
+                        ResourceSource::Canonical(canon) => {
+                            match try_resolve_instrument(&canon, "voice", registry, resolver, ctx) {
+                                Ok(Ok(loaded)) => Ok(loaded),
+                                Ok(Err(_unavailable)) => Err(()),
+                                Err(errors) => {
+                                    let key = (ctx.loading.clone(), n.address.clone());
+                                    ctx.voice_errors.insert(key, errors);
+                                    Err(())
+                                }
+                            }
+                        }
+                        // The voice pass warns about the missing id.
+                        ResourceSource::Missing | ResourceSource::Unfilled => Err(()),
+                    }
+                }
+                // This path binds no voices, so what the patch forwards is never known.
+                (Some(_), None) => Err(()),
+            };
+            let mut loaded = match voice {
+                Ok(loaded) => loaded,
+                Err(()) => {
+                    // What the voice would forward is unknown, so a name the Voicer lacks is
+                    // dark: its wires and literals drop, as a dark subpatch's do.
+                    face.dark_inputs = (n.inputs.keys())
+                        .filter(|name| !own(name))
+                        .cloned()
+                        .collect();
+                    if !face.dark_inputs.is_empty() {
+                        faces.insert(n.address.clone(), face);
+                    }
+                    continue;
+                }
+            };
+            let forwarded: Vec<(String, NodeKey, Port)> = voicer::forwarded_inputs(&loaded.graph)
+                .into_iter()
+                .map(|f| (f.name.to_string(), f.node, f.port))
+                .collect();
+            face.dark_inputs = (loaded.graph.interface.dark_inputs.iter())
+                .filter(|name| voicer::forwards_name(name))
+                .cloned()
+                .collect();
+            face.renamed_inputs = renamed_pipes(&loaded.warnings);
+            let limit = voicer::FORWARD_PORTS.len();
+            if forwarded.len() > limit {
+                found.push(
+                    site,
+                    LoadError::TooManyForwardedInputs {
+                        node: n.address.clone(),
+                        voice: n.voice.clone().unwrap_or_default(),
+                        count: forwarded.len(),
+                        limit,
+                    },
+                );
+                unchecked.insert(at);
+                dark.insert(n.address.clone());
+                continue;
+            }
+            if !forwarded.is_empty() {
+                let wide = voicer::forwarding_descriptor(
+                    &(forwarded.iter())
+                        .map(|(name, node, port)| voicer::Forwarded {
+                            name,
+                            node: *node,
+                            port: port.clone(),
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                let base = descriptor.inputs.len();
+                graph.nodes[voicer].descriptor = Arc::new(wide);
+                let mut minted = true;
+                for (i, (name, child, _)) in forwarded.iter().enumerate() {
+                    let mut pipe = loaded
+                        .graph
+                        .nodes
+                        .remove(*child)
+                        .expect("a forwarded input names a node of its voice patch");
+                    let address = ctx.addresses.intern_joined(&n.address, &pipe.address);
+                    if !addresses.insert(Arc::clone(&address)) {
+                        found.push(site, LoadError::DuplicateAddress(address.to_string()));
+                        minted = false;
+                        break;
+                    }
+                    pipe.address = address;
+                    let key = graph.nodes.insert(pipe);
+                    graph.connect(key, 0, voicer, base + i);
+                    let ty = graph.nodes[key].descriptor.inputs[0].ty.clone();
+                    face.inputs.push(FacePort {
+                        name: name.clone(),
+                        ty,
+                        node: key,
+                        port: 0,
+                    });
+                }
+                if !minted {
+                    unchecked.insert(at);
+                    dark.insert(n.address.clone());
+                    continue;
+                }
+            }
+            check_renamed_once(n, &face, site, found);
+            // Literals on a forwarded input, which pass 1 left for this pass: checked against the
+            // pipe's own port and set on it, as a subpatch's boundary literals are.
+            for (name, value) in &n.inputs {
+                if matches!(value, InputValue::Wire { .. }) || own(name) {
+                    continue;
+                }
+                let Some(fp) = face.input(name) else {
+                    if !face.dark_input(name) {
+                        found.push(
+                            site,
+                            LoadError::UnknownInput {
+                                node: n.address.clone(),
+                                input: name.clone(),
+                            },
+                        );
+                    }
+                    continue;
+                };
+                let d = &graph.nodes[fp.node].descriptor;
+                let inner_name = d.inputs[fp.port].name;
+                match literal_arg(d, inner_name, value, &n.address, name) {
+                    Ok(Some(arg)) => graph.set_value(fp.node, inner_name, &arg),
+                    Ok(None) => {}
+                    Err(e) => found.push(site, e),
+                }
+            }
+            if !forwarded.is_empty() || !face.dark_inputs.is_empty() {
+                faces.insert(n.address.clone(), face);
+            }
         }
 
         Resolved {
@@ -3137,6 +3339,23 @@ struct BoundaryFace {
     /// Input names the child's file still spells, each mapped to the name its parse renamed it
     /// to: a host written against the file keeps reaching the pipe until the child is re-saved.
     renamed_inputs: BTreeMap<String, String>,
+}
+
+/// Refuse a host node setting one of `face`'s inputs under both its renamed and its current name.
+/// Renames are one-to-one, so those are the only two keys that can reach one pipe.
+fn check_renamed_once(n: &NodeDoc, face: &BoundaryFace, site: Site, found: &mut Found) {
+    for (from, to) in &face.renamed_inputs {
+        if n.inputs.contains_key(from) && n.inputs.contains_key(to) {
+            found.push(
+                site,
+                LoadError::InputSetTwice {
+                    node: n.address.clone(),
+                    from: from.clone(),
+                    to: to.clone(),
+                },
+            );
+        }
+    }
 }
 
 /// One synthesized boundary port: the external name and the inlined internal target it stands for.

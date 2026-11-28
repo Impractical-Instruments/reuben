@@ -525,8 +525,14 @@ instrument JSON; the loader resolves it
 (nested `sample` resources resolve recursively), builds it `voices` times, and binds the graphs. A
 voice patch declares its **`interface`** like any graph (pipes): input pipes
 (`freq`/`gate`) its internal nodes consume, output pipes (`audio`/`active`) fed from internal
-ports — so the host Voicer can drive and tap it through the boundary. Hosted this way, any
-`channel` binding on a voice's pipes is inert, exactly as for a nested subpatch.
+ports — so the host Voicer can drive and tap it through the boundary. Every other **value**
+input pipe of the voice (`f32`, `i32`, `str`, an enum, `harmony`, `pitch`) is **forwarded**: it is
+an input of the Voicer node, named and typed as a `subpatch` of the same patch would name and type
+it. Wire it (`"cutoff": {"from": "/lfo.out"}`), set it (`"cutoff": 2500`) or send it
+(`/voicer/cutoff/in`), and every voice gets the value, including voices that start sounding later.
+A **signal** input pipe other than `freq` is not forwarded and keeps its default. A voice may
+forward at most 16 inputs; more is a load error. Hosted this way, any `channel` binding on a
+voice's pipes is inert, exactly as for a nested subpatch.
 (`interface` is real wiring the engine type-checks — the contract a surface doc binds to,
 never surface metadata itself.) See `instruments/default.json` + `instruments/voices/default-voice.json`.
 

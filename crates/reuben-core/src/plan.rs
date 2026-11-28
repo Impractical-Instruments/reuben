@@ -86,7 +86,7 @@ pub(crate) fn port_kind(p: &Port) -> PortKind {
 /// forwards what it reads before it first runs, so its own value is never compiled.
 ///
 /// Fails only where a preparer refuses the text, an unset input's `""` included.
-fn seed_latch(
+pub(crate) fn seed_latch(
     p: &Port,
     port: usize,
     value_overrides: &[(usize, Arg)],
@@ -1629,53 +1629,14 @@ fn mark_wired(nodes: &mut [PlanNode], aliases: &[InputAlias]) {
 /// all. A pipe feeding none keeps no preparer and holds nothing a send can set; nothing would read
 /// it.
 fn assign_pipe_preparers(graph: &mut Graph) -> Result<(), PlanError> {
-    let is_str_pipe = |n: &crate::graph::Node| {
-        n.descriptor.type_name == "pipe"
-            && matches!(
-                n.descriptor.inputs.first().map(|p| &p.ty),
-                Some(PortType::Str { .. })
-            )
-    };
     let pipes: Vec<NodeKey> = (graph.nodes.iter())
         .filter(|(_, n)| is_str_pipe(n))
         .map(|(k, _)| k)
         .collect();
     for pipe in pipes {
-        let mut found: Option<Preparer> = None;
-        let mut stack = vec![pipe];
-        let mut seen: BTreeSet<NodeKey> = BTreeSet::new();
-        while let Some(at) = stack.pop() {
-            if !seen.insert(at) {
-                continue;
-            }
-            for c in graph.connections.iter().filter(|c| c.src == at) {
-                let Some(dst) = graph.nodes.get(c.dst) else {
-                    continue;
-                };
-                if is_str_pipe(dst) {
-                    stack.push(c.dst);
-                    continue;
-                }
-                let Some(p) = dst
-                    .descriptor
-                    .inputs
-                    .get(c.dst_port)
-                    .and_then(Port::preparer)
-                else {
-                    continue;
-                };
-                match found {
-                    Some(f) if f != *p => {
-                        return Err(PlanError::PreparerConflict {
-                            pipe: graph.nodes[pipe].address.to_string(),
-                            kinds: (f.kind, p.kind),
-                        })
-                    }
-                    _ => found = Some(*p),
-                }
-            }
-        }
-        let Some(preparer) = found else { continue };
+        let Some(preparer) = fed_preparer(graph, pipe)? else {
+            continue;
+        };
         let node = &mut graph.nodes[pipe];
         let d = &node.descriptor;
         node.descriptor = Arc::new(Descriptor {
@@ -1695,6 +1656,54 @@ fn assign_pipe_preparers(graph: &mut Graph) -> Result<(), PlanError> {
         });
     }
     Ok(())
+}
+
+fn is_str_pipe(n: &crate::graph::Node) -> bool {
+    n.descriptor.type_name == "pipe"
+        && matches!(
+            n.descriptor.inputs.first().map(|p| &p.ty),
+            Some(PortType::Str { .. })
+        )
+}
+
+/// The preparer of the inputs the `str` pipe `pipe` feeds, through any `str` pipes after it:
+/// `None` when it feeds none, and [`PlanError::PreparerConflict`] when they disagree.
+pub(crate) fn fed_preparer(graph: &Graph, pipe: NodeKey) -> Result<Option<Preparer>, PlanError> {
+    let mut found: Option<Preparer> = None;
+    let mut stack = vec![pipe];
+    let mut seen: BTreeSet<NodeKey> = BTreeSet::new();
+    while let Some(at) = stack.pop() {
+        if !seen.insert(at) {
+            continue;
+        }
+        for c in graph.connections.iter().filter(|c| c.src == at) {
+            let Some(dst) = graph.nodes.get(c.dst) else {
+                continue;
+            };
+            if is_str_pipe(dst) {
+                stack.push(c.dst);
+                continue;
+            }
+            let Some(p) = dst
+                .descriptor
+                .inputs
+                .get(c.dst_port)
+                .and_then(Port::preparer)
+            else {
+                continue;
+            };
+            match found {
+                Some(f) if f != *p => {
+                    return Err(PlanError::PreparerConflict {
+                        pipe: graph.nodes[pipe].address.to_string(),
+                        kinds: (f.kind, p.kind),
+                    })
+                }
+                _ => found = Some(*p),
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Collapse pass-through **interface pipes** out of the execution schedule, so the rendered

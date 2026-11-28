@@ -15,6 +15,7 @@ use crate::format::{
 use crate::introspect::{curve, describe, describe_patch, validate_doc_with, PortInfo};
 use crate::projection::Rebased;
 use crate::resources::ResourceResolver;
+use reuben_core::operators::voicer;
 use reuben_core::registry::Registry;
 
 /// Everything [`read`] answers about one document.
@@ -52,12 +53,14 @@ pub struct Node {
     /// A `subpatch` node's `bind` as written: `(child resource id, resource id here)`.
     pub bind: Vec<(String, String)>,
     /// The ports a wire can name on this node: the registry's for an operator, the child's
-    /// interface for a `subpatch`. Empty for a type the registry lacks and for a `subpatch` whose
-    /// child did not load.
+    /// interface for a `subpatch`, and for a Voicer the registry's plus the Value inputs it
+    /// forwards from its voice patch. Empty for a type the registry lacks and for a `subpatch`
+    /// whose child did not load.
     pub ports: Ports,
     /// The interface of the document this node references through `voice` or `patch`, when it
-    /// loaded. For a `subpatch` it is `ports` again; for a Voicer it is the voice patch's
-    /// interface, which the Voicer drives itself and no wire in this document can name.
+    /// loaded. For a `subpatch` it is `ports` again; for a Voicer it is the voice patch's whole
+    /// interface, of which only the forwarded inputs are in `ports`: the Voicer drives `freq`/`gate`
+    /// per voice, and a Signal input keeps its default.
     pub child: Option<Ports>,
 }
 
@@ -341,13 +344,24 @@ impl Children<'_> {
         let operator = describe(self.registry, Some(&n.type_name))
             .ok()
             .and_then(|mut found| found.pop());
+        let mut ports = operator
+            .map(|o| Ports {
+                inputs: o.inputs,
+                outputs: o.outputs,
+            })
+            .unwrap_or_default();
+        if descriptor.has_resource("voice") {
+            // A Voicer's forwarded inputs, between its own runtime inputs and its Constants.
+            let forwarded = (child.iter())
+                .flat_map(|(child, _)| &child.inputs)
+                .filter(|p| voicer::forwards_name(&p.name))
+                .filter(|p| !matches!(p.kind.as_str(), "signal" | "message" | "arg"))
+                .cloned();
+            let at = ports.inputs.iter().take_while(|p| !p.constant).count();
+            ports.inputs.splice(at..at, forwarded);
+        }
         Face {
-            ports: operator
-                .map(|o| Ports {
-                    inputs: o.inputs,
-                    outputs: o.outputs,
-                })
-                .unwrap_or_default(),
+            ports,
             child: child.map(|(ports, _)| ports),
             dark_outputs: 0,
         }

@@ -25,6 +25,10 @@
 //! - constant 0: `voices` (`i32`, `1..=32`) — voice-pool size (read by the loader to decide how many
 //!   sub-patches to build).
 //! - resource `voice` — the voice patch (instrument-resource).
+//! - inputs `fwd1`..`fwd16` — hidden, and on a node only when its loader adds them: one per
+//!   [forwarded](forwarded_inputs) voice input, typed as that input. The loader feeds each from a
+//!   pipe `/<voicer>/<name>` it adds beside the node, which is what an author wires, sets and
+//!   sends to; the Voicer writes the latest value into that input of every voice it renders.
 //!
 //! Every voice measures into one probe slot set, exposed by [`Operator::hosted_probes`] and
 //! committed once per `process`. A Voicer inside a voice patch exposes only the inner slot set of
@@ -39,13 +43,14 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::config::AudioConfig;
-use crate::descriptor::{Descriptor, PortType};
-use crate::graph::Graph;
+use crate::descriptor::{Descriptor, Port, PortType};
+use crate::graph::{Graph, NodeKey};
 use crate::coordinator::retire::retire_to;
 use crate::engine::PENDING_CAP;
 use crate::message::{Arg, Message};
 use crate::operator::{Io, Operator};
-use crate::plan::{Plan, PlanError};
+use crate::operators::pipe::unchanged;
+use crate::plan::{fed_preparer, port_kind, seed_latch, Plan, PlanError, PortKind};
 use crate::probe::ProbeSlots;
 use crate::render::{render_plan_resolved, RenderScratch, Resolved, SerialExecutor, Target};
 use crate::vocab::pitch::Pitch;
@@ -62,6 +67,78 @@ crate::operator_contract!(Voicer {
     constants: { voices: i32 { 1..=32, default 8 } },
     resources: { voice },
 });
+
+/// The hidden inputs a forwarded voice input reaches the Voicer through, in forwarding order. Their
+/// count is the most inputs one Voicer forwards.
+pub const FORWARD_PORTS: [&str; 16] = [
+    "fwd1", "fwd2", "fwd3", "fwd4", "fwd5", "fwd6", "fwd7", "fwd8", "fwd9", "fwd10", "fwd11",
+    "fwd12", "fwd13", "fwd14", "fwd15", "fwd16",
+];
+
+/// Index of [`FORWARD_PORTS`]`[0]` on a forwarding Voicer: right after the contract's own inputs.
+const FORWARD_BASE: usize = IN_HARMONY.index() + 1;
+
+const _: () = assert!(FORWARD_BASE + FORWARD_PORTS.len() <= crate::operator::MAX_INPUTS);
+
+/// One voice input a Voicer forwards: its interface name, and its pipe's input port, carrying the
+/// preparer of whatever reads it in the voice when it is a `str`.
+pub struct Forwarded<'g> {
+    pub name: &'g str,
+    pub node: NodeKey,
+    pub port: Port,
+}
+
+/// Whether a Voicer forwards a voice interface input named `name`, if it is a Value input. Not
+/// `freq` or `gate`, which it drives per voice, and not a name its own inputs already take.
+pub fn forwards_name(name: &str) -> bool {
+    !matches!(name, "freq" | "gate") && !Voicer::contract().inputs.iter().any(|p| p.name == name)
+}
+
+/// The interface inputs of `voice` a Voicer forwards, in name order: every Value input whose name
+/// it [forwards](forwards_name). Signal and Event inputs are not forwarded.
+pub fn forwarded_inputs(voice: &Graph) -> Vec<Forwarded<'_>> {
+    voice
+        .interface
+        .inputs
+        .iter()
+        .filter(|(name, _)| forwards_name(name))
+        .filter_map(|(name, &(node, port))| {
+            let p = voice.nodes.get(node)?.descriptor.inputs.get(port)?;
+            if port_kind(p) != PortKind::Value {
+                return None;
+            }
+            // A conflict is the voice Plan's to refuse; forwarding it then has nothing to reach.
+            let port = match fed_preparer(voice, node) {
+                Ok(Some(preparer)) => p.clone().with_preparer(preparer),
+                _ => p.clone(),
+            };
+            Some(Forwarded { name, node, port })
+        })
+        .collect()
+}
+
+/// The descriptor of a Voicer forwarding `forwarded`: its own, plus one [`FORWARD_PORTS`] input per
+/// entry, typed as that entry's port. Entries past the last hidden input are dropped; the loader
+/// refuses a voice patch that has them.
+pub fn forwarding_descriptor(forwarded: &[Forwarded<'_>]) -> Descriptor {
+    let mut d = Voicer::contract();
+    d.inputs.extend(
+        FORWARD_PORTS
+            .iter()
+            .zip(forwarded)
+            .map(|(&name, f)| Port { name, ..f.port.clone() }),
+    );
+    d
+}
+
+/// Whether two values of one input are the same value: a prepared one by its kind and the text it
+/// was prepared from, since two preparations of one text are different allocations.
+fn same_value(a: &Arg, b: &Arg) -> bool {
+    match (a, b) {
+        (Arg::Prepared(a), Arg::Prepared(b)) => a.kind() == b.kind() && a.source() == b.source(),
+        _ => a == b,
+    }
+}
 
 /// Do two pitches denote the same note for note-off matching? Degrees match by degree; absolute
 /// notes by MIDI. (A degree and an absolute never match — distinct identities.)
@@ -220,6 +297,13 @@ pub struct Voicer {
     /// such input.
     freq: Option<Target>,
     gate: Option<Target>,
+    /// One entry per forwarded voice input, in [`FORWARD_PORTS`] order. Sized at `on_instantiate`.
+    forwards: Vec<Forward>,
+    /// Bumped each block a forwarded value changes; a [`Forward`] records the count it changed at.
+    generation: u64,
+    /// Per voice (parallel to `slots`): the `generation` its plan has every forwarded value of.
+    /// A voice skipped while idle falls behind and catches up when it next renders.
+    synced: Vec<u64>,
     /// This node's address, bound before `on_instantiate` so a refused voice patch names its host.
     address: String,
 }
@@ -228,6 +312,19 @@ impl Voicer {
     pub fn new() -> Self {
         Self::default()
     }
+}
+
+/// A forwarded voice input: where it lands in each voice plan, and the value every voice gets.
+struct Forward {
+    /// Resolved once from voice 0, like `freq`/`gate`. `None` if the voice plan has no such input.
+    target: Option<Target>,
+    /// The hidden input's latest value. `None` until the first block reads one.
+    latest: Option<Arg>,
+    /// What every voice's own pipe holds at rest. A first value equal to it is not sent: each voice
+    /// has it, and sending a `str` would replace each voice's prepared value with an equal one.
+    rest: Option<Arg>,
+    /// The `generation` `latest` last changed at.
+    changed: u64,
 }
 
 /// The `/<node>/<port>` message address of a voice patch's named `interface` **input**, used to
@@ -279,6 +376,16 @@ impl Operator for Voicer {
         // All voice graphs are copies of one patch — find the interface addresses once.
         let freq_addr = iface_input_addr(&graphs[0], "freq");
         let gate_addr = iface_input_addr(&graphs[0], "gate");
+        let (forward_addrs, rests): (Vec<Option<String>>, Vec<Option<Arg>>) =
+            forwarded_inputs(&graphs[0])
+                .iter()
+                .take(FORWARD_PORTS.len())
+                .map(|f| {
+                    let overrides = &graphs[0].nodes[f.node].value_overrides;
+                    let rest = seed_latch(&f.port, 0, overrides, false).ok();
+                    (iface_input_addr(&graphs[0], f.name), rest)
+                })
+                .unzip();
 
         let block = config.block_size;
         let mut slots = Vec::with_capacity(graphs.len());
@@ -314,7 +421,7 @@ impl Operator for Voicer {
         // A voice's changes coalesce per frame, and external notes all arrive at frame 0, so
         // external control keeps each voice to its baseline. Only notes emitted at distinct frames
         // reach past these, and grow them once.
-        self.msg_buf = Vec::with_capacity(4);
+        self.msg_buf = Vec::with_capacity(4 + forward_addrs.len());
         self.changes = Vec::with_capacity(slots.len() * 4);
         self.last_change = vec![0; slots.len()];
         // Notes are not coalesced: a block's external notes are at most a control queue's worth.
@@ -326,6 +433,16 @@ impl Operator for Voicer {
         };
         self.freq = target(&freq_addr, &slots[0].plan);
         self.gate = target(&gate_addr, &slots[0].plan);
+        self.forwards = (forward_addrs.iter().zip(rests))
+            .map(|(addr, rest)| Forward {
+                target: target(addr, &slots[0].plan),
+                latest: None,
+                rest,
+                changed: 0,
+            })
+            .collect();
+        self.generation = 0;
+        self.synced = vec![0; slots.len()];
         self.touched = vec![false; slots.len()];
         // All voice plans are copies of one patch — resolve the output boundary indices once.
         self.audio_buf = slots[0].plan.interface_signal_buf("audio");
@@ -340,7 +457,9 @@ impl Operator for Voicer {
                 .all(|s| s.plan.interface_signal_buf("audio") == self.audio_buf
                     && s.plan.interface_value_slot("active") == self.active_cap
                     && target(&freq_addr, &s.plan) == self.freq
-                    && target(&gate_addr, &s.plan) == self.gate),
+                    && target(&gate_addr, &s.plan) == self.gate
+                    && (forward_addrs.iter().zip(&self.forwards))
+                        .all(|(a, f)| target(a, &s.plan) == f.target)),
             "voice plans disagree on their boundary slots — one patch must instantiate identically"
         );
         self.pool = VoicePool::new(slots.len());
@@ -376,6 +495,25 @@ impl Operator for Voicer {
             let out = io.write(OUT_AUDIO);
             out[..n].iter_mut().for_each(|s| *s = 0.0);
             return;
+        }
+
+        // A changed forwarded value is stamped with a new generation; every voice behind it gets it
+        // when it next renders.
+        for (i, f) in self.forwards.iter_mut().enumerate() {
+            let Some(arg) = io.latch_arg(FORWARD_BASE + i) else {
+                continue;
+            };
+            match &f.latest {
+                Some(last) if unchanged(last, arg) => continue,
+                None if f.rest.as_ref().is_some_and(|rest| same_value(rest, arg)) => {}
+                _ => {
+                    self.generation += 1;
+                    f.changed = self.generation;
+                }
+            }
+            if let Some(replaced) = f.latest.replace(arg.clone()) {
+                io.retire(replaced);
+            }
         }
 
         // Current context (constant this segment; the engine slices at context changes, so a held
@@ -442,6 +580,9 @@ impl Operator for Voicer {
             touched,
             freq,
             gate,
+            forwards,
+            generation,
+            synced,
             audio_buf,
             active_cap,
             probes,
@@ -463,6 +604,16 @@ impl Operator for Voicer {
                 continue;
             }
             msg_buf.clear();
+            for f in forwards.iter().filter(|f| f.changed > synced[i]) {
+                if let (Some(target), Some(arg)) = (f.target, &f.latest) {
+                    msg_buf.push(Resolved {
+                        target,
+                        frame: 0,
+                        arg: arg.clone(),
+                    });
+                }
+            }
+            synced[i] = *generation;
             for &(vi, frame, hz, on) in changes.iter() {
                 if vi != i {
                     continue;

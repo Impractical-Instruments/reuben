@@ -648,6 +648,7 @@ impl Fault {
                 | LoadError::BadInputLiteral { surface, .. } => Some(surface.noun().to_string()),
                 LoadError::UnknownResource { slot, .. } => Some(slot.clone()),
                 LoadError::UnknownBinding { key, .. } => Some(key.clone()),
+                LoadError::TooManyForwardedInputs { voice, .. } => Some(voice.clone()),
                 LoadError::InvalidAddress { rule, .. }
                 | LoadError::InvalidPipeName { rule, .. } => Some((*rule).to_string()),
                 LoadError::InputSetTwice { to, .. } => Some(to.clone()),
