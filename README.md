@@ -2,7 +2,7 @@
 
 Deterministic CI performance trend: callgrind **instruction counts (Ir)** for rendering **1 s of audio** (375 × 128-frame blocks @ 48 kHz), recorded on every direct push to `dev`. Instruction counts don't jitter — every visible move is a real code change (or a toolchain bump).
 
-**264 commits** · 2026-07-12 → 2026-11-28 · 22706 data points · last: `2de7cb00` (2026-11-28T16:29:04-05:00)
+**265 commits** · 2026-07-12 → 2026-11-28 · 22810 data points · last: `ef3b7c94` (2026-11-28T16:57:16-05:00)
 
 *Companion trend: the **main** series lives on the [`bench-history`](https://github.com/Impractical-Instruments/reuben/tree/bench-history) branch.*
 
@@ -44,14 +44,14 @@ Cost paid **once per Swap**, on the caller's thread — which in the browser is 
 | Case | Latest Ir | vs prev | vs first | since |
 |---|---:|---:|---:|---|
 | `deep_n2048` | 69.8M | ±0.0% | **+5.9%** | 2026-07-30 |
-| `deep_n4096` | 141.4M | ±0.0% | **+6.4%** | 2026-07-30 |
-| `deep_n8192` | 283.5M | ±0.0% | +2.7% | 2026-07-30 |
-| `nest_n2048` | 48.3M | ±0.0% | **-14.4%** | 2026-07-30 |
-| `nest_n4096` | 98.6M | ±0.0% | **-14.2%** | 2026-07-30 |
-| `nest_n8192` | 199.0M | ±0.0% | **-13.6%** | 2026-07-30 |
-| `wide_n2048` | 58.4M | ±0.0% | **+6.2%** | 2026-07-30 |
-| `wide_n4096` | 119.1M | ±0.0% | +2.5% | 2026-07-30 |
-| `wide_n8192` | 239.3M | ±0.0% | +2.1% | 2026-07-30 |
+| `deep_n4096` | 141.4M | ±0.0% | **+6.5%** | 2026-07-30 |
+| `deep_n8192` | 283.7M | +0.1% | +2.8% | 2026-07-30 |
+| `nest_n2048` | 48.5M | +0.4% | **-14.1%** | 2026-07-30 |
+| `nest_n4096` | 98.9M | +0.3% | **-13.9%** | 2026-07-30 |
+| `nest_n8192` | 199.5M | +0.3% | **-13.4%** | 2026-07-30 |
+| `wide_n2048` | 58.4M | +0.1% | **+6.2%** | 2026-07-30 |
+| `wide_n4096` | 119.1M | +0.1% | +2.5% | 2026-07-30 |
+| `wide_n8192` | 239.5M | +0.1% | +2.2% | 2026-07-30 |
 
 | Shape | Nodes | Latest growth |
 |---|---:|---:|
@@ -81,14 +81,14 @@ Cost paid **once per Swap**, on the caller's thread — which in the browser is 
 | `macro/reverb` | 43.7M | ±0.0% | **-13.5%** | 2026-07-12 |
 | `macro/sampler-arp` | 13.6M | ±0.0% | **-14.3%** | 2026-07-12 |
 | `construct/deep_n2048` | 69.8M | ±0.0% | **+5.9%** | 2026-07-30 |
-| `construct/deep_n4096` | 141.4M | ±0.0% | **+6.4%** | 2026-07-30 |
-| `construct/deep_n8192` | 283.5M | ±0.0% | +2.7% | 2026-07-30 |
-| `construct/nest_n2048` | 48.3M | ±0.0% | **-14.4%** | 2026-07-30 |
-| `construct/nest_n4096` | 98.6M | ±0.0% | **-14.2%** | 2026-07-30 |
-| `construct/nest_n8192` | 199.0M | ±0.0% | **-13.6%** | 2026-07-30 |
-| `construct/wide_n2048` | 58.4M | ±0.0% | **+6.2%** | 2026-07-30 |
-| `construct/wide_n4096` | 119.1M | ±0.0% | +2.5% | 2026-07-30 |
-| `construct/wide_n8192` | 239.3M | ±0.0% | +2.1% | 2026-07-30 |
+| `construct/deep_n4096` | 141.4M | ±0.0% | **+6.5%** | 2026-07-30 |
+| `construct/deep_n8192` | 283.7M | +0.1% | +2.8% | 2026-07-30 |
+| `construct/nest_n2048` | 48.5M | +0.4% | **-14.1%** | 2026-07-30 |
+| `construct/nest_n4096` | 98.9M | +0.3% | **-13.9%** | 2026-07-30 |
+| `construct/nest_n8192` | 199.5M | +0.3% | **-13.4%** | 2026-07-30 |
+| `construct/wide_n2048` | 58.4M | +0.1% | **+6.2%** | 2026-07-30 |
+| `construct/wide_n4096` | 119.1M | +0.1% | +2.5% | 2026-07-30 |
+| `construct/wide_n8192` | 239.5M | +0.1% | +2.2% | 2026-07-30 |
 | `granulator` | 27.6M | ±0.0% | +0.4% | 2026-07-12 |
 | `resonator` | 15.2M | ±0.0% | **-18.0%** | 2026-07-12 |
 | `reverb` | 10.9M | ±0.0% | -0.9% | 2026-07-12 |
@@ -99,9 +99,9 @@ Cost paid **once per Swap**, on the caller's thread — which in the browser is 
 | `sample_loop` | 6.70M | ±0.0% | -1.1% | 2026-11-13 |
 | `pan` | 6.03M | ±0.0% | -1.0% | 2026-07-12 |
 | `mix8` | 4.63M | ±0.0% | ±0.0% | 2026-11-28 |
-| `sequencer` | 4.59M | ±0.0% | **-6.0%** | 2026-07-12 |
+| `sequencer` | 4.60M | +0.1% | **-6.0%** | 2026-07-12 |
 | `saturator` | 4.58M | ±0.0% | **-47.1%** | 2026-07-12 |
-| `euclid` | 3.91M | ±0.0% | **-5.0%** | 2026-07-12 |
+| `euclid` | 3.91M | +0.1% | **-4.9%** | 2026-07-12 |
 | `sample` | 3.84M | ±0.0% | -0.9% | 2026-07-12 |
 | `delay` | 3.62M | ±0.0% | -2.7% | 2026-07-12 |
 | `lfo` | 2.93M | ±0.0% | **-4.4%** | 2026-07-12 |
@@ -206,7 +206,7 @@ The deterministic tier of the eval harness: each task's **reference solution** (
 | `nudge` | fixed grounding | 17,808 | ±0.0% | **+273.6%** | 2026-07-22 |
 | `repair` | grounding tokens | 31,491 | ±0.0% | **+553.1%** | 2026-07-22 |
 | `repair` | fixed grounding | 31,136 | ±0.0% | **+553.2%** | 2026-07-22 |
-| `repair_and_note` | grounding tokens | 31,562 | ±0.0% | **+47.3%** | 2026-11-19 |
+| `repair_and_note` | grounding tokens | 31,566 | ±0.0% | **+47.3%** | 2026-11-19 |
 | `repair_and_note` | fixed grounding | 31,136 | ±0.0% | **+47.3%** | 2026-11-19 |
 | `tweak` | grounding tokens | 31,293 | ±0.0% | **+554.7%** | 2026-07-22 |
 | `tweak` | fixed grounding | 31,136 | ±0.0% | **+553.2%** | 2026-07-22 |
