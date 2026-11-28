@@ -355,6 +355,25 @@ pub fn rename_instrument_node(
     })
 }
 
+/// Replace a node's type and/or resource reference, keeping every wire the new node can take.
+pub fn replace_instrument_node(
+    args: &ReplaceInstrumentNode,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+        core_edit::replace_instrument_node(
+            src,
+            &args.address,
+            args.type_name.as_deref(),
+            args.sample.as_deref(),
+            args.voice.as_deref(),
+            args.patch.as_deref(),
+            reg,
+            res,
+        )
+    })
+}
+
 /// Set (or clear) a node's description.
 pub fn set_instrument_node_description(
     args: &SetInstrumentNodeDescription,

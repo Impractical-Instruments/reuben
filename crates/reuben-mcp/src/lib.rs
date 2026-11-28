@@ -574,6 +574,21 @@ impl ReubenServer {
     }
 
     #[tool(
+        name = "replace_instrument_node",
+        output_schema = edit_result_schema()
+    )]
+    async fn replace_instrument_node(
+        &self,
+        Parameters(p): Parameters<authoring::ReplaceInstrumentNode>,
+    ) -> Result<CallToolResult, McpError> {
+        answered(engine::call_tool(
+            names::REPLACE_INSTRUMENT_NODE,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(
         name = "set_instrument_node_description",
         output_schema = edit_result_schema()
     )]

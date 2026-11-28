@@ -12,7 +12,7 @@ mod normalize;
 mod wiring;
 
 pub use normalize::NormalizedDoc;
-pub use wiring::{WirePorts, WireSource, WireTarget};
+pub use wiring::{NodePorts, WirePorts, WireSource, WireTarget};
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;

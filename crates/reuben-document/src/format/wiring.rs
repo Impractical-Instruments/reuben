@@ -5,6 +5,7 @@
 //! Only the type rule is answered. A wire that would close a cycle, or anything else a whole-
 //! document validation rejects for reasons other than port types, is the edit's to report.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use super::{
@@ -81,6 +82,54 @@ impl<'d> WirePorts<'d> {
         );
         found.finish(()).map_err(LoadErrors::into_first)?;
         Ok(WirePorts { doc, resolved })
+    }
+
+    /// [`resolve`](Self::resolve) that does not stop at an error: every error the load found is
+    /// handed back beside endpoints resolved as far as it got. An address an error left untyped
+    /// is dark, so [`check_ref`](Self::check_ref) passes a wire touching it unjudged.
+    pub fn resolve_partial(
+        doc: &'d NormalizedDoc,
+        registry: &Registry,
+        resolver: &dyn ResourceResolver,
+    ) -> (Self, Vec<LoadError>) {
+        let mut found = Found::default();
+        let resolved = doc.resolve_ports(
+            registry,
+            Some(resolver),
+            &mut LoadCtx::default(),
+            None,
+            &mut found,
+        );
+        let errors = match found.finish(()) {
+            Ok(()) => Vec::new(),
+            Err(errors) => errors.0,
+        };
+        (WirePorts { doc, resolved }, errors)
+    }
+
+    /// The ports of the document node at `address` — a `subpatch` node's from its child's
+    /// interface, a Voicer's with the inputs it forwards from its voice patch. `None` when no
+    /// document node is there, or its ports are unknown: an unknown type, a dark nest.
+    pub fn node_ports(&self, address: &str) -> Option<NodePorts> {
+        let r = &self.resolved;
+        if r.dark.contains(address) || !self.doc.nodes.iter().any(|n| n.address == address) {
+            return None;
+        }
+        if let Some(face) = r.faces.get(address) {
+            let inputs = (face.inputs.iter().map(|p| p.name.clone()))
+                .chain(face.dark_inputs.iter().cloned())
+                .chain(face.renamed_inputs.keys().cloned())
+                .collect();
+            let outputs = (face.outputs.iter().map(|p| p.name.clone()))
+                .chain(face.dark_outputs.iter().cloned())
+                .collect();
+            return Some(NodePorts { inputs, outputs });
+        }
+        let (_, desc) = r.by_addr.get(address)?;
+        Some(NodePorts {
+            inputs: desc.inputs.iter().map(|p| p.name.to_string()).collect(),
+            outputs: desc.outputs.iter().map(|p| p.name.to_string()).collect(),
+        })
     }
 
     /// Whether the loader would accept a wire `from` → `to`, judged on port types: `Ok` when it
@@ -232,4 +281,15 @@ impl<'d> WirePorts<'d> {
         }
         resolve_output(&r.faces, &r.by_addr, addr, reference, port)
     }
+}
+
+/// One node's wireable port names as a load resolves them. A dark port of a live `subpatch` or
+/// Voicer face is named too: the node has it, though this load could not type it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NodePorts {
+    /// Every input a wire or literal may name on the node — on a `subpatch` or Voicer face
+    /// including the spellings a child's pipe rename still answers to.
+    pub inputs: BTreeSet<String>,
+    /// Every output a wire-ref may read from the node.
+    pub outputs: BTreeSet<String>,
 }

@@ -53,11 +53,16 @@ pub const ADD_INSTRUMENT_NODE: &str =
 pub const REMOVE_INSTRUMENT_NODE: &str =
     "Remove a node. Cascades: auto-unwires every consumer wired from it and drops every \
      interface output fed from it, reporting exactly what it broke — no unwire-first dance. \
-     Changing a node's type or resource is remove-and-re-add, so those wires must be re-made.";
+     To change a node's type or resource, replace_instrument_node keeps its wires instead.";
 
 pub const RENAME_INSTRUMENT_NODE: &str =
     "Rename a node from one address to another (which must be free), rewiring every consumer \
      to the new address and reporting each rewire.";
+
+pub const REPLACE_INSTRUMENT_NODE: &str =
+    "Change a node's `type` and/or sample/voice/patch resource id in one edit, keeping its \
+     address. A wire survives only where the new node has a same-named port that still accepts \
+     it; every wire, input, constant, resource or bind key it drops is reported.";
 
 pub const SET_INSTRUMENT_NODE_DESCRIPTION: &str =
     "Set (or, omitting `description`, clear) a node's note.";

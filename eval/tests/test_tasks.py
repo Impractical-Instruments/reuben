@@ -631,14 +631,14 @@ class TestFileAccessIsANamedFailure(unittest.TestCase):
         """The matcher must not turn reuben's own naming convention against it.
 
         `patch` is a live argument name on `add_instrument_node` and the authoring skill is called
-        *patcher*; `replace_instrument_node` is a natural sibling of the shipped
-        `rename_instrument_node`; `send_command` is a natural mangle of `send_live_controls`. Each
+        *patcher*; `replace_instrument_input` is a natural sibling of the shipped
+        `replace_instrument_node`; `send_command` is a natural mangle of `send_live_controls`. Each
         is a malformed call **at a document verb**, and counting one as a reach corrupts the single
         number this tier exists to produce. The live-roster test cannot catch this — it fires only
         if reuben *ships* such a verb, never if a model hallucinates one, which is the live case.
         """
         for name in ("add_instrument_patch", "set_instrument_patch", "remove_instrument_patch",
-                     "replace_instrument_node", "replace_instrument_input", "patch_instrument",
+                     "replace_instrument_input", "patch_instrument",
                      "rewrite_instrument", "overwrite_instrument", "diff_instrument",
                      "send_command", "send_osc_command", "run_control_command"):
             with self.subTest(tool=name):

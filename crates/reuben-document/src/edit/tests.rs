@@ -1642,6 +1642,471 @@ fn a_node_resource_names_an_id_the_table_has_and_a_slot_that_exists() {
     assert_eq!(readback(&resolver), before);
 }
 
+// --- replace -------------------------------------------------------------------------------------
+
+/// Replace the type of the node at `address` with `type_name`, nothing else named.
+fn retype(
+    address: &str,
+    type_name: &str,
+    resolver: &MemoryResolver,
+) -> Result<EditResult, EditError> {
+    replace_instrument_node(
+        SRC,
+        address,
+        Some(type_name),
+        None,
+        None,
+        None,
+        &Registry::builtin(),
+        resolver,
+    )
+}
+
+fn noted(result: &EditResult, needle: &str) -> bool {
+    result.notes.iter().any(|n| n.contains(needle))
+}
+
+#[test]
+fn replace_keeps_every_wire_whose_port_matches_in_name_and_form() {
+    let resolver = resolver_with(&seed());
+    let replaced = retype("/amp", "add_f32_signal", &resolver).expect("the node exists");
+    assert!(replaced.written, "{:?}", replaced.report);
+    assert!(replaced.notes.is_empty(), "{:?}", replaced.notes);
+    let after = readback(&resolver);
+    assert_eq!(after["nodes"][1]["type"], json!("add_f32_signal"));
+    assert_eq!(after["nodes"][1]["inputs"]["a"], json!({ "from": "/osc" }));
+    assert_eq!(after["nodes"][1]["inputs"]["b"], json!(0.5));
+    assert_eq!(after["interface"]["outputs"]["main"]["from"], json!("/amp"));
+}
+
+#[test]
+fn replace_severs_a_wire_the_new_port_no_longer_accepts_and_reports_it() {
+    let resolver = resolver_with(&seed());
+    let replaced = retype("/amp", "mul_f32_value", &resolver).expect("the node exists");
+    assert!(replaced.written, "{:?}", replaced.report);
+    // A Signal into a Value input has no implicit sample-and-hold.
+    assert!(
+        noted(&replaced, "unwired /amp.a (was /osc): wire /osc.audio"),
+        "{:?}",
+        replaced.notes
+    );
+    // An interface output takes a Value feed as readily as a Signal one.
+    assert_eq!(replaced.notes.len(), 1, "{:?}", replaced.notes);
+    let after = readback(&resolver);
+    assert_eq!(after["nodes"][1]["type"], json!("mul_f32_value"));
+    assert_eq!(after["nodes"][1]["inputs"].get("a"), None);
+    assert_eq!(
+        after["nodes"][1]["inputs"]["b"],
+        json!(0.5),
+        "a literal is not a wire"
+    );
+    assert_eq!(after["interface"]["outputs"]["main"]["from"], json!("/amp"));
+}
+
+#[test]
+fn replace_severs_a_same_form_wire_whose_types_no_longer_fit() {
+    let doc = json!({
+        "format_version": 3,
+        "instrument": "test",
+        "nodes": [
+            { "type": "abs_i32_value", "address": "/n" },
+            { "type": "abs_i32_value", "address": "/m", "inputs": { "x": { "from": "/n" } } }
+        ]
+    });
+    let resolver = resolver_with(&doc.to_string());
+    // `out` stays a Value, but an `f32` into an `i32` input is lossy and never implicit.
+    let replaced = retype("/n", "abs_f32_value", &resolver).expect("the node exists");
+    assert!(replaced.written, "{:?}", replaced.report);
+    assert!(
+        noted(&replaced, "unwired /m.x (was /n)"),
+        "{:?}",
+        replaced.notes
+    );
+    assert_eq!(readback(&resolver)["nodes"][1].get("inputs"), None);
+}
+
+#[test]
+fn replace_keeps_a_wire_the_loader_bridges_across_forms() {
+    let doc = json!({
+        "format_version": 3,
+        "instrument": "test",
+        "nodes": [
+            { "type": "add_f32_value", "address": "/k" },
+            { "type": "mul_f32_value", "address": "/amp", "inputs": { "a": { "from": "/k" } } }
+        ]
+    });
+    let resolver = resolver_with(&doc.to_string());
+    // `a` turns from a Value into a Signal, and a Value source into a Signal input is the one
+    // implicit bridge.
+    let replaced = retype("/amp", "mul_f32_signal", &resolver).expect("the node exists");
+    assert!(replaced.written, "{:?}", replaced.report);
+    assert!(replaced.notes.is_empty(), "{:?}", replaced.notes);
+    assert_eq!(
+        readback(&resolver)["nodes"][1]["inputs"]["a"],
+        json!({ "from": "/k" })
+    );
+}
+
+#[test]
+fn replace_drops_a_bind_key_the_new_child_does_not_declare() {
+    let child = |resources: serde_json::Value| {
+        json!({
+            "format_version": 3,
+            "instrument": "child",
+            "resources": resources,
+            "nodes": [ { "type": "oscillator", "address": "/osc" } ],
+            "interface": { "outputs": { "out": { "from": "/osc.audio" } } }
+        })
+        .to_string()
+    };
+    let parent = json!({
+        "format_version": 3,
+        "instrument": "test",
+        "resources": { "low": "low.json", "high": "high.json", "snare": "snare.wav" },
+        "nodes": [ { "type": "subpatch", "address": "/p", "patch": "low",
+                     "bind": { "hit": "snare" } } ],
+        "interface": { "outputs": { "main": { "from": "/p.out" } } }
+    });
+    let mut resolver = resolver_with(&parent.to_string());
+    resolver.insert_text("low.json", child(json!({ "hit": "kick.wav" })));
+    resolver.insert_text("high.json", child(json!({})));
+    for key in ["kick.wav", "snare.wav"] {
+        resolver.insert_sample(
+            key,
+            reuben_core::resources::SampleBuffer::new(vec![vec![0.5, -0.5]], 48_000.0),
+        );
+    }
+
+    let replaced = replace_instrument_node(
+        SRC,
+        "/p",
+        None,
+        None,
+        None,
+        Some("high"),
+        &Registry::builtin(),
+        &resolver,
+    )
+    .expect("the node and the id exist");
+    assert!(replaced.written, "{:?}", replaced.report);
+    assert_eq!(
+        replaced.notes,
+        ["dropped /p's bind `hit` → `snare`: the new child declares no resource `hit`"]
+    );
+    let after = readback(&resolver);
+    assert_eq!(after["nodes"][0].get("bind"), None, "{after}");
+    assert_eq!(
+        after["interface"]["outputs"]["main"]["from"],
+        json!("/p.out")
+    );
+}
+
+#[test]
+fn replace_drops_what_the_new_type_has_no_port_for() {
+    let resolver = resolver_with(&seed());
+    let replaced = retype("/osc", "noise", &resolver).expect("the node exists");
+    assert!(replaced.written, "{:?}", replaced.report);
+    // `/osc` read its sole output `audio`; noise's only output is `out`.
+    assert!(
+        noted(&replaced, "unwired /amp.a (was /osc)"),
+        "{:?}",
+        replaced.notes
+    );
+    assert!(
+        noted(&replaced, "dropped /osc.freq = 220"),
+        "{:?}",
+        replaced.notes
+    );
+    let after = readback(&resolver);
+    assert_eq!(after["nodes"][0]["inputs"].get("freq"), None, "{after}");
+    assert_eq!(after["nodes"][1]["inputs"].get("a"), None, "{after}");
+}
+
+#[test]
+fn replace_respells_a_sole_output_ref_once_the_port_has_siblings() {
+    let doc = json!({
+        "format_version": 3,
+        "instrument": "test",
+        "nodes": [
+            { "type": "transpose", "address": "/t" },
+            { "type": "voicer", "address": "/v", "inputs": { "notes": { "from": "/t" } } }
+        ],
+        "interface": { "outputs": { "main": { "from": "/v" } } }
+    });
+    let resolver = resolver_with(&doc.to_string());
+    let replaced = retype("/t", "pattern", &resolver).expect("the node exists");
+    assert!(replaced.written, "{:?}", replaced.report);
+    assert!(
+        noted(&replaced, "rewired /v.notes: /t → /t.notes"),
+        "{:?}",
+        replaced.notes
+    );
+    assert_eq!(
+        readback(&resolver)["nodes"][1]["inputs"]["notes"],
+        json!({ "from": "/t.notes" })
+    );
+}
+
+#[test]
+fn replace_drops_a_constant_the_new_type_does_not_declare() {
+    let doc = json!({
+        "format_version": 3,
+        "instrument": "test",
+        "nodes": [
+            { "type": "voicer", "address": "/voices", "config": { "voices": 4 } },
+            { "type": "mul_f32_signal", "address": "/amp", "inputs": { "a": { "from": "/voices" }, "b": 0.5 } }
+        ],
+        "interface": { "outputs": { "main": { "from": "/amp" } } }
+    });
+    let resolver = resolver_with(&doc.to_string());
+    let replaced = retype("/voices", "oscillator", &resolver).expect("the node exists");
+    assert!(replaced.written, "{:?}", replaced.report);
+    assert_eq!(
+        replaced.notes,
+        ["dropped constant /voices.voices = 4: `oscillator` declares no constant `voices`"]
+    );
+    let after = readback(&resolver);
+    assert_eq!(after["nodes"][0].get("config"), None, "{after}");
+    // The Voicer's sole output and the oscillator's are both `audio` Signals.
+    assert_eq!(
+        after["nodes"][1]["inputs"]["a"],
+        json!({ "from": "/voices" })
+    );
+}
+
+#[test]
+fn replace_drops_a_carried_resource_reference_the_new_type_cannot_read() {
+    let resolver = sampled();
+    let replaced = retype("/hit", "oscillator", &resolver).expect("the node exists");
+    assert!(replaced.written, "{:?}", replaced.report);
+    assert_eq!(
+        replaced.notes,
+        ["dropped /hit's `sample` `kick`: `oscillator` reads no `sample`"]
+    );
+    let after = readback(&resolver);
+    assert_eq!(after["nodes"][0].get("sample"), None, "{after}");
+    assert_eq!(
+        after["interface"]["outputs"]["main"]["from"],
+        json!("/hit.audio")
+    );
+}
+
+#[test]
+fn replace_repoints_a_resource_reference_alone() {
+    let resolver = sampled();
+    let replaced = replace_instrument_node(
+        SRC,
+        "/hit",
+        None,
+        Some("snare"),
+        None,
+        None,
+        &Registry::builtin(),
+        &resolver,
+    )
+    .expect("the node and the id exist");
+    assert!(replaced.written, "{:?}", replaced.report);
+    assert!(replaced.notes.is_empty(), "{:?}", replaced.notes);
+    let after = readback(&resolver);
+    assert_eq!(after["nodes"][0]["type"], json!("sample"));
+    assert_eq!(after["nodes"][0]["sample"], json!("snare"));
+}
+
+#[test]
+fn replace_judges_a_subpatch_by_the_face_of_its_new_child() {
+    let child = |output: &str| {
+        json!({
+            "format_version": 3,
+            "instrument": "child",
+            "nodes": [ { "type": "oscillator", "address": "/osc" } ],
+            "interface": { "outputs": { output: { "from": "/osc.audio" } } }
+        })
+        .to_string()
+    };
+    let parent = json!({
+        "format_version": 3,
+        "instrument": "test",
+        "resources": { "low": "low.json", "high": "high.json" },
+        "nodes": [ { "type": "subpatch", "address": "/p", "patch": "low" } ],
+        "interface": { "outputs": { "main": { "from": "/p.out" } } }
+    });
+    let mut resolver = resolver_with(&parent.to_string());
+    resolver.insert_text("low.json", child("out"));
+    resolver.insert_text("high.json", child("tone"));
+
+    let replaced = replace_instrument_node(
+        SRC,
+        "/p",
+        None,
+        None,
+        None,
+        Some("high"),
+        &Registry::builtin(),
+        &resolver,
+    )
+    .expect("the node and the id exist");
+    assert!(replaced.written, "{:?}", replaced.report);
+    assert!(
+        noted(
+            &replaced,
+            "removed interface output `main` (fed from /p.out)"
+        ),
+        "{:?}",
+        replaced.notes
+    );
+    assert_eq!(readback(&resolver)["nodes"][0]["patch"], json!("high"));
+}
+
+#[test]
+fn replace_judges_a_voicer_by_the_inputs_its_new_voice_forwards() {
+    let voice = |level: bool| {
+        let mut inputs = json!({
+            "freq": { "type": "f32_buffer", "default": 440.0, "min": 20.0, "max": 20000.0 },
+            "gate": { "type": "f32", "default": 0.0, "min": 0.0, "max": 1.0 }
+        });
+        let mut b = json!(1.0);
+        if level {
+            inputs["level"] = json!({ "type": "f32", "default": 1.0, "min": 0.0, "max": 1.0 });
+            b = json!({ "from": "/level" });
+        }
+        json!({
+            "format_version": 3,
+            "instrument": "voice",
+            "interface": {
+                "inputs": inputs,
+                "outputs": { "audio": { "from": "/out.audio" } }
+            },
+            "nodes": [
+                { "type": "oscillator", "address": "/osc", "inputs": { "freq": { "from": "/freq" } } },
+                { "type": "mul_f32_signal", "address": "/lvl", "inputs": { "a": { "from": "/osc" }, "b": b } },
+                { "type": "output", "address": "/out", "inputs": { "audio": { "from": "/lvl" } } }
+            ]
+        })
+        .to_string()
+    };
+    let host = json!({
+        "format_version": 3,
+        "instrument": "test",
+        "resources": { "lead": "lead.json", "plain": "plain.json" },
+        "interface": {
+            "inputs": { "loud": { "type": "f32", "default": 0.5, "min": 0.0, "max": 1.0 } },
+            "outputs": { "main": { "from": "/v.audio" } }
+        },
+        "nodes": [
+            { "type": "voicer", "address": "/v", "voice": "lead",
+              "inputs": { "level": { "from": "/loud" } } }
+        ]
+    });
+    let mut resolver = resolver_with(&host.to_string());
+    resolver.insert_text("lead.json", voice(true));
+    resolver.insert_text("plain.json", voice(false));
+
+    let replaced = replace_instrument_node(
+        SRC,
+        "/v",
+        None,
+        None,
+        Some("plain"),
+        None,
+        &Registry::builtin(),
+        &resolver,
+    )
+    .expect("the node and the id exist");
+    assert!(replaced.written, "{:?}", replaced.report);
+    assert!(
+        noted(&replaced, "unwired /v.level (was /loud)"),
+        "{:?}",
+        replaced.notes
+    );
+    let after = readback(&resolver);
+    assert_eq!(after["nodes"][0]["voice"], json!("plain"));
+    assert_eq!(after["nodes"][0].get("inputs"), None, "{after}");
+    assert_eq!(
+        after["interface"]["outputs"]["main"]["from"],
+        json!("/v.audio")
+    );
+}
+
+#[test]
+fn replace_with_an_unknown_type_is_rejected_and_writes_nothing() {
+    let resolver = resolver_with(&seed());
+    let before = readback(&resolver);
+    let rejected = retype("/amp", "mul_f32_sginal", &resolver).expect("the verb ran");
+    assert!(!rejected.written);
+    assert!(
+        (rejected.report.errors.iter()).any(|e| e.message.contains("mul_f32_sginal")),
+        "{:?}",
+        rejected.report
+    );
+    assert_eq!(readback(&resolver), before);
+}
+
+#[test]
+fn replace_repairs_an_unknown_type_and_keeps_the_wires_the_fix_can_take() {
+    let doc = json!({
+        "format_version": 3,
+        "instrument": "test",
+        "nodes": [
+            { "type": "oscillator", "address": "/osc", "inputs": { "freq": 220.0 } },
+            { "type": "mul_f32_sginal", "address": "/amp", "inputs": { "a": { "from": "/osc" }, "b": 0.5 } }
+        ],
+        "interface": { "outputs": { "main": { "from": "/amp" } } }
+    });
+    let resolver = resolver_with(&doc.to_string());
+    let repaired = retype("/amp", "mul_f32_signal", &resolver).expect("the node exists");
+    assert!(repaired.written, "{:?}", repaired.report);
+    assert!(repaired.notes.is_empty(), "{:?}", repaired.notes);
+    let after = readback(&resolver);
+    assert_eq!(after["nodes"][1]["inputs"]["a"], json!({ "from": "/osc" }));
+    assert_eq!(after["interface"]["outputs"]["main"]["from"], json!("/amp"));
+}
+
+#[test]
+fn replace_refuses_what_it_cannot_try() {
+    let registry = Registry::builtin();
+    let resolver = resolver_with(&seed_with_pipe());
+    let before = readback(&resolver);
+    let nothing =
+        replace_instrument_node(SRC, "/amp", None, None, None, None, &registry, &resolver);
+    assert!(
+        matches!(&nothing, Err(EditError::Target(why)) if why.contains("`type`")),
+        "{nothing:?}"
+    );
+    let missing = replace_instrument_node(
+        SRC,
+        "/amp",
+        None,
+        Some("ghost"),
+        None,
+        None,
+        &registry,
+        &resolver,
+    );
+    assert!(
+        matches!(&missing, Err(EditError::Target(why)) if why.contains("ghost")),
+        "{missing:?}"
+    );
+    let pipe = retype("/cutoff", "oscillator", &resolver);
+    assert!(
+        matches!(&pipe, Err(EditError::Target(why)) if why.contains("interface input pipe")),
+        "{pipe:?}"
+    );
+    let absent = retype("/nope", "oscillator", &resolver);
+    assert!(matches!(absent, Err(EditError::Target(_))), "{absent:?}");
+    assert_eq!(readback(&resolver), before);
+}
+
+#[test]
+fn replace_with_what_the_node_already_is_is_a_noted_no_op() {
+    let resolver = resolver_with(&seed());
+    let replaced = retype("/amp", "mul_f32_signal", &resolver).expect("the node exists");
+    assert!(replaced.written);
+    assert_eq!(
+        replaced.notes,
+        ["`/amp` already is what was named; nothing to replace"]
+    );
+}
+
 // --- the intent verb -----------------------------------------------------------------------------
 
 /// A document with everything the intent verb has to navigate: two nodes of one type (broadcast),

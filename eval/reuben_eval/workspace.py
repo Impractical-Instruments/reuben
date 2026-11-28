@@ -108,7 +108,7 @@ _EDIT_WORDS = frozenset({"patch", "diff", "rewrite", "overwrite", "replace"})
 # a host tool. Every verb on the roster is `verb_instrument_object`; no file tool anywhere carries it.
 # Without this guard the shell and edit words turn reuben's own vocabulary against it: `patch` is a
 # live argument name on `add_instrument_node`, the authoring skill is called *patcher*, and
-# `replace_instrument_node` is a natural sibling of the shipped `rename_instrument_node`. Each is a
+# `replace_instrument_input` is a natural sibling of the shipped `replace_instrument_node`. Each is a
 # malformed call at a document verb, and counting it as a reach corrupts the one number this tier
 # exists to produce. The live-roster test cannot catch that — it fires only if reuben *ships* such a
 # verb, never if a model hallucinates one, which is exactly the live-tier case.

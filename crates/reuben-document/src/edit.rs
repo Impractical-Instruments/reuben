@@ -9,7 +9,8 @@
 //! `new → add → add → wire → wire` is valid at every step. [`remove_instrument_node`] and
 //! [`remove_instrument_interface_input`] delete an address the rest of the document may still name,
 //! so they cascade: they auto-unwire every consumer and report exactly what they broke in
-//! [`EditResult::notes`]; [`rename_instrument_node`] rewrites those refs instead of dropping them.
+//! [`EditResult::notes`]; [`rename_instrument_node`] rewrites those refs instead of dropping them,
+//! and [`replace_instrument_node`] keeps the ones its new node can still take.
 //!
 //! **Nothing mechanical proves this vocabulary carves the format at its joints.** There is no
 //! completeness guard on the write side at all, and the read side's
@@ -29,7 +30,8 @@ use serde_json::Value;
 use crate::contract::{content_hash, Diag, Report};
 use crate::format::{
     ConfigValue, CurveDoc, InputPipeDoc, InputValue, InstrumentDoc, InterfaceDoc, InterfaceEntry,
-    Layout, NodeDoc, NormalizedDoc, OutputPipeDoc, PipeDefault, FORMAT_VERSION, PIPE_INPUT_PORT,
+    Layout, LoadError, NodeDoc, NodePorts, NormalizedDoc, OutputPipeDoc, PipeDefault, WirePorts,
+    WireTarget, FORMAT_VERSION, PIPE_INPUT_PORT,
 };
 use crate::introspect::{validate_faulted, Fault};
 use crate::projection::{Projector, Rebased, Scalar, Selection};
@@ -992,6 +994,369 @@ pub fn rename_instrument_node(
         Ok(Applied {
             renamed: Some((from.to_string(), to.to_string())),
             echo: Echo::Nodes(Selection::names([to])),
+            notes,
+        })
+    })
+}
+
+/// The resource slots a node reads through, in the order the document spells them.
+const RESOURCE_SLOTS: [&str; 3] = ["sample", "voice", "patch"];
+
+fn resource_slot<'a>(node: &'a mut NodeDoc, slot: &str) -> &'a mut Option<String> {
+    match slot {
+        "sample" => &mut node.sample,
+        "voice" => &mut node.voice,
+        "patch" => &mut node.patch,
+        other => unreachable!("`{other}` is not one of RESOURCE_SLOTS"),
+    }
+}
+
+/// The ports the node at `address` has in `doc`, or `None` when they cannot be resolved.
+fn ports_in(
+    doc: &InstrumentDoc,
+    address: &str,
+    registry: &Registry,
+    resolver: &dyn ResourceResolver,
+) -> Option<NodePorts> {
+    let doc = NormalizedDoc::from_doc(doc.clone(), registry, Some(resolver)).ok()?;
+    WirePorts::resolve_partial(&doc, registry, resolver)
+        .0
+        .node_ports(address)
+}
+
+/// Why the wire `from` → `to` does not survive, or `None` when the loader's type rule still
+/// accepts it.
+fn refused(wires: &WirePorts, from: &str, to: &WireTarget) -> Option<String> {
+    wires.check_ref(from, to).err().map(|e| e.to_string())
+}
+
+/// Drop what the replaced node carries that its new type does not declare: resource references the
+/// caller did not name, a `bind` on a type that nests nothing, and undeclared constants. An
+/// unknown type declares nothing to drop against; the validation reports the type.
+fn drop_undeclared(
+    node: &mut NodeDoc,
+    given: [Option<&str>; 3],
+    registry: &Registry,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    let Some(entry) = registry.get(&node.type_name) else {
+        return notes;
+    };
+    let desc = &entry.descriptor;
+    let (address, ty) = (node.address.clone(), node.type_name.clone());
+    for (slot, id) in RESOURCE_SLOTS.iter().zip(given) {
+        if id.is_none() && !desc.has_resource(slot) {
+            if let Some(held) = resource_slot(node, slot).take() {
+                notes.push(format!(
+                    "dropped {address}'s `{slot}` `{held}`: `{ty}` reads no `{slot}`"
+                ));
+            }
+        }
+    }
+    if !node.bind.is_empty() && !desc.has_resource("patch") {
+        let bind = std::mem::take(&mut node.bind);
+        let keys: Vec<&str> = bind.keys().map(String::as_str).collect();
+        notes.push(format!(
+            "dropped {address}'s `bind` (`{}`): `{ty}` nests no patch",
+            keys.join("`, `")
+        ));
+    }
+    let config = std::mem::take(&mut node.config);
+    for (name, v) in config {
+        if desc.is_constant(&name) {
+            node.config.insert(name, v);
+        } else {
+            notes.push(format!(
+                "dropped constant {address}.{name} = {}: `{ty}` declares no constant `{name}`",
+                config_scalar(&v).render()
+            ));
+        }
+    }
+    notes
+}
+
+/// Drop each `bind` key the node's new child does not declare, as the load that found `errors`
+/// reported them. The child loads without such a key, so its face is already the right one.
+fn drop_unbound_keys(node: &mut NodeDoc, errors: &[LoadError]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for e in errors {
+        let LoadError::UnknownBinding { node: at, key } = e else {
+            continue;
+        };
+        if *at != node.address {
+            continue;
+        }
+        if let Some(id) = node.bind.remove(key) {
+            notes.push(format!(
+                "dropped {}'s bind `{key}` → `{id}`: the new child declares no resource `{key}`",
+                node.address
+            ));
+        }
+    }
+    notes
+}
+
+/// Keep each of the replaced node's own inputs the new node still takes: a literal on an input of
+/// its name, a wire on one whose type still accepts the wire's source.
+fn keep_own_inputs(node: &mut NodeDoc, new: &NodePorts, wires: &WirePorts) -> Vec<String> {
+    let mut notes = Vec::new();
+    let address = node.address.clone();
+    for (input, v) in std::mem::take(&mut node.inputs) {
+        let why = if !new.inputs.contains(&input) {
+            Some(format!("the new node has no input `{input}`"))
+        } else if let InputValue::Wire { from } = &v {
+            let to = WireTarget::Input {
+                node: address.clone(),
+                port: input.clone(),
+            };
+            refused(wires, from, &to)
+        } else {
+            None
+        };
+        match (why, v) {
+            (None, v) => {
+                node.inputs.insert(input, v);
+            }
+            (Some(why), InputValue::Wire { from }) => {
+                notes.push(format!("unwired {address}.{input} (was {from}): {why}"));
+            }
+            (Some(why), literal) => {
+                let value = input_scalar(&literal).map_or_else(String::new, |s| s.render());
+                notes.push(format!("dropped {address}.{input} = {value}: {why}"));
+            }
+        }
+    }
+    notes
+}
+
+/// What becomes of a wire-ref read from the replaced node.
+enum Feed {
+    /// Kept, re-spelled to `.0` when it is the sole-output form and the port it read is no longer
+    /// the node's only output.
+    Kept(Option<String>),
+    Severed(String),
+}
+
+/// The fate of the wire-ref `from` → `to`, or `None` when `from` reads another node. `old` is the
+/// node's ports before the replacement, which say what port a sole-output ref read.
+fn feed(
+    from: &str,
+    to: &WireTarget,
+    address: &str,
+    old: Option<&NodePorts>,
+    new: &NodePorts,
+    wires: &WirePorts,
+) -> Option<Feed> {
+    let sole_output = |p: &NodePorts| {
+        (p.outputs.len() == 1)
+            .then(|| p.outputs.iter().next().cloned())
+            .flatten()
+    };
+    let port = if from == address {
+        old.and_then(sole_output)
+    } else {
+        Some(from.strip_prefix(&format!("{address}."))?.to_string())
+    };
+    let respelled = match port {
+        Some(port) if !new.outputs.contains(&port) => {
+            return Some(Feed::Severed(format!(
+                "the new node has no output `{port}`"
+            )));
+        }
+        Some(port) if from == address && new.outputs.len() != 1 => {
+            Some(format!("{address}.{port}"))
+        }
+        Some(_) => None,
+        None if new.outputs.len() == 1 => None,
+        None => {
+            return Some(Feed::Severed(
+                "the sole-output ref names no port the new node has as its only output".into(),
+            ))
+        }
+    };
+    let reads = respelled.as_deref().unwrap_or(from);
+    Some(match refused(wires, reads, to) {
+        Some(why) => Feed::Severed(why),
+        None => Feed::Kept(respelled),
+    })
+}
+
+/// Re-judge every node input wired from the replaced node, severing the ones the new node cannot
+/// feed. The shape of [`cascade_unwire`]'s node half, narrowed to those wires.
+fn keep_consumers(
+    doc: &mut InstrumentDoc,
+    address: &str,
+    old: Option<&NodePorts>,
+    new: &NodePorts,
+    wires: &WirePorts,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    for node in &mut doc.nodes {
+        let mut cut = Vec::new();
+        for (input, v) in node.inputs.iter_mut() {
+            let InputValue::Wire { from } = v else {
+                continue;
+            };
+            let to = WireTarget::Input {
+                node: node.address.clone(),
+                port: input.clone(),
+            };
+            match feed(from, &to, address, old, new, wires) {
+                None | Some(Feed::Kept(None)) => {}
+                Some(Feed::Kept(Some(respelled))) => {
+                    notes.push(format!(
+                        "rewired {}.{input}: {from} → {respelled}",
+                        node.address
+                    ));
+                    *from = respelled;
+                }
+                Some(Feed::Severed(why)) => cut.push((input.clone(), why)),
+            }
+        }
+        for (input, why) in cut {
+            if let Some(InputValue::Wire { from }) = node.inputs.remove(&input) {
+                notes.push(format!(
+                    "unwired {}.{input} (was {from}): {why}",
+                    node.address
+                ));
+            }
+        }
+    }
+    notes
+}
+
+/// Re-judge every interface output fed from the replaced node, removing the ones the new node
+/// cannot feed. The shape of [`cascade_unwire`]'s interface half, narrowed to those feeds.
+fn keep_interface_outputs(
+    doc: &mut InstrumentDoc,
+    address: &str,
+    old: Option<&NodePorts>,
+    new: &NodePorts,
+    wires: &WirePorts,
+) -> Vec<String> {
+    let mut notes = Vec::new();
+    let Some(iface) = &mut doc.interface else {
+        return notes;
+    };
+    let mut cut = Vec::new();
+    for (name, e) in iface.outputs.iter_mut() {
+        let InterfaceEntry::Feed(f) = e else { continue };
+        let to = WireTarget::InterfaceOutput(name.clone());
+        match feed(&f.from, &to, address, old, new, wires) {
+            None | Some(Feed::Kept(None)) => {}
+            Some(Feed::Kept(Some(respelled))) => {
+                notes.push(format!(
+                    "rewired interface output `{name}`: {} → {respelled}",
+                    f.from
+                ));
+                f.from = respelled;
+            }
+            Some(Feed::Severed(why)) => cut.push((name.clone(), why)),
+        }
+    }
+    for (name, why) in cut {
+        if let Some(InterfaceEntry::Feed(f)) = iface.outputs.remove(&name) {
+            notes.push(format!(
+                "removed interface output `{name}` (fed from {}): {why}",
+                f.from
+            ));
+        }
+    }
+    notes
+}
+
+/// Replace a node's operator `type`, the resource it reads through `sample`, `voice` or `patch`,
+/// or both, keeping its address and every connection the new node can still take: a wire survives
+/// only where the new node has a port of the same name that the loader's type rule still lets the
+/// wire reach. Every wire severed, every literal input and constant the new type does not declare,
+/// every carried-over resource reference it cannot read, and every `bind` key a new child does not
+/// declare is dropped and reported in `notes` — never refused, so the edit is one call however much
+/// it cascades. A resource id given here must already be in the `resources` table; whether the node
+/// can read it is the whole-document validation's to say.
+#[allow(clippy::too_many_arguments)]
+pub fn replace_instrument_node(
+    source: &str,
+    address: &str,
+    type_name: Option<&str>,
+    sample: Option<&str>,
+    voice: Option<&str>,
+    patch: Option<&str>,
+    registry: &Registry,
+    resolver: &dyn ResourceResolver,
+) -> Result<EditResult, EditError> {
+    edit_existing(source, registry, resolver, |doc| {
+        let idx = node_index_for(doc, address, |_| {
+            "Its type is declared with the pipe in `interface.inputs`, not chosen from the \
+             operators, so there is no operator type or resource reference here to replace."
+                .to_string()
+        })?;
+        let given = [sample, voice, patch];
+        if type_name.is_none() && given.iter().all(Option::is_none) {
+            return Err(EditError::Target(format!(
+                "name what replaces `{address}`'s: a `type`, or a `sample`, `voice` or `patch` \
+                 resource id"
+            )));
+        }
+        for id in given.into_iter().flatten() {
+            if !doc.resources.contains_key(id) {
+                return Err(EditError::Target(format!("no resource `{id}`")));
+            }
+        }
+        let echo = || Echo::Nodes(Selection::names([address]));
+        let old_ports = ports_in(doc, address, registry, resolver);
+
+        let node = &mut doc.nodes[idx];
+        let unchanged = type_name.is_none_or(|t| t == node.type_name)
+            && (RESOURCE_SLOTS.iter().zip(given)).all(|(slot, id)| {
+                id.is_none_or(|id| resource_slot(node, slot).as_deref() == Some(id))
+            });
+        if unchanged {
+            return Ok(Applied {
+                renamed: None,
+                echo: echo(),
+                notes: vec![format!(
+                    "`{address}` already is what was named; nothing to replace"
+                )],
+            });
+        }
+        if let Some(t) = type_name {
+            node.type_name = t.to_string();
+        }
+        for (slot, id) in RESOURCE_SLOTS.iter().zip(given) {
+            if let Some(id) = id {
+                *resource_slot(node, slot) = Some(id.to_string());
+            }
+        }
+        let mut notes = drop_undeclared(node, given, registry);
+
+        // Resolved once, after the node is what it will be: the wire checks below judge every
+        // connection against the new node's ports.
+        let replaced = NormalizedDoc::from_doc(doc.clone(), registry, Some(resolver)).ok();
+        let resolved = replaced
+            .as_ref()
+            .map(|d| WirePorts::resolve_partial(d, registry, resolver));
+        // Ports the new node's resolution could not name leave every connection standing, for the
+        // validation to report what made them unresolvable.
+        let Some((wires, new_ports)) = resolved.and_then(|(wires, errors)| {
+            notes.extend(drop_unbound_keys(&mut doc.nodes[idx], &errors));
+            let ports = wires.node_ports(address)?;
+            Some((wires, ports))
+        }) else {
+            return Ok(Applied {
+                renamed: None,
+                echo: echo(),
+                notes,
+            });
+        };
+        notes.extend(keep_own_inputs(&mut doc.nodes[idx], &new_ports, &wires));
+        let old = old_ports.as_ref();
+        notes.extend(keep_consumers(doc, address, old, &new_ports, &wires));
+        notes.extend(keep_interface_outputs(
+            doc, address, old, &new_ports, &wires,
+        ));
+        Ok(Applied {
+            renamed: None,
+            echo: echo(),
             notes,
         })
     })

@@ -129,6 +129,8 @@ roster! {
         authoring_prose::REMOVE_INSTRUMENT_NODE;
     RENAME_INSTRUMENT_NODE = "rename_instrument_node", Document,
         authoring_prose::RENAME_INSTRUMENT_NODE;
+    REPLACE_INSTRUMENT_NODE = "replace_instrument_node", Document,
+        authoring_prose::REPLACE_INSTRUMENT_NODE;
     SET_INSTRUMENT_NODE_DESCRIPTION = "set_instrument_node_description", Document,
         authoring_prose::SET_INSTRUMENT_NODE_DESCRIPTION;
 
@@ -228,6 +230,7 @@ const VERB_PREFIXES: &[&str] = &[
     "read_",
     "remove_",
     "rename_",
+    "replace_",
     "restore_",
     "send_",
     "set_",
