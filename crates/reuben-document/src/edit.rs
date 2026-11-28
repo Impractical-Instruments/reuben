@@ -29,14 +29,16 @@ use serde_json::Value;
 
 use crate::contract::{content_hash, Diag, Report};
 use crate::format::{
-    ConfigValue, CurveDoc, InputPipeDoc, InputValue, InstrumentDoc, InterfaceDoc, InterfaceEntry,
-    Layout, LoadError, NodeDoc, NodePorts, NormalizedDoc, OutputPipeDoc, PipeDefault, WirePorts,
-    WireTarget, FORMAT_VERSION, PIPE_INPUT_PORT,
+    load_instrument, ConfigValue, CurveDoc, InputPipeDoc, InputValue, InstrumentDoc, InterfaceDoc,
+    InterfaceEntry, Layout, LoadError, NodeDoc, NodePorts, NormalizedDoc, OutputPipeDoc,
+    PipeDefault, WirePorts, WireTarget, FORMAT_VERSION, PIPE_INPUT_PORT,
 };
 use crate::introspect::{validate_faulted, Fault};
 use crate::projection::{Projector, Rebased, Scalar, Selection};
 use crate::resources::{Created, ResolveError, ResourceResolver};
 use crate::vocabulary::Section;
+use reuben_core::graph::Graph;
+use reuben_core::message::Arg;
 use reuben_core::Registry;
 
 mod encapsulate;
@@ -44,6 +46,7 @@ mod intent;
 mod replace_with_subpatch;
 
 pub use encapsulate::encapsulate_instrument_nodes;
+use encapsulate::Undecoded;
 pub use replace_with_subpatch::replace_instrument_nodes_with_subpatch;
 
 /// The shape every document-manipulation verb returns — internal, and not the shape a door
@@ -937,7 +940,10 @@ pub fn rename_instrument_node(
     registry: &Registry,
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
-    edit_existing(source, registry, resolver, |doc| {
+    // Flattened, because a `pattern` under a renamed `subpatch` moves too.
+    let before = (resolver.resolve_text(source).ok())
+        .and_then(|json| load_instrument(&json, registry, &Undecoded(resolver)).ok());
+    let mut result = edit_existing(source, registry, resolver, |doc| {
         // Source first: a rename of a node that isn't there must say *that*, not report the
         // destination's precondition for an edit that could never have run.
         let idx = node_index(doc, from)?;
@@ -971,9 +977,6 @@ pub fn rename_instrument_node(
         }
         doc.nodes[idx].address = to.to_string();
         let mut notes = Vec::new();
-        if draws_from_address(&doc.nodes[idx]) {
-            notes.push(moved_seed_note(from, to));
-        }
         for node in &mut doc.nodes {
             for (input, v) in node.inputs.iter_mut() {
                 if let InputValue::Wire { from: wf } = v {
@@ -1005,30 +1008,77 @@ pub fn rename_instrument_node(
             echo: Echo::Nodes(Selection::names([to])),
             notes,
         })
-    })
+    })?;
+    if let (true, Some(before)) = (result.written, before) {
+        let moved = [(from.to_string(), to.to_string())];
+        result.notes.extend(address_seeded(&before.graph, &moved));
+    }
+    Ok(result)
 }
 
-/// Whether `node` is a `pattern` whose `?` and `|` choices follow its address: it has no `seed`,
-/// and its text is fed (it can change live) or draws.
-fn draws_from_address(node: &NodeDoc) -> bool {
-    node.type_name == "pattern"
-        && !node.config.contains_key("seed")
-        && match node.inputs.get("pat") {
-            Some(InputValue::Wire { .. }) => true,
-            Some(InputValue::Symbol(text)) => {
-                reuben_pattern::Pattern::new(text).is_ok_and(|p| p.is_random())
-            }
-            Some(InputValue::Number(_)) | None => false,
+/// A note for each `pattern` in the flattened `graph` whose address `moved` changes and whose
+/// choices may follow it: unseeded, the Operator seeds `?` and `|` from its full flattened address,
+/// so one spliced in under a moved `subpatch` changes seed too. A pattern's choices are fixed when
+/// it has a `seed`, or when nothing feeds its text and the text it holds draws nothing; a fed text
+/// can change live.
+fn address_seeded(graph: &Graph, moved: &[(String, String)]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (key, node) in &graph.nodes {
+        if node.descriptor.type_name != "pattern" {
+            continue;
         }
+        let seeded = (node.descriptor.constant_index("seed"))
+            .is_some_and(|slot| node.constant_overrides.iter().any(|(s, _)| *s == slot));
+        if seeded {
+            continue;
+        }
+        let to = renamed(&node.address, moved);
+        if *to == *node.address {
+            continue;
+        }
+        let Some(pat) = node.descriptor.inputs.iter().position(|p| p.name == "pat") else {
+            continue;
+        };
+        let fed = (graph.connections.iter()).any(|c| c.dst == key && c.dst_port == pat);
+        let held = node.value_overrides.iter().find(|(port, _)| *port == pat);
+        let fixed = !fed
+            && match held {
+                None => true,
+                Some((_, Arg::Str(text))) => {
+                    !reuben_pattern::Pattern::new(text).is_ok_and(|p| p.is_random())
+                }
+                Some(_) => false,
+            };
+        if !fixed {
+            notes.push(moved_seed_note(&node.address, &to));
+        }
+    }
+    notes
+}
+
+/// `address` after the edit: a `moved` node's new address, carried to everything spliced under it.
+fn renamed(address: &str, moved: &[(String, String)]) -> String {
+    for (old, new) in moved {
+        if address == old {
+            return new.clone();
+        }
+        if let Some(rest) = address.strip_prefix(old.as_str()) {
+            if rest.starts_with('/') {
+                return format!("{new}{rest}");
+            }
+        }
+    }
+    address.to_string()
 }
 
 /// The note for a `pattern` moving from `from` to `to` whose choices follow its address: the
-/// `seed` that keeps them, the one `from` derives.
-pub(crate) fn moved_seed_note(from: &str, to: &str) -> String {
+/// `seed` that keeps them, the one `from` derives. A mounted document's nodes play at its mount
+/// prefix plus their address, so the number is exact only where the document plays on its own.
+fn moved_seed_note(from: &str, to: &str) -> String {
     let seed = reuben_core::operators::pattern::address_seed(from);
     format!(
         "{from} will make different random choices (`?`, `|`) at {to}; set its `seed` to {seed} \
-         to keep them"
+         to keep them where this instrument plays on its own"
     )
 }
 

@@ -3765,7 +3765,7 @@ fn renaming_a_random_pattern_reports_the_seed_that_restores_its_render() {
         assert!(
             result.notes.contains(&format!(
                 "/drums will make different random choices (`?`, `|`) at /hats; set its `seed` \
-                 to {seed} to keep them"
+                 to {seed} to keep them where this instrument plays on its own"
             )),
             "{pat}: {:?}",
             result.notes
@@ -3843,4 +3843,52 @@ fn a_pattern_seed_is_a_number_that_sets_and_removes_like_any_constant() {
     remove_instrument_constant(SRC, "/drums", "seed", &registry, &resolver).expect("removes");
     assert!(readback(&resolver)["nodes"][1].get("config").is_none());
     assert_eq!(unseeded, rendered(&resolver));
+}
+
+#[test]
+fn renaming_a_subpatch_reports_the_random_patterns_it_moves() {
+    use reuben_core::operators::pattern::address_seed;
+    let registry = Registry::builtin();
+    // The child is `seed_with_pattern`: its `/drums` plays at `/kit/drums`.
+    let child = seed_with_pattern(json!("[100|200]*8 300?"), json!({}));
+    let host = json!({
+        "format_version": 4,
+        "instrument": "host",
+        "resources": { "kit": "kit.json" },
+        "interface": { "outputs": { "main": { "from": "/kit.main" } } },
+        "nodes": [ { "type": "subpatch", "address": "/kit", "patch": "kit" } ]
+    });
+    let mut resolver = resolver_with(&host.to_string());
+    resolver.insert_text("kit.json", child);
+    let before = rendered(&resolver);
+    assert!(before.iter().any(|s| *s != 0), "the child is heard");
+
+    let result =
+        rename_instrument_node(SRC, "/kit", "/kit2", &registry, &resolver).expect("rename");
+    assert!(result.written, "{result:?}");
+    let seed = address_seed("/kit/drums");
+    assert!(
+        result.notes.contains(&format!(
+            "/kit/drums will make different random choices (`?`, `|`) at /kit2/drums; set its \
+             `seed` to {seed} to keep them where this instrument plays on its own"
+        )),
+        "{:?}",
+        result.notes
+    );
+    assert_ne!(
+        before,
+        rendered(&resolver),
+        "the render tells the new choices"
+    );
+
+    set_instrument_constant(
+        "kit.json",
+        "/drums",
+        "seed",
+        json!(seed),
+        &registry,
+        &resolver,
+    )
+    .expect("set the reported seed in the child");
+    assert_eq!(before, rendered(&resolver));
 }

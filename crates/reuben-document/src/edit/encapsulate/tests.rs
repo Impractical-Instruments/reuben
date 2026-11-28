@@ -603,7 +603,7 @@ fn a_moved_pattern_whose_choices_follow_its_address_is_reported_with_its_seed() 
     assert!(
         result.notes.contains(&format!(
             "/p_dice will make different random choices (`?`, `|`) at /p/dice; set its `seed` to \
-             {seed} to keep them"
+             {seed} to keep them where this instrument plays on its own"
         )),
         "{:#?}",
         result.notes
