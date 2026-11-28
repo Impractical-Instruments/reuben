@@ -2352,7 +2352,7 @@ mod wire_forms {
     #[test]
     fn a_node_wider_than_the_render_path_is_refused() {
         use crate::operator::{MAX_INPUTS, MAX_SIGNAL_OUTPUTS};
-        use crate::operators::Mix;
+        use crate::operators::Mix16 as Mix;
         let refusal = |widen: fn(&mut Descriptor)| {
             let mut wide = Mix::descriptor();
             widen(&mut wide);

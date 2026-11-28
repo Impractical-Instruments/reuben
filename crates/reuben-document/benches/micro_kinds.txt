@@ -40,7 +40,10 @@ max_i32_value
 min_f32_signal
 min_f32_value
 min_i32_value
-mix
+mix16
+mix2
+mix4
+mix8
 modulo_f32_signal
 modulo_f32_value
 modulo_i32_value

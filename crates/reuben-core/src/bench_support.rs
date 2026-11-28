@@ -76,7 +76,7 @@ pub enum Recipe {
     Value,
     /// `Default`, plus every numbered source input (`in1`, `in2`, …) held at a constant 0.5 — for
     /// the `mix` bus, which skips a silent source, so a default-held bench would sum nothing — and
-    /// the first half of its numbered `gain` inputs driven per sample, so the bench pays for both
+    /// the first half of its numbered `gain` inputs (of its width) driven per sample, so the bench pays for both
     /// the held-gain and the per-sample-gain paths.
     Sources,
     /// `Default`, plus a pattern set on `pat` and a clock driven into `phase` and `beat` (a beat
@@ -108,7 +108,10 @@ pub const WORKLOADS: &[Workload] = &[
     w("granulator", Recipe::Grains),
     w("integrate_f32_signal", Recipe::Value),
     w("m2s", Recipe::Value),
-    w("mix", Recipe::Sources),
+    w("mix16", Recipe::Sources),
+    w("mix2", Recipe::Sources),
+    w("mix4", Recipe::Sources),
+    w("mix8", Recipe::Sources),
     w("osc_out", Recipe::Value),
     w("pattern", Recipe::Pattern),
     w("plucked_string", Recipe::Gate),
@@ -306,12 +309,13 @@ fn apply_recipe(driver: &mut OpDriver, desc: &Descriptor, recipe: Recipe) {
             }
             let frames = BLOCKS * BLOCK_SIZE;
             let swept: Vec<f32> = (0..frames).map(|f| 0.5 + (f % 64) as f32 / 64.0).collect();
+            let half = desc.inputs.len() / 4;
             for (i, p) in desc.inputs.iter().enumerate() {
                 let first_half = p
                     .name
                     .strip_prefix("gain")
                     .and_then(|k| k.parse::<usize>().ok())
-                    .is_some_and(|k| (1..=8).contains(&k));
+                    .is_some_and(|k| (1..=half).contains(&k));
                 if first_half {
                     driver.drive(i, &swept);
                 }

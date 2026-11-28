@@ -48,7 +48,7 @@ crate::operator_census! {
     map::*,
     max::*,
     min::*,
-    mix::{Mix},
+    mix::*,
     modulo::*,
     mul::*,
     negate::*,
@@ -199,6 +199,7 @@ mod census_accounts_for_every_operator {
             .filter(|(_, src)| {
                 src.lines().any(|l| {
                     l.starts_with("crate::number_operator_contract!(")
+                        || l.starts_with("mix_width!(")
                         || l.starts_with("crate::unpack_op!(")
                 })
             })
