@@ -2554,14 +2554,14 @@ fn a_bare_pipe_whose_consumers_share_no_range_is_skipped_and_says_why() {
     assert!(
         result
             .zoom
-            .starts_with("harsher (timbral): 0 applied, 3 skipped"),
+            .starts_with("harsher (timbral): 0 applied, 2 skipped"),
         "no saturator node, so every move is a skip: {}",
         result.zoom
     );
     assert!(
         result
             .zoom
-            .contains("`/p` feeds ports whose ranges share no value")
+            .contains("`/p` feeds ports whose ranges leave no span")
             && result.zoom.contains("`/f.cutoff` [20..20000]")
             && result.zoom.contains("`/f.resonance` [0..1]"),
         "the skip names the pipe and each consumer's range: {}",
@@ -2628,6 +2628,239 @@ fn a_bare_pipe_whose_consumers_disagree_on_curve_is_skipped_and_says_why() {
             .contains("`/p` feeds ports that disagree on response")
             && result.zoom.contains("`/f.cutoff` exponential")
             && result.zoom.contains("`/l.center` linear"),
+        "{}",
+        result.zoom
+    );
+}
+
+/// A subpatch's face has no contract in the registry, so sizing against the rest would ignore a port
+/// the pipe feeds. The pipe is skipped, naming that consumer.
+#[test]
+fn a_bare_pipe_feeding_a_subpatch_face_is_skipped_and_names_it() {
+    let mut resolver = resolver_with(&json!({
+        "format_version": 3,
+        "instrument": "piped",
+        "resources": { "c": "c.json" },
+        "nodes": [
+            { "type": "oscillator", "address": "/osc" },
+            { "type": "filter", "address": "/f",
+              "inputs": { "audio": { "from": "/osc" }, "cutoff": { "from": "/p" } } },
+            { "type": "subpatch", "address": "/fx", "patch": "c", "inputs": { "gain": { "from": "/p" } } },
+            { "type": "mul_f32_signal", "address": "/amp",
+              "inputs": { "a": { "from": "/f" }, "b": 0.5 } }
+        ],
+        "interface": { "inputs": { "p": { "type": "f32", "default": 1000.0 } },
+                       "outputs": { "main": { "from": "/amp" } } }
+    })
+    .to_string());
+    resolver.insert_text(
+        "c.json",
+        json!({
+            "format_version": 3,
+            "instrument": "child",
+            "nodes": [],
+            "interface": { "inputs": { "gain": { "type": "f32", "default": 0.5 } } }
+        })
+        .to_string(),
+    );
+    let result = by_intent(&resolver, "brighter", None, &[]);
+
+    assert_eq!(
+        readback(&resolver)["interface"]["inputs"]["p"]["default"],
+        json!(1000.0),
+        "{}",
+        result.zoom
+    );
+    assert!(
+        result
+            .zoom
+            .contains("`/p` feeds `/fx.gain`, whose contract this verb cannot read"),
+        "{}",
+        result.zoom
+    );
+}
+
+/// A pipe-level reason is one problem however many moves reach the pipe, so it is listed once.
+#[test]
+fn a_pipe_level_skip_is_listed_once_across_moves() {
+    let resolver = resolver_with(&seed_piped(
+        json!({ "p": { "type": "f32", "default": 8000.0 } }),
+        json!([
+            { "type": "oscillator", "address": "/osc" },
+            { "type": "filter", "address": "/f",
+              "inputs": { "audio": { "from": "/osc" }, "cutoff": { "from": "/p" },
+                          "resonance": { "from": "/p" } } },
+            { "type": "mul_f32_signal", "address": "/amp",
+              "inputs": { "a": { "from": "/f" }, "b": 0.5 } }
+        ]),
+    ));
+    let result = by_intent(&resolver, "harsher", None, &[]);
+
+    assert_eq!(
+        result.zoom.matches("`/p` feeds ports whose ranges").count(),
+        1,
+        "{}",
+        result.zoom
+    );
+}
+
+/// A declared bound the port cannot reach is the pipe's own conflict, not two ports disagreeing.
+#[test]
+fn a_declared_bound_above_the_port_is_named_as_the_pipes_own() {
+    let resolver = resolver_with(&seed_piped(
+        json!({ "p": { "type": "f32", "min": 25000.0, "default": 25000.0 } }),
+        json!([
+            { "type": "oscillator", "address": "/osc" },
+            { "type": "filter", "address": "/f",
+              "inputs": { "audio": { "from": "/osc" }, "cutoff": { "from": "/p" } } },
+            { "type": "mul_f32_signal", "address": "/amp",
+              "inputs": { "a": { "from": "/f" }, "b": 0.5 } }
+        ]),
+    ));
+    let result = by_intent(&resolver, "brighter", None, &[]);
+
+    assert!(
+        result.zoom.contains(
+            "`/p` declares min 25000, at or above the ceiling of the ports it feeds \
+             (`/f.cutoff` [20..20000])"
+        ),
+        "{}",
+        result.zoom
+    );
+}
+
+/// A pipe that declares only `max` takes its floor from the intersection and the response from the
+/// consumers that agree on it.
+#[test]
+fn a_pipe_declaring_only_max_takes_the_rest_from_the_intersection() {
+    let resolver = resolver_with(&seed_piped(
+        json!({ "p": { "type": "f32", "max": 5000.0, "default": 4000.0 } }),
+        json!([
+            { "type": "oscillator", "address": "/osc" },
+            { "type": "filter", "address": "/f",
+              "inputs": { "audio": { "from": "/osc" }, "cutoff": { "from": "/p" } } },
+            { "type": "resonator", "address": "/r", "inputs": { "freq": { "from": "/p" } } },
+            { "type": "mul_f32_signal", "address": "/amp",
+              "inputs": { "a": { "from": "/osc" }, "b": 0.5 } }
+        ]),
+    ));
+    by_intent(&resolver, "brighter", None, &[]);
+
+    // Exponential ×1.5 would be 6000; the declared ceiling holds it at 5000.
+    assert_eq!(
+        readback(&resolver)["interface"]["inputs"]["p"]["default"],
+        json!(5000.0)
+    );
+}
+
+/// Declaring min and max does not declare the response: consumers that disagree on it still leave
+/// nothing to inherit.
+#[test]
+fn a_range_declared_pipe_with_disagreeing_curves_is_skipped() {
+    let resolver = resolver_with(&seed_piped(
+        json!({ "p": { "type": "f32", "min": 100.0, "max": 5000.0, "default": 500.0 } }),
+        json!([
+            { "type": "oscillator", "address": "/osc" },
+            { "type": "filter", "address": "/f",
+              "inputs": { "audio": { "from": "/osc" }, "cutoff": { "from": "/p" } } },
+            { "type": "lfo", "address": "/l", "inputs": { "center": { "from": "/p" } } },
+            { "type": "mul_f32_signal", "address": "/amp",
+              "inputs": { "a": { "from": "/f" }, "b": 0.5 } }
+        ]),
+    ));
+    let result = by_intent(&resolver, "brighter", None, &[]);
+
+    assert_eq!(
+        readback(&resolver)["interface"]["inputs"]["p"]["default"],
+        json!(500.0)
+    );
+    assert!(
+        result
+            .zoom
+            .contains("`/p` feeds ports that disagree on response"),
+        "{}",
+        result.zoom
+    );
+}
+
+/// An i32 pipe is sized against the intersection of its consumers' integer ranges: `euclid.pulses`
+/// reaches 0, `clock.division` cannot, so a count already at 1 has nowhere to go down.
+#[test]
+fn a_bare_i32_pipe_is_sized_by_the_intersection_of_its_consumers() {
+    let resolver = resolver_with(&seed_piped(
+        json!({ "n": { "type": "i32", "default": 1.0 } }),
+        json!([
+            { "type": "oscillator", "address": "/osc" },
+            { "type": "euclid", "address": "/e", "inputs": { "pulses": { "from": "/n" } } },
+            { "type": "clock", "address": "/c", "inputs": { "division": { "from": "/n" } } },
+            { "type": "mul_f32_signal", "address": "/amp",
+              "inputs": { "a": { "from": "/osc" }, "b": 0.5 } }
+        ]),
+    ));
+    let result = by_intent(&resolver, "sparser", None, &[]);
+
+    assert_eq!(
+        readback(&resolver)["interface"]["inputs"]["n"]["default"],
+        json!(1.0),
+        "{}",
+        result.zoom
+    );
+    assert!(result.zoom.contains("is already 1"), "{}", result.zoom);
+}
+
+/// An i32 pipe whose declared floor sits above its port's ceiling has no range to move in.
+#[test]
+fn a_bare_i32_pipe_with_an_unreachable_declared_bound_is_skipped() {
+    let resolver = resolver_with(&seed_piped(
+        json!({ "n": { "type": "i32", "min": 20.0, "default": 20.0 } }),
+        json!([
+            { "type": "oscillator", "address": "/osc" },
+            { "type": "chord", "address": "/ch", "inputs": { "size": { "from": "/n" } } },
+            { "type": "mul_f32_signal", "address": "/amp",
+              "inputs": { "a": { "from": "/osc" }, "b": 0.5 } }
+        ]),
+    ));
+    let result = by_intent(&resolver, "richer", None, &[]);
+
+    assert_eq!(
+        readback(&resolver)["interface"]["inputs"]["n"]["default"],
+        json!(20.0)
+    );
+    assert!(
+        result
+            .zoom
+            .contains("`/n` declares min 20, at or above the ceiling")
+            && result.zoom.contains("`/ch.size` [3..4]"),
+        "{}",
+        result.zoom
+    );
+}
+
+/// The dedupe is on a slot that was *written*. A slot a first move could not reach is still a slot
+/// a second move can: `sadder` sets `s2` to 3, which the pipe's `5..9` excludes, then `s5` to 8,
+/// which it holds — and both land on the one pipe seed.
+#[test]
+fn a_slot_a_move_could_not_write_stays_open_to_the_next_move() {
+    let resolver = resolver_with(&seed_piped(
+        json!({ "iv": { "type": "i32", "min": 5.0, "max": 9.0, "default": 7.0 } }),
+        json!([
+            { "type": "oscillator", "address": "/osc" },
+            { "type": "harmony", "address": "/h",
+              "inputs": { "s2": { "from": "/iv" }, "s5": { "from": "/iv" } } },
+            { "type": "mul_f32_signal", "address": "/amp",
+              "inputs": { "a": { "from": "/osc" }, "b": 0.5 } }
+        ]),
+    ));
+    let result = by_intent(&resolver, "sadder", None, &[]);
+
+    assert_eq!(
+        readback(&resolver)["interface"]["inputs"]["iv"]["default"],
+        json!(8.0),
+        "{}",
+        result.zoom
+    );
+    assert!(
+        result.zoom.contains("cannot be set to 3"),
         "{}",
         result.zoom
     );

@@ -216,6 +216,23 @@ pub(super) struct SkippedMove {
     reason: String,
 }
 
+/// Why a target could not be moved: about its slot, or about the pipe it resolved to.
+enum Skip {
+    Slot(String),
+    /// A fact about the pipe and its consumers as a whole, so it reads the same under every move
+    /// that reaches the pipe.
+    Pipe(String),
+}
+
+/// Record a pipe-level skip, unless the same reason is already on the list under any op or input:
+/// the pipe is the one problem, however many of its consumers' moves ran into it.
+fn note_pipe_skip(skipped: &mut Vec<SkippedMove>, op: &str, input: &str, reason: String) {
+    if skipped.iter().any(|s| s.reason == reason) {
+        return;
+    }
+    note_skip(skipped, op, input, reason);
+}
+
 /// Record a skip, unless the same op, input and reason are already on the list.
 ///
 /// The reason carries the address it is about, so this is a slot-level dedupe: three consumers of
@@ -317,10 +334,12 @@ struct Target {
     channel: Option<usize>,
 }
 
-/// A port a pipe feeds: where it is, for the skip message, and its contract.
+/// A port a pipe feeds: where it is, for the skip message, and its contract. `port` is `None` when
+/// this verb cannot read the contract — a `subpatch` face input, which the child's interface
+/// defines and the registry does not.
 struct Consumer<'a> {
     label: String,
-    port: &'a Port,
+    port: Option<&'a Port>,
 }
 
 /// The quantity contract an intent move sizes a pipe's seed against: what the pipe **declares**,
@@ -333,9 +352,10 @@ struct Consumer<'a> {
 ///
 /// With several consumers the fallback is the **intersection**, so the seed lands where every one of
 /// them accepts it and the result does not depend on which consumer's move ran first: the highest
-/// `min` and lowest `max` among them, and a `curve` they all share. Consumers that disagree on the
-/// curve have no response to inherit, and ranges that do not overlap have no value to land on; both
-/// come back as the reason to skip the pipe. `unit` is not merged — sizing never reads it.
+/// `min` and lowest `max` among them, and a `curve` they all share. `Err` is the reason to skip the
+/// pipe, and it is one of: a consumer whose contract is unreadable (sizing against the rest would
+/// ignore a port the pipe feeds), ranges that leave no span to move in, or consumers that disagree
+/// on the curve and so have none to inherit. `unit` is not merged — sizing never reads it.
 fn pipe_contract(
     name: &str,
     pipe: &InputPipeDoc,
@@ -345,14 +365,38 @@ fn pipe_contract(
     let skip = |why: String| format!("`/{name}` {why}");
     let named = |render: &dyn Fn(&Port) -> Option<String>| -> String {
         fed.iter()
-            .filter_map(|c| render(c.port).map(|r| format!("`{}` {r}", c.label)))
+            .filter_map(|c| {
+                let r = render(c.port?)?;
+                Some(format!("`{}` {r}", c.label))
+            })
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let f32_fed: Vec<(&Consumer<'_>, &F32Meta)> = fed
-        .iter()
-        .filter_map(|c| c.port.meta.as_ref().map(|m| (c, m)))
-        .collect();
+    if let Some(c) = fed.iter().find(|c| c.port.is_none()) {
+        return Err(skip(format!(
+            "feeds `{}`, whose contract this verb cannot read (a subpatch face), so it would be \
+             sized against only some of the ports it feeds",
+            c.label
+        )));
+    }
+    // Why no span survives: a declared bound the ports it feeds cannot reach, or ranges that do not
+    // overlap. `listing` names each consumer's range.
+    let no_span = |listing: String| -> String {
+        match (pipe.min, pipe.max) {
+            (Some(min), None) => skip(format!(
+                "declares min {min}, at or above the ceiling of the ports it feeds ({listing}), \
+                 so there is no range to move it in"
+            )),
+            (None, Some(max)) => skip(format!(
+                "declares max {max}, at or below the floor of the ports it feeds ({listing}), so \
+                 there is no range to move it in"
+            )),
+            _ => skip(format!(
+                "feeds ports whose ranges leave no span to move it in ({listing})"
+            )),
+        }
+    };
+    let f32_fed: Vec<&F32Meta> = fed.iter().filter_map(|c| c.port?.meta.as_ref()).collect();
 
     let bare_range = pipe.min.is_none() || pipe.max.is_none();
     // No consumer declares a span to take a fraction of, so there is no contract to move against.
@@ -363,23 +407,22 @@ fn pipe_contract(
     }
     if let (Some(meta), false) = (declared.meta.as_mut(), f32_fed.is_empty()) {
         if pipe.min.is_none() {
-            meta.min = f32_fed.iter().map(|(_, m)| m.min).fold(f32::MIN, f32::max);
+            meta.min = f32_fed.iter().map(|m| m.min).fold(f32::MIN, f32::max);
         }
         if pipe.max.is_none() {
-            meta.max = f32_fed.iter().map(|(_, m)| m.max).fold(f32::MAX, f32::min);
+            meta.max = f32_fed.iter().map(|m| m.max).fold(f32::MAX, f32::min);
         }
-        if (pipe.min.is_none() || pipe.max.is_none()) && meta.min >= meta.max {
-            return Err(skip(format!(
-                "feeds ports whose ranges share no value ({}), so there is no range to move it in",
-                named(&|p| p.meta.as_ref().map(|m| format!("[{}..{}]", m.min, m.max)))
-            )));
+        if bare_range && meta.min >= meta.max {
+            return Err(no_span(named(&|p| {
+                p.meta.as_ref().map(|m| format!("[{}..{}]", m.min, m.max))
+            })));
         }
         if pipe.curve.is_none() {
-            let curve = f32_fed[0].1.curve;
-            if f32_fed.iter().any(|(_, m)| m.curve != curve) {
+            let curve = f32_fed[0].curve;
+            if f32_fed.iter().any(|m| m.curve != curve) {
                 return Err(skip(format!(
                     "feeds ports that disagree on response ({}), so there is no curve to move it on",
-                    named(&|p| p.meta.as_ref().map(|m| format!("{:?}", m.curve).to_lowercase()))
+                    named(&|p| p.meta.as_ref().map(|m| crate::introspect::curve(m.curve).to_string()))
                 )));
             }
             meta.curve = curve;
@@ -387,7 +430,7 @@ fn pipe_contract(
     }
     let int_fed: Vec<&I32Meta> = fed
         .iter()
-        .filter_map(|c| match &c.port.ty {
+        .filter_map(|c| match &c.port?.ty {
             PortType::I32 { meta: Some(m) } => Some(m),
             _ => None,
         })
@@ -399,14 +442,11 @@ fn pipe_contract(
         if pipe.max.is_none() {
             meta.max = int_fed.iter().map(|m| m.max).min().unwrap_or(meta.max);
         }
-        if (pipe.min.is_none() || pipe.max.is_none()) && meta.min >= meta.max {
-            return Err(skip(format!(
-                "feeds ports whose ranges share no value ({}), so there is no range to move it in",
-                named(&|p| match &p.ty {
-                    PortType::I32 { meta: Some(m) } => Some(format!("[{}..{}]", m.min, m.max)),
-                    _ => None,
-                })
-            )));
+        if bare_range && meta.min >= meta.max {
+            return Err(no_span(named(&|p| match &p.ty {
+                PortType::I32 { meta: Some(m) } => Some(format!("[{}..{}]", m.min, m.max)),
+                _ => None,
+            })));
         }
     }
     Ok(declared)
@@ -420,9 +460,6 @@ fn pipe_consumers<'a>(
 ) -> Vec<Consumer<'a>> {
     let mut out = Vec::new();
     for node in &doc.nodes {
-        let Some(reg) = registry.get(&node.type_name) else {
-            continue;
-        };
         for (input, value) in &node.inputs {
             let InputValue::Wire { from } = value else {
                 continue;
@@ -431,12 +468,13 @@ fn pipe_consumers<'a>(
             if !matches!(address_target(doc, source), Ok(AddressTarget::Pipe(n)) if n == name) {
                 continue;
             }
-            if let Some(port) = reg.descriptor.inputs.iter().find(|p| p.name == *input) {
-                out.push(Consumer {
-                    label: format!("{}.{input}", node.address),
-                    port,
-                });
-            }
+            let port = registry
+                .get(&node.type_name)
+                .and_then(|reg| reg.descriptor.inputs.iter().find(|p| p.name == *input));
+            out.push(Consumer {
+                label: format!("{}.{input}", node.address),
+                port,
+            });
         }
     }
     out
@@ -535,8 +573,10 @@ pub(super) fn apply(
             }
             narrowed += 1;
             let outcome = match resolved {
-                Err(reason) => Err(reason),
-                Ok(target) => write_target(doc, target, m, &mut written, &mut notes),
+                Err(skip) => Err(skip),
+                Ok(target) => {
+                    write_target(doc, target, m, &mut written, &mut notes).map_err(Skip::Slot)
+                }
             };
             match outcome {
                 Ok(Some(mut landed)) => {
@@ -547,7 +587,8 @@ pub(super) fn apply(
                 }
                 // Already written through another address — the dedupe, not a skip.
                 Ok(None) => {}
-                Err(reason) => note_skip(&mut skipped, &m.op, &m.input, reason),
+                Err(Skip::Slot(reason)) => note_skip(&mut skipped, &m.op, &m.input, reason),
+                Err(Skip::Pipe(reason)) => note_pipe_skip(&mut skipped, &m.op, &m.input, reason),
             }
         }
         if narrowed == 0 {
@@ -592,7 +633,7 @@ fn resolve(
     port: &Port,
     constant: bool,
     m: &Move,
-) -> Result<Target, String> {
+) -> Result<Target, Skip> {
     let node_address = doc.nodes[idx].address.clone();
     let slot = match (constant, doc.nodes[idx].inputs.get(&m.input)) {
         (false, Some(InputValue::Wire { from })) => {
@@ -600,11 +641,11 @@ fn resolve(
             match address_target(doc, source) {
                 Ok(AddressTarget::Pipe(name)) => Slot::Pipe { name },
                 _ => {
-                    return Err(format!(
+                    return Err(Skip::Slot(format!(
                         "`{node_address}.{}` is wired from `{from}`, a modulation source with no \
                          value to move",
                         m.input
-                    ))
+                    )))
                 }
             }
         }
@@ -630,7 +671,13 @@ fn resolve(
         }
         Slot::Pipe { name } => {
             let pipe = input_pipe(doc, &name);
-            let minted = pipe_descriptor(&name, pipe).map_err(|e| e.to_string())?;
+            let minted = pipe_descriptor(&name, pipe).map_err(|e| Skip::Slot(e.to_string()))?;
+            // A pipe that declares its whole contract has no fallback to take from a consumer.
+            let consumers = if pipe.min.is_some() && pipe.max.is_some() && pipe.curve.is_some() {
+                Vec::new()
+            } else {
+                pipe_consumers(doc, registry, &name)
+            };
             let descriptor = minted.descriptor;
             let declared = descriptor
                 .inputs
@@ -640,7 +687,7 @@ fn resolve(
             Ok(Target {
                 address: format!("/{name}"),
                 input: PIPE_INPUT_PORT.to_string(),
-                port: pipe_contract(&name, pipe, declared, &pipe_consumers(doc, registry, &name))?,
+                port: pipe_contract(&name, pipe, declared, &consumers).map_err(Skip::Pipe)?,
                 held: pipe.default.as_ref().map(super::seed_scalar),
                 channel: pipe.channel,
                 slot: Slot::Pipe { name },
