@@ -77,7 +77,7 @@ use crate::operator::{Io, Operator};
 // Single-source contract: one declaration -> IN_/OUT_ consts + Descriptor, no drift.
 crate::operator_contract!(Clock {
     inputs:  { sync: note,
-               tempo:    f32 { 1.0..=999.0, default 120.0, "BPM", lin },
+               tempo:    f32 { 1.0..=999.0, default 120.0, "BPM", exp },
                division: i32 { 1..=64,      default 1 } },
     outputs: { phase: f32_buffer,
                gate: f32 { 0.0..=1.0, default 0.0, "gate", lin },

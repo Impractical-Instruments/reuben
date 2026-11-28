@@ -2202,17 +2202,17 @@ fn an_intent_word_follows_the_wire_and_skips_what_it_cannot_move() {
 #[test]
 fn targets_resolving_to_the_same_pipe_dedupe() {
     let resolver = resolver_with(&seed_for_intent());
-    let result = by_intent(&resolver, "faster", None, &[]);
+    let result = by_intent(&resolver, "slower", None, &[]);
 
-    // Linear 60..180, default step: 130 + 0.25*120.
+    // The pipe declares no curve, so it takes the port's exponential one: 130 / 1.5, tidied.
     assert_eq!(
         readback(&resolver)["interface"]["inputs"]["tempo"]["default"],
-        json!(160.0)
+        json!(86.6667)
     );
     assert!(
         result
             .zoom
-            .starts_with("faster (rhythmic): 1 applied, 0 skipped"),
+            .starts_with("slower (rhythmic): 1 applied, 0 skipped"),
         "{}",
         result.zoom
     );
@@ -2594,6 +2594,27 @@ fn a_set_the_range_cannot_hold_is_a_skip_not_a_clamp() {
     assert!(result
         .zoom
         .starts_with("sadder (tonal): 2 applied, 1 skipped"));
+}
+
+/// A clock nobody wired to a pipe: `slower` divides the transport tempo by the default exponential
+/// ratio and `faster` multiplies it, instead of the linear step clamping it to the 1 BPM floor.
+#[test]
+fn slower_and_faster_move_an_unexposed_clock_by_a_ratio() {
+    let doc = json!({
+        "format_version": 3,
+        "instrument": "bare-clock",
+        "nodes": [ { "type": "clock", "address": "/clock" } ]
+    })
+    .to_string();
+    for (word, want) in [("slower", 120.0 / 1.5), ("faster", 120.0 * 1.5)] {
+        let resolver = resolver_with(&doc);
+        let result = by_intent(&resolver, word, None, &[]);
+        assert!(result.zoom.contains("1 applied"), "{}", result.zoom);
+        let tempo = readback(&resolver)["nodes"][0]["inputs"]["tempo"]
+            .as_f64()
+            .expect("the move wrote a tempo");
+        assert!((tempo - want).abs() < 1e-3, "{word}: {tempo} != {want}");
+    }
 }
 
 /// One slot reached through three consumers is one problem. The successful path already collapses
