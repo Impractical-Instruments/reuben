@@ -5,6 +5,7 @@
 //! Only the type rule is answered. A wire that would close a cycle, or anything else a whole-
 //! document validation rejects for reasons other than port types, is the edit's to report.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use super::{
@@ -14,6 +15,7 @@ use super::{
 use crate::resources::ResourceResolver;
 use reuben_core::descriptor::PortType;
 use reuben_core::graph::NodeKey;
+use reuben_core::plan::PortKind;
 
 /// The end a wire leaves from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,5 +233,66 @@ impl<'d> WirePorts<'d> {
             return Ok(None);
         }
         resolve_output(&r.faces, &r.by_addr, addr, reference, port)
+    }
+}
+
+/// One node's wireable ports as a load resolves them, each with its form. `None` is a port the
+/// node has whose form this load could not resolve: a dark port of a live `subpatch` or Voicer
+/// face.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NodePorts {
+    pub inputs: BTreeMap<String, Option<PortKind>>,
+    pub outputs: BTreeMap<String, Option<PortKind>>,
+}
+
+impl NormalizedDoc {
+    /// The ports the node at `address` has, resolved as a load resolves them — a `subpatch`
+    /// node's from its child's interface, a Voicer's with the inputs it forwards from its voice
+    /// patch. Errors elsewhere in the document do not stop it; `None` when the node is absent or
+    /// its ports are unknown (an unknown type, a dark nest, an address an error left unresolved).
+    pub fn node_ports(
+        &self,
+        address: &str,
+        registry: &Registry,
+        resolver: &dyn ResourceResolver,
+    ) -> Option<NodePorts> {
+        let r = self.resolve_ports(
+            registry,
+            Some(resolver),
+            &mut LoadCtx::default(),
+            None,
+            &mut Found::default(),
+        );
+        if r.dark.contains(address) || !self.nodes.iter().any(|n| n.address == address) {
+            return None;
+        }
+        let known = |name: &str, ty: &PortType| (name.to_string(), Some(PortKind::of(ty)));
+        let dark = |name: &String| (name.clone(), None);
+        if let Some(face) = r.faces.get(address) {
+            let mut inputs: BTreeMap<String, Option<PortKind>> = (face.inputs.iter())
+                .map(|p| known(&p.name, &p.ty))
+                .chain(face.dark_inputs.iter().map(dark))
+                .collect();
+            // A host may still spell a child's pipe by the name its file had before a rename.
+            for (spelled, declared) in &face.renamed_inputs {
+                if let Some(form) = inputs.get(declared).copied() {
+                    inputs.insert(spelled.clone(), form);
+                }
+            }
+            return Some(NodePorts {
+                inputs,
+                outputs: (face.outputs.iter())
+                    .map(|p| known(&p.name, &p.ty))
+                    .chain(face.dark_outputs.iter().map(dark))
+                    .collect(),
+            });
+        }
+        let (_, desc) = r.by_addr.get(address)?;
+        Some(NodePorts {
+            inputs: (desc.inputs.iter()).map(|p| known(p.name, &p.ty)).collect(),
+            outputs: (desc.outputs.iter())
+                .map(|p| known(p.name, &p.ty))
+                .collect(),
+        })
     }
 }

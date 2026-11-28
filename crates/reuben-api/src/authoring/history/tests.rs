@@ -439,6 +439,10 @@ fn run_every_verb(r: &dyn Resources) -> Vec<String> {
         json!({ "source": s, "address": "/hit", "slot": "sample", "id": "snare" }),
         |a| set_instrument_node_resource(a, r),
     ));
+    out.push(call(
+        json!({ "source": s, "address": "/hit", "type": "granulator", "sample": "kick" }),
+        |a| replace_instrument_node(a, r),
+    ));
     out.push(call(json!({ "source": s, "address": "/hit" }), |a| {
         remove_instrument_node(a, r)
     }));

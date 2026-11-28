@@ -107,6 +107,7 @@ pub fn named_sources(tool: &str, args: &Value) -> Option<Vec<Named>> {
         | names::ADD_INSTRUMENT_NODE
         | names::REMOVE_INSTRUMENT_NODE
         | names::RENAME_INSTRUMENT_NODE
+        | names::REPLACE_INSTRUMENT_NODE
         | names::SET_INSTRUMENT_NODE_DESCRIPTION
         | names::SET_INSTRUMENT_INPUT
         | names::SET_INSTRUMENT_INPUTS_BY_INTENT
@@ -244,6 +245,9 @@ pub fn call_scoped<R: Resources>(
         names::ADD_INSTRUMENT_NODE => edit!(args, AddInstrumentNode, add_instrument_node),
         names::REMOVE_INSTRUMENT_NODE => edit!(args, RemoveInstrumentNode, remove_instrument_node),
         names::RENAME_INSTRUMENT_NODE => edit!(args, RenameInstrumentNode, rename_instrument_node),
+        names::REPLACE_INSTRUMENT_NODE => {
+            edit!(args, ReplaceInstrumentNode, replace_instrument_node)
+        }
         names::SET_INSTRUMENT_NODE_DESCRIPTION => edit!(
             args,
             SetInstrumentNodeDescription,

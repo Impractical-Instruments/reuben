@@ -232,6 +232,31 @@ pub struct RenameInstrumentNode {
     pub expect: Option<String>,
 }
 
+/// Arguments for `replace_instrument_node` — keeps the address and every wire the new node can
+/// still take, reports what it drops.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceInstrumentNode {
+    /// The document to edit.
+    pub source: String,
+    /// The address of the node to replace.
+    pub address: String,
+    /// The new operator type (must be registered); omit to keep the current one.
+    #[serde(default, rename = "type")]
+    pub type_name: Option<String>,
+    /// A new `sample` resource id (sample-player operators only).
+    #[serde(default)]
+    pub sample: Option<String>,
+    /// A new `voice` resource id (Voicer only).
+    #[serde(default)]
+    pub voice: Option<String>,
+    /// A new `patch` resource id (subpatch only).
+    #[serde(default)]
+    pub patch: Option<String>,
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
 /// Arguments for `set_instrument_node_description`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
