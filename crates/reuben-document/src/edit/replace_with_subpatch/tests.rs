@@ -314,8 +314,9 @@ fn a_name_mismatch_is_refused_and_writes_neither_file() {
     refused_writing_nothing(&r, refused, &host, &child, "the child's `/hit`");
 }
 
-#[test]
-fn a_constant_mismatch_is_refused_and_writes_neither_file() {
+/// A host with two voicer clusters `k0_` and `k1_` setting `voices` as given (`None`: unset), with
+/// `k0_` encapsulated as the child `k0`.
+fn voicers(k0: Option<u32>, k1: Option<u32>) -> MemoryResolver {
     let voice = json!({
         "format_version": 4,
         "instrument": "v",
@@ -327,9 +328,12 @@ fn a_constant_mismatch_is_refused_and_writes_neither_file() {
         "nodes": [ { "type": "oscillator", "address": "/osc",
                      "inputs": { "freq": { "from": "/freq" } } } ]
     });
-    let voicer = |k: usize, voices: u32| {
-        json!({ "type": "voicer", "address": format!("/k{k}_poly"), "voice": "v",
-                "config": { "voices": voices } })
+    let voicer = |k: usize, voices: Option<u32>| {
+        let mut node = json!({ "type": "voicer", "address": format!("/k{k}_poly"), "voice": "v" });
+        if let Some(voices) = voices {
+            node["config"] = json!({ "voices": voices });
+        }
+        node
     };
     let gain = |k: usize| {
         json!({ "type": "mix4", "address": format!("/k{k}_amp"),
@@ -340,25 +344,48 @@ fn a_constant_mismatch_is_refused_and_writes_neither_file() {
         "instrument": "host",
         "resources": { "v": "v.json" },
         "interface": { "outputs": { "main": { "from": "/mix" } } },
-        "nodes": [voicer(0, 4), gain(0), voicer(1, 8), gain(1),
+        "nodes": [voicer(0, k0), gain(0), voicer(1, k1), gain(1),
                   { "type": "mix4", "address": "/mix",
                     "inputs": { "in1": { "from": "/k0_amp" }, "in2": { "from": "/k1_amp" } } }]
     });
     let mut r = MemoryResolver::new();
     r.insert_text(HOST, doc.to_string());
     r.insert_text("v.json", voice.to_string());
-    let set = |k: usize| vec![format!("/k{k}_poly"), format!("/k{k}_amp")];
-    let made =
-        encapsulate_instrument_nodes(HOST, &set(0), CHILD, "k0", None, &Registry::builtin(), &r)
-            .expect("encapsulate runs");
+    let made = encapsulate_instrument_nodes(
+        HOST,
+        &voicer_set(0),
+        CHILD,
+        "k0",
+        None,
+        &Registry::builtin(),
+        &r,
+    )
+    .expect("encapsulate runs");
     assert!(made.written, "{made:#?}");
+    r
+}
+
+fn voicer_set(k: usize) -> Vec<String> {
+    vec![format!("/k{k}_poly"), format!("/k{k}_amp")]
+}
+
+#[test]
+fn a_constant_mismatch_is_refused_and_writes_neither_file() {
+    let r = voicers(Some(4), Some(8));
     let (host, child) = (
         r.resolve_text(HOST).unwrap(),
         r.resolve_text(CHILD).unwrap(),
     );
-
-    let refused = replace(&r, &[set(1)]);
+    let refused = replace(&r, &[voicer_set(1)]);
     refused_writing_nothing(&r, refused, &host, &child, "Constant `voices`");
+}
+
+#[test]
+fn a_constant_set_to_its_default_matches_one_left_unset() {
+    // `voices` defaults to 8.
+    let r = voicers(None, Some(8));
+    let result = replace(&r, &[voicer_set(1)]).expect("the verb runs");
+    assert!(result.written, "{result:#?}");
 }
 
 #[test]
@@ -511,4 +538,99 @@ fn a_wire_where_an_earlier_set_promoted_a_literal_is_refused() {
         let refused = replace(&r, &sets);
         refused_writing_nothing(&r, refused, &host, &child, "/k2_pan.pan is wired from /lfo");
     }
+}
+
+#[test]
+fn a_set_whose_names_share_no_prefix_is_refused() {
+    let r = store();
+    let (host, child) = (
+        r.resolve_text(HOST).unwrap(),
+        r.resolve_text(CHILD).unwrap(),
+    );
+    let refused = replace(&r, &[vec!["/lfo".to_string(), "/mix".to_string()]]);
+    refused_writing_nothing(&r, refused, &host, &child, "share no name prefix");
+}
+
+/// A host whose `k1_` samplers read `a` and `b` with the gains given, and a hand-written child
+/// whose two samplers both read `kick` and take one `gain` pipe.
+fn two_samplers(a: (&str, f64), b: (&str, f64)) -> MemoryResolver {
+    let child = json!({
+        "format_version": 4,
+        "instrument": "k0",
+        "resources": { "kick": "kick.wav" },
+        "interface": {
+            "inputs": { "gain": { "type": "f32", "default": 1.0, "min": 0.0, "max": 4.0 } },
+            "outputs": { "a": { "from": "/a.audio" }, "b": { "from": "/b.audio" } }
+        },
+        "nodes": [
+            { "type": "sample", "address": "/a", "sample": "kick",
+              "inputs": { "gain": { "from": "/gain" } } },
+            { "type": "sample", "address": "/b", "sample": "kick",
+              "inputs": { "gain": { "from": "/gain" } } }
+        ]
+    });
+    let sampler = |name: &str, (sample, gain): (&str, f64)| {
+        json!({ "type": "sample", "address": format!("/k1_{name}"), "sample": sample,
+                "inputs": { "gain": gain } })
+    };
+    let host = json!({
+        "format_version": 4,
+        "instrument": "host",
+        "resources": { "k0": CHILD, "kick": "kick.wav", "snare": "snare.wav" },
+        "interface": { "outputs": { "main": { "from": "/mix" } } },
+        "nodes": [ sampler("a", a), sampler("b", b),
+                   { "type": "mix4", "address": "/mix",
+                     "inputs": { "in1": { "from": "/k1_a" }, "in2": { "from": "/k1_b" } } } ]
+    });
+    let mut r = MemoryResolver::new();
+    r.insert_text(HOST, host.to_string());
+    r.insert_text(CHILD, child.to_string());
+    r.insert_sample("kick.wav", sample(97));
+    r.insert_sample("snare.wav", sample(31));
+    r
+}
+
+fn k1_samplers() -> Vec<String> {
+    vec!["/k1_a".to_string(), "/k1_b".to_string()]
+}
+
+#[test]
+fn a_child_resource_read_as_two_host_resources_is_refused() {
+    let r = two_samplers(("kick", 0.5), ("snare", 0.5));
+    let (host, child) = (
+        r.resolve_text(HOST).unwrap(),
+        r.resolve_text(CHILD).unwrap(),
+    );
+    let refused = replace(&r, &[k1_samplers()]);
+    refused_writing_nothing(&r, refused, &host, &child, "read as both");
+}
+
+#[test]
+fn a_child_pipe_feeding_two_ports_given_two_values_is_refused() {
+    let r = two_samplers(("kick", 0.3), ("kick", 0.6));
+    let (host, child) = (
+        r.resolve_text(HOST).unwrap(),
+        r.resolve_text(CHILD).unwrap(),
+    );
+    let refused = replace(&r, &[k1_samplers()]);
+    refused_writing_nothing(&r, refused, &host, &child, "feeds more than one port");
+}
+
+#[test]
+fn a_replaced_nodes_description_is_reported_dropped() {
+    let mut doc = host();
+    let nodes = doc["nodes"].as_array_mut().unwrap();
+    let osc = nodes
+        .iter_mut()
+        .find(|n| n["address"] == "/k1_osc")
+        .unwrap();
+    osc["doc"] = json!("the second voice");
+    let r = store_with(doc);
+    let result = replace(&r, &[names(1)]).expect("the verb runs");
+    assert!(result.written, "{result:#?}");
+    assert!(
+        (result.notes.iter()).any(|n| n.contains("/k1_osc") && n.contains("the second voice")),
+        "{:#?}",
+        result.notes
+    );
 }

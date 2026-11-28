@@ -68,7 +68,7 @@ pub fn replace_instrument_nodes_with_subpatch(
     let child_wires = WirePorts::resolve(&child, registry, &at_child)
         .map_err(|e| EditError::Target(format!("`{patch}` must load on its own: {e}")))?;
 
-    let mut swap = Swap::new(&current, &child, patch, &wires, &child_wires);
+    let mut swap = Swap::new(&current, &child, patch, registry, &wires, &child_wires);
     swap.match_sets(sets)?;
     swap.carry_outputs()?;
     for k in 0..swap.instances.len() {
@@ -123,16 +123,22 @@ pub fn replace_instrument_nodes_with_subpatch(
     };
 
     let unload = |e: LoadErrors| EditError::Parse(e.to_string());
-    let mut before = load_instrument(&json, registry, &Undecoded(resolver)).map_err(unload)?;
-    // A rebound node reads the child's id after the edit, which the `subpatch` node binds to the
-    // host row it read before, so the ids are compared as the bind maps them.
-    for node in before.graph.nodes.values_mut() {
-        if let Some((sample, voice)) = rebound.get(&*node.address) {
-            node.sample_id.clone_from(sample);
-            node.voice_id.clone_from(voice);
+    let before = load_instrument(&json, registry, &Undecoded(resolver)).map_err(unload)?;
+    let mut after = load_instrument(&host_text, registry, &Undecoded(&pending)).map_err(unload)?;
+    // A moved node reads the child's ids, which its `subpatch` node's `bind` maps to host rows;
+    // read through that map, they must be the ids the node read before.
+    for node in after.graph.nodes.values_mut() {
+        if let Some(bind) = rebound.get(&*node.address) {
+            for id in [&mut node.sample_id, &mut node.voice_id]
+                .into_iter()
+                .flatten()
+            {
+                if let Some(host) = bind.get(id) {
+                    id.clone_from(host);
+                }
+            }
         }
     }
-    let after = load_instrument(&host_text, registry, &Undecoded(&pending)).map_err(unload)?;
     let was: BTreeSet<String> = (before.graph.nodes.values())
         .map(|n| super::encapsulate::renamed(&n.address, &moved))
         .collect();
@@ -202,6 +208,15 @@ struct Instance {
     bind: BTreeMap<String, String>,
 }
 
+/// One of a set node's inputs, as [`Swap::carry_into_pipe`] reads it.
+struct HostInput<'x> {
+    node: &'x str,
+    input: &'x str,
+    value: Option<&'x InputValue>,
+    /// Whether `value` is a wire from inside the set.
+    inside: bool,
+}
+
 /// A child literal turned into an input pipe.
 struct Promotion {
     pipe: String,
@@ -215,6 +230,7 @@ struct Promotion {
 struct Swap<'a> {
     doc: &'a InstrumentDoc,
     patch: &'a str,
+    registry: &'a Registry,
     wires: &'a WirePorts<'a>,
     child_wires: &'a WirePorts<'a>,
     host: InstrumentDoc,
@@ -231,12 +247,14 @@ impl<'a> Swap<'a> {
         doc: &'a InstrumentDoc,
         child: &InstrumentDoc,
         patch: &'a str,
+        registry: &'a Registry,
         wires: &'a WirePorts<'a>,
         child_wires: &'a WirePorts<'a>,
     ) -> Self {
         Swap {
             doc,
             patch,
+            registry,
             wires,
             child_wires,
             host: doc.clone(),
@@ -337,7 +355,7 @@ impl<'a> Swap<'a> {
                 let keys: BTreeSet<&String> = h.config.keys().chain(c.config.keys()).collect();
                 if let Some(key) = keys
                     .into_iter()
-                    .find(|k| h.config.get(*k) != c.config.get(*k))
+                    .find(|k| self.constant(h, k) != self.constant(c, k))
                 {
                     return Err(self.refuse(
                         &set,
@@ -360,6 +378,19 @@ impl<'a> Swap<'a> {
             });
         }
         Ok(())
+    }
+
+    /// The value `node`'s Constant `key` takes: the one it sets, else its declared default.
+    fn constant(&self, node: &NodeDoc, key: &str) -> Option<InputValue> {
+        let set = node.config.get(key).map(|v| match v {
+            ConfigValue::Number(n) => InputValue::Number(*n),
+            ConfigValue::Symbol(s) => InputValue::Symbol(s.clone()),
+        });
+        set.or_else(|| {
+            let entry = self.registry.get(&node.type_name)?;
+            let port = entry.descriptor.constants.iter().find(|p| p.name == key)?;
+            default_literal(port)
+        })
     }
 
     /// `from` resolved to (node address, output port), its sole-output sugar spelled out.
@@ -504,50 +535,14 @@ impl<'a> Swap<'a> {
                     if let (Some(pipe), false) =
                         (pipe, self.child.nodes.iter().any(|n| n.address == addr))
                     {
-                        let value = match hv {
-                            Some(InputValue::Wire { .. }) if internal(hv).is_some() => {
-                                return Err(self.refuse(
-                                    &set,
-                                    format!(
-                                        "{at} is wired inside the set, but the child's \
-                                         {child_at} is fed from its input pipe `{pipe}`"
-                                    ),
-                                ))
-                            }
-                            Some(v) => Some(v.clone()),
-                            None => self
-                                .port(&h.address, input)
-                                .and_then(|p| default_literal(&p)),
+                        let host = HostInput {
+                            node: &h.address,
+                            input,
+                            value: hv,
+                            inside: internal(hv).is_some(),
                         };
-                        let value = value.filter(|v| Some(v) != child_pipes[pipe].as_ref());
-                        // A pipe an earlier set promoted stands for a child literal, which a
-                        // wire from outside does not match whichever set comes first.
-                        let sub = self.instances[k].sub.clone();
-                        if let Some(p) = self.promotions.values_mut().find(|p| p.pipe == pipe) {
-                            if let Some(InputValue::Wire { from }) = hv {
-                                let why = format!(
-                                    "{at} is wired from {from}, but the child's {child_at} held \
-                                     a value"
-                                );
-                                return Err(self.refuse(&set, why));
-                            }
-                            p.sets.extend(value.clone().map(|v| (sub, v)));
-                        }
-                        let feeds = &mut self.instances[k].feeds;
-                        match feeds.get(pipe) {
-                            Some(held) if *held != value => {
-                                return Err(self.refuse(
-                                    &set,
-                                    format!(
-                                        "the child's input pipe `{pipe}` feeds more than one \
-                                         port, and the set gives them different values"
-                                    ),
-                                ))
-                            }
-                            _ => {
-                                feeds.insert(pipe.to_string(), value);
-                            }
-                        }
+                        let pipe = (pipe, child_pipes[pipe].as_ref());
+                        self.carry_into_pipe(k, host, &child_at, pipe)?;
                         continue;
                     }
                     let want = Self::port_of(self.child_wires, from);
@@ -583,6 +578,58 @@ impl<'a> Swap<'a> {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Set instance `k`'s `subpatch` input `pipe` (its name and declared default) from the
+    /// host's input whose child counterpart `child_at` reads that pipe: a wire from outside the
+    /// set, a literal, or, left unset, the port's default. Left unset where it equals the pipe's
+    /// default.
+    fn carry_into_pipe(
+        &mut self,
+        k: usize,
+        host: HostInput,
+        child_at: &str,
+        (pipe, default): (&str, Option<&InputValue>),
+    ) -> Result<(), EditError> {
+        let set = self.instances[k].set.clone();
+        let at = format!("{}.{}", host.node, host.input);
+        let value = match host.value {
+            Some(InputValue::Wire { .. }) if host.inside => {
+                return Err(self.refuse(
+                    &set,
+                    format!(
+                        "{at} is wired inside the set, but the child's {child_at} is fed from \
+                         its input pipe `{pipe}`"
+                    ),
+                ))
+            }
+            Some(v) => Some(v.clone()),
+            None => (self.port(host.node, host.input)).and_then(|p| default_literal(&p)),
+        };
+        let value = value.filter(|v| Some(v) != default);
+        // A pipe an earlier set promoted stands for a child literal, which a wire from outside
+        // does not match whichever set comes first.
+        let sub = self.instances[k].sub.clone();
+        if let Some(p) = self.promotions.values_mut().find(|p| p.pipe == pipe) {
+            if let Some(InputValue::Wire { from }) = host.value {
+                let why =
+                    format!("{at} is wired from {from}, but the child's {child_at} held a value");
+                return Err(self.refuse(&set, why));
+            }
+            p.sets.extend(value.clone().map(|v| (sub, v)));
+        }
+        let feeds = &mut self.instances[k].feeds;
+        if feeds.get(pipe).is_some_and(|held| *held != value) {
+            return Err(self.refuse(
+                &set,
+                format!(
+                    "the child's input pipe `{pipe}` feeds more than one port, and the set gives \
+                     them different values"
+                ),
+            ));
+        }
+        feeds.insert(pipe.to_string(), value);
         Ok(())
     }
 
@@ -724,10 +771,14 @@ impl<'a> Swap<'a> {
             ));
             for (&i, &j) in inst.set.iter().zip(&inst.pairs) {
                 let to = format!("{}{}", inst.sub, self.child.nodes[j].address);
-                let (h, c) = (&self.doc.nodes[i], &self.child.nodes[j]);
-                if (&h.sample, &h.voice) != (&c.sample, &c.voice) {
-                    rebound.insert(h.address.clone(), (c.sample.clone(), c.voice.clone()));
+                let h = &self.doc.nodes[i];
+                if let Some(doc) = &h.doc {
+                    notes.push(format!(
+                        "dropped {}'s description {doc:?}: the child's {} keeps its own",
+                        h.address, self.child.nodes[j].address
+                    ));
                 }
+                rebound.insert(to.clone(), inst.bind.clone());
                 moved.push((h.address.clone(), to));
             }
             if !inst.bind.is_empty() {
@@ -805,9 +856,8 @@ struct Swapped {
     notes: Vec<String>,
     /// Each moved node's host address and the address it flattens to after the edit.
     moved: Vec<(String, String)>,
-    /// Each moved node whose `sample` or `voice` id differs from its child node's, by host
-    /// address, with the child's ids: the `subpatch` node binds the child's to the host's.
-    rebound: BTreeMap<String, (Option<String>, Option<String>)>,
+    /// Each moved node's `subpatch` node's `bind`, by the address the node flattens to.
+    rebound: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 #[cfg(test)]

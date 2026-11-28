@@ -190,6 +190,27 @@ pub(super) fn handle_call(state: &ChannelState, tool: &str, args: Value) -> Resp
             };
         }
     };
+    // Every document the verb staged, not only those its arguments name: an edit may also write
+    // one it reached through a resource row, which `unoffered_name` above never saw.
+    let writes: Vec<(String, String)> = (staged.pending().into_iter())
+        .map(|key| (key.clone(), key))
+        .collect();
+    match unoffered_name(state, &writes, open.as_ref().filter(|_| reaches_surfaces)) {
+        Ok(None) => {}
+        Ok(Some(_)) => {
+            staged.discard();
+            return Response::Refused {
+                message: "the edit would also write a document this server does not offer \
+                          (one the edited instrument names but does not play); nothing was \
+                          written"
+                    .to_string(),
+            };
+        }
+        Err(poisoned) => {
+            staged.discard();
+            return poisoned.into();
+        }
+    }
     match kind {
         CallKind::Read => {
             staged.discard();
@@ -1448,6 +1469,34 @@ mod tests {
         let top = s.files.get("top.json").unwrap();
         assert!(top.contains(r#""/v2""#) && top.contains("330"), "{top}");
         assert!(s.peak() > 0.0, "the nested oscillator still sounds");
+    }
+
+    #[test]
+    fn a_replace_whose_child_the_server_does_not_offer_writes_nothing() {
+        let s = confined();
+        // `far` is a row nothing plays, so its document is outside both the open tree and what
+        // the host offers.
+        s.files.write_text("far.json", V).unwrap();
+        let top = r#"{"format_version":3,"instrument":"top",
+            "resources":{"v":"v.json","far":"far.json"},
+            "interface":{"outputs":{"out":{"from":"/voice.out"}}},
+            "nodes":[{"type":"subpatch","address":"/voice","patch":"v"},
+                     {"type":"oscillator","address":"/v2_osc","inputs":{"freq":330.0}}]}"#;
+        s.files.write_text("top.json", top).unwrap();
+
+        let line = Request::Call {
+            tool: "replace_instrument_nodes_with_subpatch".to_string(),
+            args: json!({"source": "top.json", "sets": [["/v2_osc"]], "patch": "far"}),
+        }
+        .to_ndjson();
+        match dispatch(&s.state, &line) {
+            Response::Refused { message } => {
+                assert!(message.contains("does not offer"), "{message}")
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert_eq!(s.files.get("far.json").unwrap(), V);
+        assert_eq!(s.files.get("top.json").unwrap(), top);
     }
 
     #[test]

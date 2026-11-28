@@ -804,26 +804,28 @@ struct Shape {
 
 impl Shape {
     /// `seeded` are the values dissolved pipes land on this node's inputs, over its own. A value
-    /// equal to its port's default is dropped, since instantiate seeds an unset port with it.
+    /// or Constant equal to its port's default is dropped, since instantiate seeds an unset port
+    /// with it.
     fn of(node: &Node, seeded: &[(usize, Arg)]) -> Shape {
-        let sorted = |v: &[(usize, Arg)]| {
-            let mut v = v.to_vec();
+        let set = |set: Vec<&(usize, Arg)>, ports: &[Port]| {
+            let mut v: Vec<(usize, Arg)> = (set.into_iter())
+                .filter(|(port, arg)| ports.get(*port).and_then(port_default).as_ref() != Some(arg))
+                .cloned()
+                .collect();
             v.sort_by_key(|(port, _)| *port);
             v
         };
-        let mut values: Vec<(usize, Arg)> = (node.value_overrides.iter())
+        let values = (node.value_overrides.iter())
             .filter(|(port, _)| seeded.iter().all(|(p, _)| p != port))
             .chain(seeded)
-            .filter(|(port, arg)| {
-                (node.descriptor.inputs.get(*port)).and_then(port_default) != Some(arg.clone())
-            })
-            .cloned()
             .collect();
-        values.sort_by_key(|(port, _)| *port);
         Shape {
             type_name: node.descriptor.type_name,
-            values,
-            constants: sorted(&node.constant_overrides),
+            values: set(values, &node.descriptor.inputs),
+            constants: set(
+                node.constant_overrides.iter().collect(),
+                &node.descriptor.constants,
+            ),
             sample: node.sample_id.clone(),
             voice: node.voice_id.clone(),
         }
