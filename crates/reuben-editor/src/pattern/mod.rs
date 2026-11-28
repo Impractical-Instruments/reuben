@@ -1,6 +1,7 @@
 //! The pattern panel: a plain text editor for the player's pattern file, one
-//! `<address> <pattern text>` per line. Ctrl+S saves it and sends the lines that changed, Ctrl+Enter
-//! saves it and sends the caret's line, and a line the engine refuses is marked at its span.
+//! `<address> <pattern text>` per line. Ctrl+S saves it and sends the lines that changed,
+//! Ctrl+Enter saves it and sends the caret's line, and a line the engine refuses is marked at its
+//! span, with its message drawn beneath that line.
 //!
 //! The file is the player's input device, like a MIDI controller: it lives on the editor's
 //! machine, whatever engine the editor plays, and nothing here touches the instrument document.
@@ -46,18 +47,20 @@ impl PatternPanel {
     }
 
     /// Follow the instrument the editor has open, by the server's name for it: open the file last
-    /// chosen for it. Typing not yet saved stays in the buffer.
+    /// chosen for it. Typing not yet saved stays in the buffer. With no instrument open, which
+    /// can be for a moment, everything stays as it is.
     pub fn instrument(&mut self, name: Option<&str>) {
-        if self.instrument.as_deref() == name {
+        let Some(name) = name else {
+            return;
+        };
+        if self.instrument.as_deref() == Some(name) {
             return;
         }
-        self.instrument = name.map(str::to_string);
+        self.instrument = Some(name.to_string());
         if self.model.dirty() {
             return;
         }
-        let chosen = name
-            .and_then(|name| self.files.of(name))
-            .map(Path::to_path_buf);
+        let chosen = self.files.of(name).map(Path::to_path_buf);
         match chosen {
             Some(path) => {
                 if let Err(e) = self.model.open(path.clone()) {
@@ -138,18 +141,17 @@ impl PatternPanel {
         }
         let marks = self.model.marks().to_vec();
         let font = egui::TextStyle::Monospace.resolve(ui.style());
+        let row_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
             let text = text.as_str();
             let sections = highlight::sections(text, &marks, caret.map(|(byte, _)| byte));
-            let job = highlight::layout_job(text, &sections, font.clone(), wrap_width);
+            let job = highlight::layout_job(text, &sections, font.clone(), row_height, wrap_width);
             ui.fonts_mut(|fonts| fonts.layout_job(job))
         };
         let before = self.model.buffer().to_string();
-        let marks_height = 24.0 * self.model.marks().len().min(4) as f32;
         let edited = egui::ScrollArea::vertical()
-            .max_height((ui.available_height() - marks_height).max(80.0))
             .show(ui, |ui| {
-                egui::TextEdit::multiline(self.model.buffer_mut())
+                let output = egui::TextEdit::multiline(self.model.buffer_mut())
                     .id(id)
                     .font(egui::TextStyle::Monospace)
                     .desired_width(f32::INFINITY)
@@ -163,23 +165,26 @@ impl PatternPanel {
                         escape: true,
                     })
                     .layouter(&mut layouter)
-                    .show(ui)
-                    .response
-                    .response
-                    .labelled_by(label.id)
-                    .changed()
+                    .show(ui);
+                // Each message in the row of room its line was laid out with, so the buffer stays
+                // the file's bytes. The marks are the ones this frame's layout was made from.
+                for mark in &marks {
+                    let Some(room) = highlight::under_line(&output.galley, mark.line, row_height)
+                    else {
+                        continue;
+                    };
+                    let room = room.translate(output.galley_pos.to_vec2());
+                    let message = egui::RichText::new(&mark.message)
+                        .font(font.clone())
+                        .color(theme::PATTERN_ERROR);
+                    let label = egui::Label::new(message).selectable(false).truncate();
+                    ui.put(room.intersect(output.text_clip_rect), label);
+                }
+                output.response.response.labelled_by(label.id).changed()
             })
             .inner;
         if edited {
             self.model.edited(&before);
-        }
-        for mark in self.model.marks() {
-            let line = model::line_of(self.model.buffer(), mark.line);
-            let column = line
-                .get(..mark.span.start)
-                .map_or(1, |l| l.chars().count() + 1);
-            let shown = format!("{}:{column}: {}", mark.line + 1, mark.message);
-            ui.colored_label(theme::PATTERN_ERROR, shown);
         }
     }
 
@@ -246,6 +251,7 @@ mod tests {
         panel.instrument(Some("lab"));
         assert_eq!(panel.model.path(), Some(lab.as_path()));
         assert_eq!(panel.model.buffer(), "/a 1\n");
+
         panel.instrument(Some("melody"));
         assert_eq!(panel.model.path(), Some(melody.as_path()));
         assert_eq!(
@@ -260,6 +266,19 @@ mod tests {
             panel.model.path(),
             Some(melody.as_path()),
             "typing not yet saved is kept"
+        );
+
+        let mut panel = PatternPanel::new(config.dir());
+        panel.instrument(Some("lab"));
+        *panel.model.buffer_mut() = "nope\n".to_string();
+        panel.model.save(Ask::Changed, None);
+        assert_eq!(panel.model.marks().len(), 1);
+        panel.instrument(None);
+        panel.instrument(Some("lab"));
+        assert_eq!(
+            panel.model.marks().len(),
+            1,
+            "a moment with no instrument open changes nothing"
         );
     }
 }

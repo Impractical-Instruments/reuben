@@ -50,11 +50,17 @@ pub fn send_live_controls(
         Ok(SendOutcome::Refused(refusal)) => {
             Err(Refusal::new(format!("{refusal}\n{}", refusal.marked())))
         }
-        Err(why) => Err(refuse(
-            "the engine is reachable but the control messages were not accepted",
-            why,
-        )),
+        Err(why) => Err(unsent(why)),
     }
+}
+
+/// The refusal [`send_live_controls`] makes of a batch the exchange failed to deliver, for a
+/// client that sends through [`Channel::send`] itself.
+pub fn unsent(why: ChannelError) -> Refusal {
+    refuse(
+        "the engine is reachable but the control messages were not accepted",
+        why,
+    )
 }
 
 /// Is there an engine, and where? **Never a refusal**: a dead engine is the answer, and the

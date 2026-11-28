@@ -13,7 +13,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use reuben_api::engine::{
-    control_messages, Channel, ControlSendMessage, SendLiveControls, SendOutcome, MAX_SEND_BATCH,
+    control_messages, unsent, Channel, ControlSendMessage, SendLiveControls, SendOutcome,
+    MAX_SEND_BATCH,
 };
 
 /// How a send went: the engine's answer, the refusal and its span included, or why no answer came.
@@ -322,7 +323,7 @@ pub fn send(channel: &Channel, messages: Vec<ControlSendMessage>) -> Reply {
             messages: batch.to_vec(),
         })
         .map_err(|refusal| refusal.message)?;
-        match channel.send(batch).map_err(|why| why.to_string())? {
+        match channel.send(batch).map_err(|why| unsent(why).message)? {
             SendOutcome::Queued => {}
             SendOutcome::Refused(mut refusal) => {
                 refusal.message += at * MAX_SEND_BATCH;
@@ -352,6 +353,7 @@ mod tests {
     struct Stalling {
         held: AtomicBool,
         down: AtomicBool,
+        erring: AtomicBool,
         fail: AtomicU64,
         attempts: AtomicU64,
         taken: Mutex<Vec<(String, Vec<Value>)>>,
@@ -372,6 +374,10 @@ mod tests {
             }
             if self.0.down.load(Ordering::Acquire) {
                 return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            if self.0.erring.load(Ordering::Acquire) {
+                let message = "the server could not read it".to_string();
+                return Ok(Response::Error { message }.to_ndjson());
             }
             let messages = match request {
                 Ok(Request::Send { messages }) => messages,
@@ -679,5 +685,37 @@ mod tests {
         drop(sends);
         engine.held.store(false, Ordering::Release);
         wait_for("the job to be dropped", || Arc::strong_count(&kept) == 1);
+    }
+
+    #[test]
+    fn a_send_that_fails_says_so_as_send_live_controls_does() {
+        let engine = Arc::new(Stalling::default());
+        let channel = Channel::new(Handle(Arc::clone(&engine)));
+        let said = || {
+            let messages = vec![set("/a/in", 0.5)];
+            let verb = reuben_api::engine::send_live_controls(
+                &SendLiveControls {
+                    messages: messages.clone(),
+                },
+                &channel,
+            );
+            let ours = failure(send(&channel, messages));
+            (ours, verb.err().map(|refusal| refusal.message))
+        };
+        engine.erring.store(true, Ordering::Release);
+        let (ours, verb) = said();
+        assert_eq!(ours, verb);
+        assert_eq!(
+            ours.as_deref(),
+            Some(
+                "the engine is reachable but the control messages were not accepted: engine \
+                 channel error: the server could not read it"
+            )
+        );
+        engine.erring.store(false, Ordering::Release);
+        engine.down.store(true, Ordering::Release);
+        let (ours, verb) = said();
+        assert!(ours.is_some());
+        assert_eq!(ours, verb, "an engine that does not answer");
     }
 }

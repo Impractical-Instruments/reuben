@@ -65,15 +65,14 @@ pub struct PatternModel {
     waiting: VecDeque<(Ask, String)>,
     /// Events heard while a send was out, for [`Live`] once it is back.
     heard: Vec<Event>,
-    /// Counts the files opened, so a send made for one that lands after another opened is let go.
-    generation: u64,
+    /// Each file opened gets a channel of its own, so a send made for one that lands after another
+    /// opened goes nowhere.
     tx: Sender<Landing>,
     rx: Receiver<Landing>,
 }
 
 /// A send that came back.
 struct Landing {
-    generation: u64,
     live: Live,
     source: String,
     outcomes: Vec<Outcome>,
@@ -82,7 +81,6 @@ struct Landing {
 /// A send on its way: it lands when dropped, so its [`Live`] comes back even from a worker that
 /// closed before running it.
 struct Flight {
-    generation: u64,
     live: Option<Live>,
     source: String,
     outcomes: Vec<Outcome>,
@@ -93,7 +91,6 @@ impl Drop for Flight {
     fn drop(&mut self) {
         if let Some(live) = self.live.take() {
             let _ = self.tx.send(Landing {
-                generation: self.generation,
                 live,
                 source: std::mem::take(&mut self.source),
                 outcomes: std::mem::take(&mut self.outcomes),
@@ -118,7 +115,6 @@ impl Default for PatternModel {
             sent_from: String::new(),
             waiting: VecDeque::new(),
             heard: Vec::new(),
-            generation: 0,
             tx,
             rx,
         }
@@ -143,10 +139,7 @@ impl PatternModel {
 
     /// Open nothing.
     pub fn close(&mut self) {
-        *self = Self {
-            generation: self.generation + 1,
-            ..Self::default()
-        };
+        *self = Self::default();
     }
 
     fn start(&mut self, path: PathBuf, text: String) {
@@ -156,7 +149,6 @@ impl PatternModel {
             buffer: text.clone(),
             saved: text,
             live: Some(live),
-            generation: self.generation + 1,
             ..Self::default()
         };
     }
@@ -259,7 +251,6 @@ impl PatternModel {
             };
             let (ask, source) = self.waiting.pop_front().expect("not empty");
             let flight = Flight {
-                generation: self.generation,
                 live: self.live.take(),
                 source,
                 outcomes: Vec::new(),
@@ -292,9 +283,6 @@ impl PatternModel {
     }
 
     fn land(&mut self, landing: Landing) {
-        if landing.generation != self.generation {
-            return;
-        }
         self.live = Some(landing.live);
         let moved = moved(&landing.source, &self.buffer);
         self.queued.clear();
@@ -704,6 +692,20 @@ mod tests {
     }
 
     #[test]
+    fn a_send_dropped_after_a_line_send_is_marked_at_its_own_line() {
+        let dir = Dir::new("dropped_after_line");
+        let (_, live) = fake();
+        let (mut model, _) = opened(&dir, "/a 1\n/b 2\n/c 3\n");
+        model.save(Ask::Changed, Some(&live));
+        type_over(&mut model, "/z 0\n/a 1\n/b 2\n/c 3\n");
+        model.save(Ask::Line(2), Some(&live));
+        model.hear(&Event::SendsDropped {
+            addresses: vec!["/c".to_string()],
+        });
+        assert_eq!(marks(&model), [mark(3, 3..4, MarkKind::Dropped)]);
+    }
+
+    #[test]
     fn with_no_engine_a_save_still_writes_and_says_nothing_was_sent() {
         let dir = Dir::new("no_engine");
         let (engine, live) = fake();
@@ -763,5 +765,38 @@ mod tests {
             [mark(1, 3..6, MarkKind::Refused)],
             "marked on its line as the buffer has it now"
         );
+    }
+
+    #[test]
+    fn a_send_that_lands_after_another_file_opened_is_let_go() {
+        let dir = Dir::new("reopened");
+        let engine = Arc::new(Fake::default());
+        engine.held.store(true, Ordering::Release);
+        let sends = Sends::start(Channel::new(FakeLink(Arc::clone(&engine))), || {});
+        let live = sends.live();
+        let (mut model, _) = opened(&dir, "/a bad\n");
+        model.save(Ask::Changed, Some(&live));
+        let other = dir.0.join("q.rpat");
+        std::fs::write(&other, "/b bad\n").expect("seed");
+        model.open(other).expect("open");
+        engine.held.store(false, Ordering::Release);
+        model.save(Ask::Changed, Some(&live));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while model.marks().is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the second file's save never landed"
+            );
+            model.poll(Some(&live));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        model.poll(Some(&live));
+        assert_eq!(
+            marks(&model),
+            [mark(0, 3..6, MarkKind::Refused)],
+            "only the open file's refusal is marked"
+        );
+        assert_eq!(model.marks()[0].line, 0);
     }
 }

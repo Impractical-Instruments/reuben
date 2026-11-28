@@ -1,6 +1,7 @@
-//! The native file dialogs behind "Open file…" and the pattern panel's "Open…" and "New…". Each blocks the UI thread until the user answers, and
-//! returns `None` when they cancel. No test can drive one, so its caller takes the path it returns
-//! as an argument and is tested with a path of its own.
+//! The native file dialogs behind "Open file…" and the pattern panel's "Open…" and "New…". Each
+//! blocks the UI thread until the user answers, and returns `None` when they cancel. No test can
+//! drive one, so its caller takes the path it returns as an argument and is tested with a path of
+//! its own.
 
 use std::path::{Path, PathBuf};
 

@@ -77,7 +77,8 @@ fn editor(top: &Path, config: &TempConfig) -> Editor {
         audio: AudioSettings::load_with(config.dir(), two_devices),
         controls,
         midi_map,
-        shown: Shown::default(),
+        midi_map_shown: false,
+        pattern_shown: false,
         pattern: PatternPanel::new(config.dir()),
         canvas,
         inspector,
@@ -298,7 +299,8 @@ fn attached_with(
         audio: AudioSettings::load_with(config.dir(), two_devices),
         controls: Controls::open(None, &|| None),
         midi_map: MidiMap::default(),
-        shown: Shown::default(),
+        midi_map_shown: false,
+        pattern_shown: false,
         pattern: PatternPanel::new(config.dir()),
         canvas: Canvas::empty(),
         inspector: Inspector::default(),
@@ -1470,7 +1472,7 @@ fn patterned(scratch: &Scratch) -> PathBuf {
     top
 }
 
-/// The editor playing [`patterned`], its pattern panel shown through its header toggle and open on
+/// The editor playing [`patterned`], its pattern panel shown through the top bar's toggle and open on
 /// a pattern file in `scratch` holding `text`, the text box focused with the caret at its start.
 fn pattern_panel(
     scratch: &Scratch,
@@ -1479,7 +1481,7 @@ fn pattern_panel(
 ) -> (Harness<'static, Editor>, PathBuf) {
     let top = patterned(scratch);
     let mut harness = harness(editor(&top, config));
-    harness.get_by_label("Pattern file").click();
+    harness.get_by_label("Pattern panel").click();
     harness.run_steps(2);
     let file = scratch.path("live.rpat");
     std::fs::write(&file, text).expect("seed the pattern file");
@@ -1578,20 +1580,31 @@ fn a_refused_line_is_marked_and_the_mark_clears_when_the_line_is_edited() {
     within(crate::engine::test_support::HANG_SECS, || {
         let scratch = Scratch::new("ui_pattern_refused");
         let config = TempConfig::new();
-        let (mut harness, _) = pattern_panel(&scratch, &config, "# a tune\n/pattern/in 0 [1\n");
+        let (mut harness, _) =
+            pattern_panel(&scratch, &config, "# a tune\n/pattern/in 0 [1\n# the end\n");
 
         harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
         harness.run_steps(2);
         assert_eq!(
             harness.state().pattern.model().buffer(),
-            "# a tune\n/pattern/in 0 [1\n"
+            "# a tune\n/pattern/in 0 [1\n# the end\n"
         );
         assert!(harness.get_by_label("Pattern text").is_focused());
         // `unclosed '['`, at the bracket.
         assert_eq!(pattern_marks(&harness), [(1, 14..15)]);
+        // Beneath its own line, the second: in the row of room under it, after two rows of text.
+        // The message is set in the text's font, so its height is a row's.
+        let text_box = harness.get_by_label("Pattern text").rect();
+        let message = harness.get_by_label_contains("unclosed").rect();
+        let row = message.height();
+        let below = message.top() - text_box.top();
         assert!(
-            harness.query_by_label_contains("unclosed").is_some(),
-            "the message is shown"
+            (2.0 * row..2.0 * row + 8.0).contains(&below),
+            "the message is {below} below the box's top; a row is {row}"
+        );
+        assert!(
+            message.left() < text_box.left() + 8.0,
+            "under the line's start"
         );
 
         harness.key_press(egui::Key::Escape);
@@ -1612,4 +1625,16 @@ fn a_refused_line_is_marked_and_the_mark_clears_when_the_line_is_edited() {
         );
         harness.state_mut().engine.shutdown();
     });
+}
+
+#[test]
+fn the_pattern_panel_opens_with_no_instrument_loaded() {
+    let config = TempConfig::new();
+    // Nothing listens there: no engine, no session, no controls panel.
+    let mut harness = harness(attached("127.0.0.1:1".to_string(), &config, None));
+    assert!(harness.query_by_label("MIDI map").is_none());
+    harness.get_by_label("Pattern panel").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("PATTERN FILE").is_some());
+    assert!(harness.query_by_label("Open…").is_some());
 }

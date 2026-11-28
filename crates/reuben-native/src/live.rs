@@ -278,14 +278,7 @@ impl Live {
     /// answering ends the batch early; what was not sent is sent on the next save.
     pub fn send_changed(&mut self, source: &str, channel: &Channel) -> Vec<Outcome> {
         let entries = parse_pattern_file(source);
-        self.at = entries
-            .iter()
-            .filter_map(|entry| match entry {
-                Entry::Send(l) => Some((l.address.clone(), (l.line, l.column))),
-                Entry::Malformed { .. } => None,
-            })
-            .collect();
-        self.failing.retain(|address| self.at.contains_key(address));
+        self.locate(&entries);
         let mut outcomes = Vec::new();
         for entry in entries {
             let l = match entry {
@@ -321,6 +314,7 @@ impl Live {
     pub fn send_line(&mut self, source: &str, line: usize, channel: &Channel) -> Outcome {
         match pattern_entry(source, line) {
             Ok(l) => {
+                self.locate(&parse_pattern_file(source));
                 self.at.insert(l.address.clone(), (l.line, l.column));
                 self.send(l, channel)
             }
@@ -330,6 +324,19 @@ impl Live {
                 message,
             },
         }
+    }
+
+    /// Take where each address sits from `entries`, the whole file as just sent, so a dropped
+    /// send is named at its line in that text.
+    fn locate(&mut self, entries: &[Entry]) {
+        self.at = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Send(l) => Some((l.address.clone(), (l.line, l.column))),
+                Entry::Malformed { .. } => None,
+            })
+            .collect();
+        self.failing.retain(|address| self.at.contains_key(address));
     }
 
     fn send(&mut self, l: PatternLine, channel: &Channel) -> Outcome {
@@ -921,6 +928,26 @@ mod tests {
             live.send_changed("/a 1\n/b bad\n", &channel).len(),
             1,
             "a line whose own send was refused goes again on the next save"
+        );
+    }
+
+    #[test]
+    fn after_a_line_send_a_dropped_send_is_named_at_its_line_in_that_text() {
+        let (_, channel) = fake();
+        let mut live = Live::new("s.rpat");
+        live.send_changed("/a 1\n/b 2\n/c 3\n", &channel);
+        // A line inserted above them all, then only `/a`'s line sent.
+        let moved = "/z 0\n/a 1\n/b 2\n/c 3\n";
+        live.send_line(moved, 2, &channel);
+        assert_eq!(
+            live.hear(&Event::SendsDropped {
+                addresses: vec!["/c".to_string()],
+            }),
+            vec![Notice::Dropped {
+                address: "/c".to_string(),
+                line: 4,
+                column: 4,
+            }]
         );
     }
 
