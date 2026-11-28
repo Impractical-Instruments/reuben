@@ -103,7 +103,7 @@ pub fn encapsulate_instrument_nodes(
         echo: Echo::Nodes(Selection::names([cut.sub.as_str()])),
         notes,
     };
-    let result = finish_at(
+    let mut result = finish_at(
         source,
         registry,
         &pending,
@@ -125,6 +125,9 @@ pub fn encapsulate_instrument_nodes(
             "encapsulating these nodes would change what plays ({why}), so nothing was written"
         ))
     })?;
+    result
+        .notes
+        .extend(address_seeded(&before.graph, &cut.moved));
 
     match resolver
         .create_text(&child_id, &child_text)
@@ -177,14 +180,55 @@ fn shared_prefix(names: &[&str]) -> Option<usize> {
         })
 }
 
-/// Whether a `pattern` node's choices cannot depend on its address: its text is a literal with no
-/// `?` or `|`. A wired text can change live, so it may use either.
-fn fixed_choices(node: &NodeDoc) -> bool {
-    match node.inputs.get("pat") {
-        Some(InputValue::Symbol(text)) => !text.contains(['?', '|']),
-        Some(InputValue::Wire { .. }) => false,
-        _ => true,
+/// A note for each `pattern` in the flattened `graph` whose address `moved` changes and whose
+/// choices may follow it: the Operator seeds `?` and `|` from its full flattened address, so one
+/// spliced in under a moved `subpatch` changes seed too. A pattern's choices are fixed only when
+/// nothing feeds its text and the text it holds uses neither; a fed text can change live.
+fn address_seeded(graph: &Graph, moved: &[(String, String)]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (key, node) in &graph.nodes {
+        if node.descriptor.type_name != "pattern" {
+            continue;
+        }
+        let to = renamed(&node.address, moved);
+        if *to == *node.address {
+            continue;
+        }
+        let Some(pat) = node.descriptor.inputs.iter().position(|p| p.name == "pat") else {
+            continue;
+        };
+        let fed = (graph.connections.iter()).any(|c| c.dst == key && c.dst_port == pat);
+        let held = node.value_overrides.iter().find(|(port, _)| *port == pat);
+        let fixed = !fed
+            && match held {
+                None => true,
+                Some((_, Arg::Str(text))) => !text.contains(['?', '|']),
+                Some(_) => false,
+            };
+        if !fixed {
+            notes.push(format!(
+                "{}'s random choices (`?`, `|`) will differ at {to}: they follow the node's \
+                 address",
+                node.address
+            ));
+        }
     }
+    notes
+}
+
+/// `address` after the edit: a `moved` node's new address, carried to everything spliced under it.
+fn renamed(address: &str, moved: &[(String, String)]) -> String {
+    for (old, new) in moved {
+        if address == old {
+            return new.clone();
+        }
+        if let Some(rest) = address.strip_prefix(old.as_str()) {
+            if rest.starts_with('/') {
+                return format!("{new}{rest}");
+            }
+        }
+    }
+    address.to_string()
 }
 
 /// The first of `candidates` not `taken`, else the last one suffixed `_2`, `_3`, ….
@@ -358,15 +402,6 @@ impl Cut {
              swaps in"
                 .to_string(),
         );
-        for &i in set {
-            let node = &doc.nodes[i];
-            if node.type_name == "pattern" && !fixed_choices(node) {
-                cut.notes.push(format!(
-                    "{}'s random choices (`?`, `|`) will differ: they follow the node's address",
-                    node.address
-                ));
-            }
-        }
         Ok(cut)
     }
 
@@ -646,9 +681,13 @@ impl Cut {
             .collect();
         if !bind.is_empty() {
             let ids: Vec<&str> = bind.keys().map(String::as_str).collect();
+            let (rows, them) = match ids.len() {
+                1 => ("resource", "it"),
+                _ => ("resources", "them"),
+            };
             self.notes.push(format!(
-                "{} binds `{}` to the host's own resource(s), so a document nesting the host can \
-                 still bind them",
+                "{} binds `{}` to the host's own {rows}, so a document nesting the host can still \
+                 bind {them}",
                 self.sub,
                 ids.join("`, `")
             ));
@@ -780,19 +819,7 @@ fn same_flattened(
     moved: &[(String, String)],
     pipes: &BTreeSet<String>,
 ) -> Result<(), String> {
-    let renamed = |address: &str| -> String {
-        for (old, new) in moved {
-            if address == old {
-                return new.clone();
-            }
-            if let Some(rest) = address.strip_prefix(old.as_str()) {
-                if rest.starts_with('/') {
-                    return format!("{new}{rest}");
-                }
-            }
-        }
-        address.to_string()
-    };
+    let renamed = |address: &str| renamed(address, moved);
     let at = |g: &Graph, key| g.nodes[key].address.to_string();
 
     let shapes_before: BTreeMap<String, Shape> = (before.nodes.values())

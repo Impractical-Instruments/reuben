@@ -659,3 +659,44 @@ fn int_enum_str_and_note_wires_crossing_the_cut_render_bit_identically() {
         bits(&render_for(&r.resolve_text(HOST).unwrap(), &r, blocks))
     );
 }
+
+#[test]
+fn a_pattern_nested_in_a_moved_subpatch_is_reported_by_its_flattened_address() {
+    let seq = json!({
+        "format_version": 4,
+        "instrument": "seq",
+        "interface": { "outputs": { "notes": { "from": "/dice.notes" } } },
+        "nodes": [
+            { "type": "clock", "address": "/clock" },
+            { "type": "pattern", "address": "/dice",
+              "inputs": { "pat": "0 [2|4] 5?", "phase": { "from": "/clock.phase" } } },
+            { "type": "pattern", "address": "/plain",
+              "inputs": { "pat": "0 2 4", "phase": { "from": "/clock.phase" } } }
+        ]
+    });
+    let doc = json!({
+        "format_version": 4,
+        "instrument": "nest",
+        "resources": { "seq": "seq.json" },
+        "interface": { "outputs": { "main": { "from": "/k0_osc" } } },
+        "nodes": [
+            { "type": "subpatch", "address": "/k0_seq", "patch": "seq" },
+            { "type": "oscillator", "address": "/k0_osc" }
+        ]
+    });
+    let mut r = MemoryResolver::new();
+    r.insert_text(HOST, doc.to_string());
+    r.insert_text("seq.json", seq.to_string());
+    let nodes = vec!["/k0_seq".to_string(), "/k0_osc".to_string()];
+    let result = encapsulate(&r, &nodes, None).expect("the verb runs");
+    assert!(result.written, "{result:#?}");
+    let about = |address: &str| {
+        result
+            .notes
+            .iter()
+            .any(|n| n.contains(address) && n.contains("random choices"))
+    };
+    assert!(about("/k0_seq/dice"), "{:#?}", result.notes);
+    assert!(about("/k0/seq/dice"), "{:#?}", result.notes);
+    assert!(!about("/plain"), "{:#?}", result.notes);
+}
