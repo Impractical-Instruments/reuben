@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use reuben_core::plan::Plan;
 use reuben_core::render::Renderer;
 use reuben_core::resources::SampleBuffer;
+use reuben_core::signal::AudioSample;
 use reuben_core::{AudioConfig, Registry};
 use serde_json::{json, Value};
 
@@ -59,7 +60,7 @@ fn host() -> Value {
 const CLUSTER: [&str; 4] = ["/k0_osc", "/k0_filt", "/k0_pan", "/k0_hit"];
 
 fn kick() -> SampleBuffer {
-    let ramp: Vec<f32> = (0..4800).map(|i| ((i % 97) as f32 / 97.0) - 0.5).collect();
+    let ramp: Vec<AudioSample> = (0..4800).map(|i| ((i % 97) as f32 / 97.0) - 0.5).collect();
     SampleBuffer::new(vec![ramp], 48_000.0)
 }
 
@@ -90,19 +91,19 @@ const BLOCK: usize = 128;
 const BLOCKS: usize = 40;
 
 /// Every master channel `text` renders over [`BLOCKS`] blocks, its references read through `r`.
-fn render(text: &str, r: &dyn ResourceResolver) -> Vec<Vec<f32>> {
+fn render(text: &str, r: &dyn ResourceResolver) -> Vec<Vec<AudioSample>> {
     render_for(text, r, BLOCKS)
 }
 
 /// [`render`] over `blocks` blocks.
-fn render_for(text: &str, r: &dyn ResourceResolver, blocks: usize) -> Vec<Vec<f32>> {
+fn render_for(text: &str, r: &dyn ResourceResolver, blocks: usize) -> Vec<Vec<AudioSample>> {
     let loaded = load_instrument(text, &Registry::builtin(), r).expect("loads");
     let mut plan =
         Plan::instantiate(loaded.graph, AudioConfig::new(48_000.0, BLOCK)).expect("instantiates");
     let channels = plan.config.channels;
     let mut renderer = Renderer::new(&plan);
-    let mut master: Vec<Vec<f32>> = (0..channels).map(|_| vec![0.0; BLOCK]).collect();
-    let mut out: Vec<Vec<f32>> = (0..channels).map(|_| Vec::new()).collect();
+    let mut master: Vec<Vec<AudioSample>> = (0..channels).map(|_| vec![0.0; BLOCK]).collect();
+    let mut out: Vec<Vec<AudioSample>> = (0..channels).map(|_| Vec::new()).collect();
     let mut outbound = Vec::new();
     for _ in 0..blocks {
         renderer.render_block_multi(&mut plan, &[], &[], &mut master, &mut outbound);
@@ -113,7 +114,7 @@ fn render_for(text: &str, r: &dyn ResourceResolver, blocks: usize) -> Vec<Vec<f3
     out
 }
 
-fn bits(channels: &[Vec<f32>]) -> Vec<Vec<u32>> {
+fn bits(channels: &[Vec<AudioSample>]) -> Vec<Vec<u32>> {
     channels
         .iter()
         .map(|c| c.iter().map(|s| s.to_bits()).collect())
@@ -545,7 +546,7 @@ fn a_document_nesting_the_host_still_binds_a_moved_resource() {
     });
     let mut r = store();
     r.insert_text("outer.json", outer.to_string());
-    let snare: Vec<f32> = (0..4800).map(|i| ((i % 31) as f32 / 31.0) - 0.5).collect();
+    let snare: Vec<AudioSample> = (0..4800).map(|i| ((i % 31) as f32 / 31.0) - 0.5).collect();
     r.insert_sample("snare.wav", SampleBuffer::new(vec![snare], 48_000.0));
     let before = render(&r.resolve_text("outer.json").unwrap(), &r);
     assert!(before.iter().flatten().any(|s| *s != 0.0));
