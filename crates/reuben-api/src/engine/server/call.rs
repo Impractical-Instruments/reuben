@@ -161,6 +161,9 @@ pub(super) fn handle_call(state: &ChannelState, tool: &str, args: Value) -> Resp
     if let Some(message) = another_instruments_surface(state, tool, &named, open.as_ref()) {
         return Response::Refused { message };
     }
+    if let Some(message) = not_an_instrument_name(tool, &args) {
+        return Response::Refused { message };
+    }
     let staged = state.store.inner();
     // The first name a verb takes is the document whose references a load resolves.
     let documents: Vec<String> = authoring::named_sources(tool, &args)
@@ -222,6 +225,17 @@ pub(super) fn handle_call(state: &ChannelState, tool: &str, args: Value) -> Resp
             }
         }
     }
+}
+
+/// Why an encapsulate may not run: the child it makes is named other than `.json`, which a
+/// document made here must be, as for a create.
+fn not_an_instrument_name(tool: &str, args: &Value) -> Option<String> {
+    if tool != names::ENCAPSULATE_INSTRUMENT_NODES {
+        return None;
+    }
+    let child = args.get("patch_source").and_then(Value::as_str)?;
+    (!child.ends_with(".json"))
+        .then(|| format!("`{child}` does not end in .json; nothing was written"))
 }
 
 /// Whether `tool` may name one of the open instrument's surface docs: the surface verbs, and a
@@ -1396,6 +1410,58 @@ mod tests {
             state.tree(),
             BTreeSet::from(["top.json".to_string(), "v.json".to_string()])
         );
+    }
+
+    #[test]
+    fn an_encapsulate_writes_the_child_and_the_host_together_and_goes_live() {
+        let s = serving();
+        let (output, _) = call(
+            &s,
+            "encapsulate_instrument_nodes",
+            json!({"source": "top.json", "nodes": ["/voice"], "patch_source": "wrap.json",
+                   "patch_name": "wrap", "address": "/wrap"}),
+        );
+        assert_eq!(output["written"], true, "{output}");
+        assert_eq!(json!(installed_hash(&s.state)), output["hash"]);
+        let child = s.files.get("wrap.json").expect("the child was written");
+        assert!(child.contains(r#""v": "v.json""#), "{child}");
+        assert!(s.files.get("top.json").unwrap().contains("wrap.json"));
+        assert!(s.state.tree().contains("wrap.json"), "{:?}", s.state.tree());
+        assert!(s.peak() > 0.0, "the nested oscillator still sounds");
+    }
+
+    #[test]
+    fn an_encapsulate_naming_a_child_other_than_json_writes_nothing() {
+        let s = serving();
+        let line = Request::Call {
+            tool: "encapsulate_instrument_nodes".to_string(),
+            args: json!({"source": "top.json", "nodes": ["/voice"], "patch_source": "wrap.txt",
+                         "patch_name": "wrap", "address": "/wrap"}),
+        }
+        .to_ndjson();
+        match dispatch(&s.state, &line) {
+            Response::Refused { message } => assert!(message.contains(".json"), "{message}"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        assert_eq!(s.files.get("wrap.txt"), None);
+        assert_eq!(s.files.get("top.json").unwrap(), TOP);
+    }
+
+    #[test]
+    fn an_encapsulate_into_a_place_the_server_does_not_offer_writes_nothing() {
+        let s = confined();
+        let line = Request::Call {
+            tool: "encapsulate_instrument_nodes".to_string(),
+            args: json!({"source": "top.json", "nodes": ["/voice"], "patch_source": "wrap.json",
+                         "patch_name": "wrap", "address": "/wrap"}),
+        }
+        .to_ndjson();
+        assert!(matches!(
+            dispatch(&s.state, &line),
+            Response::Refused { .. }
+        ));
+        assert_eq!(s.files.get("wrap.json"), None);
+        assert_eq!(s.files.get("top.json").unwrap(), TOP);
     }
 
     #[test]

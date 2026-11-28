@@ -1,0 +1,525 @@
+//! What `encapsulate_instrument_nodes` writes, what it reports, what it refuses, and that what
+//! plays afterwards renders the same samples as before.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use reuben_core::plan::Plan;
+use reuben_core::render::Renderer;
+use reuben_core::resources::SampleBuffer;
+use reuben_core::{AudioConfig, Registry};
+use serde_json::{json, Value};
+
+use super::encapsulate_instrument_nodes;
+use crate::edit::{EditError, EditResult};
+use crate::format::load_instrument;
+use crate::resources::{Created, MemoryResolver, ResolveError, ResourceResolver};
+
+const HOST: &str = "host.json";
+const CHILD: &str = "k0.json";
+
+/// A host with one `k0_` cluster: an oscillator fed from outside (`/lfo`), a filter fed from the
+/// host's own `cutoff` pipe and holding a literal, a pan fed from the `spread` pipe whose left
+/// output fans out to an interface output and to `/mix`, and a sample player reading a resource.
+fn host() -> Value {
+    json!({
+        "format_version": 4,
+        "instrument": "host",
+        "resources": { "kick": "kick.wav" },
+        "interface": {
+            "inputs": {
+                "cutoff": { "type": "f32", "default": 2000.0, "min": 20.0, "max": 20000.0,
+                            "curve": "exp", "unit": "Hz" },
+                "spread": { "type": "f32", "default": 0.25, "min": -1.0, "max": 1.0 }
+            },
+            "outputs": {
+                "main_l": { "from": "/k0_pan.left" },
+                "main_r": { "from": "/k0_pan.right" },
+                "aux": { "from": "/mix" }
+            }
+        },
+        "nodes": [
+            { "type": "lfo", "address": "/lfo",
+              "inputs": { "rate": 3.0, "depth": 200.0, "center": 600.0 } },
+            { "type": "oscillator", "address": "/k0_osc",
+              "inputs": { "freq": { "from": "/lfo" }, "waveform": "Saw" } },
+            { "type": "filter", "address": "/k0_filt",
+              "inputs": { "audio": { "from": "/k0_osc" }, "cutoff": { "from": "/cutoff" },
+                          "resonance": 0.5 } },
+            { "type": "pan", "address": "/k0_pan",
+              "inputs": { "audio": { "from": "/k0_filt" }, "pan": { "from": "/spread" } } },
+            { "type": "sample", "address": "/k0_hit", "sample": "kick",
+              "inputs": { "gate": 1.0, "gain": 0.5 } },
+            { "type": "mul_f32_signal", "address": "/mix",
+              "inputs": { "a": { "from": "/k0_pan.left" }, "b": { "from": "/k0_hit" } } }
+        ]
+    })
+}
+
+const CLUSTER: [&str; 4] = ["/k0_osc", "/k0_filt", "/k0_pan", "/k0_hit"];
+
+fn kick() -> SampleBuffer {
+    let ramp: Vec<f32> = (0..4800).map(|i| ((i % 97) as f32 / 97.0) - 0.5).collect();
+    SampleBuffer::new(vec![ramp], 48_000.0)
+}
+
+fn store() -> MemoryResolver {
+    let mut r = MemoryResolver::new();
+    r.insert_text(HOST, host().to_string());
+    r.insert_sample("kick.wav", kick());
+    r
+}
+
+fn cluster() -> Vec<String> {
+    CLUSTER.iter().map(|s| s.to_string()).collect()
+}
+
+fn encapsulate(
+    r: &dyn ResourceResolver,
+    nodes: &[String],
+    address: Option<&str>,
+) -> Result<EditResult, EditError> {
+    encapsulate_instrument_nodes(HOST, nodes, CHILD, "k0", address, &Registry::builtin(), r)
+}
+
+fn read(r: &dyn ResourceResolver, source: &str) -> Value {
+    serde_json::from_str(&r.resolve_text(source).expect("readable")).expect("json")
+}
+
+const BLOCK: usize = 128;
+const BLOCKS: usize = 40;
+
+/// Every master channel `text` renders over [`BLOCKS`] blocks, its references read through `r`.
+fn render(text: &str, r: &dyn ResourceResolver) -> Vec<Vec<f32>> {
+    let loaded = load_instrument(text, &Registry::builtin(), r).expect("loads");
+    let mut plan =
+        Plan::instantiate(loaded.graph, AudioConfig::new(48_000.0, BLOCK)).expect("instantiates");
+    let channels = plan.config.channels;
+    let mut renderer = Renderer::new(&plan);
+    let mut master: Vec<Vec<f32>> = (0..channels).map(|_| vec![0.0; BLOCK]).collect();
+    let mut out: Vec<Vec<f32>> = (0..channels).map(|_| Vec::new()).collect();
+    let mut outbound = Vec::new();
+    for _ in 0..BLOCKS {
+        renderer.render_block_multi(&mut plan, &[], &[], &mut master, &mut outbound);
+        for (chan, sink) in master.iter().zip(out.iter_mut()) {
+            sink.extend_from_slice(chan);
+        }
+    }
+    out
+}
+
+fn bits(channels: &[Vec<f32>]) -> Vec<Vec<u32>> {
+    channels
+        .iter()
+        .map(|c| c.iter().map(|s| s.to_bits()).collect())
+        .collect()
+}
+
+#[test]
+fn a_cluster_becomes_one_subpatch_that_renders_bit_identically() {
+    let r = store();
+    let before = r.resolve_text(HOST).unwrap();
+    let rendered_before = render(&before, &r);
+    assert!(
+        rendered_before.iter().flatten().any(|s| *s != 0.0),
+        "the fixture must make sound for the comparison to mean anything"
+    );
+
+    let result = encapsulate(&r, &cluster(), None).expect("the verb runs");
+    assert!(result.written, "{result:#?}");
+
+    let host = read(&r, HOST);
+    let addresses: Vec<&str> = host["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["address"].as_str().unwrap())
+        .collect();
+    assert_eq!(addresses, ["/lfo", "/k0", "/mix"]);
+    assert_eq!(host["nodes"][1]["type"], "subpatch");
+    assert_eq!(host["resources"]["k0"], CHILD);
+    let child = read(&r, CHILD);
+    assert_eq!(child["instrument"], "k0");
+    assert_eq!(child["nodes"].as_array().unwrap().len(), 4);
+
+    let after = r.resolve_text(HOST).unwrap();
+    assert_eq!(bits(&rendered_before), bits(&render(&after, &r)));
+}
+
+#[test]
+fn every_moved_address_is_reported() {
+    let r = store();
+    let result = encapsulate(&r, &cluster(), None).expect("the verb runs");
+    for (from, to) in [
+        ("/k0_osc", "/k0/osc"),
+        ("/k0_filt", "/k0/filt"),
+        ("/k0_pan", "/k0/pan"),
+        ("/k0_hit", "/k0/hit"),
+    ] {
+        assert!(
+            result
+                .notes
+                .iter()
+                .any(|n| n.contains(&format!("{from} → {to}"))),
+            "no move reported for {from}: {:#?}",
+            result.notes
+        );
+    }
+}
+
+#[test]
+fn wires_crossing_the_cut_become_pipes_and_literals_stay_literals() {
+    let r = store();
+    encapsulate(&r, &cluster(), None).expect("the verb runs");
+    let child = read(&r, CHILD);
+    let node = |address: &str| {
+        child["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["address"] == address)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {address} in {child:#}"))
+    };
+    // Literals move as they are; nothing turns one into a pipe.
+    assert_eq!(node("/filt")["inputs"]["resonance"], json!(0.5));
+    assert_eq!(node("/osc")["inputs"]["waveform"], json!("Saw"));
+    assert_eq!(node("/hit")["inputs"]["gain"], json!(0.5));
+    // Internal wires follow the move.
+    assert_eq!(node("/filt")["inputs"]["audio"], json!({ "from": "/osc" }));
+    // Each wire in from outside is a pipe; the one named like a node takes the node's name too.
+    let inputs = &child["interface"]["inputs"];
+    assert_eq!(
+        inputs.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["cutoff", "freq", "pan_pan"]
+    );
+    assert_eq!(node("/osc")["inputs"]["freq"], json!({ "from": "/freq" }));
+    assert_eq!(node("/pan")["inputs"]["pan"], json!({ "from": "/pan_pan" }));
+    // A pipe fed from a host pipe takes that pipe's quantity contract; one fed from an operator
+    // takes the port it fed.
+    assert_eq!(
+        inputs["cutoff"],
+        json!({ "type": "f32_buffer", "default": 2000.0, "min": 20.0, "max": 20000.0,
+                "curve": "exp", "unit": "Hz" })
+    );
+    assert_eq!(inputs["freq"]["type"], "f32_buffer");
+    assert_eq!(inputs["freq"]["default"], json!(440.0));
+    // The host feeds each pipe from what fed the wire.
+    let host = read(&r, HOST);
+    assert_eq!(
+        host["nodes"][1]["inputs"],
+        json!({ "cutoff": { "from": "/cutoff" }, "freq": { "from": "/lfo" },
+                "pan_pan": { "from": "/spread" } })
+    );
+    // Each wire out is an output pipe, and the host reads it through the subpatch.
+    let outputs = &child["interface"]["outputs"];
+    assert_eq!(outputs["left"], json!({ "from": "/pan.left" }));
+    assert_eq!(outputs["right"], json!({ "from": "/pan.right" }));
+    assert_eq!(outputs["audio"], json!({ "from": "/hit.audio" }));
+    assert_eq!(host["interface"]["outputs"]["main_l"]["from"], "/k0.left");
+    assert_eq!(
+        host["nodes"][2]["inputs"]["a"],
+        json!({ "from": "/k0.left" })
+    );
+    assert_eq!(
+        host["nodes"][2]["inputs"]["b"],
+        json!({ "from": "/k0.audio" })
+    );
+}
+
+#[test]
+fn an_output_pipe_with_more_than_one_consumer_is_reported() {
+    let r = store();
+    let result = encapsulate(&r, &cluster(), None).expect("the verb runs");
+    let fan = result
+        .notes
+        .iter()
+        .find(|n| n.contains("`left`") && n.contains("2 consumers"))
+        .unwrap_or_else(|| panic!("no fan-out note: {:#?}", result.notes));
+    assert!(fan.contains("/mix.a"), "{fan}");
+    assert!(fan.contains("main_l"), "{fan}");
+    assert!(
+        !result
+            .notes
+            .iter()
+            .any(|n| n.contains("`right`") && n.contains("consumers")),
+        "a single consumer is no fan-out: {:#?}",
+        result.notes
+    );
+}
+
+#[test]
+fn a_set_holding_a_host_interface_input_pipe_is_refused_and_writes_nothing() {
+    let r = store();
+    let before = r.resolve_text(HOST).unwrap();
+    let nodes = vec!["/cutoff".to_string(), "/k0_filt".to_string()];
+    let err = encapsulate(&r, &nodes, Some("/k0")).expect_err("a host pipe is the host's boundary");
+    assert!(err.to_string().contains("interface input pipe"), "{err}");
+    assert_eq!(r.resolve_text(HOST).unwrap(), before);
+    assert!(r.resolve_text(CHILD).is_err(), "no child was written");
+}
+
+#[test]
+fn a_refused_edit_writes_neither_the_child_nor_the_host() {
+    // The child's place is taken.
+    let mut r = store();
+    r.insert_text(CHILD, "{}");
+    let before = r.resolve_text(HOST).unwrap();
+    let err = encapsulate(&r, &cluster(), None).expect_err("never overwrites a file");
+    assert!(err.to_string().contains(CHILD), "{err}");
+    assert_eq!(r.resolve_text(HOST).unwrap(), before);
+    assert_eq!(r.resolve_text(CHILD).unwrap(), "{}");
+
+    // The subpatch's address is held by a node outside the set.
+    let r = store();
+    let err = encapsulate(&r, &cluster(), Some("/mix")).expect_err("the address is taken");
+    assert!(err.to_string().contains("/mix"), "{err}");
+    assert_eq!(r.resolve_text(HOST).unwrap(), before);
+    assert!(r.resolve_text(CHILD).is_err());
+
+    // No common prefix to default the address to, and none given.
+    let nodes = vec!["/lfo".to_string(), "/k0_osc".to_string()];
+    let err = encapsulate(&r, &nodes, None).expect_err("nothing to name the subpatch by");
+    assert!(err.to_string().contains("address"), "{err}");
+    assert_eq!(r.resolve_text(HOST).unwrap(), before);
+    assert!(r.resolve_text(CHILD).is_err());
+}
+
+#[test]
+fn a_set_with_no_common_prefix_keeps_its_names_under_the_given_address() {
+    let r = store();
+    let before = render(&r.resolve_text(HOST).unwrap(), &r);
+    let nodes = vec!["/lfo".to_string(), "/k0_osc".to_string()];
+    let result = encapsulate(&r, &nodes, Some("/voice")).expect("the verb runs");
+    assert!(result.written, "{result:#?}");
+    assert!(result
+        .notes
+        .iter()
+        .any(|n| n.contains("/k0_osc → /voice/k0_osc")));
+    assert_eq!(
+        bits(&before),
+        bits(&render(&r.resolve_text(HOST).unwrap(), &r))
+    );
+}
+
+/// A store whose sources are `/`-separated paths, as a filesystem resolver's are: a reference
+/// resolves beside the document that makes it, and a top-level one beside `base`.
+struct Paths {
+    base: &'static str,
+    texts: RefCell<BTreeMap<String, String>>,
+    samples: BTreeMap<String, SampleBuffer>,
+}
+
+fn normalize(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+impl ResourceResolver for Paths {
+    fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
+        (self.samples.get(&self.canonical(source, None)).cloned())
+            .ok_or_else(|| ResolveError::NotFound(source.to_string()))
+    }
+
+    fn resolve_text(&self, source: &str) -> Result<String, ResolveError> {
+        (self
+            .texts
+            .borrow()
+            .get(&self.canonical(source, None))
+            .cloned())
+        .ok_or_else(|| ResolveError::NotFound(source.to_string()))
+    }
+
+    fn write_text(&self, source: &str, text: &str) -> Result<(), ResolveError> {
+        let key = self.canonical(source, None);
+        self.texts.borrow_mut().insert(key, text.to_string());
+        Ok(())
+    }
+
+    fn create_text(&self, source: &str, text: &str) -> Result<Created, ResolveError> {
+        if self.resolve_text(source).is_ok() {
+            return Ok(Created::Taken);
+        }
+        self.write_text(source, text).map(|()| Created::Written)
+    }
+
+    fn canonical(&self, source: &str, referrer: Option<&str>) -> String {
+        if source.starts_with('/') {
+            return normalize(source);
+        }
+        let dir = match referrer {
+            Some(r) => r.rsplit_once('/').map_or("", |(dir, _)| dir),
+            None => self.base,
+        };
+        normalize(&format!("{dir}/{source}"))
+    }
+}
+
+#[test]
+fn resources_are_rewritten_relative_to_the_child() {
+    let mut doc = host();
+    doc["resources"]["kick"] = json!("drums/kick.wav");
+    let r = Paths {
+        base: "/songs",
+        texts: RefCell::new(BTreeMap::from([(
+            "/songs/host.json".to_string(),
+            doc.to_string(),
+        )])),
+        samples: BTreeMap::from([("/songs/drums/kick.wav".to_string(), kick())]),
+    };
+    let before = render(&r.resolve_text(HOST).unwrap(), &r);
+    let result = encapsulate_instrument_nodes(
+        HOST,
+        &cluster(),
+        "../patches/k0.json",
+        "k0",
+        None,
+        &Registry::builtin(),
+        &r,
+    )
+    .expect("the verb runs");
+    assert!(result.written, "{result:#?}");
+
+    let child = read(&r, "/patches/k0.json");
+    assert_eq!(
+        child["resources"],
+        json!({ "kick": "../songs/drums/kick.wav" })
+    );
+    let host = read(&r, HOST);
+    assert_eq!(host["resources"]["k0"], "../patches/k0.json");
+    // Nothing left in the host reads the sample, so its entry goes with the node.
+    assert!(host["resources"].get("kick").is_none(), "{host:#}");
+    assert!(result.notes.iter().any(|n| n.contains("`kick`")));
+    assert_eq!(
+        bits(&before),
+        bits(&render(&r.resolve_text(HOST).unwrap(), &r))
+    );
+}
+
+#[test]
+fn value_wires_crossing_the_cut_render_bit_identically() {
+    let doc = json!({
+        "format_version": 4,
+        "instrument": "values",
+        "interface": {
+            "inputs": { "level": { "type": "f32", "default": 0.8, "min": 0.0, "max": 1.0 } },
+            "outputs": { "main": { "from": "/v_amp" } }
+        },
+        "nodes": [
+            { "type": "mul_f32_value", "address": "/scale",
+              "inputs": { "a": 0.3, "b": { "from": "/level" } } },
+            { "type": "oscillator", "address": "/v_osc", "inputs": { "freq": 330.0 } },
+            { "type": "m2s", "address": "/v_lvl",
+              "inputs": { "in": { "from": "/scale" }, "mode": "Glide" } },
+            { "type": "m2s", "address": "/v_raw", "inputs": { "in": { "from": "/level" } } },
+            { "type": "mul_f32_signal", "address": "/v_amp",
+              "inputs": { "a": { "from": "/v_osc" }, "b": { "from": "/v_lvl" } } },
+            { "type": "mul_f32_signal", "address": "/v_out",
+              "inputs": { "a": { "from": "/v_amp" }, "b": { "from": "/v_raw" } } }
+        ]
+    });
+    let mut r = MemoryResolver::new();
+    r.insert_text(HOST, doc.to_string());
+    let before = render(&r.resolve_text(HOST).unwrap(), &r);
+    assert!(before.iter().flatten().any(|s| *s != 0.0));
+    let nodes: Vec<String> = ["/v_osc", "/v_lvl", "/v_raw", "/v_amp"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let result = encapsulate(&r, &nodes, None).expect("the verb runs");
+    assert!(result.written, "{result:#?}");
+    let child = read(&r, CHILD);
+    assert_eq!(child["interface"]["inputs"]["in"]["type"], "f32");
+    assert_eq!(
+        bits(&before),
+        bits(&render(&r.resolve_text(HOST).unwrap(), &r))
+    );
+}
+
+#[test]
+fn the_flattened_comparison_names_what_changed() {
+    let registry = Registry::builtin();
+    let r = store();
+    let load = |doc: &Value| {
+        load_instrument(&doc.to_string(), &registry, &super::Undecoded(&r))
+            .expect("loads")
+            .graph
+    };
+    let before = load(&host());
+    let mut changed = host();
+    changed["nodes"][2]["inputs"]["resonance"] = json!(0.6);
+    let none = std::collections::BTreeSet::new();
+    let why = super::same_flattened(&before, &load(&changed), &[], &none)
+        .expect_err("a changed literal is a different graph");
+    assert!(why.contains("/k0_filt"), "{why}");
+
+    let mut rewired = host();
+    rewired["nodes"][5]["inputs"]["a"] = json!({ "from": "/k0_pan.right" });
+    let why = super::same_flattened(&before, &load(&rewired), &[], &none)
+        .expect_err("a moved wire is a different graph");
+    assert!(why.contains("wiring"), "{why}");
+    assert!(super::same_flattened(&before, &load(&host()), &[], &none).is_ok());
+}
+
+#[test]
+fn a_nested_subpatch_moves_with_its_resource_and_renders_bit_identically() {
+    let fx = json!({
+        "format_version": 4,
+        "instrument": "fx",
+        "interface": {
+            "inputs": {
+                "in": { "type": "f32_buffer" },
+                "tone": { "type": "f32_buffer", "default": 900.0, "min": 20.0, "max": 20000.0 }
+            },
+            "outputs": { "out": { "from": "/filt.audio" } }
+        },
+        "nodes": [
+            { "type": "filter", "address": "/filt",
+              "inputs": { "audio": { "from": "/in" }, "cutoff": { "from": "/tone" } } }
+        ]
+    });
+    let doc = json!({
+        "format_version": 4,
+        "instrument": "nest",
+        "resources": { "fx": "fx.json" },
+        "interface": { "outputs": { "main": { "from": "/k0_fx.out" } } },
+        "nodes": [
+            { "type": "lfo", "address": "/lfo",
+              "inputs": { "rate": 2.0, "depth": 400.0, "center": 1200.0 } },
+            { "type": "oscillator", "address": "/k0_osc",
+              "inputs": { "freq": 220.0, "waveform": "Saw" } },
+            { "type": "subpatch", "address": "/k0_fx", "patch": "fx",
+              "inputs": { "in": { "from": "/k0_osc" }, "tone": { "from": "/lfo" } } }
+        ]
+    });
+    let mut r = MemoryResolver::new();
+    r.insert_text(HOST, doc.to_string());
+    r.insert_text("fx.json", fx.to_string());
+    let before = render(&r.resolve_text(HOST).unwrap(), &r);
+    assert!(before.iter().flatten().any(|s| *s != 0.0));
+    let nodes = vec!["/k0_osc".to_string(), "/k0_fx".to_string()];
+    let result = encapsulate(&r, &nodes, None).expect("the verb runs");
+    assert!(result.written, "{result:#?}");
+    let child = read(&r, CHILD);
+    assert_eq!(child["resources"], json!({ "fx": "fx.json" }));
+    // The pipe a face input is fed through copies the grandchild pipe's contract.
+    assert_eq!(
+        child["interface"]["inputs"]["tone"],
+        json!({ "type": "f32_buffer", "default": 900.0, "min": 20.0, "max": 20000.0 })
+    );
+    let host = read(&r, HOST);
+    assert!(host["resources"].get("fx").is_none(), "{host:#}");
+    assert_eq!(
+        bits(&before),
+        bits(&render(&r.resolve_text(HOST).unwrap(), &r))
+    );
+}

@@ -87,6 +87,10 @@ pub fn named_sources(tool: &str, args: &Value) -> Option<Vec<Named>> {
     };
     Some(match tool {
         names::DESCRIBE_OPERATORS => Vec::new(),
+        names::ENCAPSULATE_INSTRUMENT_NODES => ["source", "patch_source"]
+            .into_iter()
+            .filter_map(|key| text(key).map(Named::Document))
+            .collect(),
         names::COPY_INSTRUMENT => ["from", "to"]
             .into_iter()
             .filter_map(|key| text(key).map(Named::Document))
@@ -248,6 +252,11 @@ pub fn call_scoped<R: Resources>(
         names::REPLACE_INSTRUMENT_NODE => {
             edit!(args, ReplaceInstrumentNode, replace_instrument_node)
         }
+        names::ENCAPSULATE_INSTRUMENT_NODES => edit!(
+            args,
+            EncapsulateInstrumentNodes,
+            encapsulate_instrument_nodes
+        ),
         names::SET_INSTRUMENT_NODE_DESCRIPTION => edit!(
             args,
             SetInstrumentNodeDescription,

@@ -64,6 +64,12 @@ pub const REPLACE_INSTRUMENT_NODE: &str =
      address. A wire survives only where the new node has a same-named port that still accepts \
      it; every wire, input, constant, resource or bind key it drops is reported.";
 
+pub const ENCAPSULATE_INSTRUMENT_NODES: &str =
+    "Move `nodes` into a new child instrument written at `patch_source` and put one subpatch \
+     node in their place, at `address` or their shared name prefix. Wires crossing the cut \
+     become the child's pipes; literals and resources move as they are. Refused unless it \
+     renders the same; reports every moved address.";
+
 pub const SET_INSTRUMENT_NODE_DESCRIPTION: &str =
     "Set (or, omitting `description`, clear) a node's note.";
 

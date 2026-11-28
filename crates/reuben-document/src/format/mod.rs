@@ -3288,10 +3288,12 @@ fn generated_name(taken: impl Fn(&str) -> bool) -> String {
 }
 
 /// The pipe **type name** a [`PortType`] declares as, when the type has a pipe form
-/// — the one forward mapping shared by v1 migration ([`pipe_from_port`]) and the
-/// `from_graph` flatten ([`pipe_doc_from_descriptor`]); [`pipe_descriptor`] owns the reverse
+/// — the one forward mapping shared by v1 migration ([`pipe_from_port`]), the
+/// `from_graph` flatten ([`pipe_doc_from_descriptor`]) and the pipes
+/// [`encapsulate_instrument_nodes`](crate::edit::encapsulate_instrument_nodes) declares;
+/// [`pipe_descriptor`] owns the reverse
 /// (name → synthesized ports) and its arms must mirror this list.
-fn pipe_type_name(ty: &PortType) -> Option<String> {
+pub(crate) fn pipe_type_name(ty: &PortType) -> Option<String> {
     match ty {
         PortType::F32Buffer => Some("f32_buffer".to_string()),
         PortType::F32 => Some("f32".to_string()),
