@@ -77,8 +77,10 @@ pub const GET_ENGINE_METERS: &str =
     "Return the engine's levels at the audio device, one entry per output and input channel, as \
      peak_dbfs and rms_dbfs. Use it to check that an instrument makes sound (an output above the \
      -120 floor), is clipping (peak at or above 0), or hears its input. Peaks fall back at 12 dB \
-     a second and RMS averages over 0.3 s, so call it while the sound plays, not after. Fails \
-     fast if no engine is reachable.";
+     a second and RMS averages over 0.3 s, so call it while the sound plays, not after. \
+     render is the share of each audio callback's time budget it took to run: load averages over \
+     0.3 s, peak_load falls back over 2 s, and above 1 the sound drops out. Absent with no audio \
+     device. Fails fast if no engine is reachable.";
 
 pub const OPEN_INSTRUMENT: &str =
     "Stop playing the current instrument and load and play the one named `name`, a name \

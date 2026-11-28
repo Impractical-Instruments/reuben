@@ -25,7 +25,8 @@ use super::result::{
 };
 use super::wire::{
     over_long_batch_refusal, ChannelLevel, ControlArg, ControlMessage, DiagnosticsReport,
-    DocumentSnapshot, ListWhat, MetersReport, SwapReport, EMPTY_BATCH_REFUSAL, MAX_SEND_BATCH,
+    DocumentSnapshot, ListWhat, MetersReport, RenderLoad, SwapReport, EMPTY_BATCH_REFUSAL,
+    MAX_SEND_BATCH,
 };
 
 /// Audition a batch of control values on the running engine.
@@ -303,9 +304,10 @@ pub fn get_engine_meters(channel: &Channel) -> Result<Answer<MetersReport>, Refu
     // The tool is device-only; node levels are for a client that chose them with `SetProbes`.
     report.probes.clear();
     let summary = format!(
-        "peak/rms dBFS per channel; outputs: {}; inputs: {}",
+        "peak/rms dBFS per channel; outputs: {}; inputs: {}; render: {}",
         levels(&report.outputs),
-        levels(&report.inputs)
+        levels(&report.inputs),
+        render(report.render.as_ref())
     );
     Ok(Answer {
         output: report,
@@ -323,6 +325,17 @@ fn levels(channels: &[ChannelLevel]) -> String {
         .map(|level| format!("{:.1}/{:.1}", level.peak_dbfs, level.rms_dbfs))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// `load 0.25, peak 0.50, 666 us, 2 xruns`, or why there is none.
+fn render(load: Option<&RenderLoad>) -> String {
+    match load {
+        Some(load) => format!(
+            "load {:.2}, peak {:.2}, {:.0} us, {} xruns",
+            load.load, load.peak_load, load.render_us, load.xruns
+        ),
+        None => "none, no audio device".to_string(),
+    }
 }
 
 /// The one place a failed exchange becomes a refusal, so no two verbs classify it differently:

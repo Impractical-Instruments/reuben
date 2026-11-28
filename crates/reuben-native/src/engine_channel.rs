@@ -653,7 +653,8 @@ impl EngineHost for NativeHost {
 
     /// Relaxed loads into an owned report, like [`diagnostics`](Self::diagnostics).
     fn meters(&self) -> MetersReport {
-        let mut report = self.meters.report();
+        let xruns = self.diagnostics.output_xruns.load(Ordering::Relaxed);
+        let mut report = self.meters.report(xruns);
         report.probes = self.probes().report(Instant::now());
         report
     }

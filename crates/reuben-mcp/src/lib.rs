@@ -2150,6 +2150,12 @@ mod tests {
             inputs: vec![],
             frames: 48_000,
             probes: Vec::new(),
+            render: Some(engine::RenderLoad {
+                load: 0.25,
+                peak_load: 0.5,
+                render_us: 666.0,
+                xruns: 2,
+            }),
         };
         let result = block_on(
             server_with(FakeTransport::reachable().with_meters(report)).get_engine_meters(),
@@ -2164,11 +2170,32 @@ mod tests {
         assert_eq!(s["outputs"][1]["rms_dbfs"], serde_json::json!(-120.0));
         assert_eq!(s["inputs"], serde_json::json!([]));
         assert_eq!(s["frames"], serde_json::json!(48_000));
+        assert_eq!(
+            s["render"],
+            serde_json::json!({ "load": 0.25, "peak_load": 0.5, "render_us": 666.0, "xruns": 2 })
+        );
         let text = first_text(&result);
         assert!(
             text.contains("outputs: -0.5/-3.5, -120.0/-120.0; inputs: none"),
             "{text}"
         );
+        assert!(
+            text.contains("render: load 0.25, peak 0.50, 666 us, 2 xruns"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn get_engine_meters_says_an_engine_without_a_device_has_no_load() {
+        let result = block_on(
+            server_with(FakeTransport::reachable().with_meters(MetersReport::default()))
+                .get_engine_meters(),
+        )
+        .expect("result");
+        let s = result.structured_content.as_ref().expect("structured");
+        assert!(s.get("render").is_none(), "{s}");
+        let text = first_text(&result);
+        assert!(text.contains("render: none, no audio device"), "{text}");
     }
 
     #[test]
@@ -2186,7 +2213,7 @@ mod tests {
             .cloned()
             .collect();
         properties.sort();
-        assert_eq!(properties, ["frames", "inputs", "outputs"]);
+        assert_eq!(properties, ["frames", "inputs", "outputs", "render"]);
         let mut defs: Vec<_> = schema["$defs"]
             .as_object()
             .expect("defs")
@@ -2194,7 +2221,7 @@ mod tests {
             .cloned()
             .collect();
         defs.sort();
-        assert_eq!(defs, ["ChannelLevel"]);
+        assert_eq!(defs, ["ChannelLevel", "RenderLoad"]);
     }
 
     #[test]

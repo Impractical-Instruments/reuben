@@ -795,6 +795,33 @@ pub struct MetersReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(skip)]
     pub probes: Vec<ProbeLevels>,
+    /// How much of its real-time budget the audio callback uses. Absent when the engine renders
+    /// without an audio device, and so has no budget to measure against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<RenderLoad>,
+}
+
+/// The audio callback's load: the time each callback took to run (draining control, rendering
+/// the block, mapping it to device channels and metering it) over the time it had, the audio its
+/// block holds. Averaged and held on the audio thread, and a read changes nothing, so every client
+/// sees the same values whatever rate it polls at.
+//
+// The numbers are spelled out because this comment is advertised to a model as schema prose;
+// `the_advertised_load_names_its_constants` holds them to the constants.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct RenderLoad {
+    /// The share of the budget used, an exponential average with a 0.3 s time constant: 0.5 is
+    /// half, and above 1 the device is being starved.
+    pub load: f32,
+    /// The share one callback used, held at the highest and falling back toward the latest with
+    /// a 2 s time constant, so one slow callback shows for seconds.
+    pub peak_load: f32,
+    /// The time one callback took to run, in microseconds, averaged like load. Compares the cost
+    /// of two instruments at the same block size.
+    pub render_us: f32,
+    /// Callbacks that ran over their budget since the engine started, each one an audible
+    /// dropout.
+    pub xruns: u64,
 }
 
 /// One probed node's levels: a [`PortLevel`] per Signal output port, in port order.
@@ -856,6 +883,13 @@ pub const METER_CEILING_DBFS: f32 = 60.0;
 /// How fast a [`ChannelLevel::peak_dbfs`] falls back, in dB per second, and the time constant of
 /// [`ChannelLevel::rms_dbfs`]'s average, in seconds. Defined by the meter in `reuben-core`.
 pub use reuben_core::meter::{PEAK_FALL_DB_PER_SEC, RMS_WINDOW_SECS};
+/// The time constant of [`RenderLoad::load`]'s and [`RenderLoad::render_us`]'s averages, in
+/// seconds: long enough that one slow callback does not swamp the reading, short enough that a
+/// load that climbs shows within a poll or two.
+pub const LOAD_WINDOW_SECS: f32 = 0.3;
+/// The time constant [`RenderLoad::peak_load`] falls back toward the latest callback's share with,
+/// in seconds: long enough that a display polling a few times a second sees one slow callback.
+pub const LOAD_PEAK_FALL_SECS: f32 = 2.0;
 
 /// The longest line either end of the engine channel reads, newline included. A line is one
 /// request or one response, and the largest is a `call`'s answer describing a whole document: tens
@@ -1113,6 +1147,7 @@ mod tests {
             }],
             frames: 96_000,
             probes: Vec::new(),
+            render: None,
         }
     }
 
@@ -1621,7 +1656,7 @@ mod tests {
     }
 
     #[test]
-    fn a_report_without_probes_serializes_as_before() {
+    fn a_report_without_probes_or_load_leaves_them_out_of_the_json() {
         let v = serde_json::to_value(meters_report()).expect("as value");
         assert_eq!(
             v,
@@ -1667,6 +1702,54 @@ mod tests {
             ..MetersReport::default()
         };
         assert_one_line_response_round_trip(&Response::Meters(report));
+    }
+
+    #[test]
+    fn a_render_load_rides_beside_the_levels_and_an_older_engine_reads_as_none() {
+        let mut report = meters_report();
+        report.render = Some(RenderLoad {
+            load: 0.25,
+            peak_load: 0.5,
+            render_us: 666.5,
+            xruns: 2,
+        });
+        let v = serde_json::to_value(&report).expect("as value");
+        assert_eq!(
+            v["render"],
+            serde_json::json!({ "load": 0.25, "peak_load": 0.5, "render_us": 666.5, "xruns": 2 })
+        );
+        assert_one_line_response_round_trip(&Response::Meters(report));
+
+        let older = r#"{"reply":"meters","outputs":[],"inputs":[],"frames":0}"#;
+        let Ok(Response::Meters(older)) = serde_json::from_str::<Response>(older) else {
+            panic!("an older engine's report still parses");
+        };
+        assert_eq!(older.render, None);
+    }
+
+    /// The load prose is advertised to a model, so it spells its time constants out rather than
+    /// linking the constants; this keeps the two from drifting apart.
+    #[test]
+    fn the_advertised_load_names_its_constants() {
+        let schema = serde_json::to_value(schemars::schema_for!(RenderLoad)).expect("schema");
+        let described = |at: &str| {
+            schema
+                .pointer(at)
+                .and_then(|d| d.as_str())
+                .expect("described")
+                .replace('\n', " ")
+        };
+        let load = described("/properties/load/description");
+        assert!(load.contains(&format!("{LOAD_WINDOW_SECS} s")), "{load}");
+        let peak = described("/properties/peak_load/description");
+        assert!(peak.contains(&format!("{LOAD_PEAK_FALL_SECS} s")), "{peak}");
+        let tool = crate::engine::prose::GET_ENGINE_METERS;
+        for spelled in [
+            format!("load averages over {LOAD_WINDOW_SECS} s"),
+            format!("peak_load falls back over {LOAD_PEAK_FALL_SECS} s"),
+        ] {
+            assert!(tool.contains(&spelled), "{spelled} not in {tool}");
+        }
     }
 
     /// The level prose is advertised to a model, so it spells the numbers out rather than linking
