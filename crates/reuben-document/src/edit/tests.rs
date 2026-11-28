@@ -2525,13 +2525,14 @@ fn target_accepts_the_pipe_address_the_report_echoes() {
     );
 }
 
-/// The dedupe is on a slot that was *written*. A slot a first move could not move is still a slot a
-/// second move can — the two arrive with different contracts, because they are fed by different
-/// ports — so blocking it on the first attempt loses the second entirely.
+/// The mirror of the case a single consumer decides: a bare pipe feeding `filter.cutoff`
+/// (exponential `[20..20000]`) and `filter.resonance` (linear `[0..1]`) has no range both accept, so
+/// there is nothing to size a move against — a skip that names the pipe, not a seed driven below
+/// one port's floor or past the other's ceiling by whichever move ran first.
 #[test]
-fn a_slot_a_move_could_not_write_stays_open_to_the_next_move() {
-    let resolver = resolver_with(&seed_piped(
-        json!({ "p": { "type": "f32", "default": 20000.0 } }),
+fn a_bare_pipe_whose_consumers_share_no_range_is_skipped_and_says_why() {
+    let src = seed_piped(
+        json!({ "p": { "type": "f32", "default": 8000.0 } }),
         json!([
             { "type": "oscillator", "address": "/osc" },
             { "type": "filter", "address": "/f",
@@ -2540,22 +2541,137 @@ fn a_slot_a_move_could_not_write_stays_open_to_the_next_move() {
             { "type": "mul_f32_signal", "address": "/amp",
               "inputs": { "a": { "from": "/f" }, "b": 0.5 } }
         ]),
-    ));
-    // `harsher` is saturator.drive up; filter.cutoff up; filter.resonance up. Against `cutoff`'s
-    // 20..20000 the seed is already at the ceiling — a skip; against `resonance`'s 0..1 it is not.
+    );
+    let resolver = resolver_with(&src);
     let result = by_intent(&resolver, "harsher", None, &[]);
 
-    assert!(
-        result.zoom.contains("/p.in 20000 → 1"),
-        "the second move still reached the slot: {}",
+    assert_eq!(
+        readback(&resolver)["interface"]["inputs"]["p"]["default"],
+        json!(8000.0),
+        "{}",
         result.zoom
     );
     assert!(
         result
             .zoom
-            .starts_with("harsher (timbral): 1 applied, 2 skipped"),
+            .starts_with("harsher (timbral): 0 applied, 3 skipped"),
+        "no saturator node, so every move is a skip: {}",
+        result.zoom
+    );
+    assert!(
+        result
+            .zoom
+            .contains("`/p` feeds ports whose ranges share no value")
+            && result.zoom.contains("`/f.cutoff` [20..20000]")
+            && result.zoom.contains("`/f.resonance` [0..1]"),
+        "the skip names the pipe and each consumer's range: {}",
+        result.zoom
+    );
+}
+
+/// Ranges that overlap leave a range every consumer accepts: the seed is sized against `[20..8000]`,
+/// the narrower ceiling, whichever consumer's move arrives first.
+#[test]
+fn a_bare_pipe_with_overlapping_consumers_is_sized_by_the_intersection() {
+    for order in [["filter", "resonator"], ["resonator", "filter"]] {
+        let node = |t: &str| match t {
+            "filter" => json!({ "type": "filter", "address": "/f",
+                "inputs": { "audio": { "from": "/osc" }, "cutoff": { "from": "/p" } } }),
+            _ => json!({ "type": "resonator", "address": "/r",
+                "inputs": { "freq": { "from": "/p" } } }),
+        };
+        let resolver = resolver_with(&seed_piped(
+            json!({ "p": { "type": "f32", "default": 6000.0 } }),
+            json!([
+                { "type": "oscillator", "address": "/osc" },
+                node(order[0]),
+                node(order[1]),
+                { "type": "mul_f32_signal", "address": "/amp",
+                  "inputs": { "a": { "from": "/osc" }, "b": 0.5 } }
+            ]),
+        ));
+        let result = by_intent(&resolver, "brighter", None, &[]);
+
+        // ×1.5 would be 9000: past the resonator's ceiling, so it lands on it.
+        assert_eq!(
+            readback(&resolver)["interface"]["inputs"]["p"]["default"],
+            json!(8000.0),
+            "{order:?}: {}",
+            result.zoom
+        );
+    }
+}
+
+/// Consumers that overlap in range but disagree on response have no one curve to inherit.
+#[test]
+fn a_bare_pipe_whose_consumers_disagree_on_curve_is_skipped_and_says_why() {
+    let resolver = resolver_with(&seed_piped(
+        json!({ "p": { "type": "f32", "default": 500.0 } }),
+        json!([
+            { "type": "oscillator", "address": "/osc" },
+            { "type": "filter", "address": "/f",
+              "inputs": { "audio": { "from": "/osc" }, "cutoff": { "from": "/p" } } },
+            { "type": "lfo", "address": "/l", "inputs": { "center": { "from": "/p" } } },
+            { "type": "mul_f32_signal", "address": "/amp",
+              "inputs": { "a": { "from": "/f" }, "b": 0.5 } }
+        ]),
+    ));
+    let result = by_intent(&resolver, "brighter", None, &[]);
+
+    assert_eq!(
+        readback(&resolver)["interface"]["inputs"]["p"]["default"],
+        json!(500.0)
+    );
+    assert!(
+        result
+            .zoom
+            .contains("`/p` feeds ports that disagree on response")
+            && result.zoom.contains("`/f.cutoff` exponential")
+            && result.zoom.contains("`/l.center` linear"),
         "{}",
         result.zoom
+    );
+}
+
+/// A pipe that declares everything, and a bare pipe with one consumer, size exactly as the single
+/// port says — the intersection of one port is that port.
+#[test]
+fn full_declaration_and_a_single_consumer_size_as_before() {
+    let two = |pipe: serde_json::Value| {
+        seed_piped(
+            json!({ "p": pipe }),
+            json!([
+                { "type": "oscillator", "address": "/osc" },
+                { "type": "filter", "address": "/f",
+                  "inputs": { "audio": { "from": "/osc" }, "cutoff": { "from": "/p" },
+                              "resonance": { "from": "/p" } } },
+                { "type": "mul_f32_signal", "address": "/amp",
+                  "inputs": { "a": { "from": "/f" }, "b": 0.5 } }
+            ]),
+        )
+    };
+    // Fully declared: the pipe's own 100..4000 linear range wins over both consumers.
+    let resolver = resolver_with(&two(
+        json!({ "type": "f32", "min": 100.0, "max": 4000.0, "curve": "lin", "default": 1000.0 }),
+    ));
+    let result = by_intent(&resolver, "brighter", None, &[]);
+    assert!(result.zoom.contains("/p.in 1000 → 1975"), "{}", result.zoom);
+
+    // One consumer, bare: the port's `[20..20000]` exponential.
+    let resolver = resolver_with(&seed_piped(
+        json!({ "p": { "type": "f32", "default": 1000.0 } }),
+        json!([
+            { "type": "oscillator", "address": "/osc" },
+            { "type": "filter", "address": "/f",
+              "inputs": { "audio": { "from": "/osc" }, "cutoff": { "from": "/p" } } },
+            { "type": "mul_f32_signal", "address": "/amp",
+              "inputs": { "a": { "from": "/f" }, "b": 0.5 } }
+        ]),
+    ));
+    by_intent(&resolver, "brighter", None, &[]);
+    assert_eq!(
+        readback(&resolver)["interface"]["inputs"]["p"]["default"],
+        json!(1500.0)
     );
 }
 
