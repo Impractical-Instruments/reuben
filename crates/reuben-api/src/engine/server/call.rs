@@ -161,7 +161,7 @@ pub(super) fn handle_call(state: &ChannelState, tool: &str, args: Value) -> Resp
     if let Some(message) = another_instruments_surface(state, tool, &named, open.as_ref()) {
         return Response::Refused { message };
     }
-    if let Some(message) = not_an_instrument_name(tool, &args) {
+    if let Some(message) = not_an_instrument_child(tool, &args) {
         return Response::Refused { message };
     }
     let staged = state.store.inner();
@@ -196,23 +196,21 @@ pub(super) fn handle_call(state: &ChannelState, tool: &str, args: Value) -> Resp
             staged.discard();
             Response::Called { output, summary }
         }
-        // Only an instrument file is made here: a create named otherwise would leave a document
-        // where `list` offers nothing, or under a sample's name.
-        CallKind::Create { source } if !source.ends_with(".json") => {
-            staged.discard();
-            Response::Refused {
-                message: format!("`{source}` does not end in .json; nothing was written"),
+        CallKind::Create { source } => {
+            if let Some(message) = not_an_instrument_name(&source) {
+                staged.discard();
+                return Response::Refused { message };
+            }
+            match staged.commit() {
+                Ok(()) => Response::Called { output, summary },
+                Err(e) => not_written(
+                    state,
+                    &source,
+                    vec![diag(in_client_terms(e.to_string(), &named))],
+                    Vec::new(),
+                ),
             }
         }
-        CallKind::Create { source } => match staged.commit() {
-            Ok(()) => Response::Called { output, summary },
-            Err(e) => not_written(
-                state,
-                &source,
-                vec![diag(in_client_terms(e.to_string(), &named))],
-                Vec::new(),
-            ),
-        },
         CallKind::Edit { source } => {
             let canonical = state.store.canonical(&source, None);
             let surface = open
@@ -227,15 +225,19 @@ pub(super) fn handle_call(state: &ChannelState, tool: &str, args: Value) -> Resp
     }
 }
 
-/// Why an encapsulate may not run: the child it makes is named other than `.json`, which a
-/// document made here must be, as for a create.
-fn not_an_instrument_name(tool: &str, args: &Value) -> Option<String> {
+/// Why a document a call makes may not be named `source`. Only an instrument file is made here: a
+/// document named otherwise would sit where `list` offers nothing, or under a sample's name.
+fn not_an_instrument_name(source: &str) -> Option<String> {
+    (!source.ends_with(".json"))
+        .then(|| format!("`{source}` does not end in .json; nothing was written"))
+}
+
+/// [`not_an_instrument_name`] for the document an edit also makes: an encapsulate's child.
+fn not_an_instrument_child(tool: &str, args: &Value) -> Option<String> {
     if tool != names::ENCAPSULATE_INSTRUMENT_NODES {
         return None;
     }
-    let child = args.get("patch_source").and_then(Value::as_str)?;
-    (!child.ends_with(".json"))
-        .then(|| format!("`{child}` does not end in .json; nothing was written"))
+    not_an_instrument_name(args.get("patch_source").and_then(Value::as_str)?)
 }
 
 /// Whether `tool` may name one of the open instrument's surface docs: the surface verbs, and a

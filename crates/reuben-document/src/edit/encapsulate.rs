@@ -24,12 +24,15 @@ const SEPARATORS: [char; 2] = ['_', '-'];
 /// typed as the port it fed, carrying that port's range and default, or the host pipe's when the
 /// wire came from one; each port read from outside becomes an output pipe. The `subpatch` node is
 /// wired from the same sources, and every consumer reads the same port through it. Literals move
-/// as they are. Each resource the set reads moves with it, its path spelled from the child.
+/// as they are. Each resource the set reads moves with it, its path spelled from the child; the
+/// host keeps its row and the `subpatch` node binds the child's id to it, so a document nesting
+/// the host and binding that id still reaches the moved node.
 ///
 /// Refused, with nothing written, when a node is missing or is one of the host's own interface
 /// input pipes, when anything is already at `patch_source`, when `source` does not load, or when
-/// the edit would change what plays: the host after the edit must flatten to the graph it
-/// flattened to before, with only the moved addresses changed. The host is validated whole, as
+/// the patch would change apart from addresses: the host after the edit must flatten to the graph
+/// it flattened to before, with only the moved addresses changed. A moved `pattern` whose choices
+/// follow its address therefore passes, and is reported. The host is validated whole, as
 /// every edit is, and the child must load on its own; the child is written only alongside the
 /// host.
 pub fn encapsulate_instrument_nodes(
@@ -172,6 +175,16 @@ fn shared_prefix(names: &[&str]) -> Option<usize> {
                 n.get(..i) == Some(&first[..i]) && n[i..].starts_with(SEPARATORS.as_slice())
             })
         })
+}
+
+/// Whether a `pattern` node's choices cannot depend on its address: its text is a literal with no
+/// `?` or `|`. A wired text can change live, so it may use either.
+fn fixed_choices(node: &NodeDoc) -> bool {
+    match node.inputs.get("pat") {
+        Some(InputValue::Symbol(text)) => !text.contains(['?', '|']),
+        Some(InputValue::Wire { .. }) => false,
+        _ => true,
+    }
 }
 
 /// The first of `candidates` not `taken`, else the last one suffixed `_2`, `_3`, ….
@@ -345,6 +358,15 @@ impl Cut {
              swaps in"
                 .to_string(),
         );
+        for &i in set {
+            let node = &doc.nodes[i];
+            if node.type_name == "pattern" && !fixed_choices(node) {
+                cut.notes.push(format!(
+                    "{}'s random choices (`?`, `|`) will differ: they follow the node's address",
+                    node.address
+                ));
+            }
+        }
         Ok(cut)
     }
 
@@ -585,7 +607,7 @@ impl Cut {
     }
 
     /// Give the child every resource the set reads, spelled from the child, and the host the
-    /// child's; drop each host resource nothing left in the host reads.
+    /// child's. The host keeps its own rows, and the `subpatch` node binds each moved id to them.
     fn move_resources(
         &mut self,
         resolver: &dyn ResourceResolver,
@@ -617,24 +639,23 @@ impl Cut {
             .push(format!("host resource `{patch_name}` = `{spelled}`"));
         self.host.resources.insert(patch_name.to_string(), spelled);
 
-        let still_read: BTreeSet<&String> = (self.host.nodes.iter())
-            .flat_map(|n| {
-                let refs = n
-                    .resource_refs()
-                    .into_iter()
-                    .filter_map(|(_, id)| id.as_ref());
-                refs.chain(n.bind.values())
-            })
+        // Each moved id is bound to the host's own row, so a document that nests the host and
+        // binds that id still reaches the moved node through the child.
+        let bind: BTreeMap<String, String> = (self.child.resources.keys())
+            .map(|id| (id.clone(), id.clone()))
             .collect();
-        let dropped: Vec<String> = (self.used.iter())
-            .filter(|id| !still_read.contains(id) && self.host.resources.contains_key(*id))
-            .cloned()
-            .collect();
-        for id in dropped {
-            self.host.resources.remove(&id);
+        if !bind.is_empty() {
+            let ids: Vec<&str> = bind.keys().map(String::as_str).collect();
             self.notes.push(format!(
-                "dropped the host's resource `{id}`: nothing left in the host reads it"
+                "{} binds `{}` to the host's own resource(s), so a document nesting the host can \
+                 still bind them",
+                self.sub,
+                ids.join("`, `")
             ));
+            let sub = (self.host.nodes.iter_mut())
+                .find(|n| n.address == self.sub)
+                .expect("replace_in_host placed the subpatch node");
+            sub.bind = bind;
         }
         Ok(())
     }

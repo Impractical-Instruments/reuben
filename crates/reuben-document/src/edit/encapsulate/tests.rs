@@ -91,6 +91,11 @@ const BLOCKS: usize = 40;
 
 /// Every master channel `text` renders over [`BLOCKS`] blocks, its references read through `r`.
 fn render(text: &str, r: &dyn ResourceResolver) -> Vec<Vec<f32>> {
+    render_for(text, r, BLOCKS)
+}
+
+/// [`render`] over `blocks` blocks.
+fn render_for(text: &str, r: &dyn ResourceResolver, blocks: usize) -> Vec<Vec<f32>> {
     let loaded = load_instrument(text, &Registry::builtin(), r).expect("loads");
     let mut plan =
         Plan::instantiate(loaded.graph, AudioConfig::new(48_000.0, BLOCK)).expect("instantiates");
@@ -99,7 +104,7 @@ fn render(text: &str, r: &dyn ResourceResolver) -> Vec<Vec<f32>> {
     let mut master: Vec<Vec<f32>> = (0..channels).map(|_| vec![0.0; BLOCK]).collect();
     let mut out: Vec<Vec<f32>> = (0..channels).map(|_| Vec::new()).collect();
     let mut outbound = Vec::new();
-    for _ in 0..BLOCKS {
+    for _ in 0..blocks {
         renderer.render_block_multi(&mut plan, &[], &[], &mut master, &mut outbound);
         for (chan, sink) in master.iter().zip(out.iter_mut()) {
             sink.extend_from_slice(chan);
@@ -396,8 +401,9 @@ fn resources_are_rewritten_relative_to_the_child() {
     );
     let host = read(&r, HOST);
     assert_eq!(host["resources"]["k0"], "../patches/k0.json");
-    // Nothing left in the host reads the sample, so its entry goes with the node.
-    assert!(host["resources"].get("kick").is_none(), "{host:#}");
+    // The host keeps its row, and the subpatch binds the child's id to it.
+    assert_eq!(host["resources"]["kick"], "drums/kick.wav", "{host:#}");
+    assert_eq!(host["nodes"][1]["bind"], json!({ "kick": "kick" }));
     assert!(result.notes.iter().any(|n| n.contains("`kick`")));
     assert_eq!(
         bits(&before),
@@ -517,9 +523,139 @@ fn a_nested_subpatch_moves_with_its_resource_and_renders_bit_identically() {
         json!({ "type": "f32_buffer", "default": 900.0, "min": 20.0, "max": 20000.0 })
     );
     let host = read(&r, HOST);
-    assert!(host["resources"].get("fx").is_none(), "{host:#}");
+    assert_eq!(host["resources"]["fx"], "fx.json", "{host:#}");
+    assert_eq!(host["nodes"][1]["bind"], json!({ "fx": "fx" }));
     assert_eq!(
         bits(&before),
         bits(&render(&r.resolve_text(HOST).unwrap(), &r))
+    );
+}
+
+#[test]
+fn a_document_nesting_the_host_still_binds_a_moved_resource() {
+    // `outer.json` nests the host and plays its own sample wherever the host reads `kick`.
+    let outer = json!({
+        "format_version": 4,
+        "instrument": "outer",
+        "resources": { "host": HOST, "snare": "snare.wav" },
+        "interface": { "outputs": { "main": { "from": "/h.aux" } } },
+        "nodes": [
+            { "type": "subpatch", "address": "/h", "patch": "host", "bind": { "kick": "snare" } }
+        ]
+    });
+    let mut r = store();
+    r.insert_text("outer.json", outer.to_string());
+    let snare: Vec<f32> = (0..4800).map(|i| ((i % 31) as f32 / 31.0) - 0.5).collect();
+    r.insert_sample("snare.wav", SampleBuffer::new(vec![snare], 48_000.0));
+    let before = render(&r.resolve_text("outer.json").unwrap(), &r);
+    assert!(before.iter().flatten().any(|s| *s != 0.0));
+
+    let result = encapsulate(&r, &cluster(), None).expect("the verb runs");
+    assert!(result.written, "{result:#?}");
+    let host = read(&r, HOST);
+    assert_eq!(host["resources"]["kick"], "kick.wav", "{host:#}");
+    assert_eq!(host["nodes"][1]["bind"], json!({ "kick": "kick" }));
+    assert_eq!(
+        bits(&before),
+        bits(&render(&r.resolve_text("outer.json").unwrap(), &r))
+    );
+}
+
+#[test]
+fn a_moved_pattern_whose_choices_follow_its_address_is_reported() {
+    let doc = json!({
+        "format_version": 4,
+        "instrument": "patterns",
+        "interface": {
+            "inputs": { "text": { "type": "str", "default": "0 2" } },
+            "outputs": { "main": { "from": "/p_osc" } }
+        },
+        "nodes": [
+            { "type": "clock", "address": "/clock" },
+            { "type": "pattern", "address": "/p_dice", "inputs": { "pat": "0 [2|4] 5?",
+              "phase": { "from": "/clock.phase" } } },
+            { "type": "pattern", "address": "/p_plain", "inputs": { "pat": "0 2 4",
+              "phase": { "from": "/clock.phase" } } },
+            { "type": "pattern", "address": "/p_live", "inputs": { "pat": { "from": "/text" },
+              "phase": { "from": "/clock.phase" } } },
+            { "type": "oscillator", "address": "/p_osc" }
+        ]
+    });
+    let mut r = MemoryResolver::new();
+    r.insert_text(HOST, doc.to_string());
+    let nodes: Vec<String> = ["/p_dice", "/p_plain", "/p_live", "/p_osc"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let result = encapsulate(&r, &nodes, None).expect("the verb runs");
+    assert!(result.written, "{result:#?}");
+    let about = |address: &str| {
+        result
+            .notes
+            .iter()
+            .any(|n| n.contains(address) && n.contains("random choices"))
+    };
+    assert!(about("/p_dice"), "{:#?}", result.notes);
+    assert!(
+        about("/p_live"),
+        "its text can change, so it may use randomness"
+    );
+    assert!(!about("/p_plain"), "{:#?}", result.notes);
+    assert!(!about("/p_osc"));
+}
+
+/// `instruments/pattern-melody.json` with its voice: a clock's `i32` beat, the host's `str`
+/// pattern and `i32` key pipes, a `PatternMode` enum pipe, and the pattern's note stream all
+/// cross the cut.
+fn melody() -> MemoryResolver {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../instruments/");
+    let text = |name: &str| std::fs::read_to_string(format!("{root}{name}")).expect(name);
+    let mut doc: Value = serde_json::from_str(&text("pattern-melody.json")).unwrap();
+    doc["interface"]["inputs"]["mode"] = json!({ "type": "PatternMode", "default": "Degree" });
+    doc["nodes"][1]["inputs"]["mode"] = json!({ "from": "/mode" });
+    let mut r = MemoryResolver::new();
+    r.insert_text(HOST, doc.to_string());
+    r.insert_text(
+        "voices/acid-bass-voice.json",
+        text("voices/acid-bass-voice.json"),
+    );
+    r
+}
+
+#[test]
+fn int_enum_str_and_note_wires_crossing_the_cut_render_bit_identically() {
+    let r = melody();
+    let blocks = 400;
+    let before = render_for(&r.resolve_text(HOST).unwrap(), &r, blocks);
+    assert!(before.iter().flatten().any(|s| *s != 0.0));
+    let nodes: Vec<String> = ["/melody", "/harmony"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let result = encapsulate(&r, &nodes, Some("/m")).expect("the verb runs");
+    assert!(result.written, "{result:#?}");
+    let child = read(&r, CHILD);
+    let types: Vec<&str> = (child["interface"]["inputs"].as_object().unwrap().values())
+        .map(|p| p["type"].as_str().unwrap())
+        .collect();
+    for ty in ["i32", "str", "PatternMode", "f32_buffer"] {
+        assert!(types.contains(&ty), "no {ty} pipe: {child:#}");
+    }
+    assert_eq!(child["interface"]["inputs"]["beat"]["type"], "i32");
+    assert_eq!(
+        bits(&before),
+        bits(&render_for(&r.resolve_text(HOST).unwrap(), &r, blocks))
+    );
+
+    // The note stream crosses the other way when the Voicer moves instead.
+    let r = melody();
+    let nodes: Vec<String> = ["/voicer", "/out"].iter().map(|s| s.to_string()).collect();
+    let result = encapsulate(&r, &nodes, Some("/v")).expect("the verb runs");
+    assert!(result.written, "{result:#?}");
+    let child = read(&r, CHILD);
+    assert_eq!(child["interface"]["inputs"]["notes"]["type"], "note");
+    assert_eq!(
+        bits(&before),
+        bits(&render_for(&r.resolve_text(HOST).unwrap(), &r, blocks))
     );
 }
