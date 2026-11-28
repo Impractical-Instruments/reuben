@@ -1678,7 +1678,7 @@ fn a_node_resource_names_an_id_the_table_has_on_a_node_that_exists() {
         &registry,
         &resolver,
     )
-    .expect("the slot is a resource slot");
+    .expect("the node and the id exist");
     assert!(!wrong.written);
     assert_eq!(readback(&resolver), before);
 }

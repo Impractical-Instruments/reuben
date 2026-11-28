@@ -25,6 +25,7 @@ use self::interface::{Adding, PipeEdit};
 use self::model::{fields, pipe_field, Control, Drafts, Holds, Step, Target};
 use self::resources::ResourceEdit;
 use crate::edit::{self, Verb};
+use crate::feedback::Feedback;
 use crate::sends::{self, Live, Replies};
 use crate::session::Session;
 
@@ -225,7 +226,7 @@ impl Inspector {
 
     /// Write `edit` to the viewed document, against the content hash `expect`, or against the
     /// document on screen now when `None`. Returns whether it landed; why it did not is the
-    /// session's [`Feedback`](crate::feedback::Feedback).
+    /// session's [`Feedback`].
     fn commit(
         &mut self,
         edit: Edit,
@@ -245,7 +246,12 @@ impl Inspector {
             None => edit::write(session, channel, &source, verb),
         };
         self.error = None;
-        let landed = matches!(result, Ok(result) if result.written);
+        let landed = matches!(&result, Ok(result) if result.written);
+        if let (Edit::Resource(ResourceEdit::Slot { .. }), Ok(result)) = (&added, &result) {
+            if let Some(noted) = Feedback::noted(&source, result) {
+                *session.feedback_mut() = Some(noted);
+            }
+        }
         match (landed, added) {
             (true, Edit::Pipe(added)) => self.adding.added(&added),
             (true, Edit::Resource(ResourceEdit::Add { .. })) => self.resource.added(),
@@ -279,7 +285,6 @@ mod tests {
     use crate::canvas::Gesture;
     use crate::controls::Controls;
     use crate::engine::Engine;
-    use crate::feedback::Feedback;
     use crate::session::test_support::{Rig, Scratch};
     use crate::session::Status;
 

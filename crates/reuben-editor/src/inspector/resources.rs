@@ -44,9 +44,28 @@ pub enum ResourceEdit {
     /// The node at `address` reading `id` through `slot`.
     Slot {
         address: String,
-        slot: String,
+        slot: Slot,
         id: String,
     },
+}
+
+/// The three ways a node reads a resource.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Slot {
+    Sample,
+    Voice,
+    Patch,
+}
+
+impl Slot {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "sample" => Some(Slot::Sample),
+            "voice" => Some(Slot::Voice),
+            "patch" => Some(Slot::Patch),
+            _ => None,
+        }
+    }
 }
 
 impl ResourceEdit {
@@ -75,15 +94,15 @@ impl ResourceEdit {
                 },
             ),
             ResourceEdit::Slot { address, slot, id } => {
-                let named = |of: &str| (slot == of).then(|| id.clone());
+                let named = |of: Slot| (slot == of).then(|| id.clone());
                 Verb::of(
                     names::REPLACE_INSTRUMENT_NODE,
                     &ReplaceInstrumentNode {
                         source,
                         address,
-                        sample: named("sample"),
-                        voice: named("voice"),
-                        patch: named("patch"),
+                        sample: named(Slot::Sample),
+                        voice: named(Slot::Voice),
+                        patch: named(Slot::Patch),
                         expect,
                         ..Default::default()
                     },
@@ -484,7 +503,9 @@ pub fn slots(
                         }
                     });
                 ui.end_row();
-                if let Some(id) = picked.filter(|id| Some(id) != held.as_ref()) {
+                if let Some((id, slot)) =
+                    (picked.filter(|id| Some(id) != held.as_ref())).zip(Slot::parse(&slot))
+                {
                     let edit = ResourceEdit::Slot {
                         address: node.address.clone(),
                         slot,
@@ -755,7 +776,7 @@ mod tests {
                 &mut inspector,
                 ResourceEdit::Slot {
                     address: "/cloud".into(),
-                    slot: "sample".into(),
+                    slot: Slot::Sample,
                     id: "second_take".into(),
                 },
             );
@@ -867,16 +888,29 @@ mod tests {
                 },
             );
 
+            let wired = |rig: &Rig| {
+                (viewed(rig).nodes.into_iter())
+                    .find(|node| node.address == "/verb")
+                    .expect("the node is there")
+                    .inputs
+                    .iter()
+                    .any(|input| input.name == "tone")
+            };
+            assert!(wired(&rig), "the host wires `tone` before the repoint");
             landed(
                 &mut rig,
                 &mut inspector,
                 ResourceEdit::Slot {
                     address: "/verb".into(),
-                    slot: "patch".into(),
+                    slot: Slot::Patch,
                     id: "bare".into(),
                 },
             );
             assert_eq!(readers(&viewed(&rig), "bare"), ["/verb"]);
+            assert!(
+                !wired(&rig),
+                "the wire into the pipe the new patch lacks is gone"
+            );
             let held = rig.session.feedback().expect("the cut is reported");
             assert!(
                 held.details().iter().any(|line| line.contains("tone")),
