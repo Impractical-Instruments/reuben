@@ -16,11 +16,10 @@
 //! captures each root's tone count at press time, so a mid-hold `size` change can't orphan a
 //! note-off. A re-press of a held root releases its old chord before sounding the new one, so
 //! every note-on is paired with exactly one note-off. A degree two held chords share is sounded
-//! once: its note-on goes out when the first chord claims it, its note-off when the last lets go,
-//! so the Voicer never doubles a pitch. Past twelve held roots, a press first
-//! releases the least recently pressed root's tones, so no tone hangs and nothing grows on the
-//! render thread. Emits one note stream, upstream of the
-//! Voicer that fans it out to voices.
+//! once: its note-on goes out when the first chord claims it, its note-off when the last lets
+//! go, so the Voicer never doubles a pitch. Past twelve held roots, a press first releases the
+//! least recently pressed root's tones, so no tone hangs and nothing grows on the render thread.
+//! Emits one note stream, upstream of the Voicer that fans it out to voices.
 //!
 //! - input 0: `set` (`Note`) — a degree note; velocity > 0 = note-on, else note-off. The degree
 //!   is the chord root.
@@ -171,7 +170,7 @@ impl Operator for Chord {
                 }
                 self.held.push(Held { root, tones, count });
             } else {
-                // Release: emit a note-off for each tone of the matching held root, if any.
+                // Release the matching held root, if any.
                 if let Some(idx) = self.held.iter().position(|h| h.root == root) {
                     let h = self.held.remove(idx);
                     Self::release(io, frame, &self.held, &h);
