@@ -8,9 +8,9 @@
 //! one it drives:
 //!
 //! - the **authoring/control** half — called from anywhere, off-thread, where the budget is
-//!   irrelevant and every type is serialized to a consumer. [`authoring`] is document work,
+//!   irrelevant and every type is serialized to a consumer. [`authoring`] is document work, and
 //!   [`engine`] is reaching a *running* engine (swap, control, status, diagnostics) from either end
-//!   of the engine channel, and [`tools`] is the roster the two are advertised through.
+//!   of the engine channel.
 //! - [`render`] — called from the audio callback, where a conversion per block *is* the cost.
 //!
 //! A browser worklet or a bare-metal embedder takes `default-features = false,
@@ -57,9 +57,6 @@ pub mod staged;
 
 #[cfg(feature = "authoring")]
 pub mod surface;
-
-#[cfg(feature = "authoring")]
-pub mod tools;
 
 #[cfg(feature = "fs-resolver")]
 pub mod codegen;

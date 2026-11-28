@@ -1,6 +1,7 @@
 //! The MIDI map as the table shows it: one row per control of the open instrument's map, what
 //! checking it against the instrument found, and the edit each of the table's gestures asks for.
 
+use reuben_agent_tools::names;
 use reuben_api::authoring::{
     Boundary, MoveInstrumentSurfaceControl, RemoveInstrumentSurfaceControl,
     SetInstrumentSurfaceControl, SurfaceView,
@@ -8,7 +9,6 @@ use reuben_api::authoring::{
 use reuben_api::surface::{
     check_midi_control, MidiKind, MidiSource, NumberPattern, SurfaceControl, SurfaceKind,
 };
-use reuben_api::tools::names;
 
 use crate::edit::Verb;
 

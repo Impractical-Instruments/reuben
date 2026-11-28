@@ -9,8 +9,10 @@ use std::net::{SocketAddr, TcpStream};
 
 use reuben_api::engine::{
     Channel, ChannelError, TcpTransport, Token, DEFAULT_CONNECT_TIMEOUT, DEFAULT_ENGINE_ADDR,
-    ENGINE_UNREACHABLE_GUIDANCE,
+    ENGINE_UNREACHABLE,
 };
+
+use reuben_agent_tools::guidance::START_THE_ENGINE;
 
 use crate::engine::{start_headless, EngineConfig, Instrument, RunningEngine, StartError};
 use crate::engine_channel::lexical_absolute;
@@ -95,7 +97,7 @@ impl fmt::Display for ReachError {
             ReachError::Unreachable { addr } => {
                 write!(
                     f,
-                    "{ENGINE_UNREACHABLE_GUIDANCE} (nothing answered at {addr})"
+                    "{ENGINE_UNREACHABLE} {START_THE_ENGINE} (nothing answered at {addr})"
                 )
             }
             ReachError::NotAServer { addr, why } => write!(
@@ -293,8 +295,8 @@ mod tests {
     use std::net::TcpListener;
     use std::path::Path;
 
-    use reuben_api::engine::{call_tool, DocumentSnapshot, ENGINE_UNREACHABLE_GUIDANCE};
-    use reuben_api::tools::names;
+    use reuben_agent_tools::names;
+    use reuben_api::engine::{call_tool, DocumentSnapshot};
     use serde_json::json;
 
     use super::*;
@@ -457,7 +459,8 @@ mod tests {
         .expect("no fallback");
         assert!(matches!(err, ReachError::Unreachable { .. }), "{err:?}");
         let shown = err.to_string();
-        assert!(shown.contains(ENGINE_UNREACHABLE_GUIDANCE), "{shown}");
+        assert!(shown.contains(ENGINE_UNREACHABLE), "{shown}");
+        assert!(shown.contains(START_THE_ENGINE), "{shown}");
         assert!(shown.contains(&addr), "{shown}");
     }
 

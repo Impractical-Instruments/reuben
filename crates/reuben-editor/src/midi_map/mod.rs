@@ -10,12 +10,12 @@ mod model;
 mod view;
 
 use eframe::egui;
+use reuben_agent_tools::names;
 use reuben_api::authoring::{
     Boundary, DescribeBoundary, DescribeInstrumentSurface, EditResult, Refusal, SurfaceView,
 };
 use reuben_api::engine::{call_tool, Channel, Event};
 use reuben_api::surface::SurfaceKind;
-use reuben_api::tools::names;
 
 pub use self::model::{verb, Action};
 use self::model::{MidiMapModel, Row};

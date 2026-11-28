@@ -34,11 +34,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use eframe::egui::{self, Pos2, Rect, Sense, Vec2};
+use reuben_agent_tools::names;
 use reuben_api::authoring::{
     Diag, EditResult, InstrumentStructure, LayoutPosition, Refusal, WireCompatibility, WireVerdicts,
 };
 use reuben_api::engine::{call_tool, Channel, ProbeLevels};
-use reuben_api::tools::names;
 
 use self::camera::Camera;
 pub use self::gesture::Gesture;

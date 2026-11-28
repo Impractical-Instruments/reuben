@@ -14,6 +14,8 @@ description = "Removable native layer for reuben: live audio (cpal) + OSC-in (UD
 # (`FsResolver`, which brings `hound` with it) filling the server's resource seam. Both halves, so
 # the default feature set plus the resolver and the client transport.
 reuben-api = { path = "../reuben-api", features = ["fs-resolver", "tcp"] }
+# The verb names `call_tool` is addressed by. Only the names: the CLI advertises no roster.
+reuben-agent-tools = { path = "../reuben-agent-tools" }
 # Shared operator-contract spec types + validation, single-sourced with the macro.
 reuben-contract = { path = "../reuben-contract" }
 cpal.workspace = true

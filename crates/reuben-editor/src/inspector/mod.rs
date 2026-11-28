@@ -13,12 +13,12 @@ mod model;
 mod resources;
 mod view;
 
+use reuben_agent_tools::names;
 use reuben_api::authoring::{
     RemoveInstrumentConstant, ReplaceInstrumentNode, SetInstrumentConstant,
     SetInstrumentDescription, SetInstrumentInput, SetInstrumentName, SetInstrumentNodeDescription,
 };
 use reuben_api::engine::{Channel, ControlSendMessage};
-use reuben_api::tools::names;
 use serde_json::Value;
 
 use self::interface::{Adding, PipeEdit};

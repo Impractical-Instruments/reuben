@@ -1,6 +1,6 @@
 //! reuben-mcp — the per-conversation MCP stdio sidecar.
 //!
-//! A [`ServerHandler`] with a tool router over the [`reuben_api::tools::CONTRACTS`] roster. Only
+//! A [`ServerHandler`] with a tool router over the [`reuben_agent_tools::CONTRACTS`] roster. Only
 //! `describe_operators` answers in-process, through [`reuben_api::authoring`]: it reads no file.
 //! Every other tool reaches a user-owned `reuben play` through [`reuben_api::engine`], over the
 //! loopback transport in [`EngineLink`]. The engine verbs keep their own requests; every document
@@ -12,21 +12,21 @@
 //! shapes, the guards and the glosses belong to the window, so a second door inherits them rather
 //! than reimplementing them.
 //!
-//! That includes the per-tool `description` sentences, which the window owns too. rmcp's `#[tool]`
+//! That includes the per-tool `description` sentences, which `reuben-agent-tools` owns. rmcp's `#[tool]`
 //! does take a string **literal** there and cannot name a const, so the attribute is left off and
-//! `stamp_window_prose` writes the window's sentence onto the built router instead — the same
-//! prose the CLI and the browser read, rather than a copy per door.
+//! `stamp_roster_prose` writes the roster's sentence onto the built router instead, rather than a
+//! copy per door.
 //!
 //! The `name` argument is literal-only for the same reason, so the roster spelling is written out
 //! once per tool here — redundantly, since rmcp defaults a route's name to the method's own ident
 //! and every method is already named for its verb, but written anyway so the wire name is read off
 //! the attribute rather than inferred from a default. Nothing about that literal is coupled to the
-//! roster, and `stamp_window_prose`'s two assertions are what stand in for the coupling: at
+//! roster, and `stamp_roster_prose`'s two assertions are what stand in for the coupling: at
 //! construction, in both directions, refusing to start rather than serve a surface that is not the
 //! roster.
 //!
 //! Everywhere the door names a contract as a *value* rather than as a route key it writes
-//! [`reuben_api::tools::names`](mod@reuben_api::tools::names) instead, so the window dropping that
+//! [`reuben_agent_tools::names`](mod@reuben_agent_tools::names) instead, so the roster dropping that
 //! contract is a compile error here. Non-test source does so for each verb it relays as a `call`,
 //! and for the roster verbs it does not serve.
 //!
@@ -44,9 +44,10 @@ use rmcp::model::{
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler, ServiceExt};
 
+use reuben_agent_tools::guidance;
+use reuben_agent_tools::names;
 use reuben_api::authoring::{self, Answer, EditResult, Refusal};
 use reuben_api::engine;
-use reuben_api::tools::names;
 use serde::Serialize;
 
 mod engine_link;
@@ -57,7 +58,6 @@ pub use reuben_api::engine::{TcpTransport, DEFAULT_CONNECT_TIMEOUT};
 /// channel a fake transport plugs into, and the payloads it carries.
 pub use reuben_api::engine::{
     Channel, ChannelError, Conflict, DocumentSnapshot, SwapOutcome, Transport,
-    ENGINE_UNREACHABLE_GUIDANCE,
 };
 
 /// The tool surface this door advertises, in roster order — the exact spellings on `tools/list`,
@@ -67,10 +67,10 @@ pub fn tool_names() -> Vec<&'static str> {
 }
 
 /// The contracts this door routes: the roster, less host-only verbs.
-fn served_contracts() -> impl Iterator<Item = &'static reuben_api::tools::Contract> {
-    reuben_api::tools::CONTRACTS
+fn served_contracts() -> impl Iterator<Item = &'static reuben_agent_tools::Contract> {
+    reuben_agent_tools::CONTRACTS
         .iter()
-        .filter(|c| c.kind != reuben_api::tools::ContractKind::Host)
+        .filter(|c| c.kind != reuben_agent_tools::ContractKind::Host)
 }
 
 pub use reuben_api::engine::{ENGINE_ADDR_ENV, ENGINE_TOKEN_ENV};
@@ -333,7 +333,7 @@ impl ReubenServer {
     /// a fake engine-channel transport.
     pub fn with_engine(engine: EngineLink) -> Self {
         let mut tool_router = Self::tool_router();
-        stamp_window_prose(&mut tool_router);
+        stamp_roster_prose(&mut tool_router);
         Self {
             tool_router,
             engine,
@@ -367,7 +367,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::DescribeInstrument>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::DESCRIBE_INSTRUMENT,
             &p,
             self.engine.channel(),
@@ -384,7 +384,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::ValidateInstrument>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::VALIDATE_INSTRUMENT,
             &p,
             self.engine.channel(),
@@ -419,7 +419,9 @@ impl ReubenServer {
     )]
     async fn get_engine_status(&self) -> Result<CallToolResult, McpError> {
         // The door names itself: its own version is the one identity the window cannot know.
-        let answer = engine::get_engine_status(self.engine.channel(), env!("CARGO_PKG_VERSION"));
+        let mut answer =
+            engine::get_engine_status(self.engine.channel(), env!("CARGO_PKG_VERSION"));
+        guidance::guide_status(&mut answer);
         structured_ok(&answer.output, answer.summary)
     }
 
@@ -432,7 +434,12 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<engine::OpenInstrument>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::open_instrument(&p, self.engine.channel()))
+        let mut answer = match engine::open_instrument(&p, self.engine.channel()) {
+            Ok(answer) => answer,
+            Err(refusal) => return answered::<engine::SwapResult>(Err(refusal)),
+        };
+        guidance::guide_swap(&mut answer);
+        structured_ok(&answer.output, answer.summary)
     }
 
     #[tool(
@@ -480,7 +487,7 @@ impl ReubenServer {
     //
     // One roster entry per window verb, and nothing else. The `expect` guard, the write-iff-valid
     // pipeline, the swap of an accepted edit, the projection echo and the one-line gloss all run on
-    // the engine's side, and the advertised sentence lives behind `authoring`. What the door still
+    // the engine's side, and the advertised sentence lives in the roster. What the door still
     // owns is the roster spelling, the advertised schema, and the isError decision.
 
     #[tool(
@@ -491,7 +498,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::NewInstrument>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::NEW_INSTRUMENT,
             &p,
             self.engine.channel(),
@@ -506,7 +513,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::SetInstrumentName>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::SET_INSTRUMENT_NAME,
             &p,
             self.engine.channel(),
@@ -521,7 +528,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::SetInstrumentDescription>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::SET_INSTRUMENT_DESCRIPTION,
             &p,
             self.engine.channel(),
@@ -536,7 +543,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::AddInstrumentNode>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::ADD_INSTRUMENT_NODE,
             &p,
             self.engine.channel(),
@@ -551,7 +558,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::RemoveInstrumentNode>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::REMOVE_INSTRUMENT_NODE,
             &p,
             self.engine.channel(),
@@ -566,7 +573,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::RenameInstrumentNode>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::RENAME_INSTRUMENT_NODE,
             &p,
             self.engine.channel(),
@@ -581,7 +588,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::ReplaceInstrumentNode>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::REPLACE_INSTRUMENT_NODE,
             &p,
             self.engine.channel(),
@@ -596,7 +603,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::EncapsulateInstrumentNodes>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::ENCAPSULATE_INSTRUMENT_NODES,
             &p,
             self.engine.channel(),
@@ -611,7 +618,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::SetInstrumentNodeDescription>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::SET_INSTRUMENT_NODE_DESCRIPTION,
             &p,
             self.engine.channel(),
@@ -626,7 +633,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::SetInstrumentInput>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::SET_INSTRUMENT_INPUT,
             &p,
             self.engine.channel(),
@@ -641,7 +648,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::SetInstrumentInputsByIntent>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::SET_INSTRUMENT_INPUTS_BY_INTENT,
             &p,
             self.engine.channel(),
@@ -656,7 +663,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::WireInstrumentInput>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::WIRE_INSTRUMENT_INPUT,
             &p,
             self.engine.channel(),
@@ -671,7 +678,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::UnwireInstrumentInput>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::UNWIRE_INSTRUMENT_INPUT,
             &p,
             self.engine.channel(),
@@ -686,7 +693,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::SetInstrumentConstant>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::SET_INSTRUMENT_CONSTANT,
             &p,
             self.engine.channel(),
@@ -701,7 +708,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::RemoveInstrumentConstant>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::REMOVE_INSTRUMENT_CONSTANT,
             &p,
             self.engine.channel(),
@@ -716,7 +723,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::AddInstrumentInterfaceInput>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::ADD_INSTRUMENT_INTERFACE_INPUT,
             &p,
             self.engine.channel(),
@@ -731,7 +738,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::AddInstrumentInterfaceOutput>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::ADD_INSTRUMENT_INTERFACE_OUTPUT,
             &p,
             self.engine.channel(),
@@ -746,7 +753,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::RemoveInstrumentInterfacePipe>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::REMOVE_INSTRUMENT_INTERFACE_INPUT,
             &p,
             self.engine.channel(),
@@ -761,7 +768,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::RemoveInstrumentInterfacePipe>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::REMOVE_INSTRUMENT_INTERFACE_OUTPUT,
             &p,
             self.engine.channel(),
@@ -776,7 +783,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::SetInstrumentInterfaceInputMeta>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::SET_INSTRUMENT_INTERFACE_INPUT_META,
             &p,
             self.engine.channel(),
@@ -791,7 +798,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::SetInstrumentInterfaceOutputMeta>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::SET_INSTRUMENT_INTERFACE_OUTPUT_META,
             &p,
             self.engine.channel(),
@@ -806,7 +813,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::ClearInstrumentInterfaceMeta>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::CLEAR_INSTRUMENT_INTERFACE_META,
             &p,
             self.engine.channel(),
@@ -821,7 +828,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::AddInstrumentResource>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::ADD_INSTRUMENT_RESOURCE,
             &p,
             self.engine.channel(),
@@ -836,7 +843,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::RemoveInstrumentResource>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::REMOVE_INSTRUMENT_RESOURCE,
             &p,
             self.engine.channel(),
@@ -852,7 +859,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::DescribeInstrumentSurface>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::DESCRIBE_INSTRUMENT_SURFACE,
             &p,
             self.engine.channel(),
@@ -867,7 +874,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::SetInstrumentSurfaceControl>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::SET_INSTRUMENT_SURFACE_CONTROL,
             &p,
             self.engine.channel(),
@@ -882,7 +889,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::RemoveInstrumentSurfaceControl>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::REMOVE_INSTRUMENT_SURFACE_CONTROL,
             &p,
             self.engine.channel(),
@@ -897,7 +904,7 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::MoveInstrumentSurfaceControl>,
     ) -> Result<CallToolResult, McpError> {
-        answered(engine::call_tool(
+        called(engine::call_tool(
             names::MOVE_INSTRUMENT_SURFACE_CONTROL,
             &p,
             self.engine.channel(),
@@ -905,15 +912,15 @@ impl ReubenServer {
     }
 }
 
-/// Write the window's sentence onto every tool the router carries.
+/// Write the roster's sentence onto every tool the router carries.
 ///
-/// The sentences belong to the window with the argument and result types they describe, but rmcp's
+/// The sentences belong to the roster, not to the window that serves the verbs, but rmcp's
 /// `#[tool]` takes a string **literal** for `description` and so cannot name a const. Stamping the
 /// built router is the way to hold both: the attribute is left off entirely, and what the door
 /// advertises is decided in one place for every door. Without this the macro falls back to each
-/// method's rustdoc, which is written for a Rust reader — so `advertises_the_window_prose` asserts
+/// method's rustdoc, which is written for a Rust reader — so `advertises_the_roster_prose` asserts
 /// the stamp actually landed rather than trusting it.
-fn stamp_window_prose(router: &mut ToolRouter<ReubenServer>) {
+fn stamp_roster_prose(router: &mut ToolRouter<ReubenServer>) {
     // These two assertions are also what makes the advertised surface *be* the roster, in both
     // directions and at construction: a route the roster does not name keeps rmcp's rustdoc
     // fallback and hands Rust-reader prose to a model, and a roster verb no route serves is
@@ -924,7 +931,7 @@ fn stamp_window_prose(router: &mut ToolRouter<ReubenServer>) {
         .map
         .keys()
         .filter(|name| {
-            !reuben_api::tools::CONTRACTS
+            !reuben_agent_tools::CONTRACTS
                 .iter()
                 .any(|contract| contract.name == name.as_ref())
         })
@@ -932,14 +939,14 @@ fn stamp_window_prose(router: &mut ToolRouter<ReubenServer>) {
         .collect();
     assert!(
         unstamped.is_empty(),
-        "these tools are not on the window's roster and would advertise their rustdoc: \
+        "these tools are not on the roster and would advertise their rustdoc: \
          {unstamped:?}"
     );
 
     for contract in served_contracts() {
         let route = router.map.get_mut(contract.name).unwrap_or_else(|| {
             panic!(
-                "the window serves `{}`, but no tool advertises it",
+                "the roster names `{}`, but no tool advertises it",
                 contract.name
             )
         });
@@ -1035,9 +1042,18 @@ fn answered<T: Serialize>(answer: Result<Answer<T>, Refusal>) -> Result<CallTool
     match answer {
         Ok(answer) => structured_ok(&answer.output, answer.summary),
         Err(refusal) => Ok(CallToolResult::error(vec![ContentBlock::text(
-            refusal.message,
+            guidance::guide_refusal(refusal).message,
         )])),
     }
+}
+
+/// [`answered`] for a verb relayed as a `call`, whose edit report may need the roster's advice.
+fn called(answer: Result<Answer<serde_json::Value>, Refusal>) -> Result<CallToolResult, McpError> {
+    let answer = answer.map(|mut answer| {
+        guidance::guide_edit(&mut answer);
+        answer
+    });
+    answered(answer)
 }
 
 /// The one `outputSchema` every document verb advertises. Derived here rather than at each
@@ -1063,12 +1079,12 @@ pub async fn serve_stdio(engine: EngineLink) -> Result<(), Box<dyn std::error::E
 mod tests {
     use super::*;
 
+    use reuben_agent_tools::names;
     use reuben_api::authoring::{Diag, Report};
     use reuben_api::engine::{
         ChannelLevel, ControlArg, ControlMessage, DiagnosticsReport, DiffSummary, HeldSwap,
         MetersReport, Request, Response, SwapReport, DEFAULT_ENGINE_ADDR,
     };
-    use reuben_api::tools::names;
     use std::io;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -1570,7 +1586,7 @@ mod tests {
             &engine::SendOutput { sent: 2 },
         );
         for (case, guidance) in [
-            ("unreachable", Some(ENGINE_UNREACHABLE_GUIDANCE.to_string())),
+            ("unreachable", Some(guidance::engine_unreachable())),
             ("reachable", None),
         ] {
             assert_payload_conforms(
@@ -1667,13 +1683,13 @@ mod tests {
             let text = std::fs::read_to_string(path)
                 .unwrap_or_else(|e| panic!("read the {} at {path}: {e}", entry.noun));
             assert_eq!(
-                reuben_api::tools::unserved_verbs(&text),
+                reuben_agent_tools::unserved_verbs(&text),
                 Vec::<&str>::new(),
                 "{} sends a model to a verb no contract serves",
                 entry.uri
             );
             assert_eq!(
-                reuben_api::tools::unserved_verbs(entry.description),
+                reuben_agent_tools::unserved_verbs(entry.description),
                 Vec::<&str>::new(),
                 "{}'s advertised description sends a model to a verb no contract serves",
                 entry.uri
@@ -1684,12 +1700,12 @@ mod tests {
     #[test]
     fn the_instructions_send_a_model_only_to_verbs_the_roster_serves() {
         // The gist names verbs and is handed to every model that connects, so it is prose with
-        // the same failure mode as an advertised sentence — and `stamp_window_prose`'s refusal
+        // the same failure mode as an advertised sentence — and `stamp_roster_prose`'s refusal
         // cannot see it, because that compares route keys and never reads inside a string. A verb
         // fully retired upstream (contract and route together) leaves the rest of this door
         // compiling and every other test green while the gist still tells a model to call it.
         assert_eq!(
-            reuben_api::tools::unserved_verbs(INSTRUCTIONS),
+            reuben_agent_tools::unserved_verbs(INSTRUCTIONS),
             Vec::<&str>::new(),
             "the server instructions send a model to a verb no contract serves"
         );
@@ -2330,7 +2346,7 @@ mod tests {
         let server = ReubenServer::new();
         let tools = server.tool_router.list_all();
         // The walk below proves nothing over an empty router. That the router *is* the roster is
-        // not asserted here — `stamp_window_prose` refuses to construct this server otherwise, so
+        // not asserted here — `stamp_roster_prose` refuses to construct this server otherwise, so
         // a length comparison would be a tautology dressed as a check.
         assert!(
             !tools.is_empty(),
@@ -2431,6 +2447,55 @@ mod tests {
         ] {
             assert!(text.contains(expected), "{expected:?} missing from {text}");
         }
+    }
+
+    /// The held summary reaches a model whole: the window states the fact, the roster adds the
+    /// next step.
+    #[test]
+    fn open_instrument_held_summary_is_the_full_text() {
+        let fake = FakeTransport::reachable().with_open(Response::Held(HeldSwap {
+            requested: "instruments/groovebox.json".to_string(),
+            playing: Some("instruments/acid-techno.json".to_string()),
+            content_hash: "00c0ffee".to_string(),
+        }));
+        let result = block_on(server_with(fake).open_instrument(Parameters(open_pad(None))))
+            .expect("open returns a result");
+        assert_eq!(
+            first_text(&result),
+            "not installed yet: the engine is embedded in reuben-editor, whose user has been \
+             asked whether to open instruments/groovebox.json; instruments/acid-techno.json \
+             keeps playing. Not a failure and not worth retrying — check get_current_instrument \
+             later: its source becomes instruments/groovebox.json if they accept"
+        );
+    }
+
+    /// An edit with nothing open says so in the window's words, and the roster adds how to fix it.
+    #[test]
+    fn an_edit_with_no_open_document_is_told_to_open_one() {
+        let output = serde_json::json!({
+            "written": false,
+            "hash": "",
+            "report": {
+                "ok": false,
+                "errors": [{ "message": reuben_api::engine::NO_DOCUMENT_OPEN }],
+                "warnings": [],
+            },
+            "zoom": "",
+        });
+        let fake = FakeTransport::reachable().with_call(
+            names::SET_INSTRUMENT_NAME,
+            Response::Called {
+                output,
+                summary: "refused".to_string(),
+            },
+        );
+        let result = block_on(server_with(fake).set_instrument_name(Parameters(rename_args())))
+            .expect("returns a result");
+        let s = result.structured_content.expect("structured payload");
+        assert_eq!(
+            s["report"]["errors"][0]["message"],
+            "no instrument document is open; open one with `open_instrument` to edit it"
+        );
     }
 
     /// The arguments `set_instrument_name` carries in the tests below.
@@ -2579,7 +2644,7 @@ mod tests {
             let result = result.expect("returns a result");
             assert_eq!(result.is_error, Some(true), "{result:?}");
             assert!(
-                first_text(&result).contains(ENGINE_UNREACHABLE_GUIDANCE),
+                first_text(&result).contains(&guidance::engine_unreachable()),
                 "the refusal carries the start-the-engine guidance: {result:?}"
             );
         }

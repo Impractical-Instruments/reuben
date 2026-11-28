@@ -1,5 +1,6 @@
 //! What a finished gesture on the canvas asks of the document, and the one authoring verb each is.
 
+use reuben_agent_tools::names;
 use reuben_api::authoring::{
     AddInstrumentNode, EditResult, LayoutPosition, LayoutTarget, OutputTarget, Refusal,
     RemoveInstrumentInterfacePipe, RemoveInstrumentNode, RenameInstrumentNode, SetInstrumentLayout,
@@ -7,7 +8,6 @@ use reuben_api::authoring::{
     WireTarget,
 };
 use reuben_api::engine::Channel;
-use reuben_api::tools::names;
 
 use super::graph::{Graph, Item, PortRef};
 use crate::edit::{self, Verb};

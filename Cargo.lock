@@ -3442,6 +3442,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
+name = "reuben-agent-tools"
+version = "0.0.0"
+dependencies = [
+ "reuben-api",
+ "serde_json",
+]
+
+[[package]]
 name = "reuben-api"
 version = "0.0.0"
 dependencies = [
@@ -3510,6 +3518,7 @@ dependencies = [
  "clap",
  "eframe",
  "egui_kittest",
+ "reuben-agent-tools",
  "reuben-api",
  "reuben-mcp",
  "reuben-native",
@@ -3539,6 +3548,7 @@ dependencies = [
 name = "reuben-mcp"
 version = "0.0.0"
 dependencies = [
+ "reuben-agent-tools",
  "reuben-api",
  "reuben-guide",
  "reuben-native",
@@ -3559,6 +3569,7 @@ dependencies = [
  "libc",
  "midir",
  "notify",
+ "reuben-agent-tools",
  "reuben-api",
  "reuben-contract",
  "reuben-pattern",

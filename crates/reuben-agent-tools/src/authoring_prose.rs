@@ -1,7 +1,7 @@
 //! The one sentence each authoring verb is advertised by — the tool-level `description` a door
 //! puts in front of a model.
 //!
-//! What a door still decides is how to *carry* it — MCP stamps these onto its tool roster, a
+//! What a consumer still decides is how to *carry* it — MCP stamps these onto its tool roster, a
 //! generated wrapper writes them into its manifest — and a door whose surface is not the roster
 //! (the native CLI's five merged subcommands) advertises its own help instead.
 //!

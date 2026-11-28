@@ -60,16 +60,17 @@ synonyms.
 
 ## Repo map
 
-Eleven crates. The engine is two of them — `reuben-core` (render) and `reuben-document` (authoring)
+Twelve crates. The engine is two of them — `reuben-core` (render) and `reuben-document` (authoring)
 — and together they are ~35k lines; enter through the module that owns the concept, not a search.
 
 | Crate | Owns |
 | --- | --- |
 | `reuben-core` | The render half of the engine: the portable, OS-free path from a `Plan` to a block of audio. No OS dependencies, and it names no crate above it. |
 | `reuben-document` | The authoring half: the instrument format and its loader, the edit verbs, the projections, and the off-thread Coordinator. Sits above `reuben-core` and imports upward. |
-| `reuben-api` | The one window every consumer goes through: the authoring verbs, the engine verbs (swap/control/status/diagnostics) and both ends of the engine channel, plus the tool roster and its advertised prose. Two feature halves — `authoring` (off-thread, serialized) and `render` (the `RenderSide`/`RenderSlot` pair a host drives per block, plus `install_graph`; `no_std`, cross-built for bare metal) — plus the resource seam the authoring half calls and the default-off `fs-resolver` reference implementation of it. |
+| `reuben-api` | The one window every consumer goes through: the authoring verbs, the engine verbs (swap/control/status/diagnostics) and both ends of the engine channel. Its refusals say what is wrong and never name an agent tool or a host command. Two feature halves — `authoring` (off-thread, serialized) and `render` (the `RenderSide`/`RenderSlot` pair a host drives per block, plus `install_graph`; `no_std`, cross-built for bare metal) — plus the resource seam the authoring half calls and the default-off `fs-resolver` reference implementation of it. |
 | `reuben-native` | The removable native layer: cpal audio + input, OSC/UDP decode, the `reuben` CLI. Reaches the engine through nothing but the window, render half included. |
-| `reuben-mcp` | The per-conversation MCP stdio sidecar: the roster, the stdio transport, the engine-channel socket. Reaches `reuben-core` through nothing but the window. The only member allowed an async runtime (rmcp + tokio). |
+| `reuben-agent-tools` | The tools advertised to an AI agent: the roster (`CONTRACTS`, `names`), the sentence each verb is advertised by, and the next-step guidance (`guidance`) added beside the window's neutral refusals. The window carries no list of its verbs; the roster is advertised by `reuben-mcp`, and `reuben-native` and `reuben-editor` take its verb-name constants (`names`) to address the server's generic `call`. Depends on the window's authoring half only. |
+| `reuben-mcp` | The per-conversation MCP stdio sidecar: serves the `reuben-agent-tools` roster over the stdio transport and the engine-channel socket. Reaches `reuben-core` through nothing but the window. The only member allowed an async runtime (rmcp + tokio). |
 | `reuben-contract` | The single source of an Operator's port/constant contract, shared by the macro and scaffold. |
 | `reuben-macros` | `operator_contract!` — emits the index consts *and* the `Descriptor` from one declaration. |
 | `reuben-editor` | The desktop instrument editor (eframe/egui). Outside `default-members`; its own CI job builds and lints it. |

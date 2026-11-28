@@ -9,7 +9,6 @@ use serde_json::{json, Value};
 
 use crate::authoring::*;
 use crate::surface::{surface_hash, SurfaceDoc, SurfaceKind};
-use crate::tools::names;
 
 /// Sources are exact keys. An instrument `<stem>.json` keeps its surface docs at
 /// `surfaces/<stem><suffix>.json`, unless the store is built to keep none.
@@ -102,7 +101,7 @@ fn refused(store: &DocumentHistory<MemoryStore>, tool: &str, args: Value) -> Str
 
 fn describe(store: &DocumentHistory<MemoryStore>, surface: &str) -> SurfaceView {
     let called = call(
-        names::DESCRIBE_INSTRUMENT_SURFACE,
+        "describe_instrument_surface",
         json!({"source": "synth.json", "surface": surface}),
         store,
     )
@@ -123,7 +122,7 @@ fn set(control: Value, index: Option<usize>) -> Value {
 fn set_appends_a_midi_control_and_creates_the_map() {
     let store = store();
     let called = call(
-        names::SET_INSTRUMENT_SURFACE_CONTROL,
+        "set_instrument_surface_control",
         set(
             json!({"bind": "cutoff", "midi": {"kind": "cc", "channel": 1, "cc": 74}}),
             None,
@@ -156,7 +155,7 @@ fn set_replaces_at_index() {
     ]));
     let result = edit(
         &store,
-        names::SET_INSTRUMENT_SURFACE_CONTROL,
+        "set_instrument_surface_control",
         set(
             json!({"bind": "notes", "midi": {"kind": "note", "channel": 1}}),
             Some(1),
@@ -182,7 +181,7 @@ fn set_refuses_a_control_that_would_not_route() {
     let before = text(&store, MAP);
     let result = edit(
         &store,
-        names::SET_INSTRUMENT_SURFACE_CONTROL,
+        "set_instrument_surface_control",
         set(
             json!({"bind": "mode", "midi": {"kind": "cc", "channel": 1, "cc": 74}}),
             None,
@@ -210,18 +209,18 @@ fn a_stale_expect_writes_nothing() {
     let current = surface_hash(&map(&store));
     for (tool, mut args) in [
         (
-            names::SET_INSTRUMENT_SURFACE_CONTROL,
+            "set_instrument_surface_control",
             set(
                 json!({"bind": "cutoff", "midi": {"kind": "cc", "channel": 2, "cc": 74}}),
                 None,
             ),
         ),
         (
-            names::REMOVE_INSTRUMENT_SURFACE_CONTROL,
+            "remove_instrument_surface_control",
             json!({"source": "synth.json", "surface": "midi", "index": 0}),
         ),
         (
-            names::MOVE_INSTRUMENT_SURFACE_CONTROL,
+            "move_instrument_surface_control",
             json!({"source": "synth.json", "surface": "midi", "from": 0, "to": 1}),
         ),
     ] {
@@ -240,7 +239,7 @@ fn a_stale_expect_writes_nothing() {
         None,
     );
     args["expect"] = json!(current);
-    assert!(edit(&store, names::SET_INSTRUMENT_SURFACE_CONTROL, args).written);
+    assert!(edit(&store, "set_instrument_surface_control", args).written);
 }
 
 #[test]
@@ -251,7 +250,7 @@ fn an_expect_on_a_missing_doc_says_it_does_not_exist() {
         None,
     );
     args["expect"] = json!("0000000000000000");
-    let result = edit(&store, names::SET_INSTRUMENT_SURFACE_CONTROL, args);
+    let result = edit(&store, "set_instrument_surface_control", args);
     assert!(!result.written);
     assert_eq!(result.hash, "");
     let message = &result.report.errors[0].message;
@@ -267,7 +266,7 @@ fn an_expect_on_a_missing_doc_says_it_does_not_exist() {
         None,
     );
     args["expect"] = json!("");
-    assert!(edit(&store, names::SET_INSTRUMENT_SURFACE_CONTROL, args).written);
+    assert!(edit(&store, "set_instrument_surface_control", args).written);
 }
 
 #[test]
@@ -283,18 +282,18 @@ fn a_map_that_does_not_parse_is_never_overwritten() {
         store.inner().write_text(MAP, broken).unwrap();
         for (tool, args) in [
             (
-                names::SET_INSTRUMENT_SURFACE_CONTROL,
+                "set_instrument_surface_control",
                 set(
                     json!({"bind": "cutoff", "midi": {"kind": "cc", "channel": 1, "cc": 74}}),
                     None,
                 ),
             ),
             (
-                names::REMOVE_INSTRUMENT_SURFACE_CONTROL,
+                "remove_instrument_surface_control",
                 json!({"source": "synth.json", "surface": "midi", "index": 0}),
             ),
             (
-                names::MOVE_INSTRUMENT_SURFACE_CONTROL,
+                "move_instrument_surface_control",
                 json!({"source": "synth.json", "surface": "midi", "from": 0, "to": 0}),
             ),
         ] {
@@ -327,7 +326,7 @@ fn remove_and_move_reorder_and_out_of_range_is_a_refusal() {
     ]));
     let moved = edit(
         &store,
-        names::MOVE_INSTRUMENT_SURFACE_CONTROL,
+        "move_instrument_surface_control",
         json!({"source": "synth.json", "surface": "midi", "from": 0, "to": 2}),
     );
     assert!(moved.written, "{moved:?}");
@@ -348,7 +347,7 @@ fn remove_and_move_reorder_and_out_of_range_is_a_refusal() {
 
     let removed = edit(
         &store,
-        names::REMOVE_INSTRUMENT_SURFACE_CONTROL,
+        "remove_instrument_surface_control",
         json!({"source": "synth.json", "surface": "midi", "index": 0}),
     );
     assert!(removed.written);
@@ -357,19 +356,19 @@ fn remove_and_move_reorder_and_out_of_range_is_a_refusal() {
     let before = text(&store, MAP);
     for (tool, args) in [
         (
-            names::REMOVE_INSTRUMENT_SURFACE_CONTROL,
+            "remove_instrument_surface_control",
             json!({"source": "synth.json", "surface": "midi", "index": 5}),
         ),
         (
-            names::MOVE_INSTRUMENT_SURFACE_CONTROL,
+            "move_instrument_surface_control",
             json!({"source": "synth.json", "surface": "midi", "from": 5, "to": 0}),
         ),
         (
-            names::MOVE_INSTRUMENT_SURFACE_CONTROL,
+            "move_instrument_surface_control",
             json!({"source": "synth.json", "surface": "midi", "from": 0, "to": 5}),
         ),
         (
-            names::SET_INSTRUMENT_SURFACE_CONTROL,
+            "set_instrument_surface_control",
             set(
                 json!({"bind": "cutoff", "midi": {"kind": "cc", "channel": 1, "cc": 7}}),
                 Some(5),
@@ -384,7 +383,7 @@ fn remove_and_move_reorder_and_out_of_range_is_a_refusal() {
     for _ in 0..2 {
         edit(
             &store,
-            names::REMOVE_INSTRUMENT_SURFACE_CONTROL,
+            "remove_instrument_surface_control",
             json!({"source": "synth.json", "surface": "midi", "index": 0}),
         );
     }
@@ -396,12 +395,12 @@ fn remove_and_move_on_a_missing_doc_are_refused() {
     let store = store();
     for (tool, args, says) in [
         (
-            names::REMOVE_INSTRUMENT_SURFACE_CONTROL,
+            "remove_instrument_surface_control",
             json!({"source": "synth.json", "surface": "midi", "index": 0}),
             "has no MIDI map",
         ),
         (
-            names::MOVE_INSTRUMENT_SURFACE_CONTROL,
+            "move_instrument_surface_control",
             json!({"source": "synth.json", "surface": "screen", "from": 0, "to": 0}),
             "has no surface doc",
         ),
@@ -445,7 +444,7 @@ fn describe_reports_per_control_status_and_doc_warnings() {
     // A written edit reports the same per-control findings, each on its bind.
     let moved = edit(
         &store,
-        names::MOVE_INSTRUMENT_SURFACE_CONTROL,
+        "move_instrument_surface_control",
         json!({"source": "synth.json", "surface": "midi", "from": 1, "to": 0}),
     );
     assert!(moved.written);
@@ -487,7 +486,7 @@ fn screen_set_accepts_xy_pad() {
     let store = store();
     let result = edit(
         &store,
-        names::SET_INSTRUMENT_SURFACE_CONTROL,
+        "set_instrument_surface_control",
         json!({"source": "synth.json", "surface": "screen",
                "control": {"bind": "cutoff", "widget": "xy-pad", "label": "Pad"}}),
     );
@@ -509,22 +508,22 @@ fn a_store_that_keeps_no_surface_docs_refuses_every_verb() {
     store.write_text("synth.json", SYNTH).unwrap();
     for (tool, args) in [
         (
-            names::DESCRIBE_INSTRUMENT_SURFACE,
+            "describe_instrument_surface",
             json!({"source": "synth.json", "surface": "midi"}),
         ),
         (
-            names::SET_INSTRUMENT_SURFACE_CONTROL,
+            "set_instrument_surface_control",
             set(
                 json!({"bind": "cutoff", "midi": {"kind": "cc", "channel": 1, "cc": 74}}),
                 None,
             ),
         ),
         (
-            names::REMOVE_INSTRUMENT_SURFACE_CONTROL,
+            "remove_instrument_surface_control",
             json!({"source": "synth.json", "surface": "midi", "index": 0}),
         ),
         (
-            names::MOVE_INSTRUMENT_SURFACE_CONTROL,
+            "move_instrument_surface_control",
             json!({"source": "synth.json", "surface": "midi", "from": 0, "to": 0}),
         ),
     ] {
@@ -548,7 +547,7 @@ fn an_instrument_that_does_not_load_leaves_its_map_unchecked_and_unwritten() {
     let before = text(&store, MAP);
     let result = edit(
         &store,
-        names::SET_INSTRUMENT_SURFACE_CONTROL,
+        "set_instrument_surface_control",
         set(
             json!({"bind": "cutoff", "midi": {"kind": "cc", "channel": 1, "cc": 7}}),
             None,

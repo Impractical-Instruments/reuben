@@ -1743,13 +1743,6 @@ mod tests {
         assert!(load.contains(&format!("{LOAD_WINDOW_SECS} s")), "{load}");
         let peak = described("/properties/peak_load/description");
         assert!(peak.contains(&format!("{LOAD_PEAK_FALL_SECS} s")), "{peak}");
-        let tool = crate::engine::prose::GET_ENGINE_METERS;
-        for spelled in [
-            format!("load averages over {LOAD_WINDOW_SECS} s"),
-            format!("peak_load falls back over {LOAD_PEAK_FALL_SECS} s"),
-        ] {
-            assert!(tool.contains(&spelled), "{spelled} not in {tool}");
-        }
     }
 
     /// The level prose is advertised to a model, so it spells the numbers out rather than linking
@@ -1778,15 +1771,6 @@ mod tests {
         );
         let rms = described("/properties/rms_dbfs/description");
         assert!(rms.contains(&format!("{RMS_WINDOW_SECS} s")), "{rms}");
-
-        let tool = crate::engine::prose::GET_ENGINE_METERS;
-        for spelled in [
-            format!("{METER_FLOOR_DBFS} floor"),
-            format!("{PEAK_FALL_DB_PER_SEC} dB a second"),
-            format!("{RMS_WINDOW_SECS} s"),
-        ] {
-            assert!(tool.contains(&spelled), "{spelled} not in {tool}");
-        }
     }
 
     #[test]

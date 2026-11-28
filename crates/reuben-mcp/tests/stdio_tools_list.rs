@@ -4,7 +4,7 @@
 //! and every argument slot it advertises constrains its value — then scan every advertised
 //! description for markup that only a Rust reader can resolve.
 //!
-//! There is no roster check here: `stamp_window_prose` refuses to construct the server unless the
+//! There is no roster check here: `stamp_roster_prose` refuses to construct the server unless the
 //! router and the roster are the same name-set, so a surface that is not the roster never reaches
 //! this wire to be observed.
 
@@ -13,7 +13,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use reuben_api::tools::names;
+use reuben_agent_tools::names;
 
 /// Drive the shim through initialize → initialized → `extra` requests over stdio and return the
 /// raw stdout. Requests are buffered into the child's stdin, which is then closed; on EOF the shim
@@ -97,7 +97,7 @@ fn every_tool_advertises_an_output_schema() {
 }
 
 #[test]
-fn advertises_the_window_prose() {
+fn advertises_the_roster_prose() {
     // The window owns every verb's sentence, and the door stamps it onto the built router
     // because rmcp's `#[tool]` takes only a literal. Left unstamped, the macro falls back to the
     // method's rustdoc — prose written for a Rust reader, and a silent regression the schema test
@@ -110,7 +110,7 @@ fn advertises_the_window_prose() {
         .unwrap_or_else(|| panic!("tools/list result missing a tools array:\n{response}"));
 
     let served = reuben_mcp::tool_names();
-    for contract in reuben_api::tools::CONTRACTS
+    for contract in reuben_agent_tools::CONTRACTS
         .iter()
         .filter(|c| served.contains(&c.name))
     {
@@ -122,7 +122,7 @@ fn advertises_the_window_prose() {
         assert_eq!(
             tool["description"].as_str(),
             Some(contract.description),
-            "`{name}` must advertise the window's sentence, not a door-local copy"
+            "`{name}` must advertise the roster's sentence, not a door-local copy"
         );
     }
 }

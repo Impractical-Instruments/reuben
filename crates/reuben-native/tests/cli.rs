@@ -4,9 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
+use reuben_agent_tools::names;
 use reuben_api::authoring::{self, ValidateInstrument};
 use reuben_api::engine::call_tool;
-use reuben_api::tools::names;
 use reuben_native::client::{reach, Target, Temporary};
 
 /// Absolute path to this crate's frozen test fixtures (docs that are test coverage,

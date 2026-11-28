@@ -19,9 +19,9 @@ use std::sync::mpsc;
 
 use clap::{Parser, Subcommand};
 
+use reuben_agent_tools::names;
 use reuben_api::authoring::{self, Diag, PortInfo, COMPACT_DESCRIBE_LEGEND, SCAFFOLD_DEFAULT_NAME};
 use reuben_api::engine::call_tool;
-use reuben_api::tools::names;
 use reuben_native::cli::{
     EngineFlags, InstrumentRoot, RunningServerFlags, ServerFlags, INSTRUMENT_ROOT_ENV, LOG_OSC_ENV,
 };

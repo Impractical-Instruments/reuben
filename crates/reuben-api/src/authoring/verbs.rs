@@ -193,8 +193,8 @@ pub fn describe_boundary(
 
 /// The engine's boundary description, with the one refusal both boundary reads share: a document
 /// that will not **load** has no boundary at all, because an output pipe's type is inherited from
-/// the internal port feeding it and nothing was built to inherit from. The message says what to
-/// reach for instead, since going blind is the worst answer to "this did not load".
+/// the internal port feeding it and nothing was built to inherit from. The message says what is
+/// still readable, since going blind is the worst answer to "this did not load".
 fn boundary_of(
     json: &str,
     registry: &Registry,
@@ -203,10 +203,8 @@ fn boundary_of(
     core_introspect::describe_patch(json, registry, resolver).map_err(|message| {
         Refusal::new(format!(
             "{message}\n\nThe document could not be loaded, so there is no boundary to \
-             describe. Run `{validate}` for the full report of errors and \
-             warnings, or read `view: \"index\"` — the structural views project even when \
-             the document does not load.",
-            validate = crate::tools::names::VALIDATE_INSTRUMENT
+             describe. Its validation report lists every error and warning, and its structural \
+             index projects even when it does not load."
         ))
     })
 }
@@ -1507,22 +1505,6 @@ mod tests {
         assert_eq!(store.read("copy.json"), copied);
     }
 
-    /// Reachable by code, advertised to no agent: the roster names the verb only as a Host contract.
-    #[test]
-    fn no_roster_names_copy_instrument() {
-        assert!(!crate::tools::CONTRACTS
-            .iter()
-            .any(|c| c.name == "copy_instrument" && c.kind != crate::tools::ContractKind::Host));
-    }
-
-    #[test]
-    fn no_roster_names_set_instrument_resource() {
-        assert!(!crate::tools::CONTRACTS
-            .iter()
-            .any(|c| c.name == "set_instrument_resource"
-                && c.kind != crate::tools::ContractKind::Host));
-    }
-
     /// A document with a face to read: one input pipe carrying declared metadata, one output tap.
     const NESTABLE: &str = r#"{
         "format_version": 3,
@@ -1598,10 +1580,8 @@ mod tests {
         )
         .expect_err("nothing to describe");
         assert!(
-            refusal
-                .message
-                .contains(crate::tools::names::VALIDATE_INSTRUMENT),
-            "the refusal says what to reach for instead: {refusal}"
+            refusal.message.contains("could not be loaded"),
+            "the refusal says what is wrong: {refusal}"
         );
     }
 
@@ -2754,13 +2734,6 @@ mod tests {
         assert!(!doc.report.ok);
         assert_eq!(doc.report.errors[0].node.as_deref(), Some("/x"));
         assert!(node(&doc, "/x").ports.inputs.is_empty());
-    }
-
-    #[test]
-    fn no_roster_names_the_read() {
-        assert!(!crate::tools::CONTRACTS
-            .iter()
-            .any(|c| c.name == "read_instrument" && c.kind != crate::tools::ContractKind::Host));
     }
 
     #[cfg(feature = "fs-resolver")]

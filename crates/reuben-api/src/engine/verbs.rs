@@ -18,7 +18,7 @@ use crate::authoring::{Answer, DocumentView, Refusal};
 
 use super::args::{ListInstruments, OpenInstrument, SendLiveControls};
 use super::channel::{CallOutcome, Channel, ChannelError, SendOutcome, SwapOutcome};
-use super::prose::ENGINE_UNREACHABLE_GUIDANCE;
+use super::messages::ENGINE_UNREACHABLE;
 use super::result::{
     CurrentInstrument, EngineStatus, InstrumentList, SendOutput, SidecarInfo, StatusEndpoints,
     SwapResult,
@@ -82,13 +82,13 @@ pub fn get_engine_status(channel: &Channel, door_version: &str) -> Answer<Engine
         guidance: if reachable {
             None
         } else {
-            Some(ENGINE_UNREACHABLE_GUIDANCE.to_string())
+            Some(ENGINE_UNREACHABLE.to_string())
         },
     };
     let summary = if reachable {
         format!("engine reachable on {}", output.endpoints.engine)
     } else {
-        "engine not reachable — start `reuben play`".to_string()
+        "engine not reachable".to_string()
     };
     Answer { output, summary }
 }
@@ -144,7 +144,7 @@ fn open_answer(outcome: Result<SwapOutcome, ChannelError>) -> Result<Answer<Swap
             };
             let summary = format!(
                 "open rejected by the expect guard: the engine is playing {playing}, not the \
-                 expected {} — re-read with get_current_instrument and reconcile",
+                 expected {}",
                 conflict.expected
             );
             Ok(Answer {
@@ -160,8 +160,7 @@ fn open_answer(outcome: Result<SwapOutcome, ChannelError>) -> Result<Answer<Swap
             let summary = format!(
                 "not installed yet: the engine is embedded in reuben-editor, whose user has been \
                  asked whether to open {requested}; {playing} keeps playing. Not a failure and not \
-                 worth retrying — check get_current_instrument later: its source becomes \
-                 {requested} if they accept",
+                 worth retrying",
                 requested = held.requested
             );
             Ok(Answer {
@@ -323,12 +322,12 @@ fn render(load: Option<&RenderLoad>) -> String {
 }
 
 /// The one place a failed exchange becomes a refusal, so no two verbs classify it differently:
-/// unreachable answers with the shared guidance, an unanswered request with its re-read guidance
-/// (the request may have run, so `context`'s "could not" would be false), and anything else names
-/// *which* call died.
+/// unreachable answers with the shared stem, an unanswered request with its own (the request may
+/// have run, so `context`'s "could not" would be false), and anything else names *which* call
+/// died.
 fn refuse(context: &str, why: ChannelError) -> Refusal {
     match why {
-        ChannelError::Unreachable(_) => Refusal::new(ENGINE_UNREACHABLE_GUIDANCE),
+        ChannelError::Unreachable(_) => Refusal::new(ENGINE_UNREACHABLE),
         ChannelError::NoAnswer(guidance) => Refusal::new(guidance),
         why => Refusal::new(format!("{context}: {why}")),
     }
@@ -506,7 +505,7 @@ mod tests {
             get_engine_meters(&channel).expect_err("no levels to read"),
         ];
         for refusal in refusals {
-            assert_eq!(refusal.message, ENGINE_UNREACHABLE_GUIDANCE);
+            assert_eq!(refusal.message, ENGINE_UNREACHABLE);
         }
     }
 
@@ -545,15 +544,14 @@ mod tests {
             .expect_err("no answer"),
         ];
         for refusal in refusals {
-            assert_ne!(refusal.message, ENGINE_UNREACHABLE_GUIDANCE);
+            assert_ne!(refusal.message, ENGINE_UNREACHABLE);
             assert!(
                 !refusal.message.contains("could not"),
                 "it may have been: {refusal}"
             );
             assert!(
-                refusal.message.contains("may have been applied")
-                    && refusal.message.contains("get_current_instrument")
-                    && refusal.message.contains("describe_instrument"),
+                super::super::is_engine_unanswered(&refusal.message)
+                    && refusal.message.contains("may have been applied"),
                 "{refusal}"
             );
         }
@@ -565,10 +563,7 @@ mod tests {
     fn engine_status_answers_a_dead_engine_instead_of_refusing_it() {
         let answer = get_engine_status(&dead(), "9.9.9");
         assert!(!answer.output.reachable);
-        assert_eq!(
-            answer.output.guidance.as_deref(),
-            Some(ENGINE_UNREACHABLE_GUIDANCE)
-        );
+        assert_eq!(answer.output.guidance.as_deref(), Some(ENGINE_UNREACHABLE));
         assert_eq!(answer.output.endpoints.engine, "127.0.0.1:9124");
         // The door names itself; the window supplies the format it speaks.
         assert_eq!(answer.output.sidecar.version, "9.9.9");
@@ -596,7 +591,7 @@ mod tests {
             refusal.message.contains("/filt/cutoff"),
             "the refusal names the offending message: {refusal}"
         );
-        assert_ne!(refusal.message, ENGINE_UNREACHABLE_GUIDANCE);
+        assert_ne!(refusal.message, ENGINE_UNREACHABLE);
     }
 
     /// A transport that answers each request with the next scripted line and records what it was
@@ -633,11 +628,11 @@ mod tests {
     }
 
     #[test]
-    fn call_tool_unreachable_carries_the_start_reuben_play_guidance() {
+    fn call_tool_unreachable_says_the_engine_is_not_reachable() {
         let refusal = call_tool("describe_instrument", &serde_json::json!({}), &dead())
             .expect_err("no engine to call");
         assert!(
-            refusal.message.contains(ENGINE_UNREACHABLE_GUIDANCE),
+            super::super::is_engine_unreachable(&refusal.message),
             "{refusal}"
         );
     }
@@ -797,17 +792,14 @@ mod tests {
         let held = answer.output.held.as_ref().expect("held payload");
         assert_eq!(held.requested, "groovebox");
         assert!(!answer.output.report.report.ok, "nothing installed");
-        for expected in [
-            "not installed yet",
-            "acid-techno keeps playing",
-            "get_current_instrument",
-        ] {
+        for expected in ["not installed yet", "acid-techno keeps playing"] {
             assert!(
                 answer.summary.contains(expected),
                 "{expected:?} missing from {}",
                 answer.summary
             );
         }
+        assert!(!answer.summary.contains("get_current_instrument"));
     }
 
     #[test]

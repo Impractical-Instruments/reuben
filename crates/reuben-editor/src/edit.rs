@@ -6,9 +6,9 @@ pub mod local_copy;
 
 use std::path::Path;
 
+use reuben_agent_tools::names;
 use reuben_api::authoring::{EditResult, Refusal};
 use reuben_api::engine::{call_tool, CallOutcome, Channel};
-use reuben_api::tools::names;
 use serde::Serialize;
 
 use crate::feedback::Feedback;

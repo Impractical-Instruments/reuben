@@ -9,10 +9,10 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use reuben_agent_tools::names;
 use reuben_api::authoring::NewInstrument;
 use reuben_api::engine::wire::Library;
 use reuben_api::engine::{Channel, SwapOutcome};
-use reuben_api::tools::names;
 use reuben_native::engine::{EngineConfig, RunningEngine, StartError};
 
 use self::library::Entry;

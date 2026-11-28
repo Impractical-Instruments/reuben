@@ -1152,9 +1152,9 @@ fn with_no_engine_the_start_screen_says_so_rather_than_reading() {
 #[test]
 fn a_control_keeps_its_setting_across_an_edit_and_starts_over_when_reopened() {
     use egui::accesskit::Role;
+    use reuben_agent_tools::names;
     use reuben_api::authoring::SetInstrumentInterfaceInputMeta;
     use reuben_api::engine::call_tool;
-    use reuben_api::tools::names;
     use reuben_native::test_support::within;
 
     let scratch = Scratch::new("ui_controls_follow_the_carry_rule");
@@ -1216,9 +1216,9 @@ fn nudge_gain(harness: &mut Harness<'_, Editor>) -> f64 {
 
 #[test]
 fn a_control_follows_the_engine_through_a_range_edit_and_a_failed_open() {
+    use reuben_agent_tools::names;
     use reuben_api::authoring::{RemoveInstrumentNode, SetInstrumentInterfaceInputMeta};
     use reuben_api::engine::call_tool;
-    use reuben_api::tools::names;
     use reuben_native::test_support::within;
 
     let scratch = Scratch::new("ui_controls_follow_the_engine");

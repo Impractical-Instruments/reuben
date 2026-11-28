@@ -1,5 +1,10 @@
 //! The **contract roster** — the single source of truth for *which* contracts the tool surface
-//! exposes, and in what order.
+//! advertises to an AI agent, and in what order.
+//!
+//! `reuben-api` is the code API and carries no list of its verbs: its consumers are code that will
+//! not compile without them. A roster is the set advertised to one kind of consumer, so it lives
+//! here, beside the agent-facing consumers, along with the next-step [`guidance`] they add to the
+//! window's neutral refusals.
 //!
 //! Roster *identity* only: names, channel kind, and the one sentence each is advertised by — one
 //! [`Contract`] per verb, so adding a verb is one entry here rather than a roster edit in every
@@ -15,10 +20,9 @@
 //! Verbs a model cannot call (`describe_boundary` among them) are roster entries of kind
 //! [`ContractKind::Host`]: named here so a host can dispatch them, but never advertised.
 
-use alloc::vec::Vec;
-
-use crate::authoring::prose as authoring_prose;
-use crate::engine::prose as engine_prose;
+mod authoring_prose;
+mod engine_prose;
+pub mod guidance;
 
 /// Which channel a contract is served over. Roster metadata only — it does not carry
 /// the tool's behaviour, just how the door reaches it.
@@ -65,7 +69,7 @@ pub struct Contract {
 /// and the test table that checks the two halves of an entry against each other.
 macro_rules! roster {
     ($($symbol:ident = $wire:literal, $kind:ident, $description:expr;)*) => {
-        /// One `&'static str` per [`CONTRACTS`](crate::tools::CONTRACTS) entry, in roster order:
+        /// One `&'static str` per [`CONTRACTS`](crate::CONTRACTS) entry, in roster order:
         /// the symbol a door names a contract by where it would otherwise write a string literal.
         ///
         /// A door writes `names::OPEN_INSTRUMENT` in the projection or the dispatch arm that
@@ -287,7 +291,7 @@ mod tests {
     #[test]
     fn prose_naming_a_host_verb_sends_a_model_to_a_verb_it_cannot_call() {
         for contract in CONTRACTS.iter().filter(|c| c.kind == ContractKind::Host) {
-            let prose = alloc::format!("then call `{}` to finish", contract.name);
+            let prose = format!("then call `{}` to finish", contract.name);
             assert_eq!(unserved_verbs(&prose), [contract.name]);
         }
         assert_eq!(unserved_verbs("call `new_instrument`"), Vec::<&str>::new());

@@ -1,14 +1,8 @@
-//! The one sentence each engine verb is advertised by, and the one message every engine verb
-//! returns when there is no engine to reach.
+//! The one sentence each engine verb is advertised by.
 //!
-//! Same rule as the authoring half's prose: every string here ships to a model, so no rustdoc link
+//! Same rule as `authoring_prose`: every string here ships to a model, so no rustdoc link
 //! syntax, no issue numbers, no crate paths. Notes for humans go in `//` comments. Guarded over the
 //! real advertised surface by `advertised_prose_is_model_facing`.
-
-/// What an engine verb says when the engine is not there. One string, because the fix is one
-/// action and a per-verb wording would be a per-verb opinion about whose fault it is.
-pub const ENGINE_UNREACHABLE_GUIDANCE: &str =
-    "The reuben engine is not reachable. Start it in another terminal with `reuben play`, then retry.";
 
 pub const SEND_LIVE_CONTROLS: &str =
     "Send a batch of control messages to audition a change on the running engine. \

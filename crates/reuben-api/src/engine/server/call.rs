@@ -18,7 +18,6 @@ use crate::authoring::{
 };
 use crate::resources::{Adapter, Anchored, ResolveError, Resources, SampleBuffer};
 use crate::surface::{render_surface, surface_hash, SurfaceDoc, SurfaceKind};
-use crate::tools::names;
 
 use super::super::wire::{ChangedBy, Event, Library, LibraryEntry, Response, SwapReport};
 use super::{prepare_recording, went_live, ChannelState, Poisoned, ServerStore, Tree, Went};
@@ -234,7 +233,7 @@ fn not_an_instrument_name(source: &str) -> Option<String> {
 
 /// [`not_an_instrument_name`] for the document an edit also makes: an encapsulate's child.
 fn not_an_instrument_child(tool: &str, args: &Value) -> Option<String> {
-    if tool != names::ENCAPSULATE_INSTRUMENT_NODES {
+    if tool != "encapsulate_instrument_nodes" {
         return None;
     }
     not_an_instrument_name(args.get("patch_source").and_then(Value::as_str)?)
@@ -245,11 +244,11 @@ fn not_an_instrument_child(tool: &str, args: &Value) -> Option<String> {
 fn reaches_surfaces(tool: &str) -> bool {
     matches!(
         tool,
-        names::DESCRIBE_INSTRUMENT_SURFACE
-            | names::SET_INSTRUMENT_SURFACE_CONTROL
-            | names::REMOVE_INSTRUMENT_SURFACE_CONTROL
-            | names::MOVE_INSTRUMENT_SURFACE_CONTROL
-            | names::RESTORE_INSTRUMENT
+        "describe_instrument_surface"
+            | "set_instrument_surface_control"
+            | "remove_instrument_surface_control"
+            | "move_instrument_surface_control"
+            | "restore_instrument"
     )
 }
 
@@ -258,10 +257,10 @@ fn reaches_surfaces(tool: &str) -> bool {
 /// doc: a path alone cannot say, since a store may name an instrument where it keeps surface docs.
 fn writes_a_surface(state: &ChannelState, tool: &str, args: &Value) -> bool {
     match tool {
-        names::SET_INSTRUMENT_SURFACE_CONTROL
-        | names::REMOVE_INSTRUMENT_SURFACE_CONTROL
-        | names::MOVE_INSTRUMENT_SURFACE_CONTROL => true,
-        names::RESTORE_INSTRUMENT => {
+        "set_instrument_surface_control"
+        | "remove_instrument_surface_control"
+        | "move_instrument_surface_control" => true,
+        "restore_instrument" => {
             let field = |key: &str| args.get(key).and_then(Value::as_str);
             field("source")
                 .zip(field("to"))
@@ -316,13 +315,13 @@ fn another_instruments_surface(
 ) -> Option<String> {
     let (_, target) = named.first()?;
     let refused = match tool {
-        names::DESCRIBE_INSTRUMENT_SURFACE
-        | names::SET_INSTRUMENT_SURFACE_CONTROL
-        | names::REMOVE_INSTRUMENT_SURFACE_CONTROL
-        | names::MOVE_INSTRUMENT_SURFACE_CONTROL => open.is_none_or(|open| open.top != *target),
+        "describe_instrument_surface"
+        | "set_instrument_surface_control"
+        | "remove_instrument_surface_control"
+        | "move_instrument_surface_control" => open.is_none_or(|open| open.top != *target),
         // The surface doc's own content is all that says it is one: its name follows no rule a
         // store must keep.
-        names::RESTORE_INSTRUMENT => {
+        "restore_instrument" => {
             open.is_none_or(|open| open.kind_of(target).is_none())
                 && state
                     .store
@@ -502,10 +501,7 @@ fn edit_or_refuse(
         return not_written(
             state,
             source,
-            vec![diag(
-                "no instrument document is open; open one with `open_instrument` to edit it"
-                    .to_string(),
-            )],
+            vec![diag(super::super::NO_DOCUMENT_OPEN.to_string())],
             Vec::new(),
         );
     };
@@ -1039,7 +1035,7 @@ mod tests {
                 assert_eq!(report.content_hash, before);
                 assert_eq!(
                     report.report.errors[0].message,
-                    "`other.json` is not offered by this server; call `list_instruments` to see the names it offers"
+                    "`other.json` is not offered by this server"
                 );
             }
             other => panic!("expected a refusal, got {other:?}"),
@@ -1057,7 +1053,7 @@ mod tests {
         .to_ndjson();
         match dispatch(&s.state, &line) {
             Response::Refused { message } => {
-                assert_eq!(message, "`other.json` is not offered by this server; call `list_instruments` to see the names it offers")
+                assert_eq!(message, "`other.json` is not offered by this server")
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
@@ -1165,7 +1161,7 @@ mod tests {
         );
         match dispatch(&s.state, &line) {
             Response::Refused { message } => {
-                assert_eq!(message, "`outside/k.wav` is not offered by this server; call `list_instruments` to see the names it offers")
+                assert_eq!(message, "`outside/k.wav` is not offered by this server")
             }
             other => panic!("expected a refusal, got {other:?}"),
         }
@@ -1656,7 +1652,7 @@ mod tests {
             output["report"]["errors"][0]["message"]
                 .as_str()
                 .unwrap()
-                .contains("no instrument document is open; open one with `open_instrument`"),
+                .contains(crate::engine::NO_DOCUMENT_OPEN),
             "{output}"
         );
     }

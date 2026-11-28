@@ -48,8 +48,10 @@ HEAD_JSON="$WORK/eval-head.json"
 BASE_JSON="$WORK/eval-base.json"
 
 # The measured surface: everything whose bytes can reach a model, swapped together to the baseline.
-# `eval/` is deliberately absent — see the header.
-SURFACE=(crates docs/agents instruments)
+# `eval/` is deliberately absent — see the header. The root manifest and lockfile ride with `crates`
+# because the workspace member list names crates: a PR that adds one would otherwise leave the
+# baseline tree listing a member it does not have, and the baseline would never build.
+SURFACE=(crates docs/agents instruments Cargo.toml Cargo.lock)
 
 note() { printf '%s\n' "$*" >>"$SUMMARY"; }
 
