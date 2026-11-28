@@ -3262,3 +3262,55 @@ fn removing_a_constant_from_no_node_is_refused_and_writes_nothing() {
     assert!(err.to_string().contains("/ghost"), "{err}");
     assert_eq!(before, readback(&resolver));
 }
+
+// --- a legacy `mix` document ----------------------------------------------------------------------
+
+fn legacy_mix(ty: &str) -> String {
+    json!({
+        "format_version": 3,
+        "instrument": "test",
+        "nodes": [
+            { "type": "oscillator", "address": "/osc", "inputs": { "freq": 220.0 } },
+            { "type": ty, "address": "/bus", "inputs": { "in1": { "from": "/osc" } } }
+        ],
+        "interface": { "outputs": { "main": { "from": "/bus" } } }
+    })
+    .to_string()
+}
+
+#[test]
+fn an_edit_upgrades_a_legacy_mix_node_to_mix16() {
+    let registry = Registry::builtin();
+    let resolver = resolver_with(&legacy_mix("mix"));
+    let edited = set_instrument_input(SRC, "/osc", "freq", json!(880.0), &registry, &resolver)
+        .expect("edit");
+    assert!(edited.written, "{edited:?}");
+    let doc = readback(&resolver);
+    assert_eq!(doc["nodes"][1]["type"], "mix16");
+}
+
+#[test]
+fn a_legacy_mix_file_hashes_as_its_mix16_form_so_no_hash_check_mismatches() {
+    let registry = Registry::builtin();
+    let hash_of = |text: &str| {
+        let resolver = resolver_with(text);
+        content_hash(&NormalizedDoc::from_json(text, &registry, Some(&resolver)).expect("loads"))
+    };
+    let legacy = legacy_mix("mix");
+    assert_eq!(hash_of(&legacy), hash_of(&legacy_mix("mix16")));
+
+    // A restore expecting the hash a reader saw for the legacy file is accepted against it.
+    let resolver = resolver_with(&legacy);
+    let seen = hash_of(&legacy);
+    let restored = restore_instrument(
+        SRC,
+        &legacy_mix("mix16"),
+        &seen,
+        &seen,
+        &registry,
+        &resolver,
+    )
+    .expect("restore")
+    .expect("the legacy file is the source the hash names");
+    assert!(restored.written, "{restored:?}");
+}

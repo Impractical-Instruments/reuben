@@ -1799,6 +1799,17 @@ mod tests {
         assert_eq!(miss.unmatched, ["reverb"]);
     }
 
+    #[test]
+    fn zoom_by_type_finds_a_legacy_mix_node_under_its_canonical_name() {
+        let p = projector(
+            r#"{ "format_version": 3, "instrument": "t",
+                 "nodes": [{ "type": "mix", "address": "/bus" }],
+                 "interface": { "outputs": { "main": { "from": "/bus" } } } }"#,
+        );
+        assert_eq!(p.zoom(&Selection::Type("mix16".into())).nodes.len(), 1);
+        assert!(p.zoom(&Selection::Type("mix".into())).nodes.is_empty());
+    }
+
     /// A name that matches nothing is *reported*. Silence here would be the exact failure this
     /// surface exists to prevent.
     #[test]

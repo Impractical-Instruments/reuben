@@ -41,7 +41,7 @@ pub const SAMPLE_LOOP: &str = "sample_loop";
 /// Workload kinds that bench a mode of a registered operator, as `(workload kind, operator kind)`.
 /// Each gets its own gated case, so a mode the default recipe never reaches has a baseline of its
 /// own.
-pub const VARIANTS: &[(&str, &str)] = &[(SAMPLE_LOOP, "sample")];
+pub const VARIANTS: &[(&str, &str)] = &[("mix", "mix16"), (SAMPLE_LOOP, "sample")];
 
 /// Bench ids that predate the generator and differ from their kind, as `(kind, id)`.
 ///
@@ -198,7 +198,7 @@ mod tests {
         );
         for (variant, op) in VARIANTS {
             assert!(
-                registry.get(op).is_some() && registry.get(variant).is_none(),
+                registry.get(op).is_some() && !registry.type_names().any(|n| n == *variant),
                 "variant {variant:?} must drive a registered operator ({op:?}) under a name the \
                  registry does not claim"
             );

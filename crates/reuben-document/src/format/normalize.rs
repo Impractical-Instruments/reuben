@@ -96,6 +96,15 @@ impl NormalizedDoc {
                 supported: FORMAT_VERSION,
             });
         }
+        // An alias names its target from here on, so a save never writes the retired name and a
+        // type-keyed projection sees one name.
+        for n in &mut doc.nodes {
+            if let Some(canon) =
+                Some(registry.canonical_name(&n.type_name)).filter(|c| *c != n.type_name)
+            {
+                n.type_name = canon.to_string();
+            }
+        }
         // Before v1's step 0, so a node it would move aside for a minted pipe address has already
         // left that address if the rule refuses it, and is renamed once, from what the file holds;
         // a v1 entry's name is the pipe it will mint, so it is renamed here too.

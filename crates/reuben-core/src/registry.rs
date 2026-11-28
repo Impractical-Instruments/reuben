@@ -116,7 +116,13 @@ pub struct Entry {
 #[derive(Default)]
 pub struct Registry {
     entries: BTreeMap<&'static str, Entry>,
+    /// Retired type names that still load: name → the registered type it stands for. Kept out of
+    /// `entries` so enumeration (`describe`, the schema, the bench census) lists only real types.
+    aliases: BTreeMap<&'static str, &'static str>,
 }
+
+/// Built-in type names kept loadable after their operator was renamed: `(alias, target)`.
+const BUILTIN_ALIASES: &[(&str, &str)] = &[("mix", "mix16")];
 
 impl Registry {
     /// An empty registry.
@@ -128,7 +134,30 @@ impl Registry {
     /// Iteration is in census (source) order; the `BTreeMap` re-keys by `type_name`, so the census
     /// order never reaches an output.
     pub fn builtin() -> Self {
-        Self::from_census(crate::operators::CENSUS.iter().copied().flatten())
+        let mut r = Self::from_census(crate::operators::CENSUS.iter().copied().flatten());
+        for &(alias, target) in BUILTIN_ALIASES {
+            r.alias(alias, target);
+        }
+        r
+    }
+
+    /// Let documents name `alias` for the registered type `target`. A lookup of `alias` returns
+    /// `target`'s entry, so a node loaded through it carries `target`'s descriptor, and the
+    /// loader's normalization rewrites it to `target`'s name (see
+    /// [`canonical_name`](Self::canonical_name)); enumeration never lists `alias`.
+    ///
+    /// Panics if `target` is not registered or `alias` is already a registered type — both are
+    /// programming errors in whoever declared the alias.
+    pub fn alias(&mut self, alias: &'static str, target: &'static str) {
+        assert!(
+            self.entries.contains_key(target),
+            "alias {alias:?} names unregistered type {target:?}"
+        );
+        assert!(
+            !self.entries.contains_key(alias),
+            "alias {alias:?} shadows a registered type"
+        );
+        self.aliases.insert(alias, target);
     }
 
     /// Build a registry from a census, panicking on a duplicate `type_name` — two built-ins
@@ -174,9 +203,21 @@ impl Registry {
         );
     }
 
+    /// The registered name `type_name` stands for: its alias target, or `type_name` itself when it
+    /// is not an alias.
+    pub fn canonical_name<'a>(&'a self, type_name: &'a str) -> &'a str {
+        if self.entries.contains_key(type_name) {
+            return type_name;
+        }
+        self.aliases.get(type_name).copied().unwrap_or(type_name)
+    }
+
     /// Look up a type by name.
     pub fn get(&self, type_name: &str) -> Option<&Entry> {
-        self.entries.get(type_name)
+        self.entries.get(type_name).or_else(|| {
+            let target = self.aliases.get(type_name)?;
+            self.entries.get(target)
+        })
     }
 
     /// All registered entries, in stable (type-name) order.
@@ -198,7 +239,7 @@ mod tests {
     // a test.
 
     #[test]
-    fn every_built_in_fits_the_render_path_and_mix_is_the_widest() {
+    fn every_built_in_fits_the_render_path_and_mix16_is_the_widest() {
         use crate::operator::{MAX_INPUTS, MAX_SIGNAL_OUTPUTS};
         let r = Registry::builtin();
         let widest = r.entries().map(|e| e.descriptor.inputs.len()).max();
@@ -208,7 +249,7 @@ mod tests {
             "MAX_INPUTS is the widest built-in's width"
         );
         assert_eq!(
-            r.get("mix").map(|e| e.descriptor.inputs.len()),
+            r.get("mix16").map(|e| e.descriptor.inputs.len()),
             Some(MAX_INPUTS)
         );
         for e in r.entries() {
@@ -219,6 +260,18 @@ mod tests {
                 .filter(|p| p.ty.is_buffer())
                 .count();
             assert!(buffers <= MAX_SIGNAL_OUTPUTS, "{}", e.descriptor.type_name);
+        }
+    }
+
+    #[test]
+    fn mix_is_an_alias_of_mix16_that_enumeration_does_not_list() {
+        let r = Registry::builtin();
+        let (alias, wide) = (r.get("mix").unwrap(), r.get("mix16").unwrap());
+        assert!(Arc::ptr_eq(&alias.descriptor, &wide.descriptor));
+        let names: Vec<_> = r.type_names().collect();
+        assert!(!names.contains(&"mix"));
+        for w in ["mix2", "mix4", "mix8", "mix16"] {
+            assert!(names.contains(&w), "{w} not listed");
         }
     }
 
