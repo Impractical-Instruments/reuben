@@ -309,8 +309,11 @@ fn get_meters_reads_the_levels_the_callbacks_metered() {
     let Response::Meters(report) = read_response(&mut reader) else {
         panic!("expected Meters");
     };
-    let render = report.render.expect("a device has a budget");
-    assert_eq!(render.peak_load, 0.0, "the first read took the peak");
+    assert_eq!(
+        report.render,
+        Some(render),
+        "a read changes nothing, so a second reader sees the same peak"
+    );
 
     server.shutdown();
     cb.stop();

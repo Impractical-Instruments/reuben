@@ -2193,7 +2193,7 @@ mod tests {
         )
         .expect("result");
         let s = result.structured_content.as_ref().expect("structured");
-        assert_eq!(s["render"], serde_json::Value::Null);
+        assert!(s.get("render").is_none(), "{s}");
         let text = first_text(&result);
         assert!(text.contains("render: none, no audio device"), "{text}");
     }

@@ -12,11 +12,10 @@
 //! thread for a read budget, never the window. The thread waits out the interval before it asks,
 //! and its reply wakes the window, so each poll costs the window one frame.
 //!
-//! Beside the bars, when the engine renders to a device, a load column: the share of each audio
-//! callback's budget the render used, the highest share held for a while, and the count of
-//! callbacks that overran, with a lamp that lights on an overrun and stays lit until clicked. The
-//! engine hands over the highest share since its last read, so the strip holds it as it holds a
-//! level's peak.
+//! Beside the output bars, when the engine renders to a device, a load column: the share of each
+//! audio callback's budget it took, the engine's held peak share, and the count of callbacks that
+//! overran, with a lamp that lights on an overrun seen while the strip reads and stays lit until
+//! clicked. The engine holds the peak and lets it fall, so the strip draws what it reads.
 //!
 //! The same exchange carries the canvas's probe set: the node paths whose levels the canvas draws
 //! on its boxes are sent ahead of `GetMeters` whenever they change, and again every [`RENEW`] to
@@ -125,22 +124,27 @@ struct Ask {
 }
 
 /// The load column as drawn.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct LoadBar {
     reading: RenderLoad,
-    held: f32,
-    held_until: Option<Instant>,
-    /// The overrun count when the lamp was last put out; a count above it lights the lamp.
+    /// The overrun count when the lamp was last put out, or when the strip first read it; a count
+    /// above it lights the lamp.
     cleared: u64,
 }
 
 impl LoadBar {
-    fn take(&mut self, reading: RenderLoad, now: Instant) {
-        if reading.peak_load >= self.held {
-            self.held = reading.peak_load;
-            self.held_until = Some(now + HOLD);
-        } else if self.held_until.is_none_or(|until| now >= until) {
-            self.held = reading.peak_load;
+    /// A column whose lamp is out for the overruns `reading` already counts.
+    fn new(reading: RenderLoad) -> Self {
+        Self {
+            reading,
+            cleared: reading.xruns,
+        }
+    }
+
+    fn take(&mut self, reading: RenderLoad) {
+        // A count that went back is a restarted engine, whose overruns the lamp has not seen.
+        if reading.xruns < self.cleared {
+            self.cleared = 0;
         }
         self.reading = reading;
     }
@@ -153,7 +157,7 @@ impl LoadBar {
         format!(
             "load {}, peak {}, {} xruns",
             percent(self.reading.load),
-            percent(self.held),
+            percent(self.reading.peak_load),
             self.reading.xruns
         )
     }
@@ -346,17 +350,14 @@ impl MeterStrip {
                 bar.take(level, now);
             }
         }
-        match report.render {
-            Some(reading) => {
-                if restarted {
-                    self.load = None;
-                }
-                self.load
-                    .get_or_insert_with(LoadBar::default)
-                    .take(reading, now);
+        self.load = match (report.render, self.load.take()) {
+            (Some(reading), Some(mut load)) if !restarted => {
+                load.take(reading);
+                Some(load)
             }
-            None => self.load = None,
-        }
+            (Some(reading), _) => Some(LoadBar::new(reading)),
+            (None, _) => None,
+        };
     }
 }
 
@@ -407,13 +408,13 @@ pub fn show(ui: &mut egui::Ui, strip: &mut MeterStrip) {
     ui.horizontal_top(|ui| {
         scale(ui, height);
         group(ui, "Out", &mut strip.outputs, height, color);
-        if !strip.inputs.is_empty() {
-            ui.separator();
-            group(ui, "In", &mut strip.inputs, height, color);
-        }
         if let Some(load) = &mut strip.load {
             ui.separator();
             load_column(ui, load, height, color);
+        }
+        if !strip.inputs.is_empty() {
+            ui.separator();
+            group(ui, "In", &mut strip.inputs, height, color);
         }
     });
     if stopped {
@@ -476,10 +477,10 @@ fn paint_load(ui: &egui::Ui, rect: egui::Rect, load: &LoadBar, color: Color32) {
     let mut filled = rect;
     filled.set_top(y(load.reading.load));
     painter.rect_filled(filled, 0.0, color);
-    if load.held > 0.0 {
+    if load.reading.peak_load > 0.0 {
         painter.hline(
             rect.x_range(),
-            y(load.held),
+            y(load.reading.peak_load),
             Stroke::new(2.0, ui.visuals().strong_text_color()),
         );
     }
@@ -822,41 +823,52 @@ mod tests {
     }
 
     #[test]
-    fn the_load_peak_holds_then_follows_the_engine_peak_down() {
-        let start = Instant::now();
-        let mut load = LoadBar::default();
-        load.take(reading(0.2, 0.6, 0), start);
-        load.take(reading(0.2, 0.3, 0), start + HOLD / 2);
-        assert_eq!(load.held, 0.6, "held within the hold time");
-        load.take(reading(0.2, 0.3, 0), start + HOLD * 2);
-        assert_eq!(load.held, 0.3, "the hold ran out");
-        assert_eq!(load.described(), "load 20%, peak 30%, 0 xruns");
+    fn the_overrun_lamp_lights_only_for_overruns_after_the_first_read() {
+        let mut load = LoadBar::new(reading(0.2, 0.6, 4));
+        assert!(
+            !load.overran(),
+            "overruns before the strip read are not news"
+        );
+        assert_eq!(load.described(), "load 20%, peak 60%, 4 xruns");
+        load.take(reading(0.2, 0.6, 5));
+        assert!(load.overran());
+        load.cleared = 5;
+        load.take(reading(0.2, 0.6, 1));
+        assert!(
+            load.overran(),
+            "a count that went back is a restart's own overrun"
+        );
     }
 
     #[test]
     fn the_load_column_shows_load_peak_and_xruns_and_its_lamp_clears_on_click() {
-        let engine = Canned::new(vec![level(-6.0, -9.0)], Vec::new());
+        let engine = Canned::new(vec![level(-6.0, -9.0)], vec![level(-18.0, -24.0)]);
         engine.set_load(Some(reading(0.25, 0.5, 2)));
         let mut harness = harness(Some(engine.clone()));
         until_value(&mut harness, "Render load", "load 25%, peak 50%, 2 xruns");
         assert!(harness.query_by_label("2 xruns").is_some());
+        assert!(
+            !harness.state().load.as_ref().is_some_and(LoadBar::overran),
+            "overruns from before the strip read leave the lamp out"
+        );
 
-        // Beside the master bars, at their height.
+        // Beside the output bars, at their height, and before the inputs.
         let out_1 = harness.get_by_label("Out 1 level").rect();
         let load = harness.get_by_label("Render load").rect();
+        let in_1 = harness.get_by_label("In 1 level").rect();
         assert_eq!(out_1.top(), load.top());
         assert!(out_1.right() < load.left(), "{out_1:?} {load:?}");
+        assert!(load.right() < in_1.left(), "{load:?} {in_1:?}");
 
-        assert!(harness.state().load.as_ref().is_some_and(LoadBar::overran));
-        harness.get_by_label("Load overrun").click();
-        harness.step();
-        assert!(!harness.state().load.as_ref().is_some_and(LoadBar::overran));
         engine.set_load(Some(reading(0.25, 0.5, 3)));
         until_value(&mut harness, "Render load", "load 25%, peak 50%, 3 xruns");
         assert!(
             harness.state().load.as_ref().is_some_and(LoadBar::overran),
-            "a new overrun lights it again"
+            "a new overrun lights it"
         );
+        harness.get_by_label("Load overrun").click();
+        harness.step();
+        assert!(!harness.state().load.as_ref().is_some_and(LoadBar::overran));
     }
 
     #[test]
