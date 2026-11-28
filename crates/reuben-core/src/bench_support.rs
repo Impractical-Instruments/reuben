@@ -108,6 +108,7 @@ pub const WORKLOADS: &[Workload] = &[
     w("granulator", Recipe::Grains),
     w("integrate_f32_signal", Recipe::Value),
     w("m2s", Recipe::Value),
+    w("mix", Recipe::Sources),
     w("mix16", Recipe::Sources),
     w("mix2", Recipe::Sources),
     w("mix4", Recipe::Sources),

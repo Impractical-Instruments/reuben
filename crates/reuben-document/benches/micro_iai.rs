@@ -100,6 +100,7 @@ micro_bench_ops! {
     min => "min_f32_signal",
     min_value => "min_f32_value",
     min_i32_value => "min_i32_value",
+    mix => "mix",
     mix16 => "mix16",
     mix2 => "mix2",
     mix4 => "mix4",

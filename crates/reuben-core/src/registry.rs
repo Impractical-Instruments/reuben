@@ -142,8 +142,8 @@ impl Registry {
     }
 
     /// Let documents name `alias` for the registered type `target`. A lookup of `alias` returns
-    /// `target`'s entry, so a node loaded through it carries `target`'s descriptor and is saved
-    /// under `target`'s name; enumeration never lists `alias`.
+    /// `target`'s entry, so a node loaded through it carries `target`'s descriptor, and the
+    /// loader's normalization rewrites it to `target`'s name (see [`canonical_name`](Self::canonical_name)); enumeration never lists `alias`.
     ///
     /// Panics if `target` is not registered or `alias` is already a registered type — both are
     /// programming errors in whoever declared the alias.
@@ -200,6 +200,15 @@ impl Registry {
                 descriptor: Arc::new(descriptor),
             },
         );
+    }
+
+    /// The registered name `type_name` stands for: its alias target, or `type_name` itself when it
+    /// is not an alias.
+    pub fn canonical_name<'a>(&'a self, type_name: &'a str) -> &'a str {
+        if self.entries.contains_key(type_name) {
+            return type_name;
+        }
+        self.aliases.get(type_name).copied().unwrap_or(type_name)
     }
 
     /// Look up a type by name.
