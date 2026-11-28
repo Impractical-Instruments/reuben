@@ -47,13 +47,17 @@ pub struct Manifest {
     /// Every non-Event input latch exactly one node output feeds, read from the Plan before it
     /// renders, so each `seed` is what the latch holds until its feeder first sends.
     pub wired: Vec<WiredLatch>,
+    /// Per dissolved interface pipe ([`InterfaceAt::Alias`] index), the `(node, port)` latch its
+    /// value lands in.
+    pub aliases: Vec<(usize, usize)>,
 }
 
 /// An input latch one node's message output feeds, by Plan indices.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WiredLatch {
-    /// The consumer's Plan index and input port.
+    /// The consumer's Plan index.
     pub node: usize,
+    /// The consumer's input port.
     pub port: usize,
     /// The feeder's Plan index and (all-outputs) output port.
     pub feeder: (usize, usize),
@@ -141,10 +145,40 @@ impl Manifest {
         let surviving: BTreeSet<(usize, usize)> = survivors.iter().copied().collect();
         let live_values = self.carried(new, &surviving);
         let held_latches = self.held(new, &surviving);
-        (
-            MigrationTable::new(survivors, live_values, held_latches),
-            diff,
-        )
+        debug_assert!(
+            self.disjoint(new, &live_values, &held_latches),
+            "a latch both carried as a live value and held: {live_values:?} {held_latches:?}"
+        );
+        let table = MigrationTable::new(survivors, live_values).with_held_latches(held_latches);
+        (table, diff)
+    }
+
+    /// Whether no latch on either side is a place both `live` and `held` write.
+    fn disjoint(&self, new: &Manifest, live: &[LiveCarry], held: &[LiveCarry]) -> bool {
+        // `false` marks a place in the old Plan, `true` one in the new.
+        let places = |carries: &[LiveCarry]| {
+            let mut set: BTreeSet<(bool, (usize, usize))> = BTreeSet::new();
+            for c in carries {
+                let (from, to) = match *c {
+                    LiveCarry::Latch { from, to } => (Some(from), Some(to)),
+                    LiveCarry::Interface { from, to } => {
+                        (self.interface_latch(from), new.interface_latch(to))
+                    }
+                };
+                set.extend(from.map(|p| (false, p)));
+                set.extend(to.map(|p| (true, p)));
+            }
+            set
+        };
+        places(live).is_disjoint(&places(held))
+    }
+
+    /// The node latch where this Plan keeps interface input `at`'s value.
+    fn interface_latch(&self, at: InterfaceAt) -> Option<(usize, usize)> {
+        match at {
+            InterfaceAt::Pipe(node) => Some((node, 0)),
+            InterfaceAt::Alias(i) => self.aliases.get(i).copied(),
+        }
     }
 
     /// The wired held latches [`Manifest::diff`] carries (see there for the rule). A latch is keyed
@@ -291,6 +325,9 @@ pub fn build_manifest(
         nodes,
         slots: plan.live_slots(),
         wired: wired_latches(plan),
+        aliases: (plan.input_aliases().iter())
+            .map(|a| (a.node, a.dst_port))
+            .collect(),
     }
 }
 
@@ -1025,6 +1062,7 @@ mod tests {
             }],
             slots: vec![slot(route)],
             wired: Vec::new(),
+            aliases: vec![(0, 0)],
         };
         let node = LatchRoute::Node { node: 0, port: 0 };
         let pipe = LatchRoute::Interface(InterfaceAt::Pipe(0));
@@ -1136,5 +1174,41 @@ mod tests {
             vec![("/m".to_string(), 1)],
             "opening drops live values, not what a surviving feeder sent"
         );
+    }
+
+    #[test]
+    fn a_wired_latch_whose_feeder_changed_fingerprint_starts_from_its_seed() {
+        let resolver = MemoryResolver::new();
+        let base = manifest_for(&held_doc("/k", "/m", 1.0), &resolver);
+        let mut rebuilt = base.clone();
+        let k = (rebuilt.nodes.iter_mut())
+            .find(|n| n.address == "/k")
+            .expect("the feeder is a node");
+        k.fingerprint = k.fingerprint.map(|f| f ^ 1);
+        let (table, diff) = base.diff(&rebuilt);
+        assert_eq!(diff.state_reset, vec!["/k".to_string()]);
+        assert!(
+            held_places(&base, &rebuilt, &table).is_empty(),
+            "a rebuilt feeder sends from scratch"
+        );
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "both carried as a live value and held")]
+    fn a_latch_carried_both_ways_trips_the_disjointness_check() {
+        // Not a shape a Plan builds: one latch offered as a live value and fed by a wire.
+        let mut m = manifest_for(&held_doc("/k", "/m", 1.0), &MemoryResolver::new());
+        let w = m.wired[0].clone();
+        m.slots.push(LiveSlot {
+            address: "/overlap".to_string(),
+            seed: w.seed.clone(),
+            typed_by: w.ports.1.clone(),
+            route: LatchRoute::Node {
+                node: w.node,
+                port: w.port,
+            },
+        });
+        let _ = m.diff(&m);
     }
 }

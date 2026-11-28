@@ -580,8 +580,10 @@ fn build_engine(
 mod tests {
     use super::*;
     use crate::resources::MemoryResolver;
+    use crate::DiffSummary;
     use reuben_core::coordinator::{MigrationTable, RenderMailbox};
     use reuben_core::message::Arg;
+    use reuben_core::plan::LiveCarry;
     use reuben_core::resources::SampleBuffer;
     use std::sync::{Arc, Mutex};
 
@@ -2517,6 +2519,67 @@ mod tests {
         assert!(
             close(level, 0.8),
             "the envelope holds sustain while the gate stays high: level {level}"
+        );
+    }
+
+    /// `/m.b` is wired from `/k.out`, where `/k` is a held-Value node of type `k_type`; `m_a` is
+    /// `/m`'s unrelated constant.
+    fn feeder_doc(k_type: &str, m_a: f32) -> String {
+        format!(
+            r#"{{ "format_version": 3, "instrument": "f",
+                 "interface": {{ "outputs": {{ "out": {{ "from": "/out.audio" }} }} }},
+                 "nodes": [
+                   {{ "type": "{k_type}", "address": "/k", "inputs": {{ "a": 0.25, "b": 0.5 }} }},
+                   {{ "type": "mul_f32_signal", "address": "/m",
+                      "inputs": {{ "a": {m_a}, "b": {{ "from": "/k.out" }} }} }},
+                   {{ "type": "output", "address": "/out",
+                      "inputs": {{ "audio": {{ "from": "/m.out" }} }} }} ] }}"#
+        )
+    }
+
+    /// Swap `initial` to `edited` and return the Swap's diff and the wired latches its migration
+    /// table holds.
+    fn held_by_swap(initial: &str, edited: &str) -> (DiffSummary, Vec<LiveCarry>) {
+        let (mut coord, side, _w) = Coordinator::install_initial(
+            initial,
+            Registry::builtin(),
+            Box::new(MemoryResolver::new()),
+            cfg(),
+        )
+        .expect("initial install");
+        let mut rig = RenderRig::new(side);
+        rig.render_peak(256);
+        let report = coord.swap_document(edited);
+        assert!(report.report.ok, "swap should succeed: {:?}", report.report);
+        let bundle = rig
+            .mailbox
+            .take_install()
+            .expect("the swap filled the slot");
+        (
+            report.diff.expect("an installed swap reports its diff"),
+            bundle.migration.held_latches().to_vec(),
+        )
+    }
+
+    #[test]
+    fn a_surviving_consumer_of_a_rebuilt_feeder_starts_from_its_seed() {
+        // No held-Value Operator takes a config today, so an operator-type change at the same
+        // address is how a feeder fails to survive while its wire and ports stay the same:
+        // `mul_f32_value` and `add_f32_value` declare identical `out` ports.
+        let initial = feeder_doc("mul_f32_value", 1.0);
+        let (kept, held) = held_by_swap(&initial, &feeder_doc("mul_f32_value", 0.5));
+        assert!(kept.state_reset.is_empty(), "{kept:?}");
+        assert_eq!(
+            held.len(),
+            1,
+            "a surviving feeder's latch carries: {held:?}"
+        );
+        let (rebuilt, held) = held_by_swap(&initial, &feeder_doc("add_f32_value", 1.0));
+        assert_eq!(rebuilt.state_reset, vec!["/k".to_string()]);
+        assert!(!rebuilt.state_reset.contains(&"/m".to_string()));
+        assert!(
+            held.is_empty(),
+            "a rebuilt feeder's consumer resets: {held:?}"
         );
     }
 }

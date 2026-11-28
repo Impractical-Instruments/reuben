@@ -22,15 +22,17 @@
 //!   announced high level would be a rising edge at the Swap frame, off the beat grid. A consumer
 //!   that survives a Swap, wired straight from a surviving Clock on both sides, keeps the level it
 //!   last latched, so it sees exactly the edges it would have seen without the Swap. Known
-//!   limitation: every other consumer's held `gate` input starts at that port's own default, which
-//!   holds until the next edge — one the Swap added, rebuilt or rewired, and one fed through an
-//!   interface pipe that renders as a node of its own (a subpatch boundary that fans out), since
-//!   that pipe is rebuilt at every Swap. It matters when that default differs from the live level.
-//!   For an edge consumer (default 0.0) that means a Swap landing while `gate` is high: a new one
-//!   waits for the next rising edge, and a surviving one behind a rebuilt pipe sees a falling edge
-//!   at the Swap (`envelope` releases early, `euclid` sends its gate-off early). A plain Value
-//!   consumer whose default is nonzero (say a `gain` of 1.0) latches that default after a Swap even
-//!   while `gate` is low, until the next edge.
+//!   limitation: every other consumer's held `gate` input starts at its seed (the port's own
+//!   default, or the default of a dissolved boundary pipe in front of it), which holds until the
+//!   next edge. That is one the Swap added, rebuilt or rewired; one fed through an interface pipe
+//!   that renders as a node of its own (a subpatch boundary that fans out), since that pipe is
+//!   rebuilt at every Swap; and one behind a dissolved boundary pipe whose default the edit
+//!   changed, since its seed changed with it. It matters when that seed differs from the live
+//!   level. For an edge consumer (seed 0.0) that means a Swap landing while `gate` is high: a new
+//!   one waits for the next rising edge, and a surviving one that resets sees a falling edge at
+//!   the Swap (`envelope` releases early, `euclid` sends its gate-off early). A plain Value
+//!   consumer whose seed is nonzero (say a `gain` of 1.0) latches it after a Swap even while
+//!   `gate` is low, until the next edge.
 //! - input 1: `tempo` (BPM).
 //! - input 2: `division` (`i32`) — gate subdivisions per beat (1 = once per beat, default; 4 =
 //!   16ths). Its `1` floor lives in the port contract (`I32Meta` min), so the gate can never

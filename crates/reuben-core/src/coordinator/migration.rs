@@ -18,17 +18,22 @@ pub struct MigrationTable {
 }
 
 impl MigrationTable {
-    /// The pairing and carry rules are the builder's; this side takes the result as given. No
-    /// place may appear in both `live_values` and `held_latches`.
-    pub fn new(
-        survivors: Vec<(usize, usize)>,
-        live_values: Vec<LiveCarry>,
-        held_latches: Vec<LiveCarry>,
-    ) -> Self {
+    /// The pairing and carry rules are the builder's; this side takes the result as given.
+    pub fn new(survivors: Vec<(usize, usize)>, live_values: Vec<LiveCarry>) -> Self {
         Self {
             survivors,
             live_values,
+            held_latches: Vec::new(),
+        }
+    }
+
+    /// This table carrying `held_latches` too. No place may appear in both them and the live
+    /// values: install applies both lists in turn, so a place in both would swap twice and land
+    /// the fresh seed back.
+    pub fn with_held_latches(self, held_latches: Vec<LiveCarry>) -> Self {
+        Self {
             held_latches,
+            ..self
         }
     }
 
