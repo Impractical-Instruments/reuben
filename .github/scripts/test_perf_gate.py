@@ -36,7 +36,6 @@ _BASE_TREE = {
     "crates/reuben-contract/src/lib.rs": "// contract base\n",
     "crates/reuben-pattern/src/lib.rs": "// pattern base\n",
     "crates/reuben-api/src/lib.rs": "// api base\n",
-    "crates/reuben-codegen-check/src/lib.rs": "// codegen check base\n",
     "crates/reuben-document/benches/fixtures/pad.json": "{}\n",
     "instruments/pad.json": '{"v": 1}\n',
     ".cargo/config.toml": "# base\n",
@@ -399,7 +398,6 @@ class PerfGateWorkingTree(unittest.TestCase):
             "crates/reuben-contract/src/lib.rs",
             "crates/reuben-pattern/src/lib.rs",
             "crates/reuben-api/src/lib.rs",
-            "crates/reuben-codegen-check/src/lib.rs",
             "crates/reuben-document/benches/fixtures/pad.json",
             "instruments/pad.json",
             ".cargo/config.toml",
@@ -668,6 +666,12 @@ def _bench_closure() -> set[str]:
     return seen
 
 
+# Closure crates that are bench harness, not engine, and so stay HEAD's on both sides like
+# `benches/`: reuben-codegen-check's `src/` only includes what its unswapped `build.rs` writes, so
+# swapping the one without the other pairs a baseline include with a HEAD index.
+_HARNESS_CRATES = {"crates/reuben-codegen-check"}
+
+
 class BenchClosureIsCovered(unittest.TestCase):
     """The `bench` path filter and the gate's swap set are hand-written copies of the benched build
     closure. A crate that joins the closure and is missed in either is a gate that cannot see it: the
@@ -701,9 +705,12 @@ class BenchClosureIsCovered(unittest.TestCase):
             )
             for line in block.splitlines()[1:]
         }
-        for crate in sorted(_bench_closure()):
+        for crate in sorted(_bench_closure() - _HARNESS_CRATES):
             with self.subTest(crate=crate):
                 self.assertIn(f"{crate}/src", swapped)
+        for crate in sorted(_HARNESS_CRATES):
+            with self.subTest(harness=crate):
+                self.assertNotIn(f"{crate}/src", swapped)
 
 
 # Captured gungraun 0.19 compare-run output, ANSI escapes and all, the way CI's colored log holds it.
