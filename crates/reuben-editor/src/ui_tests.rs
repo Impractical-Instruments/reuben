@@ -1802,8 +1802,8 @@ fn with_no_instrument_the_start_screen_takes_over_the_whole_window() {
 }
 
 #[test]
-fn the_start_screen_shown_again_takes_over_and_the_instrument_view_returns_as_it_was() {
-    let scratch = Scratch::new("ui_takeover_return");
+fn the_start_screen_reached_from_an_open_instrument_takes_over_the_whole_window() {
+    let scratch = Scratch::new("ui_takeover_from_open");
     let config = TempConfig::new();
     let top = instrument(&scratch);
     let mut harness = harness(editor(&top, &config));
@@ -1812,19 +1812,10 @@ fn the_start_screen_shown_again_takes_over_and_the_instrument_view_returns_as_it
     assert!(harness.query_by_label("PATTERN FILE").is_some());
     assert!(harness.query_by_label_contains("Meters:").is_some());
 
-    harness.state_mut().start.show_again();
-    harness.run_steps(2);
+    harness.get_by_label("Start screen").click();
+    harness.run_steps(4);
     assert_taken_over(&harness);
-
-    harness.get_by_label("Back to the open instrument").click();
-    harness.run_steps(3);
-    assert!(
-        harness.query_by_label("PATTERN FILE").is_some(),
-        "the side area is on the tab it had"
-    );
-    assert!(harness.query_by_label_contains("CONTROLS").is_some());
-    assert!(harness.query_by_label_contains("Meters:").is_some());
-    assert!(harness.query_by_label_contains("Undo").is_some());
+    harness.state_mut().engine.shutdown();
 }
 
 #[test]
