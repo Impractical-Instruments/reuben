@@ -495,8 +495,21 @@ fn track(ui: &egui::Ui, rect: egui::Rect, seed: u64) -> egui::Rect {
         Stroke::new(1.0, scheme.strong),
         pen,
     );
-    // The heavy edges are 1.6 times the outline width, so two points clears them.
-    rect.shrink2(Vec2::splat(2.0))
+    inside(rect)
+}
+
+/// How far a track's marks and fills stay in from its outline, wide enough to clear the ink.
+const TRACK_INSET: f32 = 2.0;
+
+/// The room inside a track allocated at `rect`: where its fills, marks and scale labels map to.
+fn inside(rect: egui::Rect) -> egui::Rect {
+    rect.shrink(TRACK_INSET)
+}
+
+/// Where `dbfs` falls on the track allocated at `rect`.
+fn level_y(rect: egui::Rect, dbfs: f32) -> f32 {
+    let inner = inside(rect);
+    inner.bottom() - inner.height() * fraction(dbfs)
 }
 
 /// The dB marks beside the bars, lined up with them.
@@ -508,7 +521,7 @@ fn scale(ui: &mut egui::Ui, height: f32) {
         let font = egui::TextStyle::Small.resolve(ui.style());
         let color = ui.visuals().weak_text_color();
         for dbfs in MARKS {
-            let y = rect.bottom() - rect.height() * fraction(dbfs);
+            let y = level_y(rect, dbfs);
             ui.painter().text(
                 egui::pos2(rect.right(), y),
                 egui::Align2::RIGHT_CENTER,
@@ -836,6 +849,15 @@ mod tests {
             assert!(contrast(s.clip, ground) >= 3.0, "{name}");
             assert!(contrast(s.strong, ground) >= 3.0, "{name} outline");
         }
+    }
+
+    #[test]
+    fn the_scale_labels_line_up_with_the_fills() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 10.0), Vec2::new(BAR_WIDTH, 200.0));
+        let inner = inside(rect);
+        assert_eq!(level_y(rect, 0.0), inner.top());
+        assert_eq!(level_y(rect, SCALE_FLOOR_DBFS), inner.bottom());
+        assert_eq!(level_y(rect, -30.0), inner.center().y);
     }
 
     #[test]
