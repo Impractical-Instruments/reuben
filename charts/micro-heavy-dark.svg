@@ -11,48 +11,49 @@
 <text x="56" y="46" text-anchor="end" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="10" fill="#898781">Ir (M)</text>
 <line x1="64" y1="306" x2="730" y2="306" stroke="#383835" stroke-width="1"/>
 <text x="64.0" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">06-28</text>
-<text x="138.0" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">07-01</text>
-<text x="244.9" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">07-04</text>
-<text x="417.6" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">07-08</text>
-<text x="524.4" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">07-11</text>
-<text x="697.1" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">11-18</text>
-<path d="M680.7,221.0 L688.9,221.0 L697.1,234.5 L705.3,234.5 L713.6,235.4 L721.8,234.2 L730.0,234.2" fill="none" stroke="#3987e5" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="730.0" cy="234.2" r="6" fill="#1a1a19"/>
-<circle cx="730.0" cy="234.2" r="4" fill="#3987e5"/>
-<path d="M121.6,56.2 L129.8,56.2 L138.0,56.1 L146.2,61.2 L154.4,56.2 L162.7,56.2 L170.9,56.2 L179.1,56.2 L187.3,56.2 L195.6,56.2 L203.8,56.2 L212.0,56.2 L220.2,56.2 L228.4,56.2 L236.7,56.2 L244.9,56.2 L253.1,56.2 L261.3,56.2 L269.6,56.2 L277.8,60.8 L286.0,56.1 L294.2,56.1 L302.4,56.1 L310.7,56.1 L318.9,56.1 L327.1,60.6 L335.3,60.6 L343.6,56.1 L351.8,56.0 L360.0,56.0 L368.2,56.0 L376.4,56.0 L384.7,56.0 L392.9,56.0 L401.1,56.0 L409.3,56.0 L417.6,56.0 L425.8,56.0 L434.0,56.0 L442.2,56.0 L450.4,56.0 L458.7,56.0 L466.9,56.0 L475.1,61.0 L483.3,61.0 L491.6,61.0 L499.8,56.1 L508.0,61.3 L516.2,56.3 L524.4,56.4 L532.7,64.4 L540.9,64.4 L549.1,64.4 L557.3,64.4 L565.6,64.4 L573.8,64.4 L582.0,64.4 L590.2,64.4 L598.4,64.4 L606.7,64.4 L614.9,64.4 L623.1,64.4 L631.3,64.4 L639.6,64.4 L647.8,64.4 L656.0,64.4 L664.2,64.4 L672.4,64.4 L680.7,63.2 L688.9,63.2 L697.1,62.7 L705.3,62.7 L713.6,63.6 L721.8,63.6 L730.0,63.6" fill="none" stroke="#199e70" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="730.0" cy="63.6" r="6" fill="#1a1a19"/>
-<circle cx="730.0" cy="63.6" r="4" fill="#199e70"/>
-<circle cx="730.0" cy="229.6" r="2.5" fill="#c98500"/>
-<circle cx="730.0" cy="229.6" r="6" fill="#1a1a19"/>
-<circle cx="730.0" cy="229.6" r="4" fill="#c98500"/>
-<path d="M80.4,97.2 L88.7,97.2 L96.9,97.2 L105.1,138.2 L113.3,138.2 L121.6,137.8 L129.8,137.8 L138.0,137.8 L146.2,137.9 L154.4,137.8 L162.7,137.9 L170.9,137.8 L179.1,137.8 L187.3,137.8 L195.6,137.8 L203.8,137.8 L212.0,142.4 L220.2,142.4 L228.4,142.4 L236.7,142.4 L244.9,142.4 L253.1,142.4 L261.3,142.4 L269.6,142.4 L277.8,142.4 L286.0,142.4 L294.2,142.4 L302.4,142.4 L310.7,142.4 L318.9,142.4 L327.1,142.3 L335.3,142.4 L343.6,142.3 L351.8,142.3 L360.0,142.3 L368.2,142.3 L376.4,142.3 L384.7,142.3 L392.9,142.3 L401.1,142.3 L409.3,142.3 L417.6,142.3 L425.8,142.3 L434.0,142.3 L442.2,142.3 L450.4,142.3 L458.7,142.3 L466.9,142.3 L475.1,142.3 L483.3,142.3 L491.6,142.3 L499.8,142.3 L508.0,142.6 L516.2,142.6 L524.4,142.7 L532.7,143.3 L540.9,143.3 L549.1,143.3 L557.3,143.3 L565.6,143.3 L573.8,143.3 L582.0,143.3 L590.2,143.3 L598.4,143.3 L606.7,143.3 L614.9,143.3 L623.1,143.3 L631.3,143.3 L639.6,143.3 L647.8,143.3 L656.0,143.3 L664.2,143.3 L672.4,143.3 L680.7,144.1 L688.9,144.1 L697.1,171.9 L705.3,171.9 L713.6,172.7 L721.8,172.7 L730.0,172.6" fill="none" stroke="#008300" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="730.0" cy="172.6" r="6" fill="#1a1a19"/>
-<circle cx="730.0" cy="172.6" r="4" fill="#008300"/>
-<path d="M64.0,195.3 L72.2,195.3 L80.4,195.4 L88.7,195.4 L96.9,195.4 L105.1,204.2 L113.3,204.1 L121.6,203.8 L129.8,203.8 L138.0,203.8 L146.2,203.9 L154.4,203.8 L162.7,203.8 L170.9,203.8 L179.1,203.8 L187.3,203.8 L195.6,203.8 L203.8,203.8 L212.0,208.4 L220.2,208.4 L228.4,208.4 L236.7,208.4 L244.9,208.4 L253.1,208.4 L261.3,208.4 L269.6,208.4 L277.8,208.5 L286.0,208.3 L294.2,208.3 L302.4,208.3 L310.7,208.3 L318.9,208.3 L327.1,208.3 L335.3,208.4 L343.6,208.4 L351.8,208.2 L360.0,208.2 L368.2,208.2 L376.4,208.2 L384.7,208.2 L392.9,208.2 L401.1,208.2 L409.3,208.2 L417.6,208.2 L425.8,208.2 L434.0,208.2 L442.2,208.2 L450.4,208.2 L458.7,208.2 L466.9,208.2 L475.1,208.4 L483.3,208.3 L491.6,208.3 L499.8,208.3 L508.0,208.6 L516.2,208.6 L524.4,208.6 L532.7,209.2 L540.9,209.2 L549.1,209.2 L557.3,209.2 L565.6,209.2 L573.8,209.2 L582.0,209.2 L590.2,209.2 L598.4,209.2 L606.7,209.2 L614.9,209.2 L623.1,209.2 L631.3,209.2 L639.6,209.2 L647.8,209.2 L656.0,209.2 L664.2,209.2 L672.4,209.2 L680.7,209.3 L688.9,209.3 L697.1,209.6 L705.3,209.6 L713.6,210.4 L721.8,210.3 L730.0,210.3" fill="none" stroke="#9085e9" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="730.0" cy="210.3" r="6" fill="#1a1a19"/>
-<circle cx="730.0" cy="210.3" r="4" fill="#9085e9"/>
-<path d="M697.1,246.5 L705.3,246.5 L713.6,247.4 L721.8,247.3 L730.0,247.3" fill="none" stroke="#e66767" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="730.0" cy="247.3" r="6" fill="#1a1a19"/>
-<circle cx="730.0" cy="247.3" r="4" fill="#e66767"/>
-<circle cx="745.0" cy="60.1" r="3.5" fill="#199e70"/>
-<text x="753.0" y="63.6" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" fill="#ffffff">granulator</text>
-<text x="753.0" y="75.6" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="10" style="font-variant-numeric: tabular-nums" fill="#c3c2b7">27.6M</text>
-<circle cx="745.0" cy="169.1" r="3.5" fill="#008300"/>
-<text x="753.0" y="172.6" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" fill="#ffffff">resonator</text>
-<text x="753.0" y="184.6" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="10" style="font-variant-numeric: tabular-nums" fill="#c3c2b7">15.2M</text>
-<circle cx="745.0" cy="206.8" r="3.5" fill="#9085e9"/>
-<text x="753.0" y="210.3" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" fill="#ffffff">reverb</text>
-<text x="753.0" y="222.3" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="10" style="font-variant-numeric: tabular-nums" fill="#c3c2b7">10.9M</text>
-<line x1="736.0" y1="229.6" x2="740.0" y2="238.3" stroke="#383835" stroke-width="1"/>
-<circle cx="745.0" cy="234.8" r="3.5" fill="#c98500"/>
-<text x="753.0" y="238.3" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" fill="#ffffff">mix</text>
-<text x="753.0" y="250.3" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="10" style="font-variant-numeric: tabular-nums" fill="#c3c2b7">8.69M</text>
-<line x1="736.0" y1="234.2" x2="740.0" y2="266.3" stroke="#383835" stroke-width="1"/>
-<circle cx="745.0" cy="262.8" r="3.5" fill="#3987e5"/>
-<text x="753.0" y="266.3" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" fill="#ffffff">compressor</text>
-<text x="753.0" y="278.3" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="10" style="font-variant-numeric: tabular-nums" fill="#c3c2b7">8.18M</text>
-<line x1="736.0" y1="247.3" x2="740.0" y2="294.3" stroke="#383835" stroke-width="1"/>
-<circle cx="745.0" cy="290.8" r="3.5" fill="#e66767"/>
-<text x="753.0" y="294.3" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" fill="#ffffff">sample_loop</text>
-<text x="753.0" y="306.3" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="10" style="font-variant-numeric: tabular-nums" fill="#c3c2b7">6.68M</text>
+<text x="137.1" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">07-01</text>
+<text x="242.7" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">07-04</text>
+<text x="413.2" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">07-08</text>
+<text x="518.8" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">07-11</text>
+<text x="689.4" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">11-18</text>
+<text x="730.0" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">11-29</text>
+<path d="M673.1,221.0 L681.3,221.0 L689.4,234.5 L697.5,234.5 L705.6,235.4 L713.8,234.2 L721.9,234.2 L730.0,234.0" fill="none" stroke="#3987e5" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="730.0" cy="234.0" r="6" fill="#1a1a19"/>
+<circle cx="730.0" cy="234.0" r="4" fill="#3987e5"/>
+<path d="M120.9,56.2 L129.0,56.2 L137.1,56.1 L145.2,61.2 L153.3,56.2 L161.5,56.2 L169.6,56.2 L177.7,56.2 L185.8,56.2 L194.0,56.2 L202.1,56.2 L210.2,56.2 L218.3,56.2 L226.4,56.2 L234.6,56.2 L242.7,56.2 L250.8,56.2 L258.9,56.2 L267.0,56.2 L275.2,60.8 L283.3,56.1 L291.4,56.1 L299.5,56.1 L307.7,56.1 L315.8,56.1 L323.9,60.6 L332.0,60.6 L340.1,56.1 L348.3,56.0 L356.4,56.0 L364.5,56.0 L372.6,56.0 L380.8,56.0 L388.9,56.0 L397.0,56.0 L405.1,56.0 L413.2,56.0 L421.4,56.0 L429.5,56.0 L437.6,56.0 L445.7,56.0 L453.9,56.0 L462.0,56.0 L470.1,61.0 L478.2,61.0 L486.3,61.0 L494.5,56.1 L502.6,61.3 L510.7,56.3 L518.8,56.4 L527.0,64.4 L535.1,64.4 L543.2,64.4 L551.3,64.4 L559.4,64.4 L567.6,64.4 L575.7,64.4 L583.8,64.4 L591.9,64.4 L600.0,64.4 L608.2,64.4 L616.3,64.4 L624.4,64.4 L632.5,64.4 L640.7,64.4 L648.8,64.4 L656.9,64.4 L665.0,64.4 L673.1,63.2 L681.3,63.2 L689.4,62.7 L697.5,62.7 L705.6,63.6 L713.8,63.6 L721.9,63.6 L730.0,63.4" fill="none" stroke="#199e70" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="730.0" cy="63.4" r="6" fill="#1a1a19"/>
+<circle cx="730.0" cy="63.4" r="4" fill="#199e70"/>
+<path d="M721.9,229.6 L730.0,231.0" fill="none" stroke="#c98500" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="730.0" cy="231.0" r="6" fill="#1a1a19"/>
+<circle cx="730.0" cy="231.0" r="4" fill="#c98500"/>
+<circle cx="730.0" cy="231.0" r="2.5" fill="#008300"/>
+<circle cx="730.0" cy="231.0" r="6" fill="#1a1a19"/>
+<circle cx="730.0" cy="231.0" r="4" fill="#008300"/>
+<path d="M80.2,97.2 L88.4,97.2 L96.5,97.2 L104.6,138.2 L112.7,138.2 L120.9,137.8 L129.0,137.8 L137.1,137.8 L145.2,137.9 L153.3,137.8 L161.5,137.9 L169.6,137.8 L177.7,137.8 L185.8,137.8 L194.0,137.8 L202.1,137.8 L210.2,142.4 L218.3,142.4 L226.4,142.4 L234.6,142.4 L242.7,142.4 L250.8,142.4 L258.9,142.4 L267.0,142.4 L275.2,142.4 L283.3,142.4 L291.4,142.4 L299.5,142.4 L307.7,142.4 L315.8,142.4 L323.9,142.3 L332.0,142.4 L340.1,142.3 L348.3,142.3 L356.4,142.3 L364.5,142.3 L372.6,142.3 L380.8,142.3 L388.9,142.3 L397.0,142.3 L405.1,142.3 L413.2,142.3 L421.4,142.3 L429.5,142.3 L437.6,142.3 L445.7,142.3 L453.9,142.3 L462.0,142.3 L470.1,142.3 L478.2,142.3 L486.3,142.3 L494.5,142.3 L502.6,142.6 L510.7,142.6 L518.8,142.7 L527.0,143.3 L535.1,143.3 L543.2,143.3 L551.3,143.3 L559.4,143.3 L567.6,143.3 L575.7,143.3 L583.8,143.3 L591.9,143.3 L600.0,143.3 L608.2,143.3 L616.3,143.3 L624.4,143.3 L632.5,143.3 L640.7,143.3 L648.8,143.3 L656.9,143.3 L665.0,143.3 L673.1,144.1 L681.3,144.1 L689.4,171.9 L697.5,171.9 L705.6,172.7 L713.8,172.7 L721.9,172.6 L730.0,172.5" fill="none" stroke="#9085e9" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="730.0" cy="172.5" r="6" fill="#1a1a19"/>
+<circle cx="730.0" cy="172.5" r="4" fill="#9085e9"/>
+<path d="M64.0,195.3 L72.1,195.3 L80.2,195.4 L88.4,195.4 L96.5,195.4 L104.6,204.2 L112.7,204.1 L120.9,203.8 L129.0,203.8 L137.1,203.8 L145.2,203.9 L153.3,203.8 L161.5,203.8 L169.6,203.8 L177.7,203.8 L185.8,203.8 L194.0,203.8 L202.1,203.8 L210.2,208.4 L218.3,208.4 L226.4,208.4 L234.6,208.4 L242.7,208.4 L250.8,208.4 L258.9,208.4 L267.0,208.4 L275.2,208.5 L283.3,208.3 L291.4,208.3 L299.5,208.3 L307.7,208.3 L315.8,208.3 L323.9,208.3 L332.0,208.4 L340.1,208.4 L348.3,208.2 L356.4,208.2 L364.5,208.2 L372.6,208.2 L380.8,208.2 L388.9,208.2 L397.0,208.2 L405.1,208.2 L413.2,208.2 L421.4,208.2 L429.5,208.2 L437.6,208.2 L445.7,208.2 L453.9,208.2 L462.0,208.2 L470.1,208.4 L478.2,208.3 L486.3,208.3 L494.5,208.3 L502.6,208.6 L510.7,208.6 L518.8,208.6 L527.0,209.2 L535.1,209.2 L543.2,209.2 L551.3,209.2 L559.4,209.2 L567.6,209.2 L575.7,209.2 L583.8,209.2 L591.9,209.2 L600.0,209.2 L608.2,209.2 L616.3,209.2 L624.4,209.2 L632.5,209.2 L640.7,209.2 L648.8,209.2 L656.9,209.2 L665.0,209.2 L673.1,209.3 L681.3,209.3 L689.4,209.6 L697.5,209.6 L705.6,210.4 L713.8,210.3 L721.9,210.3 L730.0,210.1" fill="none" stroke="#e66767" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="730.0" cy="210.1" r="6" fill="#1a1a19"/>
+<circle cx="730.0" cy="210.1" r="4" fill="#e66767"/>
+<circle cx="745.0" cy="59.9" r="3.5" fill="#199e70"/>
+<text x="753.0" y="63.4" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" fill="#ffffff">granulator</text>
+<text x="753.0" y="75.4" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="10" style="font-variant-numeric: tabular-nums" fill="#c3c2b7">27.6M</text>
+<circle cx="745.0" cy="169.0" r="3.5" fill="#9085e9"/>
+<text x="753.0" y="172.5" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" fill="#ffffff">resonator</text>
+<text x="753.0" y="184.5" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="10" style="font-variant-numeric: tabular-nums" fill="#c3c2b7">15.2M</text>
+<circle cx="745.0" cy="206.6" r="3.5" fill="#e66767"/>
+<text x="753.0" y="210.1" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" fill="#ffffff">reverb</text>
+<text x="753.0" y="222.1" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="10" style="font-variant-numeric: tabular-nums" fill="#c3c2b7">10.9M</text>
+<line x1="736.0" y1="231.0" x2="740.0" y2="238.1" stroke="#383835" stroke-width="1"/>
+<circle cx="745.0" cy="234.6" r="3.5" fill="#c98500"/>
+<text x="753.0" y="238.1" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" fill="#ffffff">mix</text>
+<text x="753.0" y="250.1" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="10" style="font-variant-numeric: tabular-nums" fill="#c3c2b7">8.54M</text>
+<line x1="736.0" y1="231.0" x2="740.0" y2="266.1" stroke="#383835" stroke-width="1"/>
+<circle cx="745.0" cy="262.6" r="3.5" fill="#008300"/>
+<text x="753.0" y="266.1" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" fill="#ffffff">mix16</text>
+<text x="753.0" y="278.1" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="10" style="font-variant-numeric: tabular-nums" fill="#c3c2b7">8.54M</text>
+<line x1="736.0" y1="234.0" x2="740.0" y2="294.1" stroke="#383835" stroke-width="1"/>
+<circle cx="745.0" cy="290.6" r="3.5" fill="#3987e5"/>
+<text x="753.0" y="294.1" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" fill="#ffffff">compressor</text>
+<text x="753.0" y="306.1" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="10" style="font-variant-numeric: tabular-nums" fill="#c3c2b7">8.20M</text>
 </svg>
