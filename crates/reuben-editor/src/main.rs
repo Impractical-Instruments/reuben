@@ -231,6 +231,21 @@ fn view(canvas: &mut Canvas, inspector: &mut Inspector, session: &Session) {
     canvas.tap(session);
 }
 
+/// Whether `events` leave nothing open on the server: the last open or close among them is a close,
+/// and the server, asked now, has no instrument open. A `Closed` names no instrument, so one heard
+/// after this editor opened another is told apart only by asking. With no answer, the close stands.
+fn left_closed(events: &[Event], channel: &dyn Fn() -> Option<Channel>) -> bool {
+    let last =
+        (events.iter().rev()).find(|event| matches!(event, Event::Opened { .. } | Event::Closed));
+    if last != Some(&Event::Closed) {
+        return false;
+    }
+    let open = channel()
+        .and_then(|channel| channel.get_document().ok())
+        .and_then(|document| document.source);
+    open.is_none()
+}
+
 /// The engine's channel as of the last frame, for [`Follow`]'s thread to subscribe through: the
 /// engine itself lives on the UI thread, and is replaced when it restarts.
 type Latest = Arc<Mutex<Option<Channel>>>;
@@ -312,6 +327,32 @@ impl Editor {
         self.session = Some(session);
     }
 
+    /// Have the server close the open instrument, so the engine plays nothing, and show the start
+    /// screen in its place. A close the server did not make leaves the session as it is, and the
+    /// start screen says why.
+    fn close(&mut self) {
+        let Some(session) = &self.session else {
+            self.start.show_again();
+            return;
+        };
+        match start::close(session.top(), &self.engine) {
+            Ok(()) => self.closed(),
+            Err(why) => self.start.refused(why),
+        }
+    }
+
+    /// Nothing is open on the server now: drop the session, put everything drawn for it back to
+    /// how it is with no instrument, and show the start screen.
+    fn closed(&mut self) {
+        self.held.closed();
+        self.session = None;
+        self.canvas = Canvas::empty();
+        self.inspector = Inspector::default();
+        self.controls = Controls::open(None, &|| self.engine.channel());
+        self.midi_map = MidiMap::open(None, &|| self.engine.channel());
+        self.start.show_again();
+    }
+
     /// Follow what the attached engine plays, as it changes: open the document it names, with no
     /// Swap, since it plays it already.
     fn follow_attached(&mut self, ctx: &egui::Context) {
@@ -343,6 +384,13 @@ impl Editor {
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = self.engine.channel();
         self.follow_attached(ui.ctx());
         let events = self.follow.drain();
+        if self.session.is_none() {
+            return;
+        }
+        if left_closed(&events, &|| self.engine.channel()) {
+            self.closed();
+            return;
+        }
         let Some(session) = &mut self.session else {
             return;
         };
@@ -602,8 +650,7 @@ impl eframe::App for Editor {
                 report_lines(ui, &self.engine);
                 let engine = &self.engine;
                 let embedded = engine.link().is_none();
-                let chosen =
-                    (self.start).show(ui, self.session.is_some(), embedded, &|| engine.channel());
+                let chosen = (self.start).show(ui, embedded, &|| engine.channel());
                 match chosen {
                     Some(Choice::Open(name)) => self.open(&name, ui.ctx()),
                     Some(Choice::OpenFile(path)) => {
@@ -615,7 +662,8 @@ impl eframe::App for Editor {
                 return Vec::new();
             }
             if ui.button("Start screen").clicked() {
-                self.start.show_again();
+                self.close();
+                return Vec::new();
             }
             if let Some(session) = &mut self.session {
                 if let Some(asked) = session::trail(ui, session, &|| self.engine.channel()) {
@@ -749,6 +797,35 @@ mod tests {
             .output;
             assert_eq!(opened.held, None, "nothing is open to hold it for");
             assert_eq!(held.pending(), None);
+            engine.shutdown();
+        });
+    }
+
+    #[test]
+    fn a_close_is_followed_only_while_the_server_has_nothing_open() {
+        use reuben_native::test_support::{start_headless, within};
+
+        use crate::engine::test_support::{config, library, HANG_SECS};
+
+        within(HANG_SECS, || {
+            let mut engine = Engine::start_with(config(library("groovebox.json")), start_headless);
+            let channel = || engine.channel();
+            let opened = Event::Opened {
+                name: library("groovebox.json").display().to_string(),
+                hash: "h".to_string(),
+            };
+            assert!(
+                !left_closed(&[Event::Closed], &channel),
+                "a late close while an instrument is open"
+            );
+            channel()
+                .expect("the engine runs")
+                .close(None)
+                .expect("closed");
+            assert!(left_closed(&[Event::Closed], &channel));
+            assert!(!left_closed(&[Event::Closed, opened.clone()], &channel));
+            assert!(left_closed(&[opened, Event::Closed], &channel));
+            assert!(!left_closed(&[], &channel));
             engine.shutdown();
         });
     }

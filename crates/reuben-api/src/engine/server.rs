@@ -25,8 +25,11 @@
 //!   returns a real report with survivor/reset stats. The `expect` guard is applied inside the
 //!   Coordinator lock, so the compare and the swap are one critical section. A document that does
 //!   not load still opens, and nothing plays until an edit makes it load.
+//! - [`Request::Close`] → unload what plays and leave nothing open, by the same mailbox swap, to
+//!   [`SILENCE`], under the same `expect` guard.
 //!
-//! A client changes what plays only through `Open` and `Call`: no request carries a document.
+//! A client changes what plays only through `Open`, `Close` and `Call`: no request carries a
+//! document.
 //! - [`Request::Subscribe`] is not a request [`dispatch`] answers: it turns a connection into a
 //!   stream of [`Event`]s, which only the host's connection can carry. [`ChannelState::subscribe`]
 //!   is what that connection streams from, and what [`InProcess::subscribe`] hands back.
@@ -135,6 +138,11 @@ pub trait EngineHost: Send + Sync {
     fn within(&self, _name: &str, _open: Option<&str>) -> bool {
         true
     }
+
+    /// The open instrument, whose source was `source`, was just closed, under the Coordinator lock,
+    /// so it must not wait. A host that offers the open instrument's own directory keeps offering
+    /// it here, so a client can open the closed instrument again. Defaults to doing nothing.
+    fn instrument_closed(&self, _source: &str) {}
 
     /// The open instrument's surface doc of `surface` kind was just written through the channel,
     /// under the Coordinator lock, so it must not wait. Defaults to doing nothing.
@@ -660,6 +668,7 @@ fn serve(state: &ChannelState, request: Request, caller: Caller) -> Response {
         }
         Request::Call { tool, args } => handle_call(state, &tool, args),
         Request::Open { name, expect } => handle_open(state, name, expect, caller),
+        Request::Close { expect } => handle_close(state, expect),
         Request::List { what } => handle_list(state, what),
         Request::Library => handle_library(state),
         Request::Subscribe => Response::Error {
@@ -908,17 +917,8 @@ fn open_silent(
     rejected: reuben_document::SwapReport,
 ) -> Response {
     let errors = SwapReport::from_core(rejected).report.errors;
-    // An open, so nothing live carries into the silence.
-    drop(coordinator.try_reclaim());
-    let silenced = match coordinator.prepare_document(SILENCE) {
-        Ok(prepared) => coordinator.commit_open(prepared),
-        Err(rejected) => rejected,
-    };
-    if !silenced.report.ok {
-        // Only a swap still in flight refuses a document this fixed.
-        let mut report = SwapReport::from_core(silenced);
-        installed_nothing(state, coordinator, &mut report, Went::OpenedSilent);
-        return Response::SwapReport(report);
+    if let Err(refused) = commit_silence(state, coordinator, Went::OpenedSilent) {
+        return *refused;
     }
     let mut warnings = match went_live(
         state,
@@ -947,6 +947,27 @@ fn open_silent(
         content_hash: NOTHING_PLAYS.to_string(),
         diff: None,
     })
+}
+
+/// Unload what plays and commit [`SILENCE`] in its place, as an open: nothing live carries into the
+/// silence. `Err` is the answer to the request `went` names when it was not committed, which only
+/// a swap still in flight causes for a document this fixed. Called under the Coordinator lock.
+fn commit_silence(
+    state: &ChannelState,
+    coordinator: &mut Coordinator,
+    went: Went,
+) -> Result<(), Box<Response>> {
+    drop(coordinator.try_reclaim());
+    let silenced = match coordinator.prepare_document(SILENCE) {
+        Ok(prepared) => coordinator.commit_open(prepared),
+        Err(rejected) => rejected,
+    };
+    if silenced.report.ok {
+        return Ok(());
+    }
+    let mut report = SwapReport::from_core(silenced);
+    installed_nothing(state, coordinator, &mut report, went);
+    Err(Box::new(Response::SwapReport(report)))
 }
 
 /// Unload the open instrument and load, and play, the one `name` names, read through the server's
@@ -987,6 +1008,65 @@ fn handle_open(
     };
     // By its origin, so the `Opened` every client hears names one spelling.
     install_opened(state, &mut coordinator, &json, origin, expect, caller)
+}
+
+/// Unload the open instrument and play [`SILENCE`], leaving nothing open: the state
+/// [`with_nothing_open`](ChannelState::with_nothing_open) starts in. Live values go with the
+/// instrument, as an open drops them, the host hears which instrument closed
+/// ([`EngineHost::instrument_closed`]), and [`Event::Closed`] is published. While nothing is open
+/// it changes nothing and publishes nothing.
+///
+/// Never offered to [`EngineHost::hold_swap`], which asks about a document to open.
+///
+/// Under the Coordinator lock from the guard on, so the `expect`-compare and the swap are one
+/// critical section, and the `discard` cannot drop another request's pending write.
+fn handle_close(state: &ChannelState, expect: Option<String>) -> Response {
+    let mut coordinator = match state.coordinator() {
+        Ok(coordinator) => coordinator,
+        Err(poisoned) => return poisoned.into(),
+    };
+    if let Some(expected) = expect {
+        let actual = state.playing_hash(&coordinator);
+        if expected != actual {
+            return Response::Conflict(Conflict { expected, actual });
+        }
+    }
+    let open = match state.installed_source() {
+        Ok(source) => source.clone(),
+        Err(poisoned) => return poisoned.into(),
+    };
+    let nothing_plays = SwapReport {
+        report: Report {
+            ok: true,
+            errors: Vec::new(),
+            warnings: Vec::new(),
+        },
+        content_hash: NOTHING_PLAYS.to_string(),
+        diff: None,
+    };
+    // A source of `None` alone is not enough: a built-in default rig has none and still plays.
+    if open.is_none() && state.is_silent() {
+        return Response::SwapReport(nothing_plays);
+    }
+    state.store.inner().discard();
+    if let Err(refused) = commit_silence(state, &mut coordinator, Went::Closed) {
+        return *refused;
+    }
+    // Before `went_live` publishes `Closed`, so a client that hears it and lists finds it offered.
+    if let Some(closed) = &open {
+        state.host.instrument_closed(closed);
+    }
+    let warnings = match went_live(state, &mut coordinator, None, Tree::default(), Went::Closed) {
+        Ok(warnings) => warnings,
+        Err(poisoned) => return poisoned.into(),
+    };
+    Response::SwapReport(SwapReport {
+        report: Report {
+            warnings,
+            ..nothing_plays.report
+        },
+        ..nothing_plays
+    })
 }
 
 /// The refusal for a name outside what the host offers: the client's own spelling and a fixed
@@ -1056,6 +1136,8 @@ enum Went {
     /// `open` of a document that does not load, with [`SILENCE`] installed in its place:
     /// [`Event::Opened`] with the hash [`NOTHING_PLAYS`].
     OpenedSilent,
+    /// `close`, with [`SILENCE`] installed and nothing open: [`Event::Closed`].
+    Closed,
     /// An edit through `call`: always [`Event::Changed`] by a client.
     Edited,
     /// A [`ChannelState::reload`] after an outside write: [`Event::Changed`] by
@@ -1063,9 +1145,9 @@ enum Went {
     Outside,
 }
 
-/// Everything after a committed install, shared by `open`, an edit made through `call` and a reload:
-/// the source and tree that name what plays advance, the host gets the new geometry and probes,
-/// the retiree is reclaimed, and subscribers hear of it. Returns the host's render-config warnings
+/// Everything after a committed install, shared by `open`, `close`, an edit made through `call`
+/// and a reload: the source and tree that name what plays advance, the host gets the new geometry
+/// and probes, the retiree is reclaimed, and subscribers hear of it. Returns the host's render-config warnings
 /// for the report.
 ///
 /// Under the Coordinator lock, so the source, the tree and the installed hash never disagree
@@ -1081,9 +1163,10 @@ fn went_live(
 ) -> Result<Vec<Diag>, Poisoned> {
     // First, before anything that can fail: the install is already committed, so a poisoned lock
     // below must not leave the hash reported for silence once something else plays.
-    state
-        .silent
-        .store(went == Went::OpenedSilent, Ordering::SeqCst);
+    state.silent.store(
+        matches!(went, Went::OpenedSilent | Went::Closed),
+        Ordering::SeqCst,
+    );
     // From the commit on, a send compiles for the new Plan. A host's drain holds every batch from
     // the commit until the render side has installed it, so what this compiles meets the Plan it
     // was compiled for; a batch compiled before this, against the old Plan, meets the new one and
@@ -1106,25 +1189,21 @@ fn went_live(
     *state.reported_invalid.lock().map_err(|_| Poisoned)? = None;
 
     let hash = state.playing_hash(coordinator);
-    let opened = match went {
-        Went::Opened | Went::OpenedSilent => true,
-        Went::Edited | Went::Outside => false,
-    };
-    let by = match went {
-        Went::Outside => ChangedBy::Outside,
-        Went::Opened | Went::OpenedSilent | Went::Edited => ChangedBy::Client,
-    };
-    state.events.publish(if opened {
-        Event::Opened {
+    state.events.publish(match went {
+        Went::Opened | Went::OpenedSilent => Event::Opened {
             name: source.unwrap_or_default(),
             hash,
-        }
-    } else {
-        Event::Changed {
+        },
+        Went::Closed => Event::Closed,
+        Went::Edited | Went::Outside => Event::Changed {
             hash,
-            by,
+            by: if went == Went::Outside {
+                ChangedBy::Outside
+            } else {
+                ChangedBy::Client
+            },
             reset: Some(coordinator.live_reset().to_vec()),
-        }
+        },
     });
     Ok(warnings)
 }
@@ -1184,6 +1263,7 @@ fn installed_nothing(
     }
     let what = match went {
         Went::Opened | Went::OpenedSilent => "opened",
+        Went::Closed => "closed",
         Went::Edited | Went::Outside => "installed",
     };
     let message = match state.installed_source().ok().and_then(|open| open.clone()) {

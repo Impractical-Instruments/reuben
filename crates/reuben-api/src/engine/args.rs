@@ -52,6 +52,14 @@ pub struct OpenInstrument {
     pub expect: Option<String>,
 }
 
+/// Arguments for `close_instrument`: an optional `expect` content-hash guard.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CloseInstrument {
+    /// The content hash the client believes is installed; a mismatch rejects the close.
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
 /// Arguments for `list_instruments`.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ListInstruments {

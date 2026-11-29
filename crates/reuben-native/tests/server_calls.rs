@@ -770,3 +770,56 @@ fn an_open_by_a_relative_name_is_published_absolute() {
         timed_teardown(engine, false);
     });
 }
+
+#[test]
+fn a_closed_instrument_outside_the_library_can_be_opened_again() {
+    let dir = scratch("server_calls_close_reopen");
+    let library = dir.join("lib");
+    std::fs::create_dir_all(&library).expect("dir");
+    let outside = dir.join("elsewhere").join("pad.json");
+    write(&outside, DOC);
+    let config = EngineConfig {
+        osc_in: None,
+        engine_addr: Some("127.0.0.1:0".to_string()),
+        instrument_root: Some(library.clone()),
+        ..EngineConfig::new(Instrument::Path(outside.clone()))
+    };
+    within(HANG_SECS, move || {
+        let engine = start_headless(config).expect("the engine starts");
+        let addr = engine.engine_addr().expect("a engine-channel socket");
+        let t = TcpTransport::new(addr.to_string(), DEFAULT_CONNECT_TIMEOUT);
+        let name = match ask(&t, &Request::GetDocument) {
+            Response::Document(document) => document.source.expect("it plays a file"),
+            other => panic!("expected a document, got {other:?}"),
+        };
+        match ask(&t, &Request::Close { expect: None }) {
+            Response::SwapReport(report) => assert!(report.report.ok, "{report:?}"),
+            other => panic!("expected a swap report, got {other:?}"),
+        }
+        match ask(
+            &t,
+            &Request::List {
+                what: ListWhat::Instruments,
+            },
+        ) {
+            Response::Listed { names } => assert!(names.contains(&name), "{names:?}"),
+            other => panic!("expected a list, got {other:?}"),
+        }
+        match ask(
+            &t,
+            &Request::Open {
+                name: name.clone(),
+                expect: None,
+            },
+        ) {
+            Response::SwapReport(report) => assert!(report.report.ok, "{report:?}"),
+            other => panic!("expected a swap report, got {other:?}"),
+        }
+        match ask(&t, &Request::GetDocument) {
+            Response::Document(document) => assert_eq!(document.source, Some(name)),
+            other => panic!("expected a document, got {other:?}"),
+        }
+        timed_teardown(engine, false);
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+}

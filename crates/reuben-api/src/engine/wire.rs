@@ -227,11 +227,11 @@ impl core::fmt::Display for SendRefusal {
     }
 }
 
-/// One engine-channel request (its twelve verbs), serialized as a single JSON
+/// One engine-channel request (its thirteen verbs), serialized as a single JSON
 /// object tagged by `verb`: `{"verb": "ping"}`, `{"verb": "open", "name": …}`, ….
 ///
 /// No request carries a document: a client changes what plays only by
-/// [`Open`](Self::Open) or an edit through [`Call`](Self::Call).
+/// [`Open`](Self::Open), [`Close`](Self::Close) or an edit through [`Call`](Self::Call).
 ///
 /// Four of them make the engine the server of a client's authoring: [`Call`](Self::Call) edits
 /// and reads the open instrument, [`Open`](Self::Open) plays another, [`List`](Self::List) says
@@ -315,6 +315,14 @@ pub enum Request {
         /// The opt-in concurrency guard: the [`content_hash`](reuben_document::content_hash) the
         /// client believes plays. A mismatch answers [`Response::Conflict`] and installs nothing.
         /// `None` is last-write-wins.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect: Option<String>,
+    },
+    /// Unload the open instrument and play nothing, leaving nothing open: the state an engine
+    /// started with nothing open is in. Closing while nothing is open succeeds and changes nothing.
+    /// Answers with a [`Response::SwapReport`] or [`Response::Conflict`].
+    Close {
+        /// The opt-in concurrency guard, as [`Open`](Self::Open)'s.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expect: Option<String>,
     },
@@ -532,7 +540,7 @@ pub enum Response {
     Pong,
     /// `Open`'s answer, success or rejection alike: the contract's [`SwapReport`]
     /// — `ok`, diagnostics, the **installed** document's content hash,
-    /// and on success the diff summary.
+    /// and on success the diff summary. Also `Close`'s, with the empty content hash and no diff.
     SwapReport(SwapReport),
     /// `GetDocument`'s answer: the [`DocumentSnapshot`] — what plays, by source and content hash.
     /// A newtype variant, so the payload's fields ride *flat* next to the
@@ -547,7 +555,7 @@ pub enum Response {
     /// than were asked means the rest named no node with a Signal output, or repeated a path
     /// already given.
     Probes { resolved: Vec<Vec<String>> },
-    /// An `Open` whose `expect` guard missed: nothing installed — the [`Conflict`] names both
+    /// An `Open` or `Close` whose `expect` guard missed: nothing installed — the [`Conflict`] names both
     /// hashes so the client re-reads via `GetDocument` and reconciles. A newtype variant, so both
     /// hashes ride the wire flat next to the `reply` tag under the user-facing field names (the
     /// tool schema is `conflict: {expected, actual}` — the same struct, not a re-wrap).
@@ -640,6 +648,8 @@ pub enum Event {
     /// [origin](crate::engine::EngineHost::document_origin) of the name it was opened by, the one
     /// spelling every client hears.
     Opened { name: String, hash: String },
+    /// The open instrument was closed: nothing is open and nothing plays.
+    Closed,
     /// The open instrument's documents no longer load; what played before keeps playing.
     Invalid { errors: Vec<Diag> },
     /// A live send's strings were compiled for the instrument that played before a swap, and the
@@ -1198,7 +1208,7 @@ mod tests {
 
     #[test]
     fn every_request_variant_round_trips_as_one_ndjson_line() {
-        // The verbs: ping, open (with the optional expect guard), list, get_document,
+        // The verbs: ping, open and close (with the optional expect guard), list, get_document,
         // get_diagnostics, get_meters, set_probes, send, call.
         let requests = [
             Request::Ping,
@@ -1206,6 +1216,10 @@ mod tests {
                 name: "pad.json".to_string(),
                 expect: Some("00c0ffee00c0ffee".to_string()),
             },
+            Request::Close {
+                expect: Some("00c0ffee00c0ffee".to_string()),
+            },
+            Request::Close { expect: None },
             Request::List {
                 what: ListWhat::Instruments,
             },
@@ -1517,6 +1531,7 @@ mod tests {
                 },
                 serde_json::json!({"event": "opened", "name": "pad.json", "hash": "00c0ffee00c0ffee"}),
             ),
+            (Event::Closed, serde_json::json!({"event": "closed"})),
             (
                 Event::Invalid {
                     errors: vec![Diag {

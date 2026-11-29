@@ -2666,4 +2666,102 @@ mod tests {
         );
         assert_eq!(*written.lock().unwrap(), vec![SurfaceKind::Screen; 3]);
     }
+
+    fn close_line(expect: Option<String>) -> String {
+        Request::Close { expect }.to_ndjson()
+    }
+
+    fn close_report(s: &Served, expect: Option<String>) -> crate::engine::SwapReport {
+        let report = match dispatch(&s.state, &close_line(expect)) {
+            Response::SwapReport(report) => report,
+            other => panic!("expected a swap report, got {other:?}"),
+        };
+        s.render();
+        report
+    }
+
+    #[test]
+    fn closing_plays_nothing_tells_every_subscriber_and_a_second_close_does_nothing() {
+        let s = serving();
+        open_report(&s, "other.json", None);
+        let channel = crate::engine::Channel::new(InProcess::new(s.state.clone()));
+        let events = s.state.subscribe();
+        assert!(s.peak() > 0.0, "the open instrument plays before");
+
+        let closed = crate::engine::close_instrument(
+            &crate::engine::CloseInstrument { expect: None },
+            &channel,
+        )
+        .expect("an answer");
+        assert!(closed.output.report.report.ok, "{:?}", closed.output);
+        assert_eq!(closed.output.report.content_hash, "");
+        assert_eq!(events.try_recv(), Ok(Event::Closed));
+        assert_eq!(s.peak(), 0.0);
+        let current = crate::engine::current_instrument(&channel).expect("an answer");
+        assert_eq!(current.output.source, None);
+        assert_eq!(current.output.content_hash, "");
+        assert_eq!(current.summary, "nothing is open, so nothing plays");
+        assert_eq!(s.state.tree(), BTreeSet::new());
+
+        let again = crate::engine::close_instrument(
+            &crate::engine::CloseInstrument { expect: None },
+            &channel,
+        )
+        .expect("an answer");
+        assert!(again.output.report.report.ok, "{:?}", again.output);
+        assert_eq!(again.output.report.content_hash, "");
+        assert_eq!(events.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    #[test]
+    fn an_edit_after_a_close_is_refused_as_with_nothing_open() {
+        let s = serving();
+        assert!(close_report(&s, None).report.ok);
+        let (output, _) = call(
+            &s,
+            "set_instrument_name",
+            json!({"source": "top.json", "name": "x"}),
+        );
+        assert_eq!(output["written"], false, "{output}");
+        assert!(
+            output["report"]["errors"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains(crate::engine::NO_DOCUMENT_OPEN),
+            "{output}"
+        );
+        assert_eq!(s.files.get("top.json").as_deref(), Some(TOP));
+    }
+
+    #[test]
+    fn a_stale_expect_refuses_the_close_and_what_plays_keeps_playing() {
+        let s = serving();
+        let events = s.state.subscribe();
+        let hash = installed_hash(&s.state);
+        match dispatch(&s.state, &close_line(Some("0badc0de".to_string()))) {
+            Response::Conflict(conflict) => {
+                assert_eq!(conflict.expected, "0badc0de");
+                assert_eq!(conflict.actual, hash);
+            }
+            other => panic!("expected a conflict, got {other:?}"),
+        }
+        assert!(s.peak() > 0.0);
+        assert_eq!(snapshot(&s).source.as_deref(), Some("top.json"));
+        assert_eq!(events.try_recv(), Err(TryRecvError::Empty));
+
+        assert!(close_report(&s, Some(hash)).report.ok);
+        assert_eq!(events.try_recv(), Ok(Event::Closed));
+    }
+
+    #[test]
+    fn closing_an_open_instrument_that_does_not_load_leaves_nothing_open() {
+        let s = serving();
+        open_report(&s, "bt.json", None);
+        let events = s.state.subscribe();
+        assert!(close_report(&s, None).report.ok);
+        assert_eq!(events.try_recv(), Ok(Event::Closed));
+        let snapshot = snapshot(&s);
+        assert_eq!(snapshot.source, None);
+        assert_eq!(snapshot.content_hash, "");
+    }
 }

@@ -1,4 +1,4 @@
-//! The engine verbs: audition a control gesture, ask whether the engine is there, open an
+//! The engine verbs: audition a control gesture, ask whether the engine is there, open or close an
 //! instrument, list what can be opened, read what is playing, read the counters.
 //!
 //! Each is act-then-map — the exchange itself reports a dead engine, so there is no separate probe
@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 
 use crate::authoring::{Answer, DocumentView, Refusal};
 
-use super::args::{ListInstruments, OpenInstrument, SendLiveControls};
+use super::args::{CloseInstrument, ListInstruments, OpenInstrument, SendLiveControls};
 use super::channel::{CallOutcome, Channel, ChannelError, SendOutcome, SwapOutcome};
 use super::messages::ENGINE_UNREACHABLE;
 use super::result::{
@@ -103,6 +103,65 @@ pub fn open_instrument(
     channel: &Channel,
 ) -> Result<Answer<SwapResult>, Refusal> {
     open_answer(channel.open(args.name.clone(), args.expect.clone()))
+}
+
+/// Stop playing the open instrument and leave nothing open; the engine keeps running. Closing while
+/// nothing is open succeeds and changes nothing.
+///
+/// An `expect` conflict, and a close the engine could not install, are ordinary answers.
+pub fn close_instrument(
+    args: &CloseInstrument,
+    channel: &Channel,
+) -> Result<Answer<SwapResult>, Refusal> {
+    match channel.close(args.expect.clone()) {
+        Ok(SwapOutcome::Installed(report)) => {
+            let summary = if report.report.ok {
+                "closed: nothing is open, so nothing plays".to_string()
+            } else {
+                format!(
+                    "close did not complete: {}",
+                    report
+                        .report
+                        .errors
+                        .iter()
+                        .chain(&report.report.warnings)
+                        .map(|diag| diag.message.as_str())
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                )
+            };
+            Ok(Answer {
+                output: SwapResult::installed(report),
+                summary,
+            })
+        }
+        Ok(SwapOutcome::Conflict(conflict)) => {
+            let summary = format!(
+                "close rejected by the expect guard: the engine is playing {}, not the expected {}",
+                playing(&conflict.actual),
+                conflict.expected
+            );
+            Ok(Answer {
+                output: SwapResult::conflict(conflict),
+                summary,
+            })
+        }
+        Ok(SwapOutcome::Refused(message)) => Err(Refusal::new(message)),
+        // The server never holds a close; one that says it did changed nothing.
+        Ok(SwapOutcome::Held(_)) => Err(Refusal::new(
+            "the close could not be completed: the engine held it, so nothing changed",
+        )),
+        Err(why) => Err(refuse("the close could not be completed", why)),
+    }
+}
+
+/// What a conflict's `actual` hash says plays.
+fn playing(actual: &str) -> String {
+    if actual.is_empty() {
+        "nothing (the open instrument does not load, or none is open)".to_string()
+    } else {
+        actual.to_string()
+    }
 }
 
 /// List the instrument or sample names the engine offers.
@@ -500,6 +559,8 @@ mod tests {
                 &channel,
             )
             .expect_err("no engine to install into"),
+            close_instrument(&CloseInstrument::default(), &channel)
+                .expect_err("no engine to close on"),
             current_instrument(&channel).expect_err("nothing is playing"),
             get_engine_diagnostics(&channel).expect_err("no counters to read"),
             get_engine_meters(&channel).expect_err("no levels to read"),
@@ -542,6 +603,7 @@ mod tests {
                 &channel,
             )
             .expect_err("no answer"),
+            close_instrument(&CloseInstrument::default(), &channel).expect_err("no answer"),
         ];
         for refusal in refusals {
             assert_ne!(refusal.message, ENGINE_UNREACHABLE);
@@ -872,5 +934,45 @@ mod tests {
         );
         assert!(summary.starts_with("open rejected"), "{summary}");
         assert!(!summary.contains("swap"), "{summary}");
+    }
+
+    #[test]
+    fn close_instrument_sends_its_guard_and_says_nothing_plays() {
+        let (channel, asked) = scripted(&[
+            r#"{"reply":"swap_report","ok":true,"errors":[],"warnings":[],"content_hash":""}"#,
+        ]);
+        let answer = close_instrument(
+            &CloseInstrument {
+                expect: Some("h".to_string()),
+            },
+            &channel,
+        )
+        .expect("an answer");
+        assert!(answer.output.report.report.ok);
+        assert_eq!(answer.summary, "closed: nothing is open, so nothing plays");
+        assert_eq!(
+            super::super::wire::Request::from_ndjson(&asked.lock().unwrap()[0]).unwrap(),
+            super::super::wire::Request::Close {
+                expect: Some("h".to_string()),
+            }
+        );
+    }
+
+    #[test]
+    fn close_instrument_conflict_names_both_hashes() {
+        let (channel, _) = scripted(&[r#"{"reply":"conflict","expected":"e","actual":"a"}"#]);
+        let answer = close_instrument(
+            &CloseInstrument {
+                expect: Some("e".to_string()),
+            },
+            &channel,
+        )
+        .expect("a conflict is an answer");
+        assert_eq!(
+            answer.summary,
+            "close rejected by the expect guard: the engine is playing a, not the expected e"
+        );
+        assert!(answer.output.conflict.is_some());
+        assert!(!answer.output.report.report.ok, "nothing installed");
     }
 }

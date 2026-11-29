@@ -2301,3 +2301,128 @@ fn an_edit_refused_against_a_doc_changed_by_hand_reads_it_again() {
         "the next edit lands on the doc read again"
     );
 }
+
+/// What `channel`'s server has open, by source and content hash.
+fn plays(channel: &reuben_api::engine::Channel) -> (Option<String>, String) {
+    let document = channel.get_document().expect("the server answers");
+    (document.source, document.content_hash)
+}
+
+#[test]
+fn the_start_screen_closes_the_instrument_on_the_embedded_engine() {
+    use reuben_native::test_support::within;
+
+    let scratch = Scratch::new("ui_start_closes_embedded");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let mut harness = harness(editor(&top, &config));
+        let channel = harness.state().engine.channel().expect("the engine runs");
+        assert_eq!(plays(&channel).0, Some(top.display().to_string()));
+
+        harness.get_by_label("Start screen").click();
+        harness.run_steps(4);
+
+        assert_eq!(plays(&channel), (None, String::new()));
+        let editor = harness.state();
+        assert!(editor.session.is_none());
+        assert!(editor.start.shown());
+        assert_eq!(editor.canvas.instrument(), None);
+        assert!(!harness.state_mut().metered());
+        assert!(harness
+            .query_by_label("Back to the open instrument")
+            .is_none());
+        // The engine's own `Closed`, heard after the close, changes nothing.
+        harness.run_steps(4);
+        assert!(harness.state().session.is_none());
+        harness.state_mut().engine.shutdown();
+    });
+}
+
+#[test]
+fn the_start_screen_closes_the_instrument_on_the_attached_engine_and_leaves_it_running() {
+    use reuben_native::test_support::{start_headless, within};
+
+    let scratch = Scratch::new("ui_start_closes_attached");
+    let config = TempConfig::new();
+    let top = echoing(&scratch, 0.2);
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let played = start_headless(crate::engine::test_support::config(top.clone()))
+            .expect("the engine starts");
+        let addr = played.engine_addr().expect("bound").to_string();
+        let mut harness = harness(attached(addr, &config, None));
+        step_until(&mut harness, "opened what the engine plays", |editor| {
+            editor.session.is_some()
+        });
+
+        harness.get_by_label("Start screen").click();
+        harness.run_steps(4);
+
+        assert_eq!(plays(&played.channel()), (None, String::new()));
+        assert!(
+            reuben_api::engine::get_engine_status(&played.channel(), "test")
+                .output
+                .reachable
+        );
+        // Long enough for the link to report the engine plays nothing, which opens nothing.
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        while std::time::Instant::now() < until {
+            harness.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let editor = harness.state();
+        assert!(editor.session.is_none());
+        assert!(editor.start.shown());
+        assert!(
+            !(editor.engine.report().iter()).any(|line| line.text.contains("built-in default rig")),
+            "{:?}",
+            editor.engine.report()
+        );
+        harness.state_mut().engine.shutdown();
+        reuben_native::diagnostics::log_snapshot(&played.shutdown());
+    });
+}
+
+#[test]
+fn a_close_by_another_client_shows_the_start_screen() {
+    use reuben_native::test_support::within;
+
+    let scratch = Scratch::new("ui_closed_by_another");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let mut harness = harness(editor(&top, &config));
+        let channel = harness.state().engine.channel().expect("the engine runs");
+        let closed = channel.close(None).expect("the close ran");
+        assert!(
+            matches!(closed, reuben_api::engine::SwapOutcome::Installed(ref r) if r.report.ok),
+            "{closed:?}"
+        );
+        step_until(&mut harness, "followed the close", |editor| {
+            editor.session.is_none()
+        });
+        let editor = harness.state();
+        assert!(editor.start.shown());
+        assert_eq!(editor.canvas.instrument(), None);
+        harness.state_mut().engine.shutdown();
+    });
+}
+
+#[test]
+fn a_close_that_does_not_reach_an_engine_keeps_the_session_and_says_why() {
+    let scratch = Scratch::new("ui_close_refused");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    harness.state_mut().engine.shutdown();
+    harness.state_mut().engine = Engine::not_started("io-map does-not-exist.json: no such file");
+    harness.run_steps(2);
+
+    harness.get_by_label("Start screen").click();
+    harness.run_steps(4);
+
+    let editor = harness.state();
+    assert!(editor.session.is_some());
+    assert!(editor.start.shown());
+    harness.get_by_label_contains("was not closed");
+}

@@ -75,6 +75,29 @@ pub fn open(
     Ok(Session::open(name, &|| engine.channel()).with_wake(wake))
 }
 
+/// Have `engine`'s server close `name`, the instrument it has open, so it plays nothing and the
+/// engine keeps running. `Err` says, for the start screen, why it was not closed: no engine runs,
+/// or the server could not install the silence.
+pub fn close(name: &str, engine: &Engine) -> Result<(), String> {
+    let Some(channel) = engine.channel() else {
+        return Err(format!("{name} was not closed: no engine is running"));
+    };
+    let why = match channel.close(None) {
+        Ok(SwapOutcome::Installed(report)) if report.report.ok => return Ok(()),
+        Ok(SwapOutcome::Installed(report)) => (report.report.errors.into_iter())
+            .map(|e| e.message)
+            .collect::<Vec<_>>()
+            .join("; "),
+        Ok(SwapOutcome::Conflict(conflict)) => {
+            format!("what plays changed meanwhile (now {})", conflict.actual)
+        }
+        Ok(SwapOutcome::Held(held)) => format!("the engine held it ({})", held.requested),
+        Ok(SwapOutcome::Refused(why)) => why,
+        Err(e) => e.to_string(),
+    };
+    Err(format!("{name} was not closed: {why}"))
+}
+
 /// Whether `channel`'s server has `name` open.
 fn is_open(channel: &Channel, name: &str) -> bool {
     (channel.get_document()).is_ok_and(|document| document.source.as_deref() == Some(name))
@@ -284,14 +307,12 @@ impl Start {
         }
     }
 
-    /// Draw the start screen into `ui`. Returns what the user chose to open. `open` is whether an
-    /// instrument is open already, which the screen then offers to go back to; `embedded` is
-    /// whether the engine is the editor's own, the only one "Open file…" can offer a directory to.
+    /// Draw the start screen into `ui`. Returns what the user chose to open. `embedded` is whether
+    /// the engine is the editor's own, the only one "Open file…" can offer a directory to.
     /// `channel` reaches the server.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
-        open: bool,
         embedded: bool,
         channel: &dyn Fn() -> Option<Channel>,
     ) -> Option<Choice> {
@@ -303,9 +324,6 @@ impl Start {
                 ui.horizontal(|ui| {
                     crate::theme::logo(ui, 64.0);
                     ui.heading("reuben-editor");
-                    if open && ui.button("Back to the open instrument").clicked() {
-                        self.shown = false;
-                    }
                 });
                 ui.label("Choose an instrument to play, or make a new one.");
                 ui.add_space(8.0);
