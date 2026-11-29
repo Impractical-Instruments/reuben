@@ -14,6 +14,9 @@
 //! outside the widget's range — is set to what the control can show and sent again, so the engine
 //! plays what the panel shows.
 //!
+//! Edit mode turns the panel into an editor of its surface doc ([`editing`]): it sends nothing
+//! while on, and asks the editor for each write, which goes through the surface verbs.
+//!
 //! Two races remain, both bounded by one Swap:
 //!
 //! - A control moved after the engine installs a Swap but before the panel takes in that Swap's
@@ -23,6 +26,7 @@
 //! - A send queued on the engine just before an install, and not yet rendered when the install
 //!   lands, is dropped with the retiring Engine, while the panel shows what was sent.
 
+mod editing;
 mod model;
 mod view;
 
@@ -31,10 +35,14 @@ use std::path::Path;
 
 use eframe::egui;
 use reuben_agent_tools::names;
-use reuben_api::authoring::{Boundary, DescribeBoundary, DescribeInstrumentSurface, SurfaceView};
+use reuben_api::authoring::{
+    Boundary, DescribeBoundary, DescribeInstrumentSurface, EditResult, Refusal, SurfaceView,
+};
 use reuben_api::engine::{call_tool, Channel, Event};
 use reuben_api::surface::{SurfaceDoc, SurfaceKind};
 
+pub use self::editing::Write;
+use self::editing::{Asked, Draft, EditList};
 use self::model::{Control, Gesture, Kind, Panel};
 use crate::engine::Engine;
 use crate::sends::{self, Replies};
@@ -48,6 +56,8 @@ struct Loaded {
     panel: Panel,
     /// Whether the panel was resolved from a surface doc; a generated panel was not.
     from_surface: bool,
+    /// What edit mode edits, or why the surface doc cannot be edited here.
+    list: Result<EditList, String>,
 }
 
 /// Build the panel for the instrument the server names `top`, which it has open, asking the server
@@ -66,16 +76,14 @@ fn load(channel: &Channel, top: &str) -> Result<Loaded, String> {
     let unusable = |why: String| {
         let mut panel = Panel::generated(&boundary);
         let file = Path::new(top).file_name().unwrap_or_default();
-        panel.warnings.insert(
-            0,
-            format!(
-                "the surface doc of {} {why} — showing the generated panel instead",
-                file.to_string_lossy()
-            ),
-        );
+        let said = format!("the surface doc of {} {why}", file.to_string_lossy());
+        panel
+            .warnings
+            .insert(0, format!("{said} — showing the generated panel instead"));
         Ok(Loaded {
             panel,
             from_surface: false,
+            list: Err(format!("{said}, so it cannot be edited here")),
         })
     };
     let args = DescribeInstrumentSurface {
@@ -91,11 +99,13 @@ fn load(channel: &Channel, top: &str) -> Result<Loaded, String> {
         Ok(view) if !view.exists => Ok(Loaded {
             panel: Panel::generated(&boundary),
             from_surface: false,
+            list: Ok(EditList::new(&view, &boundary)),
         }),
         Ok(SurfaceView { error: Some(e), .. }) => unusable(e),
         Ok(view) => {
             // The server answers for the instrument it has open, which an attached engine can
             // change between the two reads.
+            let list = EditList::new(&view, &boundary);
             let instrument = view.instrument.unwrap_or_default();
             if instrument != boundary.instrument {
                 return unusable(format!(
@@ -111,6 +121,7 @@ fn load(channel: &Channel, top: &str) -> Result<Loaded, String> {
             Ok(Loaded {
                 panel: Panel::from_surface(&doc, &boundary),
                 from_surface: true,
+                list: Ok(list),
             })
         }
     }
@@ -197,6 +208,18 @@ pub struct Controls {
     resend: Vec<usize>,
     /// The surface doc changed under the panel, so what it was built from is out of date.
     stale: bool,
+    /// Edit mode is on: the panel edits its surface doc, and sends nothing.
+    editing: bool,
+    /// What each control's fields hold in edit mode, one per control of the list.
+    drafts: Vec<Draft>,
+    /// The control whose other keys edit mode shows.
+    more: Option<usize>,
+    /// Why the last field committed in edit mode made no edit, until the next edit.
+    refused: Option<String>,
+    /// The last edit created the surface doc, which records no undo step.
+    created: bool,
+    /// The write edit mode asked for this frame, for the editor to make.
+    asked: Option<Write>,
 }
 
 /// The live values the engine replaced with the document's since the panel was built, as its
@@ -251,7 +274,25 @@ impl Controls {
             replaced: Replaced::default(),
             resend: Vec::new(),
             stale: false,
+            editing: false,
+            drafts: Vec::new(),
+            more: None,
+            refused: None,
+            created: false,
+            asked: None,
         }
+        .drafted()
+    }
+
+    /// `self` with a draft for each control of its list, as the doc holds it.
+    fn drafted(mut self) -> Self {
+        self.drafts = match &self.loaded {
+            Some(Ok(Loaded { list: Ok(list), .. })) => (list.cells.iter())
+                .map(|cell| Draft::of(&cell.control))
+                .collect(),
+            _ => Vec::new(),
+        };
+        self
     }
 
     /// Take in one of the engine's events about `top`, the open instrument: which live values a
@@ -320,6 +361,10 @@ impl Controls {
         fresh.low_key = self.low_key;
         fresh.send_error = self.send_error.take();
         fresh.replies = std::mem::take(&mut self.replies);
+        fresh.editing = self.editing;
+        fresh.more = self.more.filter(|at| *at < fresh.drafts.len());
+        fresh.refused = self.refused.take();
+        fresh.created = self.created;
         *self = fresh;
     }
 
@@ -379,7 +424,40 @@ impl Controls {
                         return;
                     }
                 };
-                view::header(ui, loaded.from_surface, live.is_some());
+                let editable = loaded.list.as_ref().map(|_| ()).map_err(String::as_str);
+                self.editing &= editable.is_ok();
+                view::header(
+                    ui,
+                    loaded.from_surface,
+                    live.is_some(),
+                    &mut self.editing,
+                    editable,
+                );
+                if let (true, Ok(list)) = (self.editing, &loaded.list) {
+                    // Nothing is sent while editing: a re-send owed stays owed until playing again.
+                    if self.created {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            "The surface doc was just created. Its creation cannot be undone: Undo \
+                             steps back through the edits made before it.",
+                        );
+                    }
+                    if let Some(why) = &self.refused {
+                        ui.colored_label(ui.visuals().error_fg_color, why);
+                    }
+                    let asked = egui::ScrollArea::both()
+                        .auto_shrink(false)
+                        .show(ui, |ui| {
+                            editing::panel(ui, list, &mut self.drafts, &mut self.more)
+                        })
+                        .inner;
+                    match asked {
+                        Some(Asked::Edit(action)) => self.asked = list.write(action),
+                        Some(Asked::Refuse(why)) => self.refused = Some(why),
+                        None => {}
+                    }
+                    return;
+                }
                 if let Some(e) = &self.send_error {
                     ui.colored_label(ui.visuals().error_fg_color, format!("send failed: {e}"));
                 }
@@ -410,6 +488,25 @@ impl Controls {
         // A send made now is answered here; one queued for an attached engine on a later frame.
         self.heard();
         true
+    }
+
+    /// The write edit mode asked for since the last call, for the editor to make.
+    pub fn take_asked(&mut self) -> Option<Write> {
+        self.asked.take()
+    }
+
+    /// Take in what the server answered `write`: whether it created the doc, and why it was not
+    /// written, if it was not. The refusal itself is the session's feedback.
+    pub fn answered(&mut self, write: &Write, result: &Result<EditResult, Refusal>) {
+        let written = matches!(result, Ok(edit) if edit.written);
+        self.created = written && matches!(write, Write::Create { .. });
+        self.refused = None;
+    }
+
+    /// Whether edit mode is on.
+    #[cfg(test)]
+    pub fn editing(&self) -> bool {
+        self.editing
     }
 
     fn heard(&mut self) {
@@ -894,6 +991,7 @@ mod reload_tests {
                     warnings: Vec::new(),
                 },
                 from_surface: false,
+                list: Err("not read".to_string()),
             })),
             settings,
             low_key: DEFAULT_LOW_KEY,
@@ -902,6 +1000,12 @@ mod reload_tests {
             replaced: Replaced::default(),
             resend: Vec::new(),
             stale: false,
+            editing: false,
+            drafts: Vec::new(),
+            more: None,
+            refused: None,
+            created: false,
+            asked: None,
         }
     }
 

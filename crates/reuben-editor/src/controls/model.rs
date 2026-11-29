@@ -19,13 +19,13 @@ pub const GROUP_COLS: usize = 16;
 
 /// The widget kinds this panel draws. A surface doc may name others (`xy-pad`, `grid`,
 /// `visualizer`); those are skipped with a warning.
-const FADER: &str = "fader";
-const RADIAL: &str = "radial";
-const PARAM_TOGGLE: &str = "param-toggle";
-const NOTE_TOGGLE: &str = "note-toggle";
-const CHORD_BUTTON: &str = "chord-button";
-const KEYBOARD: &str = "keyboard";
-const SELECTOR: &str = "selector";
+pub(super) const FADER: &str = "fader";
+pub(super) const RADIAL: &str = "radial";
+pub(super) const PARAM_TOGGLE: &str = "param-toggle";
+pub(super) const NOTE_TOGGLE: &str = "note-toggle";
+pub(super) const CHORD_BUTTON: &str = "chord-button";
+pub(super) const KEYBOARD: &str = "keyboard";
+pub(super) const SELECTOR: &str = "selector";
 
 /// The resolved panel for one instrument.
 #[derive(Debug, Clone, PartialEq)]
@@ -304,7 +304,7 @@ fn choice_kind(port: &PortInfo) -> Kind {
 
 /// One surface-doc control resolved against the boundary, with any adjustment made to it — or why
 /// it was skipped.
-fn resolve(
+pub(super) fn resolve(
     control: &SurfaceControl,
     boundary: &Boundary,
 ) -> Result<(Control, Vec<String>), String> {

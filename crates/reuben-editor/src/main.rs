@@ -28,6 +28,7 @@ mod sends;
 mod session;
 mod side;
 mod start;
+mod surface_edit;
 mod theme;
 #[cfg(test)]
 mod ui_tests;
@@ -39,6 +40,7 @@ use std::time::Instant;
 use clap::{CommandFactory, Parser};
 use eframe::egui;
 use reuben_api::engine::{Channel, Event};
+use reuben_api::surface::SurfaceKind;
 use reuben_native::cli::{EngineFlags, InstrumentRoot};
 use reuben_native::engine::{EngineConfig, Instrument};
 use reuben_native::engine_channel::SwapHold;
@@ -417,6 +419,31 @@ impl Editor {
             .show(ui, |ui| self.pattern.show(ui, sender.as_ref()));
     }
 
+    /// Write the edit the controls panel's edit mode asked for to the open instrument's surface doc.
+    fn surface_edit(&mut self, ui: &egui::Ui) {
+        let (Some(write), Some(session)) = (self.controls.take_asked(), &mut self.session) else {
+            return;
+        };
+        let top = session.top().to_string();
+        let channel = || self.engine.channel();
+        let screen =
+            |action: &surface_edit::Action| surface_edit::verb(&top, SurfaceKind::Screen, action);
+        let result = match &write {
+            controls::Write::One {
+                source,
+                expect,
+                action,
+            } => edit::write_to(session, &channel, source, expect.clone(), screen(action)),
+            controls::Write::Create { source, actions } => {
+                let verbs = actions.iter().map(|action| screen(action)(None)).collect();
+                edit::create(session, &channel, source, verbs)
+            }
+        };
+        self.controls.answered(&write, &result);
+        self.controls.reload(Some(&top), &channel);
+        ui.ctx().request_repaint();
+    }
+
     /// Draw the MIDI map table down the right of `ui`, and write the edit asked of it to the map
     /// of the open instrument.
     fn midi_map_table(&mut self, ui: &mut egui::Ui) {
@@ -492,6 +519,7 @@ impl eframe::App for Editor {
         {
             egui::Panel::bottom("meters").show(ui, |ui| meter_strip::show(ui, meters));
         }
+        self.surface_edit(ui);
         // Whether or not it is shown: a save's sends land, and the file follows the instrument.
         (self.pattern).instrument(self.session.as_ref().map(Session::top));
         self.pattern.poll(self.engine.live().as_ref());

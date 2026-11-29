@@ -122,6 +122,46 @@ pub fn write_to(
     result
 }
 
+/// Create the file `source` by calling `verbs` on the server one after another: the first with no
+/// `expect`, each later one guarded by the hash the one before it wrote. Stops at the first that is
+/// not written, leaving what was written.
+///
+/// No undo step is recorded for any of them. The server holds no state of the file from before it
+/// existed to restore, so the first cannot be undone, and a step for a later one would undo to a
+/// file holding part of what was asked for.
+///
+/// The session holds the [`Feedback`] for the last verb called, and reads the tree again, as after
+/// [`write_to`].
+pub fn create(
+    session: &mut Session,
+    channel: &dyn Fn() -> Option<Channel>,
+    source: &str,
+    verbs: Vec<Verb>,
+) -> Result<EditResult, Refusal> {
+    let mut expect: Option<String> = None;
+    let mut result = Err(Refusal {
+        message: "there was nothing to write".to_string(),
+    });
+    for mut verb in verbs {
+        if let (Some(args), Some(expect)) = (verb.args.as_object_mut(), &expect) {
+            args.insert("expect".to_string(), expect.clone().into());
+        }
+        let guard = expect.clone();
+        result = call(channel, verb);
+        *session.feedback_mut() = Feedback::of(source, guard.as_deref(), &result);
+        match &result {
+            Ok(edit) if edit.written => {
+                #[cfg(test)]
+                test_support::wrote();
+                expect = Some(edit.hash.clone());
+            }
+            _ => break,
+        }
+    }
+    session.refresh(channel);
+    result
+}
+
 /// What one [`restore`] did.
 #[derive(Debug)]
 pub enum Restored {
