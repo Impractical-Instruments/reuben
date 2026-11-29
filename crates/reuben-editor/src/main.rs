@@ -429,7 +429,7 @@ impl Editor {
         let screen =
             |action: &surface_edit::Action| surface_edit::verb(&top, SurfaceKind::Screen, action);
         let held = matches!(session.status(), Status::Held(_));
-        // Whether any of it was written; `None` for a creation found stale before it began.
+        // Whether any of it was written, or why none of it was tried.
         let written = match &write {
             controls::Write::One {
                 source,
@@ -438,30 +438,30 @@ impl Editor {
             } => {
                 let result =
                     edit::write_to(session, &channel, source, expect.clone(), screen(action));
-                Some(matches!(result, Ok(edit) if edit.written))
-            }
-            controls::Write::Create { .. }
-                if Controls::doc_exists(&top, &channel) != Some(false) =>
-            {
-                None
+                Ok(matches!(result, Ok(edit) if edit.written))
             }
             controls::Write::Create { source, actions } => {
-                let verbs = actions.iter().map(|action| screen(action)(None)).collect();
-                Some(edit::create(session, &channel, source, verbs).1)
+                match Controls::doc_exists(&top, &channel) {
+                    Some(false) => {
+                        let verbs = actions.iter().map(|action| screen(action)(None)).collect();
+                        Ok(edit::create(session, &channel, source, verbs).1)
+                    }
+                    Some(true) => Err("The surface doc was created since the panel read it, so \
+                                       nothing was written. Make the edit again."),
+                    None => Err("The surface doc could not be read, so nothing was written."),
+                }
             }
         };
         match written {
-            Some(written) => self.controls.answered(&write, written),
-            None => self.controls.refuse(
-                "The surface doc was created, or could not be read, since the panel read it, so \
-                 nothing was written. Make the edit again."
-                    .to_string(),
-            ),
+            Ok(written) => self.controls.answered(&write, written),
+            Err(why) => self.controls.refuse(why.to_string()),
         }
         // A tree that does not load keeps the panel of the instrument still playing, as `poll`
-        // does. Anything written is read back now rather than at its `SurfaceChanged` event, so
-        // the next frame shows it; a stale creation reads the doc that appeared.
-        if written != Some(false) && !held {
+        // does. Otherwise the panel reads the doc again whatever came of the write: what was
+        // written shows on the next frame, and a doc changed where no `SurfaceChanged` reports it
+        // (by hand, by a checkout) is read afresh, so the next edit is not refused against a stale
+        // hash as well.
+        if !held {
             self.controls.reload(Some(&top), &channel);
         }
         ui.ctx().request_repaint();

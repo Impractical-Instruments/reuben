@@ -1952,7 +1952,9 @@ fn a_widget_that_cannot_drive_its_input_is_refused_and_the_doc_left_as_it_is() {
         .get_by_role_and_label(Role::ComboBox, "gain")
         .click();
     harness.run_steps(2);
-    harness.get_by_label("chord-button").click();
+    harness
+        .get_by_role_and_label(Role::Button, "chord-button")
+        .click();
     harness.run_steps(4);
 
     let after = std::fs::read_to_string(scratch.path("lib/surfaces/ui.json")).expect("still there");
@@ -2055,7 +2057,7 @@ fn a_creation_holding_a_refused_widget_writes_nothing() {
         .get_by_role_and_label(Role::ComboBox, "notes")
         .click();
     harness.run_steps(2);
-    harness.get_by_label("fader").click();
+    harness.get_by_role_and_label(Role::Button, "fader").click();
     harness.run_steps(4);
 
     assert_eq!(
@@ -2145,4 +2147,34 @@ fn an_edit_while_the_instrument_does_not_load_keeps_the_panel_still_playing() {
         assert!(harness.state().controls.editing());
         harness.state_mut().engine.shutdown();
     });
+}
+
+#[test]
+fn an_edit_refused_against_a_doc_changed_by_hand_reads_it_again() {
+    let scratch = Scratch::new("ui_surface_changed_by_hand");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    edit_mode(&mut harness);
+    relabel(&mut harness, "gain", "Level");
+
+    // Changed outside the verbs, so no `SurfaceChanged` reports it.
+    std::fs::write(
+        scratch.path("lib/surfaces/ui.json"),
+        r#"{"surface_version": 1, "instrument": "ui", "controls": [{"bind": "gain", "label": "Hand"}]}"#,
+    )
+    .expect("the doc is written by hand");
+    relabel(&mut harness, "gain", "Louder");
+    assert_eq!(
+        screen_doc(&scratch).expect("the doc")[0].1.as_deref(),
+        Some("Hand"),
+        "the edit against the old doc is refused"
+    );
+
+    relabel(&mut harness, "gain", "Louder");
+    assert_eq!(
+        screen_doc(&scratch).expect("the doc")[0].1.as_deref(),
+        Some("Louder"),
+        "the next edit lands on the doc read again"
+    );
 }
