@@ -61,6 +61,8 @@ pub struct EditList {
     pub cells: Vec<Cell>,
     /// One control for each interface input no control binds, that a control could drive.
     pub unbound: Vec<SurfaceControl>,
+    /// The interface inputs the controls are checked against.
+    boundary: Boundary,
 }
 
 impl EditList {
@@ -106,6 +108,7 @@ impl EditList {
             },
             cells,
             unbound,
+            boundary: boundary.clone(),
         }
     }
 
@@ -113,17 +116,26 @@ impl EditList {
         self.cells.iter().map(|cell| cell.control.clone()).collect()
     }
 
-    /// The write that makes `action` on the doc; `None` for an action out of the list's range.
-    pub fn write(&self, action: Action) -> Option<Write> {
+    /// The write that makes `action` on the doc, or why none is made.
+    ///
+    /// The doc's creation is checked here, every control of it against the inputs, before any of
+    /// it is written: a control the server refuses partway through would leave a doc holding the
+    /// controls before it, which cannot be undone. An edit of a doc that exists is the server's to
+    /// refuse.
+    pub fn write(&self, action: Action) -> Result<Write, String> {
         if self.doc.exists {
-            return Some(Write::One {
+            return Ok(Write::One {
                 source: self.doc.source.clone(),
                 expect: self.doc.hash.clone(),
                 action,
             });
         }
         let before = self.controls();
-        let after = surface_edit::applied(before.clone(), &action)?;
+        let after = surface_edit::applied(before.clone(), &action)
+            .ok_or("the panel changed under that edit; try it again")?;
+        for control in &after {
+            model::resolve(control, &self.boundary)?;
+        }
         let append = |control: SurfaceControl| Action::Set {
             index: None,
             control: Box::new(control),
@@ -131,9 +143,12 @@ impl EditList {
         let actions = match after.is_empty() {
             false => after.into_iter().map(append).collect(),
             // The verbs write no empty doc in one go: write what was there, then take it away.
-            true => vec![append(before.into_iter().next()?), Action::Remove(0)],
+            true => match before.into_iter().next() {
+                Some(only) => vec![append(only), Action::Remove(0)],
+                None => return Err("the panel has no control to remove".to_string()),
+            },
         };
-        Some(Write::Create {
+        Ok(Write::Create {
             source: self.doc.source.clone(),
             actions,
         })
@@ -142,35 +157,14 @@ impl EditList {
 
 /// The control a doc holds for `control` of a generated panel: its input and its widget, so the
 /// label, range and resting value keep following the input.
+///
+/// [`Panel::generated`] draws only faders, selectors and keyboards, none of which takes a payload.
 fn written(control: &Control) -> SurfaceControl {
-    let mut written = SurfaceControl {
+    SurfaceControl {
         bind: control.bind.clone(),
+        widget: Some(resolved_widget(control).to_string()),
         ..SurfaceControl::default()
-    };
-    let widget = match &control.kind {
-        Kind::Value {
-            shape: Shape::Fader,
-            ..
-        } => model::FADER,
-        Kind::Value {
-            shape: Shape::Radial,
-            ..
-        } => model::RADIAL,
-        Kind::Toggle { .. } => model::PARAM_TOGGLE,
-        Kind::NoteToggle { note, velocity } => {
-            written.note = Some(*note as i64);
-            written.velocity = Some(*velocity);
-            model::NOTE_TOGGLE
-        }
-        Kind::ChordButton { degree } => {
-            written.degree = Some(i64::from(*degree));
-            model::CHORD_BUTTON
-        }
-        Kind::Choice { .. } => model::SELECTOR,
-        Kind::Keyboard => model::KEYBOARD,
-    };
-    written.widget = Some(widget.to_string());
-    written
+    }
 }
 
 /// The writes edit mode asks the editor to make.
@@ -303,23 +297,22 @@ fn cell(
                     control.label = (!typed.is_empty()).then_some(typed);
                 }));
             }
-            let widget = cell.control.widget.clone();
-            let mut picked = widget.clone();
             let showing = match &cell.resolved {
                 Ok(resolved) => resolved_widget(resolved),
-                Err(_) => widget.as_deref().unwrap_or("?"),
+                Err(_) => cell.control.widget.as_deref().unwrap_or("?"),
             };
+            let mut picked = showing.to_string();
             egui::ComboBox::from_id_salt("widget")
                 .selected_text(showing)
                 .show_ui(ui, |ui| {
                     for offered in WIDGETS {
-                        ui.selectable_value(&mut picked, Some(offered.to_string()), offered);
+                        ui.selectable_value(&mut picked, offered.to_string(), offered);
                     }
                 })
                 .response
                 .labelled_by(bind.id)
                 .on_hover_text("widget");
-            if let Some(picked) = picked.filter(|p| widget.as_deref() != Some(p.as_str())) {
+            if picked != showing {
                 asked = asked
                     .take()
                     .or(set(cell, at, |control| pick(control, &picked)));
@@ -489,10 +482,12 @@ fn number(name: &str, text: &str) -> Result<Option<f64>, String> {
     }
 }
 
-/// The edit writing the control at `at` as the list holds it, changed by `change`.
+/// The edit writing the control at `at` as the list holds it, changed by `change`; none when
+/// `change` leaves it as it is.
 fn set(cell: &Cell, at: usize, change: impl FnOnce(&mut SurfaceControl)) -> Option<Asked> {
     let mut control = cell.control.clone();
     change(&mut control);
+    (control != cell.control).then_some(())?;
     Some(Asked::Edit(Action::Set {
         index: Some(at),
         control: Box::new(control),
@@ -585,7 +580,7 @@ mod tests {
         );
         assert!(list.unbound.is_empty(), "{:?}", list.unbound);
 
-        let Some(Write::Create { source, actions }) = list.write(Action::Move { from: 2, to: 0 })
+        let Ok(Write::Create { source, actions }) = list.write(Action::Move { from: 2, to: 0 })
         else {
             panic!("the doc is created");
         };
@@ -619,7 +614,7 @@ mod tests {
         }))
         .expect("a boundary");
         let list = EditList::new(&view(false, json!([])), &boundary);
-        let Some(Write::Create { actions, .. }) = list.write(Action::Remove(0)) else {
+        let Ok(Write::Create { actions, .. }) = list.write(Action::Remove(0)) else {
             panic!("the doc is created");
         };
         assert_eq!(actions.len(), 2);
@@ -635,7 +630,7 @@ mod tests {
         );
         assert_eq!(
             list.write(Action::Remove(0)),
-            Some(Write::One {
+            Ok(Write::One {
                 source: "/lib/surfaces/synth.json".to_string(),
                 expect: Some("h1".to_string()),
                 action: Action::Remove(0),
@@ -646,6 +641,23 @@ mod tests {
             [("mode", None), ("notes", Some("keyboard"))],
             "an input a control can drive and none binds; no harmony or channel input"
         );
+    }
+
+    #[test]
+    fn a_creation_holding_a_control_the_server_would_refuse_writes_nothing() {
+        let list = EditList::new(&view(false, json!([])), &boundary());
+        let refused = SurfaceControl {
+            bind: "notes".to_string(),
+            widget: Some(model::FADER.to_string()),
+            ..SurfaceControl::default()
+        };
+        let why = list
+            .write(Action::Set {
+                index: Some(2),
+                control: Box::new(refused),
+            })
+            .expect_err("nothing is written");
+        assert!(why.contains("fader"), "{why}");
     }
 
     #[test]

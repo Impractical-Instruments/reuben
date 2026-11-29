@@ -124,7 +124,8 @@ pub fn write_to(
 
 /// Create the file `source` by calling `verbs` on the server one after another: the first with no
 /// `expect`, each later one guarded by the hash the one before it wrote. Stops at the first that is
-/// not written, leaving what was written.
+/// not written, leaving what was written. Answers the last verb's result, and whether any verb was
+/// written.
 ///
 /// No undo step is recorded for any of them. The server holds no state of the file from before it
 /// existed to restore, so the first cannot be undone, and a step for a later one would undo to a
@@ -137,11 +138,12 @@ pub fn create(
     channel: &dyn Fn() -> Option<Channel>,
     source: &str,
     verbs: Vec<Verb>,
-) -> Result<EditResult, Refusal> {
+) -> (Result<EditResult, Refusal>, bool) {
     let mut expect: Option<String> = None;
     let mut result = Err(Refusal {
         message: "there was nothing to write".to_string(),
     });
+    let mut landed = false;
     for mut verb in verbs {
         if let (Some(args), Some(expect)) = (verb.args.as_object_mut(), &expect) {
             args.insert("expect".to_string(), expect.clone().into());
@@ -153,13 +155,14 @@ pub fn create(
             Ok(edit) if edit.written => {
                 #[cfg(test)]
                 test_support::wrote();
+                landed = true;
                 expect = Some(edit.hash.clone());
             }
             _ => break,
         }
     }
     session.refresh(channel);
-    result
+    (result, landed)
 }
 
 /// What one [`restore`] did.

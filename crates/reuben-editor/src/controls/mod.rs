@@ -35,9 +35,7 @@ use std::path::Path;
 
 use eframe::egui;
 use reuben_agent_tools::names;
-use reuben_api::authoring::{
-    Boundary, DescribeBoundary, DescribeInstrumentSurface, EditResult, Refusal, SurfaceView,
-};
+use reuben_api::authoring::{Boundary, DescribeBoundary, DescribeInstrumentSurface, SurfaceView};
 use reuben_api::engine::{call_tool, Channel, Event};
 use reuben_api::surface::{SurfaceDoc, SurfaceKind};
 
@@ -46,6 +44,7 @@ use self::editing::{Asked, Draft, EditList};
 use self::model::{Control, Gesture, Kind, Panel};
 use crate::engine::Engine;
 use crate::sends::{self, Replies};
+use crate::surface_edit::Action;
 
 /// The lowest key the on-screen keyboard starts on: C3.
 const DEFAULT_LOW_KEY: u8 = 48;
@@ -361,6 +360,17 @@ impl Controls {
         fresh.low_key = self.low_key;
         fresh.send_error = self.send_error.take();
         fresh.replies = std::mem::take(&mut self.replies);
+        // A field being typed into keeps what is typed while its control is unchanged.
+        if let (Some(Ok(Loaded { list: Ok(old), .. })), Some(Ok(Loaded { list: Ok(new), .. }))) =
+            (&self.loaded, &fresh.loaded)
+        {
+            for (at, cell) in new.cells.iter().enumerate() {
+                let kept = old.cells.get(at).filter(|was| was.control == cell.control);
+                if let (Some(_), Some(draft)) = (kept, self.drafts.get(at)) {
+                    fresh.drafts[at] = draft.clone();
+                }
+            }
+        }
         fresh.editing = self.editing;
         fresh.more = self.more.filter(|at| *at < fresh.drafts.len());
         fresh.refused = self.refused.take();
@@ -425,6 +435,7 @@ impl Controls {
                     }
                 };
                 let editable = loaded.list.as_ref().map(|_| ()).map_err(String::as_str);
+                let was_editing = self.editing;
                 self.editing &= editable.is_ok();
                 view::header(
                     ui,
@@ -433,6 +444,16 @@ impl Controls {
                     &mut self.editing,
                     editable,
                 );
+                if was_editing && !self.editing {
+                    // A field focused as edit mode goes never loses focus, so commits nothing:
+                    // what was typed in it is dropped, not kept for the next time.
+                    if let Ok(list) = &loaded.list {
+                        self.drafts = (list.cells.iter())
+                            .map(|cell| Draft::of(&cell.control))
+                            .collect();
+                    }
+                    (self.more, self.refused, self.created) = (None, None, false);
+                }
                 if let (true, Ok(list)) = (self.editing, &loaded.list) {
                     // Nothing is sent while editing: a re-send owed stays owed until playing again.
                     if self.created {
@@ -451,10 +472,18 @@ impl Controls {
                             editing::panel(ui, list, &mut self.drafts, &mut self.more)
                         })
                         .inner;
+                    if let Some(Asked::Edit(Action::Remove(_) | Action::Move { .. })) = &asked {
+                        // The cells shift under it, so it would open on another control.
+                        self.more = None;
+                    }
+                    let asked = match asked {
+                        Some(Asked::Edit(action)) => list.write(action),
+                        Some(Asked::Refuse(why)) => Err(why),
+                        None => return,
+                    };
                     match asked {
-                        Some(Asked::Edit(action)) => self.asked = list.write(action),
-                        Some(Asked::Refuse(why)) => self.refused = Some(why),
-                        None => {}
+                        Ok(write) => self.asked = Some(write),
+                        Err(why) => self.refused = Some(why),
                     }
                     return;
                 }
@@ -495,15 +524,34 @@ impl Controls {
         self.asked.take()
     }
 
-    /// Take in what the server answered `write`: whether it created the doc, and why it was not
-    /// written, if it was not. The refusal itself is the session's feedback.
-    pub fn answered(&mut self, write: &Write, result: &Result<EditResult, Refusal>) {
-        let written = matches!(result, Ok(edit) if edit.written);
+    /// Whether the surface doc of the open instrument the server names `top` exists now, read
+    /// afresh; `None` when that cannot be read.
+    ///
+    /// The doc's creation writes its first control unguarded, there being no hash to guard it
+    /// with, so a doc that appeared since the panel was read would have the generated panel
+    /// appended to it.
+    pub fn doc_exists(top: &str, channel: &dyn Fn() -> Option<Channel>) -> Option<bool> {
+        let args = DescribeInstrumentSurface {
+            source: top.to_string(),
+            surface: SurfaceKind::Screen,
+        };
+        let answer = call_tool(names::DESCRIBE_INSTRUMENT_SURFACE, &args, &channel()?).ok()?;
+        let view: SurfaceView = serde_json::from_value(answer.output).ok()?;
+        Some(view.exists)
+    }
+
+    /// Say `why` an edit edit mode asked for was not made, until the next edit.
+    pub fn refuse(&mut self, why: String) {
+        self.refused = Some(why);
+    }
+
+    /// Take in that `write` was made, and whether any of it was `written`. A refusal is the
+    /// session's feedback.
+    pub fn answered(&mut self, write: &Write, written: bool) {
         self.created = written && matches!(write, Write::Create { .. });
         self.refused = None;
     }
 
-    /// Whether edit mode is on.
     #[cfg(test)]
     pub fn editing(&self) -> bool {
         self.editing

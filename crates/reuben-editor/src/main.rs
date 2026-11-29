@@ -428,19 +428,42 @@ impl Editor {
         let channel = || self.engine.channel();
         let screen =
             |action: &surface_edit::Action| surface_edit::verb(&top, SurfaceKind::Screen, action);
-        let result = match &write {
+        let held = matches!(session.status(), Status::Held(_));
+        // Whether any of it was written; `None` for a creation found stale before it began.
+        let written = match &write {
             controls::Write::One {
                 source,
                 expect,
                 action,
-            } => edit::write_to(session, &channel, source, expect.clone(), screen(action)),
+            } => {
+                let result =
+                    edit::write_to(session, &channel, source, expect.clone(), screen(action));
+                Some(matches!(result, Ok(edit) if edit.written))
+            }
+            controls::Write::Create { .. }
+                if Controls::doc_exists(&top, &channel) != Some(false) =>
+            {
+                None
+            }
             controls::Write::Create { source, actions } => {
                 let verbs = actions.iter().map(|action| screen(action)(None)).collect();
-                edit::create(session, &channel, source, verbs)
+                Some(edit::create(session, &channel, source, verbs).1)
             }
         };
-        self.controls.answered(&write, &result);
-        self.controls.reload(Some(&top), &channel);
+        match written {
+            Some(written) => self.controls.answered(&write, written),
+            None => self.controls.refuse(
+                "The surface doc was created, or could not be read, since the panel read it, so \
+                 nothing was written. Make the edit again."
+                    .to_string(),
+            ),
+        }
+        // A tree that does not load keeps the panel of the instrument still playing, as `poll`
+        // does. Anything written is read back now rather than at its `SurfaceChanged` event, so
+        // the next frame shows it; a stale creation reads the doc that appeared.
+        if written != Some(false) && !held {
+            self.controls.reload(Some(&top), &channel);
+        }
         ui.ctx().request_repaint();
     }
 

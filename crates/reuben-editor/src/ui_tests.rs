@@ -1774,9 +1774,19 @@ fn undo_steps(harness: &Harness<'_, Editor>) -> bool {
 
 /// Turn the controls panel's edit mode on.
 fn edit_mode(harness: &mut Harness<'_, Editor>) {
-    harness.get_by_label("Edit").click();
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Edit")
+        .click();
     harness.run_steps(2);
     assert!(harness.state().controls.editing());
+}
+
+fn edit_mode_off(harness: &mut Harness<'_, Editor>) {
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Edit")
+        .click();
+    harness.run_steps(2);
+    assert!(!harness.state().controls.editing());
 }
 
 /// Type `text` over the label field of the control driving `bind`, and press Enter.
@@ -1796,15 +1806,22 @@ fn relabel(harness: &mut Harness<'_, Editor>, bind: &str, text: &str) {
 
 fn click_nth(harness: &mut Harness<'_, Editor>, label: &str, nth: usize) {
     harness
-        .get_all_by_label(label)
+        .get_all_by_role_and_label(egui::accesskit::Role::Button, label)
         .nth(nth)
         .unwrap_or_else(|| panic!("no {label} number {nth}"))
         .click();
     harness.run_steps(4);
 }
 
+/// Click the top bar's `Undo` or `Redo`.
 fn undo(harness: &mut Harness<'_, Editor>, label: &str) {
-    harness.get_by_label_contains(label).click();
+    // The button's label carries its shortcut too; the edit banner's text also names Undo.
+    harness
+        .get_by(|node| {
+            node.role() == egui::accesskit::Role::Button
+                && node.label().is_some_and(|l| l.starts_with(label))
+        })
+        .click();
     harness.run_steps(4);
 }
 
@@ -1973,29 +1990,81 @@ fn a_control_the_panel_skips_is_shown_in_edit_mode_and_can_be_removed() {
 }
 
 #[test]
-fn in_edit_mode_the_controls_take_no_gesture() {
+fn in_edit_mode_nothing_is_sent() {
+    use std::sync::atomic::Ordering;
+
     use egui::accesskit::Role;
-    use egui_kittest::kittest::NodeT;
+    use reuben_native::test_support::{start_headless, within};
 
     let scratch = Scratch::new("ui_surface_edit_mode_sends_nothing");
     let config = TempConfig::new();
-    let top = instrument(&scratch);
-    let mut harness = harness(editor(&top, &config));
-    assert!(!harness
-        .get_by_role(Role::Slider)
-        .accesskit_node()
-        .is_disabled());
-    edit_mode(&mut harness);
+    let top = echoing(&scratch, 0.2);
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let played = start_headless(crate::engine::test_support::config(top.clone()))
+            .expect("the engine starts");
+        let proxy = Stalling::before(played.engine_addr().expect("bound").to_string());
+        let mut harness = harness(attached(proxy.addr.clone(), &config, None));
+        step_until(&mut harness, "opened what the engine plays", |editor| {
+            editor.session.is_some()
+        });
+        step_until(&mut harness, "built the panel", |editor| {
+            editor.controls.value("level").is_some()
+        });
+        edit_mode(&mut harness);
 
-    assert!(harness
-        .get_by_role(Role::Slider)
-        .accesskit_node()
-        .is_disabled());
-    harness.get_by_role(Role::Slider).focus();
-    harness.run_steps(1);
-    harness.key_press(egui::Key::ArrowRight);
-    harness.run_steps(1);
-    assert_eq!(harness.state().controls.value("gain"), Some(0.5));
+        let slider = harness.get_by_role(Role::Slider).rect().center();
+        harness.get_by_role(Role::Slider).focus();
+        harness.run_steps(1);
+        harness.key_press(egui::Key::ArrowRight);
+        harness.run_steps(1);
+        harness.drag_at(slider);
+        harness.run_steps(1);
+        harness.hover_at(slider + egui::vec2(40.0, 0.0));
+        harness.run_steps(1);
+        harness.drop_at(slider + egui::vec2(40.0, 0.0));
+        harness.run_steps(4);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(proxy.sends.load(Ordering::Acquire), 0, "edit mode sent");
+
+        // The same gesture with edit mode off does send, so the count above means something.
+        edit_mode_off(&mut harness);
+        harness.get_by_role(Role::Slider).focus();
+        harness.run_steps(1);
+        harness.key_press(egui::Key::ArrowRight);
+        harness.run_steps(1);
+        step_until(&mut harness, "sent the move", |_| {
+            proxy.sends.load(Ordering::Acquire) > 0
+        });
+        harness.state_mut().engine.shutdown();
+        reuben_native::diagnostics::log_snapshot(&played.shutdown());
+    });
+}
+
+#[test]
+fn a_creation_holding_a_refused_widget_writes_nothing() {
+    use egui::accesskit::Role;
+
+    let scratch = Scratch::new("ui_surface_refused_creation");
+    let config = TempConfig::new();
+    let top = three_inputs(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    edit_mode(&mut harness);
+    let written = crate::edit::test_support::writes();
+
+    harness
+        .get_by_role_and_label(Role::ComboBox, "notes")
+        .click();
+    harness.run_steps(2);
+    harness.get_by_label("fader").click();
+    harness.run_steps(4);
+
+    assert_eq!(
+        screen_doc(&scratch),
+        None,
+        "no part of the panel is written"
+    );
+    assert_eq!(crate::edit::test_support::writes(), written);
+    assert!(harness.query_by_label_contains("cannot drive").is_some());
 }
 
 #[test]
@@ -2034,4 +2103,46 @@ fn dragging_a_control_onto_another_moves_it_there() {
         .map(|c| c.0)
         .collect();
     assert_eq!(binds, ["mode", "notes", "gain"]);
+}
+
+#[test]
+fn an_edit_while_the_instrument_does_not_load_keeps_the_panel_still_playing() {
+    use reuben_native::test_support::within;
+
+    let scratch = Scratch::new("ui_surface_held");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let mut harness = harness(editor(&top, &config));
+        let source = top.display().to_string();
+        let channel = harness.state().engine.channel().expect("the engine runs");
+        edit_mode(&mut harness);
+        relabel(&mut harness, "gain", "Level");
+
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&top).expect("read")).expect("json");
+        doc["nodes"]
+            .as_array_mut()
+            .expect("nodes")
+            .push(json!({"type": "no_such_operator", "address": "/x"}));
+        std::fs::write(&top, doc.to_string()).expect("write the broken instrument");
+        channel.open(source, None).expect("the open ran");
+        step_until(&mut harness, "held the broken instrument", |editor| {
+            matches!(
+                editor.session.as_ref().map(|s| s.status()),
+                Some(Status::Held(_))
+            )
+        });
+        harness.run_steps(2);
+
+        relabel(&mut harness, "gain", "Louder");
+        assert_eq!(
+            screen_doc(&scratch).expect("the doc")[0].1.as_deref(),
+            Some("Level"),
+            "nothing is written while the instrument does not load"
+        );
+        assert_eq!(harness.state().controls.binds(), ["gain"]);
+        assert!(harness.state().controls.editing());
+        harness.state_mut().engine.shutdown();
+    });
 }
