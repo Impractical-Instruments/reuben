@@ -76,8 +76,7 @@ fn editor(top: &Path, config: &TempConfig) -> Editor {
     Editor {
         engine,
         audio: AudioSettings::load_with(config.dir(), two_devices),
-        appearance: Appearance::load(config.dir()).0,
-        appearance_notice: None,
+        appearance: Appearance::load(config.dir()),
         controls,
         midi_map,
         side: Side::default(),
@@ -394,8 +393,7 @@ fn attached_with(
     Editor {
         engine,
         audio: AudioSettings::load_with(config.dir(), two_devices),
-        appearance: Appearance::load(config.dir()).0,
-        appearance_notice: None,
+        appearance: Appearance::load(config.dir()),
         controls: Controls::open(None, &|| None),
         midi_map: MidiMap::default(),
         side: Side::default(),
@@ -2436,5 +2434,5 @@ fn the_top_bar_switches_to_dark() {
     harness.get_by_label("Dark").click();
     harness.run_steps(2);
     assert_eq!(harness.ctx.theme(), egui::Theme::Dark);
-    assert_eq!(Appearance::load(config.dir()).0.choice(), ThemeChoice::Dark);
+    assert_eq!(Appearance::load(config.dir()).choice(), ThemeChoice::Dark);
 }

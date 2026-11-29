@@ -1,6 +1,6 @@
 //! The System/Light/Dark preference: stored in `appearance.json`, switched from the top bar.
 
-use std::io;
+use std::path::PathBuf;
 
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -38,20 +38,27 @@ struct Stored {
 pub struct Appearance {
     dir: ConfigDir,
     choice: ThemeChoice,
+    /// What the last load or save said went wrong; a successful change of choice clears it.
+    notice: Option<String>,
 }
 
 impl Appearance {
-    /// Read the stored choice. An unreadable or unrecognized file is `System`, with a warning to
-    /// show.
-    pub fn load(dir: ConfigDir) -> (Self, Option<String>) {
+    /// Read the stored choice. An unreadable or unrecognized file is `System`, with a
+    /// [`notice`](Self::notice) to show.
+    pub fn load(dir: ConfigDir) -> Self {
         let (stored, warning) = dir.load::<Stored>(FILE);
-        (
-            Self {
-                dir,
-                choice: stored.theme,
-            },
-            warning,
-        )
+        if let Some(w) = &warning {
+            eprintln!("warning: {w}");
+        }
+        Self {
+            dir,
+            choice: stored.theme,
+            notice: warning.map(|w| format!("warning: {w}")),
+        }
+    }
+
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
     }
 
     pub fn choice(&self) -> ThemeChoice {
@@ -59,22 +66,30 @@ impl Appearance {
     }
 
     /// Draw the three choices. A change takes effect at once and is then saved; a failed save
-    /// leaves the new theme in place and is returned.
-    pub fn switch(&mut self, ui: &mut egui::Ui) -> Option<io::Error> {
+    /// leaves the new theme in place and becomes the [`notice`](Self::notice).
+    pub fn switch(&mut self, ui: &mut egui::Ui) {
         let mut chosen = self.choice;
+        ui.weak("Theme");
         ui.selectable_value(&mut chosen, ThemeChoice::System, "System");
         ui.selectable_value(&mut chosen, ThemeChoice::Light, "Light");
         ui.selectable_value(&mut chosen, ThemeChoice::Dark, "Dark");
-        match chosen == self.choice {
-            true => None,
-            false => self.pick(ui, chosen),
+        if chosen != self.choice {
+            self.pick(ui, chosen);
         }
     }
 
-    fn pick(&mut self, ui: &egui::Ui, chosen: ThemeChoice) -> Option<io::Error> {
+    fn pick(&mut self, ui: &egui::Ui, chosen: ThemeChoice) {
         self.choice = chosen;
+        self.notice = None;
         ui.ctx().set_theme(chosen);
-        (self.dir).save(FILE, &Stored { theme: chosen }).err()
+        if let Err(e) = self.dir.save(FILE, &Stored { theme: chosen }) {
+            let place = self.dir.path(FILE).unwrap_or_else(|| PathBuf::from(FILE));
+            eprintln!("error: the theme was not saved to {}: {e}", place.display());
+            self.notice = Some(format!(
+                "error: the theme was not saved to {}: {e}",
+                place.display()
+            ));
+        }
     }
 }
 
@@ -83,34 +98,33 @@ mod tests {
     use super::*;
     use crate::config::test_support::TempConfig;
 
-    fn dark_in_a_frame(appearance: &mut Appearance) -> Option<std::io::Error> {
+    fn dark_in_a_frame(appearance: &mut Appearance) {
         let ctx = egui::Context::default();
-        let mut failed = None;
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.ctx().set_theme(egui::ThemePreference::Light);
             appearance.choice = ThemeChoice::Light;
-            failed = appearance.pick(ui, ThemeChoice::Dark);
-        });
-        output.textures_delta.clear();
-        failed
+            appearance.pick(ui, ThemeChoice::Dark);
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]
     fn a_missing_file_is_follow_system() {
         let temp = TempConfig::new();
-        let (appearance, warning) = Appearance::load(temp.dir());
+        let appearance = Appearance::load(temp.dir());
         assert_eq!(appearance.choice(), ThemeChoice::System);
-        assert_eq!(warning, None);
+        assert_eq!(appearance.notice(), None);
     }
 
     #[test]
     fn a_choice_survives_a_restart() {
         let temp = TempConfig::new();
-        let (mut appearance, _) = Appearance::load(temp.dir());
-        assert!(dark_in_a_frame(&mut appearance).is_none());
-        let (again, warning) = Appearance::load(temp.dir());
+        let mut appearance = Appearance::load(temp.dir());
+        dark_in_a_frame(&mut appearance);
+        assert_eq!(appearance.notice(), None);
+        let again = Appearance::load(temp.dir());
         assert_eq!(again.choice(), ThemeChoice::Dark);
-        assert_eq!(warning, None);
+        assert_eq!(again.notice(), None);
     }
 
     #[test]
@@ -119,10 +133,21 @@ mod tests {
         std::fs::create_dir_all(&temp.path).expect("mkdir");
         for bad in ["{not json", r#"{"theme":"sepia"}"#] {
             std::fs::write(temp.path.join(FILE), bad).expect("seed");
-            let (appearance, warning) = Appearance::load(temp.dir());
+            let appearance = Appearance::load(temp.dir());
             assert_eq!(appearance.choice(), ThemeChoice::System, "{bad}");
-            assert!(warning.is_some(), "{bad}");
+            assert!(appearance.notice().is_some(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_successful_switch_clears_a_load_warning() {
+        let temp = TempConfig::new();
+        std::fs::create_dir_all(&temp.path).expect("mkdir");
+        std::fs::write(temp.path.join(FILE), "{not json").expect("seed");
+        let mut appearance = Appearance::load(temp.dir());
+        assert!(appearance.notice().is_some());
+        dark_in_a_frame(&mut appearance);
+        assert_eq!(appearance.notice(), None);
     }
 
     #[test]
@@ -130,9 +155,9 @@ mod tests {
         let temp = TempConfig::new();
         // A regular file where the directory should be: creating it fails.
         std::fs::write(&temp.path, "").expect("seed");
-        let (mut appearance, _) = Appearance::load(ConfigDir::at(temp.path.join("sub")));
-        let failed = dark_in_a_frame(&mut appearance);
-        assert!(failed.is_some());
+        let mut appearance = Appearance::load(ConfigDir::at(temp.path.join("sub")));
+        dark_in_a_frame(&mut appearance);
+        assert!(appearance.notice().is_some_and(|n| n.starts_with("error:")));
         assert_eq!(appearance.choice(), ThemeChoice::Dark);
     }
 }

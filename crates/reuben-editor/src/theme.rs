@@ -44,7 +44,7 @@ pub struct Scheme {
     /// Whether [`paint_paper`] lays the paper texture behind the panels. If so, `paper` is not
     /// painted: the texture is.
     pub paper_texture: bool,
-    /// The texture's darkest tone: what a translucent ground is laid over, worst case.
+    /// The darkest tone behind the panels: what a translucent ground is laid over, worst case.
     // Read only by the contrast tests, which flatten translucent grounds onto it.
     #[cfg_attr(not(test), expect(dead_code))]
     pub paper_darkest: Color32,
@@ -268,6 +268,22 @@ pub static DARK: Scheme = Scheme {
     clip: dark::ERROR,
 };
 
+impl Scheme {
+    /// What `c` paints as: a translucent ground laid over [`Self::paper_darkest`].
+    #[cfg(test)]
+    pub(crate) fn flatten(&self, c: Color32) -> Color32 {
+        // `Color32` is premultiplied, so `c` already carries its own alpha.
+        let keep = 1.0 - f32::from(c.a()) / 255.0;
+        let mix = |c: u8, base: u8| (f32::from(c) + f32::from(base) * keep).round() as u8;
+        let base = self.paper_darkest;
+        Color32::from_rgb(
+            mix(c.r(), base.r()),
+            mix(c.g(), base.g()),
+            mix(c.b(), base.b()),
+        )
+    }
+}
+
 /// The scheme `visuals` is drawn in.
 pub fn scheme(visuals: &Visuals) -> &'static Scheme {
     if visuals.dark_mode {
@@ -380,7 +396,15 @@ fn logo_id() -> egui::Id {
 pub fn logo(ui: &mut egui::Ui, size: f32) {
     let texture = ui.ctx().data(|d| d.get_temp::<TextureId>(logo_id()));
     if let Some(texture) = texture {
-        ui.add(egui::Image::new((texture, Vec2::splat(size))));
+        let s = scheme(ui.visuals());
+        let pad = size * 0.12;
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(size + 2.0 * pad), egui::Sense::hover());
+        // The mark is black ink art; on a dark panel it sits on a light disc.
+        if s.dark_mode {
+            ui.painter()
+                .circle_filled(rect.center(), rect.width() / 2.0, s.ink);
+        }
+        egui::Image::new((texture, Vec2::splat(size))).paint_at(ui, rect.shrink(pad));
     }
 }
 
@@ -835,22 +859,8 @@ mod tests {
         }
     }
 
-    /// What a ground paints as: a translucent one is laid over the paper behind the panels, at
-    /// its darkest in the light scheme.
     fn flat(s: &Scheme, c: Color32) -> Color32 {
-        let base = if s.paper_texture {
-            s.paper_darkest
-        } else {
-            s.paper
-        };
-        // `Color32` is premultiplied, so `c` already carries its own alpha.
-        let keep = 1.0 - f32::from(c.a()) / 255.0;
-        let mix = |c: u8, base: u8| (f32::from(c) + f32::from(base) * keep).round() as u8;
-        Color32::from_rgb(
-            mix(c.r(), base.r()),
-            mix(c.g(), base.g()),
-            mix(c.b(), base.b()),
-        )
+        s.flatten(c)
     }
 
     /// `c` laid over `ground` at `alpha`, as egui paints a `gamma_multiply`'d colour.
@@ -962,18 +972,18 @@ mod tests {
 
     #[test]
     fn the_light_panels_paint_the_paper() {
-        for (preference, textured) in [
+        for (preference, painted) in [
             (egui::ThemePreference::Light, true),
             (egui::ThemePreference::Dark, false),
         ] {
             let ctx = egui::Context::default();
             install(&ctx, preference);
             let output = ctx.run_ui(egui::RawInput::default(), |ui| paint_paper(ui.ctx()));
-            let on_background = (output.shapes.iter())
+            let textured = (output.shapes.iter())
                 .filter(|c| matches!(&c.shape, egui::Shape::Mesh(m) if m.texture_id != TextureId::default()))
                 .count();
             output.drop_without_applying_deltas();
-            assert_eq!(on_background, usize::from(textured));
+            assert_eq!(textured, usize::from(painted));
         }
     }
 
@@ -993,6 +1003,43 @@ mod tests {
         })
         .drop_without_applying_deltas();
         assert!(drawn.unwrap() >= 32.0);
+    }
+
+    #[test]
+    fn the_logo_sits_on_a_disc_in_the_dark_only() {
+        for (preference, expected) in [
+            (egui::ThemePreference::Light, 0),
+            (egui::ThemePreference::Dark, 1),
+        ] {
+            let ctx = egui::Context::default();
+            install(&ctx, preference);
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| logo(ui, 32.0));
+            let discs = output
+                .shapes
+                .iter()
+                .filter(|c| matches!(c.shape, egui::Shape::Circle(_)))
+                .count();
+            output.drop_without_applying_deltas();
+            assert_eq!(discs, expected, "{preference:?}");
+        }
+    }
+
+    #[test]
+    fn a_system_theme_from_the_os_picks_the_scheme() {
+        let ctx = egui::Context::default();
+        install(&ctx, egui::ThemePreference::System);
+        for (os, expected) in [(egui::Theme::Dark, &DARK), (egui::Theme::Light, &LIGHT)] {
+            let input = egui::RawInput {
+                system_theme: Some(os),
+                ..Default::default()
+            };
+            let mut followed = false;
+            ctx.run_ui(input, |ui| {
+                followed = std::ptr::eq(scheme(ui.visuals()), expected);
+            })
+            .drop_without_applying_deltas();
+            assert!(followed, "{os:?}");
+        }
     }
 
     #[test]

@@ -123,7 +123,7 @@ fn main() -> eframe::Result {
         // The engine starts here rather than before `run_native` so a session whose window never
         // opens never takes the audio device or the ports.
         Box::new(|cc| {
-            let (appearance, appearance_warning) = Appearance::load(ConfigDir::user());
+            let appearance = Appearance::load(ConfigDir::user());
             theme::install(&cc.egui_ctx, appearance.choice().into());
             let wake = {
                 let ctx = cc.egui_ctx.clone();
@@ -166,7 +166,6 @@ fn main() -> eframe::Result {
                 engine,
                 audio,
                 appearance,
-                appearance_notice: appearance_warning.map(|w| format!("warning: {w}")),
                 controls,
                 midi_map,
                 side: Side::default(),
@@ -273,8 +272,6 @@ struct Editor {
     engine: Engine,
     audio: AudioSettings,
     appearance: Appearance,
-    /// What the last load or save of `appearance` said went wrong, shown under the switch.
-    appearance_notice: Option<String>,
     controls: Controls,
     midi_map: MidiMap,
     side: Side,
@@ -596,6 +593,10 @@ fn report_lines(ui: &mut egui::Ui, engine: &Engine) {
 const SIDE_AREA_WIDTH: f32 = 520.0;
 
 impl eframe::App for Editor {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        theme::scheme(visuals).paper.to_normalized_gamma_f32()
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         theme::paint_paper(ui.ctx());
         self.follow_files(ui);
@@ -605,22 +606,16 @@ impl eframe::App for Editor {
         egui::Panel::top("audio").show(ui, |ui| {
             ui.horizontal(|ui| {
                 theme::logo(ui, 22.0);
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        if let Some(e) = self.appearance.switch(ui) {
-                            self.appearance_notice = Some(format!("error: saving the theme: {e}"));
-                        }
-                    });
-                    if let Some(notice) = &self.appearance_notice {
-                        ui.colored_label(ui.visuals().warn_fg_color, notice);
-                    }
-                });
+                ui.horizontal(|ui| self.appearance.switch(ui));
                 // Vertical, so the device warnings and the session's rows stack under the device
                 // row rather than beside it.
                 ui.vertical(|ui| {
                     match self.engine.link() {
                         Some(link) => link::show(ui, link),
                         None => self.audio.ui(ui, &mut self.engine),
+                    }
+                    if let Some(notice) = self.appearance.notice() {
+                        ui.colored_label(ui.visuals().warn_fg_color, notice);
                     }
                     if let (Some(session), false) = (&self.session, start_screen) {
                         clicked = session::bar(ui, session);
