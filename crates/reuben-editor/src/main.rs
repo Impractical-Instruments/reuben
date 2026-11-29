@@ -451,6 +451,7 @@ impl eframe::App for Editor {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.follow_files(ui);
         let mut clicked = None;
+        let mut tab = None;
         egui::Panel::top("audio").show(ui, |ui| {
             ui.horizontal(|ui| {
                 theme::logo(ui, 22.0);
@@ -465,7 +466,7 @@ impl eframe::App for Editor {
                         clicked = session::bar(ui, session);
                     }
                 });
-                self.side.tabs(ui, self.session.is_some());
+                tab = self.side.tabs(ui, self.session.is_some());
             });
         });
         let probes = match self.metered() && !self.start.shown() {
@@ -494,7 +495,6 @@ impl eframe::App for Editor {
         // Whether or not it is shown: a save's sends land, and the file follows the instrument.
         (self.pattern).instrument(self.session.as_ref().map(Session::top));
         self.pattern.poll(self.engine.live().as_ref());
-        self.side.follow(self.canvas.selection());
         match self.side.shown(self.session.is_some()) {
             Some(Tab::Inspector) => {
                 if let Some(session) = &mut self.session {
@@ -584,6 +584,15 @@ impl eframe::App for Editor {
                 Ok(()) => view(&mut self.canvas, &mut self.inspector, session),
                 Err(why) => self.canvas.refuse(why),
             }
+            ui.ctx().request_repaint();
+        }
+        // After the side area and the canvas are drawn, so a box that had focus there saw it go.
+        if let Some(tab) = tab {
+            self.side.choose(tab, self.session.is_some());
+            ui.ctx().request_repaint();
+        }
+        if self.canvas.take_picked() {
+            self.side.inspect();
             ui.ctx().request_repaint();
         }
         // Over the canvas's lower corner: the feedback banner sits at the top of the same panel,

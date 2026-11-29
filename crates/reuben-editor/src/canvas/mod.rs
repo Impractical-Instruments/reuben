@@ -147,6 +147,9 @@ pub struct Canvas {
     notice: Option<String>,
     /// The node whose voice or patch was asked to be opened, until the caller takes it.
     entered: Option<String>,
+    /// Whether a box was picked by hand since the caller last asked: a selection the canvas
+    /// changes itself, following a rename or a reload, is no pick.
+    picked: bool,
     /// What each box's meter reads, indexed as the drawn document's boxes; empty until
     /// [`tap`](Self::tap) is called on what was last drawn.
     taps: Vec<Vec<Tap>>,
@@ -170,6 +173,7 @@ impl Canvas {
             palette: Palette::new(),
             notice: None,
             entered: None,
+            picked: false,
             taps: Vec::new(),
             probes: Vec::new(),
         }
@@ -242,6 +246,11 @@ impl Canvas {
         self.entered.take()
     }
 
+    /// Whether a box was picked by hand since the last call, even one already selected.
+    pub fn take_picked(&mut self) -> bool {
+        std::mem::take(&mut self.picked)
+    }
+
     /// Say why what was asked of the canvas did not happen, until the next edit lands.
     pub fn refuse(&mut self, why: String) {
         self.notice = Some(why);
@@ -289,8 +298,11 @@ impl Canvas {
     /// to the selection, or take it out.
     fn click(&mut self, point: Pos2, zoom: f32, shift: bool) {
         match (self.at(point, zoom), shift) {
-            (Target::Box(item), true) if self.wire.is_none() => self.toggle(item),
-            (Target::Box(item), _) => self.select(Some(item)),
+            (Target::Box(item), true) if self.wire.is_none() => {
+                self.toggle(item);
+                self.picked = true;
+            }
+            (Target::Box(item), _) => self.pick(item),
             (Target::Wire(_), true) => {}
             (Target::Wire(wire), false) => {
                 self.select(None);
@@ -307,6 +319,12 @@ impl Canvas {
         self.selection = item;
         self.also.clear();
         self.wire = None;
+    }
+
+    /// Select `item` alone by hand, as a click on its box does.
+    pub(crate) fn pick(&mut self, item: Item) {
+        self.select(Some(item));
+        self.picked = true;
     }
 
     fn toggle(&mut self, item: Item) {
@@ -346,6 +364,7 @@ impl Canvas {
             return;
         };
         let item = doc.graph.boxes[i].item.clone();
+        self.picked = true;
         if !self.selected().contains(&&item) {
             if shift && self.wire.is_none() {
                 self.toggle(item);
@@ -530,7 +549,7 @@ impl Canvas {
             return;
         }
         match gesture {
-            Gesture::Add { address, .. } => self.select(Some(Item::Node(address.clone()))),
+            Gesture::Add { address, .. } => self.pick(Item::Node(address.clone())),
             Gesture::Rename { from, to } => {
                 for item in self.selection.iter_mut().chain(&mut self.also) {
                     if item == &Item::Node(from.clone()) {

@@ -3,8 +3,6 @@
 
 use eframe::egui;
 
-use crate::canvas::Item;
-
 /// What the side area can show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -31,17 +29,15 @@ impl Tab {
     }
 }
 
-/// Which tab the side area shows, if any, and the canvas selection it last followed.
+/// Which tab the side area shows, if any.
 pub struct Side {
     chosen: Option<Tab>,
-    followed: Option<Item>,
 }
 
 impl Default for Side {
     fn default() -> Self {
         Side {
             chosen: Some(Tab::Inspector),
-            followed: None,
         }
     }
 }
@@ -52,29 +48,33 @@ impl Side {
         self.chosen.filter(|tab| tab.available(session_open))
     }
 
-    /// Draw the tabs into `ui`, a row of the top bar. Clicking the shown tab closes the area.
-    pub fn tabs(&mut self, ui: &mut egui::Ui, session_open: bool) {
+    /// Draw the tabs into `ui`, a row of the top bar, and return the one clicked.
+    ///
+    /// The caller hands it to [`choose`](Self::choose) only after drawing the side area: a text
+    /// box there that had focus commits on the frame the click takes focus from it, and a box not
+    /// drawn that frame never sees it go.
+    pub fn tabs(&self, ui: &mut egui::Ui, session_open: bool) -> Option<Tab> {
         let shown = self.shown(session_open);
+        let mut clicked = None;
         for tab in Tab::ALL.into_iter().filter(|t| t.available(session_open)) {
             if ui
                 .selectable_label(shown == Some(tab), tab.label())
                 .clicked()
             {
-                self.chosen = (shown != Some(tab)).then_some(tab);
+                clicked = Some(tab);
             }
         }
+        clicked
     }
 
-    /// Bring the inspector forward when the canvas selects something new. Clearing the selection
-    /// leaves the area as it is, so a click on empty canvas does not take the pattern panel away.
-    pub fn follow(&mut self, selection: Option<&Item>) {
-        if selection == self.followed.as_ref() {
-            return;
-        }
-        self.followed = selection.cloned();
-        if selection.is_some() {
-            self.chosen = Some(Tab::Inspector);
-        }
+    /// Show `tab`, or close the area when `tab` is the one shown.
+    pub fn choose(&mut self, tab: Tab, session_open: bool) {
+        self.chosen = (self.shown(session_open) != Some(tab)).then_some(tab);
+    }
+
+    /// Bring the inspector forward, as a box picked by hand on the canvas does.
+    pub fn inspect(&mut self) {
+        self.chosen = Some(Tab::Inspector);
     }
 }
 
@@ -83,27 +83,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_new_selection_brings_the_inspector_forward_and_clearing_it_does_not() {
+    fn a_pick_brings_the_inspector_forward() {
         let mut side = Side {
             chosen: Some(Tab::Pattern),
-            followed: None,
         };
-        side.follow(None);
-        assert_eq!(side.shown(true), Some(Tab::Pattern));
-        let node = Item::Node("osc".to_string());
-        side.follow(Some(&node));
+        side.inspect();
         assert_eq!(side.shown(true), Some(Tab::Inspector));
-        side.chosen = Some(Tab::Pattern);
-        side.follow(Some(&node));
-        assert_eq!(side.shown(true), Some(Tab::Pattern), "the same selection");
-        side.follow(None);
+        side.chosen = None;
+        side.inspect();
+        assert_eq!(
+            side.shown(true),
+            Some(Tab::Inspector),
+            "a closed area opens"
+        );
+    }
+
+    #[test]
+    fn choosing_the_shown_tab_closes_the_area() {
+        let mut side = Side::default();
+        side.choose(Tab::Pattern, true);
         assert_eq!(side.shown(true), Some(Tab::Pattern));
+        side.choose(Tab::Pattern, true);
+        assert_eq!(side.shown(true), None);
+        side.choose(Tab::MidiMap, true);
+        assert_eq!(side.shown(true), Some(Tab::MidiMap));
     }
 
     #[test]
     fn a_tab_of_the_instrument_shows_nothing_without_one() {
-        let side = Side::default();
+        let mut side = Side::default();
         assert_eq!(side.shown(false), None);
         assert_eq!(side.shown(true), Some(Tab::Inspector));
+        // The inspector is chosen but not shown, so Pattern opens rather than closing anything.
+        side.choose(Tab::Pattern, false);
+        assert_eq!(side.shown(false), Some(Tab::Pattern));
     }
 }
