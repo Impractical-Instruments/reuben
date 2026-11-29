@@ -7,6 +7,7 @@ emitted .tosc *loads in TouchOSC* is the on-device verify step the skill calls o
 be asserted here."""
 
 
+import copy
 import json
 import shutil
 import subprocess
@@ -179,6 +180,15 @@ class SurfaceResolveTest(unittest.TestCase):
         self.assertIn("wobble", warnings[1])
         self.assertIn("Pick", warnings[2])
         self.assertIn("selector", warnings[2])
+
+    def test_enum_pipe_with_no_widget_warns_and_skips(self):
+        # An enum's default widget is `selector`, which this target does not render.
+        instrument = copy.deepcopy(INSTRUMENT)
+        instrument["interface"]["inputs"]["mode"] = {"type": "FilterMode", "default": "Lp"}
+        widgets, warnings = resolve({"bind": "mode"}, instrument=instrument)
+        self.assertEqual(widgets, [])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("mode", warnings[0])
 
     def test_message_pipe_with_no_widget_warns_and_skips(self):
         widgets, warnings = resolve({"bind": "notes"})

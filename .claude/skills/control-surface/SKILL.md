@@ -36,8 +36,9 @@ such a host with no emit step; only the `.tosc` needs regenerating.
   (no string-sending control yet).
 
 **The TouchOSC skip table** — `emit` never fails silently; each dropped control gets one stderr
-warning naming it: a reserved/web-only/unknown `widget`, or a `selector`; a `bind` naming no pipe; a message
-(`note`) pipe bound with no explicit widget (nothing inferable); a `note-toggle` missing `note`
+warning naming it: a reserved/web-only/unknown `widget`, or a `selector`; a `bind` naming no
+pipe; a message (`note`) pipe bound with no explicit widget (nothing inferable); an enum pipe
+bound with no explicit widget (its default, `selector`, is not rendered); a `note-toggle` missing `note`
 or `chord-button` missing `degree`. An out-of-range `min`/`max` override is *clamped* into the
 pipe range with a warning (the control is kept — the subset law). A
 `surface_version` other than 1 is a hard error; an instrument-name mismatch is a warning only.

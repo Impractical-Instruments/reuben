@@ -237,12 +237,8 @@ mod tests {
 
     #[test]
     fn the_widgets_are_the_ones_the_surface_schema_allows() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../surfaces/surface.schema.json"
-        );
-        let text = std::fs::read_to_string(path).expect("the surface schema reads");
-        let schema: serde_json::Value = serde_json::from_str(&text).expect("the schema parses");
+        let text = include_str!("../../../../surfaces/surface.schema.json");
+        let schema: serde_json::Value = serde_json::from_str(text).expect("the schema parses");
         let allowed = schema
             .pointer("/$defs/control/properties/widget/enum")
             .and_then(serde_json::Value::as_array)

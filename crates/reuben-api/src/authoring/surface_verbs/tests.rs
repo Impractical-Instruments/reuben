@@ -524,7 +524,13 @@ fn screen_set_accepts_a_selector_on_an_enum_named_or_defaulted() {
         json!({"source": "synth.json", "surface": "screen",
                "control": {"bind": "cutoff", "widget": "selector"}}),
     );
-    assert!(!refused.written, "a selector cannot drive a value input");
+    assert!(!refused.written, "{refused:?}");
+    assert!(
+        refused.report.errors[0]
+            .message
+            .contains("`selector`, which cannot drive a value input"),
+        "{refused:?}"
+    );
 }
 
 #[test]
