@@ -139,6 +139,11 @@ pub trait EngineHost: Send + Sync {
         true
     }
 
+    /// The open instrument, whose source was `source`, was just closed, under the Coordinator lock,
+    /// so it must not wait. A host that offers the open instrument's own directory keeps offering
+    /// it here, so a client can open the closed instrument again. Defaults to doing nothing.
+    fn instrument_closed(&self, _source: &str) {}
+
     /// The open instrument's surface doc of `surface` kind was just written through the channel,
     /// under the Coordinator lock, so it must not wait. Defaults to doing nothing.
     fn surface_written(&self, _surface: SurfaceKind) {}
@@ -912,17 +917,8 @@ fn open_silent(
     rejected: reuben_document::SwapReport,
 ) -> Response {
     let errors = SwapReport::from_core(rejected).report.errors;
-    // An open, so nothing live carries into the silence.
-    drop(coordinator.try_reclaim());
-    let silenced = match coordinator.prepare_document(SILENCE) {
-        Ok(prepared) => coordinator.commit_open(prepared),
-        Err(rejected) => rejected,
-    };
-    if !silenced.report.ok {
-        // Only a swap still in flight refuses a document this fixed.
-        let mut report = SwapReport::from_core(silenced);
-        installed_nothing(state, coordinator, &mut report, Went::OpenedSilent);
-        return Response::SwapReport(report);
+    if let Err(refused) = commit_silence(state, coordinator, Went::OpenedSilent) {
+        return *refused;
     }
     let mut warnings = match went_live(
         state,
@@ -951,6 +947,27 @@ fn open_silent(
         content_hash: NOTHING_PLAYS.to_string(),
         diff: None,
     })
+}
+
+/// Unload what plays and commit [`SILENCE`] in its place, as an open: nothing live carries into the
+/// silence. `Err` is the answer to the request `went` names when it was not committed, which only
+/// a swap still in flight causes for a document this fixed. Called under the Coordinator lock.
+fn commit_silence(
+    state: &ChannelState,
+    coordinator: &mut Coordinator,
+    went: Went,
+) -> Result<(), Box<Response>> {
+    drop(coordinator.try_reclaim());
+    let silenced = match coordinator.prepare_document(SILENCE) {
+        Ok(prepared) => coordinator.commit_open(prepared),
+        Err(rejected) => rejected,
+    };
+    if silenced.report.ok {
+        return Ok(());
+    }
+    let mut report = SwapReport::from_core(silenced);
+    installed_nothing(state, coordinator, &mut report, went);
+    Err(Box::new(Response::SwapReport(report)))
 }
 
 /// Unload the open instrument and load, and play, the one `name` names, read through the server's
@@ -995,7 +1012,8 @@ fn handle_open(
 
 /// Unload the open instrument and play [`SILENCE`], leaving nothing open: the state
 /// [`with_nothing_open`](ChannelState::with_nothing_open) starts in. Live values go with the
-/// instrument, as an open drops them, and [`Event::Closed`] is published. While nothing is open
+/// instrument, as an open drops them, the host hears which instrument closed
+/// ([`EngineHost::instrument_closed`]), and [`Event::Closed`] is published. While nothing is open
 /// it changes nothing and publishes nothing.
 ///
 /// Never offered to [`EngineHost::hold_swap`], which asks about a document to open.
@@ -1031,27 +1049,24 @@ fn handle_close(state: &ChannelState, expect: Option<String>) -> Response {
         return Response::SwapReport(nothing_plays);
     }
     state.store.inner().discard();
-    drop(coordinator.try_reclaim());
-    let silenced = match coordinator.prepare_document(SILENCE) {
-        Ok(prepared) => coordinator.commit_open(prepared),
-        Err(rejected) => rejected,
+    if let Err(refused) = commit_silence(state, &mut coordinator, Went::Closed) {
+        return *refused;
+    }
+    // Before `went_live` publishes `Closed`, so a client that hears it and lists finds it offered.
+    if let Some(closed) = &open {
+        state.host.instrument_closed(closed);
+    }
+    let warnings = match went_live(state, &mut coordinator, None, Tree::default(), Went::Closed) {
+        Ok(warnings) => warnings,
+        Err(poisoned) => return poisoned.into(),
     };
-    if !silenced.report.ok {
-        // Only a swap still in flight refuses a document this fixed.
-        let mut report = SwapReport::from_core(silenced);
-        installed_nothing(state, &coordinator, &mut report, Went::Closed);
-        return Response::SwapReport(report);
-    }
-    match went_live(state, &mut coordinator, None, Tree::default(), Went::Closed) {
-        Ok(warnings) => Response::SwapReport(SwapReport {
-            report: Report {
-                warnings,
-                ..nothing_plays.report
-            },
-            ..nothing_plays
-        }),
-        Err(poisoned) => poisoned.into(),
-    }
+    Response::SwapReport(SwapReport {
+        report: Report {
+            warnings,
+            ..nothing_plays.report
+        },
+        ..nothing_plays
+    })
 }
 
 /// The refusal for a name outside what the host offers: the client's own spelling and a fixed

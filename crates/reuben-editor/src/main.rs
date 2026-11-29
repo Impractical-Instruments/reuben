@@ -231,6 +231,21 @@ fn view(canvas: &mut Canvas, inspector: &mut Inspector, session: &Session) {
     canvas.tap(session);
 }
 
+/// Whether `events` leave nothing open on the server: the last open or close among them is a close,
+/// and the server, asked now, has no instrument open. A `Closed` names no instrument, so one heard
+/// after this editor opened another is told apart only by asking. With no answer, the close stands.
+fn left_closed(events: &[Event], channel: &dyn Fn() -> Option<Channel>) -> bool {
+    let last =
+        (events.iter().rev()).find(|event| matches!(event, Event::Opened { .. } | Event::Closed));
+    if last != Some(&Event::Closed) {
+        return false;
+    }
+    let open = channel()
+        .and_then(|channel| channel.get_document().ok())
+        .and_then(|document| document.source);
+    open.is_none()
+}
+
 /// The engine's channel as of the last frame, for [`Follow`]'s thread to subscribe through: the
 /// engine itself lives on the UI thread, and is replaced when it restarts.
 type Latest = Arc<Mutex<Option<Channel>>>;
@@ -372,10 +387,7 @@ impl Editor {
         if self.session.is_none() {
             return;
         }
-        // Closed by another client, and not opened again since.
-        let last = (events.iter().rev())
-            .find(|event| matches!(event, Event::Opened { .. } | Event::Closed));
-        if last == Some(&Event::Closed) {
+        if left_closed(&events, &|| self.engine.channel()) {
             self.closed();
             return;
         }
@@ -759,6 +771,35 @@ mod tests {
             .output;
             assert_eq!(opened.held, None, "nothing is open to hold it for");
             assert_eq!(held.pending(), None);
+            engine.shutdown();
+        });
+    }
+
+    #[test]
+    fn a_close_is_followed_only_while_the_server_has_nothing_open() {
+        use reuben_native::test_support::{start_headless, within};
+
+        use crate::engine::test_support::{config, library, HANG_SECS};
+
+        within(HANG_SECS, || {
+            let mut engine = Engine::start_with(config(library("groovebox.json")), start_headless);
+            let channel = || engine.channel();
+            let opened = Event::Opened {
+                name: library("groovebox.json").display().to_string(),
+                hash: "h".to_string(),
+            };
+            assert!(
+                !left_closed(&[Event::Closed], &channel),
+                "a late close while an instrument is open"
+            );
+            channel()
+                .expect("the engine runs")
+                .close(None)
+                .expect("closed");
+            assert!(left_closed(&[Event::Closed], &channel));
+            assert!(!left_closed(&[Event::Closed, opened.clone()], &channel));
+            assert!(left_closed(&[opened, Event::Closed], &channel));
+            assert!(!left_closed(&[], &channel));
             engine.shutdown();
         });
     }

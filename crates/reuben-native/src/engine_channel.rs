@@ -540,6 +540,14 @@ impl EngineHost for NativeHost {
         found.into_iter().collect()
     }
 
+    /// Offers the closed instrument's directory from now on, which was offered only while it
+    /// was open, so the instrument can be opened again by the name it was open under.
+    fn instrument_closed(&self, source: &str) {
+        if let Some(dir) = Path::new(source).parent() {
+            self.offer_dir(dir);
+        }
+    }
+
     fn surface_written(&self, surface: SurfaceKind) {
         if surface == SurfaceKind::Midi {
             // Bumped after the write committed, so a watch that sees the new count reads the new
