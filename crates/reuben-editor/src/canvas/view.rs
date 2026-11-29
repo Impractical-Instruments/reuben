@@ -25,6 +25,8 @@ const WIRE_WIDTH: f32 = 1.5;
 /// is being drawn.
 const TOUCHING_WIRE: f32 = 1.6;
 
+const _: () = assert!(ink::WOBBLE * MIN_TEXT / TEXT_SIZE == 0.5);
+
 /// How much of its colour a wire keeps while a box it does not touch is selected.
 const UNSELECTED_WIRE: f32 = 0.2;
 

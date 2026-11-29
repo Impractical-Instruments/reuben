@@ -587,9 +587,16 @@ mod tests {
             let ctx = egui::Context::default();
             ctx.set_visuals(visuals);
             let mut drawn = Vec::new();
-            for _ in 0..2 {
+            for frame in 0..3 {
+                // The last frame is hovered, which inks heavier.
+                let events = if frame == 2 {
+                    vec![Event::PointerMoved(knob_rect.center())]
+                } else {
+                    Vec::new()
+                };
                 let input = RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 400.0))),
+                    events,
                     ..Default::default()
                 };
                 let output = ctx.run_ui(input, |ui| {

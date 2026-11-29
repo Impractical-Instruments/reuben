@@ -17,9 +17,9 @@ const MAX_SUBDIVISIONS: usize = 256;
 /// rather than fuzzes at the zooms that ink in full.
 pub const WOBBLE_WAVELENGTH: f32 = 16.0;
 
-/// How far card and cable ink strays from true, in canvas units: half a point at the farthest zoom
-/// that still inks with `Full` detail (12-point text shrunk to 5), so at every such zoom it is the
-/// same and zooming never re-inks a line. Under half a point the ink reads as a ruled line.
+/// How far card and cable ink strays from true, in canvas units: the half-point floor on screen at
+/// the farthest zoom the canvas inks at `Full`, so zooming never re-inks a line. The canvas's
+/// `view.rs` asserts it.
 pub const WOBBLE: f32 = 0.5 * 12.0 / 5.0;
 
 /// Undulations along one line, so a very long line cannot allocate its knots without bound.
