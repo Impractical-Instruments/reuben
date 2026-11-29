@@ -77,8 +77,7 @@ fn editor(top: &Path, config: &TempConfig) -> Editor {
         audio: AudioSettings::load_with(config.dir(), two_devices),
         controls,
         midi_map,
-        midi_map_shown: false,
-        pattern_shown: false,
+        side: Side::default(),
         pattern: PatternPanel::new(config.dir()),
         canvas,
         inspector,
@@ -169,6 +168,56 @@ fn a_key_typed_the_frame_after_clicking_from_min_to_max_still_lands() {
     let session = harness.state().session.as_ref().expect("a session");
     assert_eq!(session.feedback(), None);
     assert_eq!(range(&harness), (Some(0.1), Some(10.0)));
+}
+
+#[test]
+fn typing_in_the_inspector_then_clicking_another_tab_writes_what_was_typed() {
+    let scratch = Scratch::new("ui_inspector_then_tab");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut editor = editor(&top, &config);
+    editor.canvas.select(Some(Item::Input("gain".to_string())));
+    let mut harness = harness(editor);
+
+    harness.get_by_label("min").focus();
+    harness.run_steps(2);
+    replace_text(&mut harness, "min", "0.1");
+    harness.get_by_label("Pattern").click();
+    harness.run_steps(4);
+
+    assert!(
+        harness.query_by_label("min").is_none(),
+        "the inspector is hidden"
+    );
+    let session = harness.state().session.as_ref().expect("a session");
+    assert_eq!(session.feedback(), None);
+    assert_eq!(range(&harness).0, Some(0.1));
+}
+
+#[test]
+fn picking_a_box_brings_the_inspector_forward_over_the_pattern_panel() {
+    let scratch = Scratch::new("ui_pick_inspects");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+
+    harness.get_by_label("Pattern").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("PATTERN FILE").is_some());
+    (harness.state_mut().canvas).pick(Item::Input("gain".to_string()));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("PATTERN FILE").is_none());
+    assert!(
+        harness.query_by_label("min").is_some(),
+        "the inspector shows the pick"
+    );
+
+    harness.get_by_label("Inspector").click();
+    harness.run_steps(2);
+    assert!(
+        harness.query_by_label("min").is_none(),
+        "clicking the shown tab closes the area"
+    );
 }
 
 #[test]
@@ -299,8 +348,7 @@ fn attached_with(
         audio: AudioSettings::load_with(config.dir(), two_devices),
         controls: Controls::open(None, &|| None),
         midi_map: MidiMap::default(),
-        midi_map_shown: false,
-        pattern_shown: false,
+        side: Side::default(),
         pattern: PatternPanel::new(config.dir()),
         canvas: Canvas::empty(),
         inspector: Inspector::default(),
@@ -1358,6 +1406,33 @@ fn escape_in_a_channel_field_puts_the_map_back_and_writes_nothing() {
 }
 
 #[test]
+fn typing_a_channel_then_clicking_another_tab_writes_it() {
+    use egui::accesskit::Role;
+
+    let scratch = Scratch::new("ui_midi_map_then_tab");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+
+    harness.get_by_label("MIDI map").click();
+    harness.run_steps(2);
+    harness.get_by_label("+ add").click();
+    harness.run_steps(4);
+    assert_eq!(routes(&harness), ["cc 1 on channel 1"]);
+
+    let written = crate::edit::test_support::writes();
+    harness.get_by_role_and_label(Role::TextInput, "1").focus();
+    harness.run_steps(2);
+    (harness.get_by_role_and_label(Role::TextInput, "1")).type_text("-4");
+    harness.run_steps(2);
+    harness.get_by_label("Inspector").click();
+    harness.run_steps(4);
+
+    assert_eq!(crate::edit::test_support::writes(), written + 1);
+    assert_eq!(routes(&harness), ["cc 1 on channel 1-4"]);
+}
+
+#[test]
 fn a_midi_map_row_lines_up_under_the_table_header() {
     use egui::accesskit::Role;
 
@@ -1472,7 +1547,7 @@ fn patterned(scratch: &Scratch) -> PathBuf {
     top
 }
 
-/// The editor playing [`patterned`], its pattern panel shown through the top bar's toggle and open on
+/// The editor playing [`patterned`], its pattern panel shown through the top bar's tab and open on
 /// a pattern file in `scratch` holding `text`, the text box focused with the caret at its start.
 fn pattern_panel(
     scratch: &Scratch,
@@ -1481,7 +1556,7 @@ fn pattern_panel(
 ) -> (Harness<'static, Editor>, PathBuf) {
     let top = patterned(scratch);
     let mut harness = harness(editor(&top, config));
-    harness.get_by_label("Pattern panel").click();
+    harness.get_by_label("Pattern").click();
     harness.run_steps(2);
     let file = scratch.path("live.rpat");
     std::fs::write(&file, text).expect("seed the pattern file");
@@ -1632,8 +1707,10 @@ fn the_pattern_panel_opens_with_no_instrument_loaded() {
     let config = TempConfig::new();
     // Nothing listens there: no engine, no session, no controls panel.
     let mut harness = harness(attached("127.0.0.1:1".to_string(), &config, None));
+    // Of the side area's tabs, only Pattern is offered without an instrument.
     assert!(harness.query_by_label("MIDI map").is_none());
-    harness.get_by_label("Pattern panel").click();
+    assert!(harness.query_by_label("Inspector").is_none());
+    harness.get_by_label("Pattern").click();
     harness.run_steps(2);
     assert!(harness.query_by_label("PATTERN FILE").is_some());
     assert!(harness.query_by_label("Open…").is_some());
