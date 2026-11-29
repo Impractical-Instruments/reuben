@@ -4,15 +4,22 @@
 //! and transform to screen afterwards without the line moving against its card.
 
 use eframe::egui::{
-    epaint::{Mesh, Vertex, WHITE_UV},
-    Color32, Painter, Pos2, Shape, Stroke, Vec2,
+    epaint::{Mesh, RectShape, Vertex, WHITE_UV},
+    Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, Vec2,
 };
+
+use crate::theme::{KindStyle, Pattern};
 
 /// Subdivisions per segment, so a tiny amplitude cannot allocate without bound.
 const MAX_SUBDIVISIONS: usize = 64;
 
 /// How far the full-detail stroke's width swings either side of the nominal width.
 const WIDTH_SWING: f32 = 0.25;
+
+/// The length of one swell of the width, in points. The same for every width, so a fill and the
+/// wider outline under it, given the same seed, swell together and the outline never thins out
+/// from under the fill.
+const SWING_WAVELENGTH: f32 = 18.0;
 
 /// Whether a stroke is inked by hand or drawn plain (the zoomed-out fallback).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,8 +86,9 @@ pub fn wobble(points: &[Pos2], seed: u64, amplitude: f32) -> Vec<Pos2> {
     out
 }
 
-/// Paints `points` as an inked line. `Full` wobbles it and swings its width along its length;
-/// `Plain` paints the points as given at constant width.
+/// Paints `points` as an inked line, through the points as given: the caller wobbles them, in
+/// canvas units, before mapping them to screen. `Full` swings the width along the line; `Plain`
+/// holds it constant.
 pub fn stroke(
     painter: &Painter,
     points: &[Pos2],
@@ -94,23 +102,31 @@ pub fn stroke(
             painter.add(Shape::line(points.to_vec(), Stroke::new(width, color)));
         }
         Detail::Full => {
-            let line = wobble(points, seed, width.max(0.5));
-            if let Some(mesh) = ribbon(&line, seed, width, color) {
+            let feather = 1.0 / painter.pixels_per_point();
+            if let Some(mesh) = ribbon(points, seed, width, color, feather) {
                 painter.add(Shape::mesh(mesh));
             }
         }
     }
 }
 
-/// A triangle strip along `line`, its half-width swinging by [`WIDTH_SWING`] on a seeded sine.
-fn ribbon(line: &[Pos2], seed: u64, width: f32, color: Color32) -> Option<Mesh> {
+/// A triangle strip along `line`, its half-width swinging by [`WIDTH_SWING`] on a seeded sine,
+/// with a `feather`-wide fade to transparent along both sides as egui's own lines have, so the
+/// switch to a `Plain` line does not change its edge. Thinner than `feather`, it fades instead.
+fn ribbon(line: &[Pos2], seed: u64, width: f32, color: Color32, feather: f32) -> Option<Mesh> {
     if line.len() < 2 {
         return None;
     }
     let mut rng = SplitMix64(seed ^ 0xa5a5_a5a5_a5a5_a5a5);
     let phase = rng.signed_unit() * std::f32::consts::PI;
-    let wavelength = 12.0 * width.max(1.0);
+    let color = if width < feather {
+        color.gamma_multiply(width / feather)
+    } else {
+        color
+    };
     let mut mesh = Mesh::default();
+    mesh.reserve_vertices(line.len() * 4);
+    mesh.reserve_triangles((line.len() - 1) * 6);
     let mut along = 0.0;
     for (i, &p) in line.iter().enumerate() {
         if i > 0 {
@@ -121,21 +137,357 @@ fn ribbon(line: &[Pos2], seed: u64, width: f32, color: Color32) -> Option<Mesh> 
         let dir = (after - before).normalized();
         let dir = if dir.is_finite() { dir } else { Vec2::X };
         let normal = Vec2::new(-dir.y, dir.x);
-        let swing = 1.0 + WIDTH_SWING * (phase + along / wavelength * std::f32::consts::TAU).sin();
-        let half = width * swing * 0.5;
-        for side in [-1.0, 1.0] {
+        let swing =
+            1.0 + WIDTH_SWING * (phase + along / SWING_WAVELENGTH * std::f32::consts::TAU).sin();
+        let inner = ((width * swing - feather) * 0.5).max(0.0);
+        let outer = inner + feather;
+        for (offset, color) in [
+            (-outer, Color32::TRANSPARENT),
+            (-inner, color),
+            (inner, color),
+            (outer, Color32::TRANSPARENT),
+        ] {
             mesh.vertices.push(Vertex {
-                pos: p + normal * (half * side),
+                pos: p + normal * offset,
                 uv: WHITE_UV,
                 color,
             });
         }
     }
     for i in 0..line.len() as u32 - 1 {
-        let k = i * 2;
-        mesh.indices.extend([k, k + 1, k + 2, k + 1, k + 3, k + 2]);
+        let (a, b) = (i * 4, i * 4 + 4);
+        for side in 0..3 {
+            let (a, b) = (a + side, b + side);
+            mesh.indices.extend([a, a + 1, b, a + 1, b + 1, b]);
+        }
     }
     Some(mesh)
+}
+
+/// How much heavier a card's bottom and right edges are inked than its top and left.
+const HEAVY_EDGE: f32 = 1.6;
+
+/// A card's outline, in whatever units its rect was given in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardPath {
+    /// The filled shape: convex, inside the inked edges.
+    pub fill: Vec<Pos2>,
+    /// Top, right, bottom, left, each its own stroke so no joint pinches the ink at a corner.
+    pub edges: [Vec<Pos2>; 4],
+    /// Short ticks just outside the right edge, near the bottom; empty without wobble.
+    pub hatch: Vec<[Pos2; 2]>,
+}
+
+impl CardPath {
+    /// The fill's and edges' points; the hatch sits outside them.
+    #[cfg(test)]
+    pub fn points(&self) -> impl Iterator<Item = Pos2> + '_ {
+        self.fill.iter().chain(self.edges.iter().flatten()).copied()
+    }
+
+    pub fn map(&self, f: impl Fn(Pos2) -> Pos2) -> Self {
+        let line = |points: &Vec<Pos2>| points.iter().map(|&p| f(p)).collect();
+        Self {
+            fill: line(&self.fill),
+            edges: [
+                line(&self.edges[0]),
+                line(&self.edges[1]),
+                line(&self.edges[2]),
+                line(&self.edges[3]),
+            ],
+            hatch: self.hatch.iter().map(|[a, b]| [f(*a), f(*b)]).collect(),
+        }
+    }
+}
+
+/// Segments per rounded corner; even, so the corner's midpoint is a vertex the edges split at.
+const ARC_STEPS: usize = 6;
+
+/// The outline of a card over `rect`, every point within `rect.expand(amplitude)`. Square corners
+/// (`radius` 0) are nudged off true and each edge runs a little past them, as a hand-ruled box
+/// does; round ones split their edges at each arc's midpoint. An `amplitude` of 0 is the plain
+/// rectangle with no hatch.
+pub fn card_path(rect: Rect, seed: u64, amplitude: f32, radius: f32) -> CardPath {
+    let a = if amplitude.is_finite() {
+        amplitude.max(0.0)
+    } else {
+        0.0
+    };
+    let mut rng = SplitMix64(seed);
+    let radius = radius.clamp(0.0, rect.width().min(rect.height()) / 2.0);
+    let (fill, edges) = if radius > 0.0 {
+        let corners = [
+            (Pos2::new(rect.left() + radius, rect.top() + radius), 180.0),
+            (Pos2::new(rect.right() - radius, rect.top() + radius), 270.0),
+            (
+                Pos2::new(rect.right() - radius, rect.bottom() - radius),
+                0.0,
+            ),
+            (
+                Pos2::new(rect.left() + radius, rect.bottom() - radius),
+                90.0,
+            ),
+        ];
+        let arcs = corners.map(|(c, from): (Pos2, f32)| {
+            (0..=ARC_STEPS)
+                .map(|k| {
+                    let angle = (from + 90.0 * k as f32 / ARC_STEPS as f32).to_radians();
+                    c + Vec2::new(angle.cos(), angle.sin()) * radius
+                })
+                .collect::<Vec<_>>()
+        });
+        let half = ARC_STEPS / 2;
+        let edges = std::array::from_fn(|i| {
+            let next = &arcs[(i + 1) % 4];
+            let line: Vec<Pos2> = (arcs[i][half..].iter().chain(&next[..=half]))
+                .copied()
+                .collect();
+            wobble(&line, rng.next(), a * 0.5)
+        });
+        (arcs.concat(), edges)
+    } else {
+        // Each axis: a corner moves at most 0.4a and an edge runs at most 0.5a past it.
+        let mut jitter = |p: Pos2| p + Vec2::new(rng.signed_unit(), rng.signed_unit()) * (0.4 * a);
+        let corners = [
+            jitter(rect.left_top()),
+            jitter(rect.right_top()),
+            jitter(rect.right_bottom()),
+            jitter(rect.left_bottom()),
+        ];
+        let edges = std::array::from_fn(|i| {
+            let (from, to) = (corners[i], corners[(i + 1) % 4]);
+            let dir = (to - from).normalized();
+            let dir = if dir.is_finite() { dir } else { Vec2::ZERO };
+            let mut past = || a * (0.25 + 0.125 * (rng.signed_unit() + 1.0));
+            let ends = [from - dir * past(), to + dir * past()];
+            wobble(&ends, rng.next(), a * 0.5)
+        });
+        (corners.to_vec(), edges)
+    };
+    let hatch = if a > 0.0 {
+        let run = (rect.height() * 0.4).min(24.0);
+        let ticks = (run / 3.0) as usize;
+        (0..ticks)
+            .map(|k| {
+                let y = rect.bottom() - run + 3.0 * k as f32;
+                let mut nudge = || Vec2::new(0.0, rng.signed_unit() * 0.5 * a);
+                [
+                    Pos2::new(rect.right() + 1.5, y) + nudge(),
+                    Pos2::new(rect.right() + 4.5, y + 3.0) + nudge(),
+                ]
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    CardPath { fill, edges, hatch }
+}
+
+/// Paints a card from its outline, already on screen: the fill, then each edge in `ink`, the
+/// bottom and right [`HEAVY_EDGE`] times heavier, then with `Full` the hatch.
+pub fn card(
+    painter: &Painter,
+    path: &CardPath,
+    seed: u64,
+    fill: Color32,
+    ink: Stroke,
+    detail: Detail,
+) {
+    painter.add(Shape::convex_polygon(path.fill.clone(), fill, Stroke::NONE));
+    for (i, edge) in path.edges.iter().enumerate() {
+        let heavy = if i == 1 || i == 2 { HEAVY_EDGE } else { 1.0 };
+        stroke(
+            painter,
+            edge,
+            seed.wrapping_add(i as u64),
+            ink.width * heavy,
+            ink.color,
+            detail,
+        );
+    }
+    if detail == Detail::Full {
+        let tick = Stroke::new(ink.width * 0.7, ink.color);
+        for &segment in &path.hatch {
+            painter.line_segment(segment, tick);
+        }
+    }
+}
+
+/// A soft-edged fill behind a card at `rect`, reaching `spread` past it and fading out over that
+/// distance.
+pub fn halo(painter: &Painter, rect: Rect, color: Color32, spread: f32) {
+    let corner = CornerRadius::same(spread.clamp(0.0, 255.0) as u8);
+    painter
+        .add(RectShape::filled(rect.expand(spread / 2.0), corner, color).with_blur_width(spread));
+}
+
+/// A port: an outer ring in `ink`, an inner disc in the `kind` colour, and a centre dot in `ink`.
+/// The ring carries the port's contrast against the card, whatever the kind's colour.
+pub fn jack(painter: &Painter, center: Pos2, radius: f32, kind: Color32, ink: Color32) {
+    let ring = (radius * 0.35).max(1.0);
+    painter.circle_filled(center, radius, ink);
+    painter.circle_filled(center, (radius - ring).max(0.0), kind);
+    painter.circle_filled(center, radius * 0.3, ink);
+}
+
+/// Points per canvas unit of a cable's control polygon, so a long cable stays smooth.
+const FLATTEN_PER_UNIT: f32 = 1.0 / 8.0;
+const MIN_FLATTEN: usize = 8;
+const MAX_FLATTEN: usize = 64;
+
+/// The polyline of the cubic Bézier `curve`, wobbled by `amplitude`, in `curve`'s units. Its ends
+/// are the curve's ends exactly.
+pub fn cable_path(curve: [Pos2; 4], seed: u64, amplitude: f32) -> Vec<Pos2> {
+    let hull =
+        (curve[0].distance(curve[1])) + curve[1].distance(curve[2]) + curve[2].distance(curve[3]);
+    let n = ((hull * FLATTEN_PER_UNIT) as usize).clamp(MIN_FLATTEN, MAX_FLATTEN);
+    let [p0, p1, p2, p3] = curve.map(Pos2::to_vec2);
+    let flat: Vec<Pos2> = (0..=n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            let u = 1.0 - t;
+            (p0 * (u * u * u) + p1 * (3.0 * u * u * t) + p2 * (3.0 * u * t * t) + p3 * (t * t * t))
+                .to_pos2()
+        })
+        .collect();
+    wobble(&flat, seed, amplitude)
+}
+
+/// Paints a cable along `path`, already on screen. The fill is `style.width * scale` wide, over an
+/// ink outline two points wider when the kind is `outlined`, then drawn in the kind's pattern.
+/// `dim` fades both. Pattern lengths are on screen, with floors that keep them readable however
+/// far out the view is.
+#[expect(clippy::too_many_arguments)]
+pub fn cable(
+    painter: &Painter,
+    path: &[Pos2],
+    seed: u64,
+    style: &KindStyle,
+    ink: Color32,
+    scale: f32,
+    dim: f32,
+    detail: Detail,
+) {
+    let w = style.width * scale;
+    let color = style.color.gamma_multiply(dim);
+    if style.outlined {
+        stroke(
+            painter,
+            path,
+            seed,
+            w + 2.0,
+            ink.gamma_multiply(dim),
+            detail,
+        );
+    }
+    match style.pattern {
+        Pattern::Solid => stroke(painter, path, seed, w, color, detail),
+        Pattern::Dashed => {
+            let runs = dashes(path, (4.0 * w).max(5.0), (2.5 * w).max(3.0));
+            for (k, run) in runs.iter().enumerate() {
+                stroke(painter, run, seed.wrapping_add(k as u64), w, color, detail);
+            }
+        }
+        Pattern::Dotted => {
+            for (p, _) in along(path, (3.0 * w).max(4.0)) {
+                painter.circle_filled(p, (0.8 * w).max(0.9), color);
+            }
+        }
+        Pattern::Striped => {
+            stroke(painter, path, seed, w, color, detail);
+            let reach = (1.5 * w).max(2.0);
+            let tick = Stroke::new((0.6 * w).max(0.8), color);
+            for (p, dir) in along(path, (5.0 * w).max(6.0)) {
+                let n = Vec2::new(-dir.y, dir.x) * reach;
+                painter.line_segment([p - n, p + n], tick);
+            }
+        }
+        Pattern::Double => {
+            let apart = (0.9 * w).max(1.2);
+            let thin = (0.6 * w).max(0.8);
+            for (k, side) in [-1.0, 1.0].into_iter().enumerate() {
+                let line = offset(path, apart * side);
+                stroke(
+                    painter,
+                    &line,
+                    seed.wrapping_add(k as u64),
+                    thin,
+                    color,
+                    detail,
+                );
+            }
+        }
+    }
+}
+
+/// The pieces of `path` that are inked when it is dashed `on` long with `off` gaps, starting with
+/// a dash at its first point.
+fn dashes(path: &[Pos2], on: f32, off: f32) -> Vec<Vec<Pos2>> {
+    let mut runs = Vec::new();
+    let mut run = vec![];
+    let (mut inked, mut left) = (true, on);
+    for w in path.windows(2) {
+        let (mut a, b) = (w[0], w[1]);
+        if inked && run.is_empty() {
+            run.push(a);
+        }
+        let mut len = a.distance(b);
+        while len > left {
+            let cut = a + (b - a) * (left / len);
+            if inked {
+                run.push(cut);
+                runs.push(std::mem::take(&mut run));
+            } else {
+                run.push(cut);
+            }
+            len -= left;
+            a = cut;
+            inked = !inked;
+            left = if inked { on } else { off };
+        }
+        left -= len;
+        if inked {
+            run.push(b);
+        }
+    }
+    if run.len() >= 2 && inked {
+        runs.push(run);
+    }
+    runs
+}
+
+/// Points every `spacing` along `path` from its start, each with the path's direction there.
+fn along(path: &[Pos2], spacing: f32) -> Vec<(Pos2, Vec2)> {
+    let mut out = Vec::new();
+    let mut next = spacing / 2.0;
+    let mut walked = 0.0;
+    for w in path.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let len = a.distance(b);
+        if len <= 0.0 {
+            continue;
+        }
+        let dir = (b - a) / len;
+        while next <= walked + len {
+            out.push((a + dir * (next - walked), dir));
+            next += spacing;
+        }
+        walked += len;
+    }
+    out
+}
+
+/// `path` moved `by` sideways (to the left of its direction for a positive `by`), point by point.
+fn offset(path: &[Pos2], by: f32) -> Vec<Pos2> {
+    (0..path.len())
+        .map(|i| {
+            let before = path[i.saturating_sub(1)];
+            let after = path[(i + 1).min(path.len() - 1)];
+            let dir = (after - before).normalized();
+            let dir = if dir.is_finite() { dir } else { Vec2::X };
+            path[i] + Vec2::new(-dir.y, dir.x) * by
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -199,6 +551,54 @@ mod tests {
     fn a_tiny_amplitude_stays_bounded() {
         let out = wobble(&pts(), 7, 1e-9);
         assert!(out.len() <= 3 * (MAX_SUBDIVISIONS + 1));
+    }
+
+    #[test]
+    fn a_card_stays_within_its_rect_plus_wobble() {
+        let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(120.0, 80.0));
+        let amplitude = 1.5;
+        for s in 0..32 {
+            let path = card_path(rect, s, amplitude, 0.0);
+            let bound = rect.expand(amplitude + 1e-3);
+            for p in path.points() {
+                assert!(bound.contains(p), "seed {s}: {p:?} outside {bound:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_ribbon_indexes_only_its_own_vertices() {
+        for width in [0.3, 1.0, 4.0] {
+            let mesh =
+                ribbon(&wobble(&pts(), 7, 2.0), 7, width, Color32::RED, 1.0).expect("a mesh");
+            assert_eq!(mesh.indices.len() % 3, 0);
+            let n = mesh.vertices.len() as u32;
+            assert!(
+                mesh.indices.iter().all(|&i| i < n),
+                "{width}: an index past {n}"
+            );
+        }
+    }
+
+    #[test]
+    fn dashes_alternate_along_the_path() {
+        let line = [Pos2::new(0.0, 0.0), Pos2::new(25.0, 0.0)];
+        let runs = dashes(&line, 5.0, 5.0);
+        let spans: Vec<(f32, f32)> = runs.iter().map(|r| (r[0].x, r[r.len() - 1].x)).collect();
+        assert_eq!(spans, [(0.0, 5.0), (10.0, 15.0), (20.0, 25.0)]);
+    }
+
+    #[test]
+    fn a_cable_path_ends_on_its_ports() {
+        let curve = [
+            Pos2::new(0.0, 0.0),
+            Pos2::new(40.0, 20.0),
+            Pos2::new(60.0, 20.0),
+            Pos2::new(100.0, 0.0),
+        ];
+        let path = cable_path(curve, 3, 0.8);
+        assert_eq!(path.first(), Some(&curve[0]));
+        assert_eq!(path.last(), Some(&curve[3]));
     }
 
     #[test]

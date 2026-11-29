@@ -47,6 +47,8 @@ pub(crate) use self::graph::PortKind;
 use self::graph::{Graph, PortRef, Problem};
 use self::meters::Tap;
 use self::palette::Palette;
+#[cfg(test)]
+pub(crate) use self::view::last_card_path;
 use crate::session::Session;
 use crate::theme;
 
@@ -228,6 +230,12 @@ impl Canvas {
     pub(crate) fn draws(&self, item: &Item) -> bool {
         self.doc()
             .is_some_and(|doc| doc.graph.index_of(item).is_some())
+    }
+
+    /// Move the view by `delta` points, as a scroll does.
+    #[cfg(test)]
+    pub(crate) fn pan_by(&mut self, delta: Vec2) {
+        self.pan(delta);
     }
 
     /// Ask for the voice or patch of the node at `address` to be opened, as a double-click on it

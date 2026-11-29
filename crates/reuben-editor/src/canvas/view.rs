@@ -1,12 +1,10 @@
 //! Painting the canvas. Everything decided here is a colour, a stroke or a font; where things are
 //! is [`geometry`](super::geometry)'s and [`Camera`]'s.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
-use eframe::egui::epaint::CubicBezierShape;
-use eframe::egui::{
-    Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Visuals,
-};
+use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2, Visuals};
 use reuben_api::engine::PortLevel;
 
 use super::camera::Camera;
@@ -15,6 +13,7 @@ use super::geometry::{
 };
 use super::graph::{Graph, Item, NodeBox, PortRef, Problem};
 use super::meters;
+use crate::ink::{self, CardPath, Detail};
 use crate::theme;
 
 /// Below this many points text is a smear, so it is left out and the boxes read as shapes.
@@ -27,6 +26,21 @@ const UNSELECTED_WIRE: f32 = 0.2;
 
 /// How much of its colour an input keeps while a wire is drawn that it does not take.
 const REFUSING_PORT: f32 = 0.25;
+
+/// How far a card's ink strays from true, in canvas units, before the screen floor.
+const CARD_WOBBLE: f32 = 0.8;
+
+/// How far a cable's ink strays from its curve, in canvas units, before the screen floor.
+const CABLE_WOBBLE: f32 = 0.8;
+
+/// The least wobble on screen, in points; under it the ink reads as a ruled line.
+const MIN_WOBBLE: f32 = 0.5;
+
+/// A card's ink width in canvas units; never thinner than a point on screen.
+const CARD_INK: f32 = 1.2;
+
+/// How far the selection halo reaches past a card, in canvas units.
+const HALO: f32 = 10.0;
 
 /// The radius of the ring round a port a problem names, in port radii: clear of the dot's own
 /// outline, inside the wiring ring's.
@@ -62,33 +76,59 @@ pub struct Wiring<'a> {
 impl Scene<'_> {
     pub fn paint(&self, painter: &Painter, visuals: &Visuals) {
         let clip = painter.clip_rect();
-        painter.rect_filled(clip, CornerRadius::ZERO, visuals.extreme_bg_color);
-        self.wires(painter, visuals, clip);
+        painter.rect_filled(clip, 0.0, visuals.extreme_bg_color);
+        let ctx = painter.ctx();
+        let mut cache = ctx
+            .data_mut(|d| d.remove_temp::<Paths>(paths_id()))
+            .unwrap_or_default();
+        let ink = Ink::new(self.camera.zoom, visuals.dark_mode);
+        let ids: Vec<String> = self.graph.boxes.iter().map(|b| identity(&b.item)).collect();
+        self.wires(painter, visuals, clip, &ink, &ids, &mut cache);
+        #[cfg(test)]
+        let mut first = true;
         for (i, rect) in self.rects.iter().enumerate() {
-            if clip.intersects(self.camera.rect_to_screen(self.origin, *rect)) {
-                self.node(painter, visuals, i, *rect, self.selected.contains(&i));
+            let screen = self.camera.rect_to_screen(self.origin, *rect);
+            if clip.intersects(screen.expand(HALO * self.camera.zoom)) {
+                let card = self.node(painter, visuals, i, *rect, &ink, &ids[i], &mut cache);
+                #[cfg(test)]
+                if std::mem::take(&mut first) {
+                    let points: Vec<Pos2> = card.points().collect();
+                    ctx.data_mut(|d| d.insert_temp(last_card_id(), points));
+                }
+                #[cfg(not(test))]
+                let _ = card;
             }
         }
-        self.wiring(painter, visuals);
+        self.wiring(painter, visuals, &ink, &ids);
+        cache.turn();
+        ctx.data_mut(|d| d.insert_temp(paths_id(), cache));
     }
 
-    fn wiring(&self, painter: &Painter, visuals: &Visuals) {
+    fn wiring(&self, painter: &Painter, visuals: &Visuals, ink: &Ink, ids: &[String]) {
         let Some(wiring) = &self.wiring else {
             return;
         };
+        let scheme = theme::scheme(visuals);
         let b = &self.graph.boxes[wiring.from.node];
+        let port = &b.outputs[wiring.from.port];
         let from = output_pos(b, self.rects[wiring.from.node], wiring.from.port);
-        let points = curve(from, wiring.to).map(|p| self.at(p));
-        let color = theme::scheme(visuals)
-            .kind_style(b.outputs[wiring.from.port].kind)
-            .color;
+        let seed = ink::seed(&[&ids[wiring.from.node], &port.name]);
+        let path: Vec<Pos2> = ink::cable_path(curve(from, wiring.to), seed, ink.cable)
+            .into_iter()
+            .map(|p| self.at(p))
+            .collect();
+        let style = scheme.kind_style(port.kind);
         let width = (WIRE_WIDTH * self.camera.zoom).max(1.0) * 1.6;
-        painter.add(CubicBezierShape::from_points_stroke(
-            points,
-            false,
-            Color32::TRANSPARENT,
-            Stroke::new(width, color),
-        ));
+        ink::cable(
+            painter,
+            &path,
+            seed,
+            &style,
+            scheme.strong,
+            width,
+            1.0,
+            ink.detail,
+        );
         let ring = Stroke::new(2.0, theme::scheme(visuals).strong);
         for (port, verdict) in wiring.verdicts {
             if verdict.is_none() {
@@ -103,58 +143,100 @@ impl Scene<'_> {
         self.camera.to_screen(self.origin, p)
     }
 
-    fn wires(&self, painter: &Painter, visuals: &Visuals, clip: Rect) {
+    fn wires(
+        &self,
+        painter: &Painter,
+        visuals: &Visuals,
+        clip: Rect,
+        ink: &Ink,
+        ids: &[String],
+        cache: &mut Paths,
+    ) {
         let scheme = theme::scheme(visuals);
         let width = (WIRE_WIDTH * self.camera.zoom).max(1.0);
         for (index, wire) in self.graph.wires.iter().enumerate() {
-            let points = wire_curve(self.graph, self.rects, wire).map(|p| self.at(p));
-            // A Bézier stays inside the hull of its control points.
-            if !clip.intersects(Rect::from_points(&points)) {
+            let canvas = wire_curve(self.graph, self.rects, wire);
+            // A Bézier stays inside the hull of its control points; the wobble and the ink's
+            // width stray a little past it.
+            let hull = Rect::from_points(&canvas.map(|p| self.at(p)));
+            if !clip.intersects(hull.expand(4.0 * width + 2.0)) {
                 continue;
             }
-            let color = scheme.kind_style(wire.kind).color;
+            let (from, to) = (
+                &self.graph.boxes[wire.from.node],
+                &self.graph.boxes[wire.to.node],
+            );
+            let seed = ink::seed(&[
+                &ids[wire.from.node],
+                &from.outputs[wire.from.port].name,
+                &ids[wire.to.node],
+                &to.inputs[wire.to.port].name,
+            ]);
+            let path = cache.cable(canvas, seed, ink);
+            let style = scheme.kind_style(wire.kind);
             let touches = |i: &usize| wire.from.node == *i || wire.to.node == *i;
-            let stroke = if self.wire == Some(index) {
-                Stroke::new(width * 2.4, color)
+            let (scale, dim) = if self.wire == Some(index) {
+                (width * 2.4, 1.0)
             } else if self.selected.iter().any(touches) {
-                Stroke::new(width * 1.6, color)
+                (width * 1.6, 1.0)
             } else if self.selected.is_empty() && self.wire.is_none() {
-                Stroke::new(width, color.gamma_multiply(theme::RESTING_WIRE))
+                (width, theme::RESTING_WIRE)
             } else {
-                Stroke::new(width, color.gamma_multiply(UNSELECTED_WIRE))
+                (width, UNSELECTED_WIRE)
             };
-            painter.add(CubicBezierShape::from_points_stroke(
-                points,
-                false,
-                Color32::TRANSPARENT,
-                stroke,
-            ));
+            let screen: Vec<Pos2> = path.into_iter().map(|p| self.at(p)).collect();
+            ink::cable(
+                painter,
+                &screen,
+                seed,
+                &style,
+                scheme.strong,
+                scale,
+                dim,
+                ink.detail,
+            );
         }
     }
 
-    fn node(&self, painter: &Painter, visuals: &Visuals, i: usize, rect: Rect, selected: bool) {
+    /// Paints box `i` at `rect` and returns its card's outline on screen.
+    #[expect(clippy::too_many_arguments)]
+    fn node(
+        &self,
+        painter: &Painter,
+        visuals: &Visuals,
+        i: usize,
+        rect: Rect,
+        ink: &Ink,
+        id: &str,
+        cache: &mut Paths,
+    ) -> CardPath {
         let b: &NodeBox = &self.graph.boxes[i];
+        let scheme = theme::scheme(visuals);
         let zoom = self.camera.zoom;
-        let screen = self.camera.rect_to_screen(self.origin, rect);
         let (fill, radius) = if b.is_boundary() {
-            (visuals.widgets.inactive.bg_fill, screen.height() / 2.0)
+            (visuals.widgets.inactive.bg_fill, rect.height() / 2.0)
         } else {
-            (visuals.window_fill, 4.0 * zoom)
+            (visuals.window_fill, 0.0)
         };
         let problems = || {
             let extra = (self.extra.iter()).filter(|(j, _)| *j == i);
             b.problems.iter().chain(extra.map(|(_, p)| p))
         };
-        let outline = if selected {
-            Stroke::new(2.0, theme::scheme(visuals).strong)
-        } else if problems().any(|p| p.error) {
-            Stroke::new(1.5, visuals.error_fg_color)
+        let width = (CARD_INK * zoom).max(1.0);
+        let outline = if problems().any(|p| p.error) {
+            Stroke::new(width, visuals.error_fg_color)
         } else if problems().next().is_some() {
-            Stroke::new(1.5, visuals.warn_fg_color)
+            Stroke::new(width, visuals.warn_fg_color)
         } else {
-            visuals.widgets.noninteractive.bg_stroke
+            Stroke::new(width, scheme.strong)
         };
-        painter.rect(screen, radius, fill, outline, StrokeKind::Outside);
+        if self.selected.contains(&i) {
+            let screen = self.camera.rect_to_screen(self.origin, rect);
+            ink::halo(painter, screen, scheme.selection, HALO * zoom);
+        }
+        let seed = ink::seed(&[id]);
+        let card = cache.card(rect, radius, seed, ink).map(|p| self.at(p));
+        ink::card(painter, &card, seed, fill, outline, ink.detail);
 
         let font = FontId::monospace(TEXT_SIZE * zoom);
         let legible = font.size >= MIN_TEXT;
@@ -199,12 +281,13 @@ impl Scene<'_> {
             );
         }
 
-        let dot = |at: Pos2, color: Color32| {
-            painter.circle(
+        let dot = |at: Pos2, color: Color32, dim: f32| {
+            ink::jack(
+                painter,
                 self.at(at),
                 PORT_RADIUS * zoom,
-                color,
-                Stroke::new(1.0, fill),
+                color.gamma_multiply(dim),
+                scheme.strong.gamma_multiply(dim),
             );
         };
         // A port a problem names is ringed in the colour of the worst of them. A name that is both
@@ -231,21 +314,21 @@ impl Scene<'_> {
         };
         for (p, port) in b.inputs.iter().enumerate() {
             let at = input_pos(b, rect, p);
-            let mut color = theme::scheme(visuals).kind_style(port.kind).color;
+            let mut dim = 1.0;
             if let Some(wiring) = &self.wiring {
                 let takes = wiring.verdicts.get(&PortRef { node: i, port: p });
                 if !matches!(takes, Some(None)) {
-                    color = color.gamma_multiply(REFUSING_PORT);
+                    dim = REFUSING_PORT;
                 }
             }
-            dot(at, color);
+            dot(at, scheme.kind_style(port.kind).color, dim);
             ring(at, &port.name, false);
             let label = Pos2::new(at.x + PAD, at.y);
             text(label, Align2::LEFT_CENTER, &port.name, visuals.text_color());
         }
         for (p, port) in b.outputs.iter().enumerate() {
             let at = output_pos(b, rect, p);
-            dot(at, theme::scheme(visuals).kind_style(port.kind).color);
+            dot(at, scheme.kind_style(port.kind).color, 1.0);
             ring(at, &port.name, true);
             let label = Pos2::new(at.x - PAD, at.y);
             text(
@@ -255,5 +338,228 @@ impl Scene<'_> {
                 visuals.text_color(),
             );
         }
+        card
+    }
+}
+
+/// How the ink is drawn at one zoom: its detail, and its wobble in canvas units. The wobble is
+/// worked out from the zoom rounded to an eighth of an octave, so a zoom gesture re-inks at most
+/// once per step rather than every frame.
+pub struct Ink {
+    detail: Detail,
+    bucket: i32,
+    dark: bool,
+    card: f32,
+    cable: f32,
+}
+
+impl Ink {
+    fn new(zoom: f32, dark: bool) -> Self {
+        let bucket = (zoom.log2() * 8.0).round() as i32;
+        let floor = MIN_WOBBLE / 2f32.powf(bucket as f32 / 8.0);
+        let detail = if TEXT_SIZE * zoom < MIN_TEXT {
+            Detail::Plain
+        } else {
+            Detail::Full
+        };
+        let amplitude = |base: f32| match detail {
+            Detail::Full => base.max(floor),
+            Detail::Plain => 0.0,
+        };
+        Self {
+            detail,
+            bucket,
+            dark,
+            card: amplitude(CARD_WOBBLE),
+            cable: amplitude(CABLE_WOBBLE),
+        }
+    }
+
+    fn key(&self, seed: u64, shape: [f32; 3]) -> Key {
+        Key {
+            seed,
+            shape: shape.map(|v| (v / QUANTUM).round() as i32),
+            bucket: self.bucket,
+            plain: self.detail == Detail::Plain,
+            dark: self.dark,
+        }
+    }
+}
+
+/// The step geometry is rounded to in a cache key, in canvas units.
+const QUANTUM: f32 = 0.5;
+
+/// What a wobbled path depends on. A card's is its size and corner radius, a cable's the offset
+/// from its output to its input; neither depends on where it is, so panning and moving keep it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Key {
+    seed: u64,
+    shape: [i32; 3],
+    bucket: i32,
+    plain: bool,
+    dark: bool,
+}
+
+/// Paths used this frame and last. A path not used in a frame is gone after the next.
+#[derive(Clone)]
+struct Generations<V> {
+    last: HashMap<Key, V>,
+    now: HashMap<Key, V>,
+}
+
+impl<V> Default for Generations<V> {
+    fn default() -> Self {
+        Self {
+            last: HashMap::new(),
+            now: HashMap::new(),
+        }
+    }
+}
+
+impl<V: Clone> Generations<V> {
+    fn get(&mut self, key: Key, make: impl FnOnce() -> V) -> V {
+        if let Some(v) = self.now.get(&key) {
+            return v.clone();
+        }
+        let v = self.last.remove(&key).unwrap_or_else(make);
+        self.now.insert(key, v.clone());
+        v
+    }
+
+    fn turn(&mut self) {
+        self.last = std::mem::take(&mut self.now);
+    }
+}
+
+/// The wobbled paths of the cards and cables painted, in canvas units, kept between frames in the
+/// context's data.
+#[derive(Clone, Default)]
+struct Paths {
+    /// Relative to the card's top-left corner.
+    cards: Generations<Arc<CardPath>>,
+    /// Relative to the cable's output, with the output-to-input offset it was inked for.
+    cables: Generations<Arc<(Vec2, Vec<Pos2>)>>,
+}
+
+impl Paths {
+    fn card(&mut self, rect: Rect, radius: f32, seed: u64, ink: &Ink) -> CardPath {
+        let size = rect.size();
+        let key = ink.key(seed, [size.x, size.y, radius]);
+        let path = self.cards.get(key, || {
+            let at_zero = Rect::from_min_size(Pos2::ZERO, size);
+            Arc::new(ink::card_path(at_zero, seed, ink.card, radius))
+        });
+        path.map(|p| p + rect.min.to_vec2())
+    }
+
+    /// The cable along `curve`, in canvas units. One inked for an offset a fraction of a
+    /// [`QUANTUM`] away is reused, its points drawn along in proportion so its ends meet the
+    /// ports exactly.
+    fn cable(&mut self, curve: [Pos2; 4], seed: u64, ink: &Ink) -> Vec<Pos2> {
+        let (from, offset) = (curve[0], curve[3] - curve[0]);
+        let key = ink.key(seed, [offset.x, offset.y, 0.0]);
+        let inked = self.cables.get(key, || {
+            let relative = curve.map(|p| p - from.to_vec2());
+            Arc::new((offset, ink::cable_path(relative, seed, ink.cable)))
+        });
+        let (inked_for, points) = &*inked;
+        let drift = offset - *inked_for;
+        let last = points.len().saturating_sub(1).max(1) as f32;
+        (points.iter().enumerate())
+            .map(|(i, &p)| from + p.to_vec2() + drift * (i as f32 / last))
+            .collect()
+    }
+
+    fn turn(&mut self) {
+        self.cards.turn();
+        self.cables.turn();
+    }
+}
+
+fn paths_id() -> egui::Id {
+    egui::Id::new("canvas ink paths")
+}
+
+#[cfg(test)]
+fn last_card_id() -> egui::Id {
+    egui::Id::new("canvas last card path")
+}
+
+/// The first card painted in the last frame, on screen.
+#[cfg(test)]
+pub fn last_card_path(ctx: &egui::Context) -> Option<Vec<Pos2>> {
+    ctx.data(|d| d.get_temp(last_card_id()))
+}
+
+/// A box's name for seeding its ink: the same box keeps it across edits that leave its address.
+fn identity(item: &Item) -> String {
+    match item {
+        Item::Node(address) => format!("node {address}"),
+        Item::Input(name) => format!("input {name}"),
+        Item::Output(name) => format!("output {name}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn curve_between(from: Pos2, to: Pos2) -> [Pos2; 4] {
+        curve(from, to)
+    }
+
+    #[test]
+    fn moving_one_card_reinks_only_its_own_cables() {
+        let ink = Ink::new(1.0, false);
+        let mut paths = Paths::default();
+        let (a, b, c) = (
+            Pos2::new(0.0, 0.0),
+            Pos2::new(200.0, 40.0),
+            Pos2::new(400.0, 0.0),
+        );
+        let ab = paths.cable(curve_between(a, b), 1, &ink);
+        let bc = paths.cable(curve_between(b, c), 2, &ink);
+        paths.turn();
+
+        // `c` moves; the cable into it is inked afresh, the one between `a` and `b` is the same.
+        let moved = c + Vec2::new(30.0, 25.0);
+        assert_eq!(paths.cable(curve_between(a, b), 1, &ink), ab);
+        let bc_moved = paths.cable(curve_between(b, moved), 2, &ink);
+        assert_ne!(bc_moved.len(), 0);
+        assert_eq!(bc_moved.first(), Some(&b));
+        assert!((*bc_moved.last().expect("points") - moved).length() < 1e-3);
+        assert_ne!(bc_moved, bc);
+    }
+
+    #[test]
+    fn a_card_or_cable_moved_whole_keeps_its_ink() {
+        let ink = Ink::new(1.0, false);
+        let mut paths = Paths::default();
+        let by = Vec2::new(13.25, -7.5);
+        let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(120.0, 80.0));
+        let card = paths.card(rect, 0.0, 9, &ink);
+        let moved = paths.card(rect.translate(by), 0.0, 9, &ink);
+        for (p, q) in card.points().zip(moved.points()) {
+            assert!((p + by - q).length() < 1e-3);
+        }
+
+        let (from, to) = (Pos2::new(0.0, 0.0), Pos2::new(150.0, 60.0));
+        let cable = paths.cable(curve_between(from, to), 3, &ink);
+        let moved = paths.cable(curve_between(from + by, to + by), 3, &ink);
+        for (p, q) in cable.iter().zip(&moved) {
+            assert!((*p + by - *q).length() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn a_path_unused_for_a_frame_is_dropped() {
+        let ink = Ink::new(1.0, false);
+        let mut paths = Paths::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 50.0));
+        paths.card(rect, 0.0, 1, &ink);
+        paths.turn();
+        assert_eq!(paths.cards.last.len(), 1);
+        paths.turn();
+        assert!(paths.cards.last.is_empty());
     }
 }

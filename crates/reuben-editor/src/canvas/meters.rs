@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use eframe::egui::{self, accesskit, Painter, Rect, Stroke, Visuals};
+use eframe::egui::{self, accesskit, Painter, Rect, Stroke, StrokeKind, Visuals};
 use reuben_api::authoring::WireSource;
 use reuben_api::engine::{PortLevel, ProbeLevels, MAX_PROBES};
 
@@ -158,13 +158,15 @@ pub fn place(rect: Rect, ports: usize, pad: f32, height: f32) -> Rect {
     )
 }
 
-/// Paint one upright bar per slot across `rect`, on screen: the track, and over it the RMS level
-/// filled over the peak level faded, on the meter strip's scale.
+/// Paint one upright bar per slot across `rect`, on screen: the track outlined in ink, and over it
+/// the RMS level filled over the peak level faded, on the meter strip's scale.
 pub fn paint(painter: &Painter, rect: Rect, slots: &[Slot], visuals: &Visuals) {
     let tick = Stroke::new(1.0, visuals.strong_text_color());
-    let meter = theme::scheme(visuals).meter;
+    let scheme = theme::scheme(visuals);
+    let (meter, ink) = (scheme.meter, Stroke::new(1.0, scheme.strong));
     for (column, slot) in columns(rect, slots.len()).zip(slots) {
         painter.rect_filled(column, 0.0, visuals.extreme_bg_color);
+        painter.rect_stroke(column, 0.0, ink, StrokeKind::Outside);
         let Some(port) = slot.level else {
             continue;
         };
