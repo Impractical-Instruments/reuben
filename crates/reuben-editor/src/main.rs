@@ -523,6 +523,18 @@ impl Editor {
     }
 }
 
+/// Draw the engine's report lines, each in the color of its level.
+fn report_lines(ui: &mut egui::Ui, engine: &Engine) {
+    for line in engine.report() {
+        let color = match line.level {
+            Level::Info => ui.visuals().text_color(),
+            Level::Warning => ui.visuals().warn_fg_color,
+            Level::Error => ui.visuals().error_fg_color,
+        };
+        ui.colored_label(color, line.to_string());
+    }
+}
+
 /// The side area's opening width. One panel holds every tab, so the width is shared; the MIDI map
 /// table is the widest of them.
 const SIDE_AREA_WIDTH: f32 = 520.0;
@@ -530,6 +542,8 @@ const SIDE_AREA_WIDTH: f32 = 520.0;
 impl eframe::App for Editor {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.follow_files(ui);
+        // The start screen takes over the window: only the top bar's device row stays beside it.
+        let start_screen = self.session.is_none() || self.start.shown();
         let mut clicked = None;
         egui::Panel::top("audio").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -541,19 +555,19 @@ impl eframe::App for Editor {
                         Some(link) => link::show(ui, link),
                         None => self.audio.ui(ui, &mut self.engine),
                     }
-                    if let Some(session) = &self.session {
+                    if let (Some(session), false) = (&self.session, start_screen) {
                         clicked = session::bar(ui, session);
                     }
                 });
             });
         });
-        let probes = match self.metered() && !self.start.shown() {
+        let probes = match self.metered() && !start_screen {
             true => self.canvas.probe_paths(),
             false => &[],
         };
         self.meters
             .poll(Instant::now(), self.engine.channel(), probes);
-        if let Some(session) = &mut self.session {
+        if let (Some(session), false) = (&mut self.session, start_screen) {
             let asked = session::shortcut(ui.ctx()).or(clicked);
             if let Some(direction) = asked {
                 edit::restore(session, &|| self.engine.channel(), direction);
@@ -563,22 +577,28 @@ impl eframe::App for Editor {
         }
         // Before the central panel, which takes whatever space is left. The meters ride the
         // controls' right edge, or have the bottom edge to themselves while no instrument is open.
-        let meters = &mut self.meters;
-        if !self
-            .controls
-            .show(ui, &self.engine, |ui| meter_strip::show(ui, meters))
-        {
-            egui::Panel::bottom("meters").show(ui, |ui| meter_strip::show(ui, meters));
+        if !start_screen {
+            let meters = &mut self.meters;
+            if !self
+                .controls
+                .show(ui, &self.engine, |ui| meter_strip::show(ui, meters))
+            {
+                egui::Panel::bottom("meters").show(ui, |ui| meter_strip::show(ui, meters));
+            }
+            self.surface_edit(ui);
         }
-        self.surface_edit(ui);
         // Whether or not it is shown: a save's sends land, and the file follows the instrument.
         (self.pattern).instrument(self.session.as_ref().map(Session::top));
         self.pattern.poll(self.engine.live().as_ref());
-        let tab = self.side_area(ui);
+        let tab = match start_screen {
+            true => None,
+            false => self.side_area(ui),
+        };
         // The root `Ui` paints no background of its own, leaving eframe's clear color; the panel
         // frame paints the theme's fill instead.
         let gestures = egui::Frame::central_panel(ui.style()).show(ui, |ui| {
-            if self.session.is_none() || self.start.shown() {
+            if start_screen {
+                report_lines(ui, &self.engine);
                 let engine = &self.engine;
                 let embedded = engine.link().is_none();
                 let chosen =
@@ -608,14 +628,7 @@ impl eframe::App for Editor {
                 }
                 feedback::show(ui, session.feedback_mut());
             }
-            for line in self.engine.report() {
-                let color = match line.level {
-                    Level::Info => ui.visuals().text_color(),
-                    Level::Warning => ui.visuals().warn_fg_color,
-                    Level::Error => ui.visuals().error_fg_color,
-                };
-                ui.colored_label(color, line.to_string());
-            }
+            report_lines(ui, &self.engine);
             let metered = self.metered();
             let rejected = (self.session.as_ref())
                 .and_then(|session| {
@@ -658,6 +671,9 @@ impl eframe::App for Editor {
         }
         // Over the canvas's lower corner: the feedback banner sits at the top of the same panel,
         // and the controls and inspector panels stay uncovered.
+        if start_screen {
+            return;
+        }
         if let Some(name) = held_swap::show(ui.ctx(), &self.held, gestures.response.rect) {
             self.open(&name, ui.ctx());
         }
