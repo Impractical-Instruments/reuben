@@ -8,7 +8,7 @@ use super::model::{self, Control, Gesture, Kind, Panel, Shape, BLACK_DEPTH};
 use super::Setting;
 use crate::theme;
 
-const CELL_WIDTH: f32 = 72.0;
+pub(super) const CELL_WIDTH: f32 = 72.0;
 const SLIDER_LENGTH: f32 = 96.0;
 const KNOB_DIAMETER: f32 = 40.0;
 const BUTTON_SIZE: Vec2 = Vec2::new(40.0, 28.0);
@@ -27,10 +27,26 @@ const KNOB_SWEEP: f32 = 1.5 * std::f32::consts::PI;
 /// Pointer travel, in points, that takes a knob across its whole range.
 const KNOB_TRAVEL: f32 = 160.0;
 
-/// The panel's title row.
-pub fn header(ui: &mut egui::Ui, from_surface: bool, running: bool) {
+/// The panel's title row, with the toggle for edit mode: off, and saying why, when the surface doc
+/// cannot be edited.
+pub fn header(
+    ui: &mut egui::Ui,
+    from_surface: bool,
+    running: bool,
+    editing: &mut bool,
+    editable: Result<(), &str>,
+) {
     ui.horizontal(|ui| {
         theme::section(ui, "Controls");
+        let toggle = ui.add_enabled(
+            editable.is_ok(),
+            egui::Button::new("Edit").selected(*editing),
+        );
+        if let Err(why) = editable {
+            toggle.on_disabled_hover_text(why);
+        } else if toggle.clicked() {
+            *editing = !*editing;
+        }
         ui.weak(match from_surface {
             true => "from the instrument's surface doc",
             false => "generated from the instrument's interface",
@@ -77,7 +93,7 @@ pub fn panel(
     messages
 }
 
-fn draw(
+pub(super) fn draw(
     ui: &mut egui::Ui,
     control: &Control,
     setting: &mut Setting,

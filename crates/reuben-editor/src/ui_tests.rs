@@ -1715,3 +1715,466 @@ fn the_pattern_panel_opens_with_no_instrument_loaded() {
     assert!(harness.query_by_label("PATTERN FILE").is_some());
     assert!(harness.query_by_label("Open…").is_some());
 }
+
+/// [`instrument`], with an enum input `mode` and a note input `notes` after `gain`.
+fn three_inputs(scratch: &Scratch) -> PathBuf {
+    let top = instrument(scratch);
+    let source = top.display().to_string();
+    let store = FsResolver::for_document(&source);
+    for (name, type_name, value) in [
+        ("mode", "FilterMode", Some(json!("Lp"))),
+        ("notes", "note", None),
+    ] {
+        let added = add_instrument_interface_input(
+            &AddInstrumentInterfaceInput {
+                source: source.clone(),
+                name: name.to_string(),
+                type_name: type_name.to_string(),
+                value,
+                ..Default::default()
+            },
+            &store,
+        )
+        .expect("the input is added");
+        assert!(added.output.written, "{:?}", added.output.report);
+    }
+    top
+}
+
+/// One screen control as `(bind, label, widget)`.
+type Written = (String, Option<String>, Option<String>);
+
+/// The controls of `lib/surfaces/ui.json`; `None` while it does not exist.
+fn screen_doc(scratch: &Scratch) -> Option<Vec<Written>> {
+    let text = std::fs::read_to_string(scratch.path("lib/surfaces/ui.json")).ok()?;
+    let doc = reuben_api::surface::SurfaceDoc::parse(&text).expect("the surface doc parses");
+    Some(
+        (doc.controls.into_iter())
+            .map(|c| (c.bind, c.label, c.widget))
+            .collect(),
+    )
+}
+
+/// `(bind, label, widget)` as [`screen_doc`] reads it.
+fn control(bind: &str, label: Option<&str>, widget: Option<&str>) -> Written {
+    (
+        bind.to_string(),
+        label.map(str::to_string),
+        widget.map(str::to_string),
+    )
+}
+
+fn undo_steps(harness: &Harness<'_, Editor>) -> bool {
+    let session = harness.state().session.as_ref().expect("a session");
+    session
+        .undo()
+        .next(crate::session::Direction::Undo)
+        .is_some()
+}
+
+/// Turn the controls panel's edit mode on.
+fn edit_mode(harness: &mut Harness<'_, Editor>) {
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Edit")
+        .click();
+    harness.run_steps(2);
+    assert!(harness.state().controls.editing());
+}
+
+fn edit_mode_off(harness: &mut Harness<'_, Editor>) {
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Edit")
+        .click();
+    harness.run_steps(2);
+    assert!(!harness.state().controls.editing());
+}
+
+/// Type `text` over the label field of the control driving `bind`, and press Enter.
+fn relabel(harness: &mut Harness<'_, Editor>, bind: &str, text: &str) {
+    use egui::accesskit::Role;
+    harness.get_by_role_and_label(Role::TextInput, bind).focus();
+    harness.run_steps(2);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(Role::TextInput, bind)
+        .type_text(text);
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(4);
+}
+
+fn click_nth(harness: &mut Harness<'_, Editor>, label: &str, nth: usize) {
+    harness
+        .get_all_by_role_and_label(egui::accesskit::Role::Button, label)
+        .nth(nth)
+        .unwrap_or_else(|| panic!("no {label} number {nth}"))
+        .click();
+    harness.run_steps(4);
+}
+
+/// Click the top bar's `Undo` or `Redo`.
+fn undo(harness: &mut Harness<'_, Editor>, label: &str) {
+    // The button's label carries its shortcut too; the edit banner's text also names Undo.
+    harness
+        .get_by(|node| {
+            node.role() == egui::accesskit::Role::Button
+                && node.label().is_some_and(|l| l.starts_with(label))
+        })
+        .click();
+    harness.run_steps(4);
+}
+
+#[test]
+fn the_first_edit_writes_the_generated_panel_and_records_no_undo_step() {
+    let scratch = Scratch::new("ui_surface_first_edit");
+    let config = TempConfig::new();
+    let top = three_inputs(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    edit_mode(&mut harness);
+    assert_eq!(screen_doc(&scratch), None);
+
+    let written = crate::edit::test_support::writes();
+    relabel(&mut harness, "gain", "Level");
+
+    assert_eq!(
+        screen_doc(&scratch),
+        Some(vec![
+            control("gain", Some("Level"), Some("fader")),
+            control("mode", None, Some("selector")),
+            control("notes", None, Some("keyboard")),
+        ])
+    );
+    assert_eq!(crate::edit::test_support::writes(), written + 3);
+    assert!(
+        !undo_steps(&harness),
+        "creating the doc is not an undo step"
+    );
+    assert_eq!(harness.state().controls.binds(), ["gain", "mode", "notes"]);
+    assert!(harness.state().controls.editing(), "edit mode stays on");
+}
+
+#[test]
+fn relabelling_moving_and_removing_are_each_an_undo_step() {
+    let scratch = Scratch::new("ui_surface_steps");
+    let config = TempConfig::new();
+    let top = three_inputs(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    edit_mode(&mut harness);
+    relabel(&mut harness, "gain", "Level");
+    let created = screen_doc(&scratch).expect("created");
+
+    relabel(&mut harness, "gain", "Louder");
+    assert_eq!(
+        screen_doc(&scratch).expect("the doc")[0],
+        control("gain", Some("Louder"), Some("fader"))
+    );
+    undo(&mut harness, "Undo");
+    assert_eq!(screen_doc(&scratch).as_ref(), Some(&created));
+    undo(&mut harness, "Redo");
+    assert_eq!(
+        screen_doc(&scratch).expect("the doc")[0].1.as_deref(),
+        Some("Louder")
+    );
+
+    // The first control's "later" button.
+    click_nth(&mut harness, "➡", 0);
+    let binds = |scratch: &Scratch| -> Vec<String> {
+        (screen_doc(scratch).expect("the doc").into_iter())
+            .map(|c| c.0)
+            .collect()
+    };
+    assert_eq!(binds(&scratch), ["mode", "gain", "notes"]);
+    undo(&mut harness, "Undo");
+    assert_eq!(binds(&scratch), ["gain", "mode", "notes"]);
+    undo(&mut harness, "Redo");
+    assert_eq!(binds(&scratch), ["mode", "gain", "notes"]);
+
+    click_nth(&mut harness, "×", 2);
+    assert_eq!(binds(&scratch), ["mode", "gain"]);
+    undo(&mut harness, "Undo");
+    assert_eq!(binds(&scratch), ["mode", "gain", "notes"]);
+    undo(&mut harness, "Redo");
+    assert_eq!(binds(&scratch), ["mode", "gain"]);
+    assert_eq!(harness.state().controls.binds(), ["mode", "gain"]);
+}
+
+#[test]
+fn add_lists_only_the_inputs_no_control_binds_and_appends_the_one_picked() {
+    use egui::accesskit::Role;
+
+    let scratch = Scratch::new("ui_surface_add");
+    let config = TempConfig::new();
+    let top = three_inputs(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    edit_mode(&mut harness);
+    click_nth(&mut harness, "×", 2);
+    click_nth(&mut harness, "×", 0);
+    assert_eq!(
+        screen_doc(&scratch),
+        Some(vec![control("mode", None, Some("selector"))])
+    );
+
+    harness.get_by_label("+ add").click();
+    harness.run_steps(2);
+    let offered = |harness: &Harness<'_, Editor>, bind| {
+        (harness.query_by_role_and_label(Role::Button, bind)).is_some()
+    };
+    assert!(offered(&harness, "gain"));
+    assert!(offered(&harness, "notes"));
+    assert!(!offered(&harness, "mode"), "a bound input is not offered");
+    harness.get_by_role_and_label(Role::Button, "notes").click();
+    harness.run_steps(4);
+
+    assert_eq!(
+        screen_doc(&scratch),
+        Some(vec![
+            control("mode", None, Some("selector")),
+            control("notes", None, Some("keyboard")),
+        ])
+    );
+}
+
+#[test]
+fn a_widget_that_cannot_drive_its_input_is_refused_and_the_doc_left_as_it_is() {
+    use egui::accesskit::Role;
+
+    let scratch = Scratch::new("ui_surface_refused_widget");
+    let config = TempConfig::new();
+    let top = three_inputs(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    edit_mode(&mut harness);
+    relabel(&mut harness, "gain", "Level");
+    let before = std::fs::read_to_string(scratch.path("lib/surfaces/ui.json")).expect("created");
+    let written = crate::edit::test_support::writes();
+
+    harness
+        .get_by_role_and_label(Role::ComboBox, "gain")
+        .click();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(Role::Button, "chord-button")
+        .click();
+    harness.run_steps(4);
+
+    let after = std::fs::read_to_string(scratch.path("lib/surfaces/ui.json")).expect("still there");
+    assert_eq!(after, before);
+    assert_eq!(crate::edit::test_support::writes(), written);
+    let session = harness.state().session.as_ref().expect("a session");
+    let feedback = format!("{:?}", session.feedback().expect("the refusal is said"));
+    assert!(feedback.contains("chord-button"), "{feedback}");
+}
+
+#[test]
+fn a_control_the_panel_skips_is_shown_in_edit_mode_and_can_be_removed() {
+    let scratch = Scratch::new("ui_surface_skipped");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    std::fs::create_dir_all(scratch.path("lib/surfaces")).expect("the surfaces directory");
+    std::fs::write(
+        scratch.path("lib/surfaces/ui.json"),
+        r#"{"surface_version": 1, "instrument": "ui", "controls": [
+            {"bind": "gain", "widget": "xy-pad"}, {"bind": "gain"}]}"#,
+    )
+    .expect("the doc is written");
+    let mut harness = harness(editor(&top, &config));
+    assert_eq!(harness.state().controls.binds(), ["gain"]);
+    edit_mode(&mut harness);
+
+    assert!(harness.query_by_label_contains("skipped:").is_some());
+    click_nth(&mut harness, "×", 0);
+
+    assert_eq!(
+        screen_doc(&scratch),
+        Some(vec![control("gain", None, None)])
+    );
+    assert!(harness.query_by_label_contains("skipped:").is_none());
+}
+
+#[test]
+fn in_edit_mode_nothing_is_sent() {
+    use std::sync::atomic::Ordering;
+
+    use egui::accesskit::Role;
+    use reuben_native::test_support::{start_headless, within};
+
+    let scratch = Scratch::new("ui_surface_edit_mode_sends_nothing");
+    let config = TempConfig::new();
+    let top = echoing(&scratch, 0.2);
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let played = start_headless(crate::engine::test_support::config(top.clone()))
+            .expect("the engine starts");
+        let proxy = Stalling::before(played.engine_addr().expect("bound").to_string());
+        let mut harness = harness(attached(proxy.addr.clone(), &config, None));
+        step_until(&mut harness, "opened what the engine plays", |editor| {
+            editor.session.is_some()
+        });
+        step_until(&mut harness, "built the panel", |editor| {
+            editor.controls.value("level").is_some()
+        });
+        edit_mode(&mut harness);
+
+        let slider = harness.get_by_role(Role::Slider).rect().center();
+        harness.get_by_role(Role::Slider).focus();
+        harness.run_steps(1);
+        harness.key_press(egui::Key::ArrowRight);
+        harness.run_steps(1);
+        harness.drag_at(slider);
+        harness.run_steps(1);
+        harness.hover_at(slider + egui::vec2(40.0, 0.0));
+        harness.run_steps(1);
+        harness.drop_at(slider + egui::vec2(40.0, 0.0));
+        harness.run_steps(4);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(proxy.sends.load(Ordering::Acquire), 0, "edit mode sent");
+
+        // The same gesture with edit mode off does send, so the count above means something.
+        edit_mode_off(&mut harness);
+        harness.get_by_role(Role::Slider).focus();
+        harness.run_steps(1);
+        harness.key_press(egui::Key::ArrowRight);
+        harness.run_steps(1);
+        step_until(&mut harness, "sent the move", |_| {
+            proxy.sends.load(Ordering::Acquire) > 0
+        });
+        harness.state_mut().engine.shutdown();
+        reuben_native::diagnostics::log_snapshot(&played.shutdown());
+    });
+}
+
+#[test]
+fn a_creation_holding_a_refused_widget_writes_nothing() {
+    use egui::accesskit::Role;
+
+    let scratch = Scratch::new("ui_surface_refused_creation");
+    let config = TempConfig::new();
+    let top = three_inputs(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    edit_mode(&mut harness);
+    let written = crate::edit::test_support::writes();
+
+    harness
+        .get_by_role_and_label(Role::ComboBox, "notes")
+        .click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "fader").click();
+    harness.run_steps(4);
+
+    assert_eq!(
+        screen_doc(&scratch),
+        None,
+        "no part of the panel is written"
+    );
+    assert_eq!(crate::edit::test_support::writes(), written);
+    assert!(harness.query_by_label_contains("cannot drive").is_some());
+}
+
+#[test]
+fn dragging_a_control_onto_another_moves_it_there() {
+    use egui::accesskit::Role;
+
+    let scratch = Scratch::new("ui_surface_drag");
+    let config = TempConfig::new();
+    let top = three_inputs(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    edit_mode(&mut harness);
+    relabel(&mut harness, "gain", "Level");
+
+    let from = harness
+        .get_all_by_label("::")
+        .next()
+        .expect("a handle")
+        .rect()
+        .center();
+    let onto = (harness
+        .get_by_role_and_label(Role::TextInput, "notes")
+        .rect())
+    .center();
+    harness.hover_at(from);
+    harness.run_steps(1);
+    harness.drag_at(from);
+    harness.run_steps(1);
+    for step in 1..=10 {
+        harness.hover_at(from + (onto - from) * (step as f32 / 10.0));
+        harness.run_steps(1);
+    }
+    harness.drop_at(onto);
+    harness.run_steps(4);
+
+    let binds: Vec<String> = (screen_doc(&scratch).expect("the doc").into_iter())
+        .map(|c| c.0)
+        .collect();
+    assert_eq!(binds, ["mode", "notes", "gain"]);
+}
+
+#[test]
+fn an_edit_while_the_instrument_does_not_load_keeps_the_panel_still_playing() {
+    use reuben_native::test_support::within;
+
+    let scratch = Scratch::new("ui_surface_held");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let mut harness = harness(editor(&top, &config));
+        let source = top.display().to_string();
+        let channel = harness.state().engine.channel().expect("the engine runs");
+        edit_mode(&mut harness);
+        relabel(&mut harness, "gain", "Level");
+
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&top).expect("read")).expect("json");
+        doc["nodes"]
+            .as_array_mut()
+            .expect("nodes")
+            .push(json!({"type": "no_such_operator", "address": "/x"}));
+        std::fs::write(&top, doc.to_string()).expect("write the broken instrument");
+        channel.open(source, None).expect("the open ran");
+        step_until(&mut harness, "held the broken instrument", |editor| {
+            matches!(
+                editor.session.as_ref().map(|s| s.status()),
+                Some(Status::Held(_))
+            )
+        });
+        harness.run_steps(2);
+
+        relabel(&mut harness, "gain", "Louder");
+        assert_eq!(
+            screen_doc(&scratch).expect("the doc")[0].1.as_deref(),
+            Some("Level"),
+            "nothing is written while the instrument does not load"
+        );
+        assert_eq!(harness.state().controls.binds(), ["gain"]);
+        assert!(harness.state().controls.editing());
+        harness.state_mut().engine.shutdown();
+    });
+}
+
+#[test]
+fn an_edit_refused_against_a_doc_changed_by_hand_reads_it_again() {
+    let scratch = Scratch::new("ui_surface_changed_by_hand");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    edit_mode(&mut harness);
+    relabel(&mut harness, "gain", "Level");
+
+    // Changed outside the verbs, so no `SurfaceChanged` reports it.
+    std::fs::write(
+        scratch.path("lib/surfaces/ui.json"),
+        r#"{"surface_version": 1, "instrument": "ui", "controls": [{"bind": "gain", "label": "Hand"}]}"#,
+    )
+    .expect("the doc is written by hand");
+    relabel(&mut harness, "gain", "Louder");
+    assert_eq!(
+        screen_doc(&scratch).expect("the doc")[0].1.as_deref(),
+        Some("Hand"),
+        "the edit against the old doc is refused"
+    );
+
+    relabel(&mut harness, "gain", "Louder");
+    assert_eq!(
+        screen_doc(&scratch).expect("the doc")[0].1.as_deref(),
+        Some("Louder"),
+        "the next edit lands on the doc read again"
+    );
+}

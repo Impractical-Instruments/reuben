@@ -1,16 +1,13 @@
 //! The MIDI map as the table shows it: one row per control of the open instrument's map, what
 //! checking it against the instrument found, and the edit each of the table's gestures asks for.
 
-use reuben_agent_tools::names;
-use reuben_api::authoring::{
-    Boundary, MoveInstrumentSurfaceControl, RemoveInstrumentSurfaceControl,
-    SetInstrumentSurfaceControl, SurfaceView,
-};
+use reuben_api::authoring::{Boundary, SurfaceView};
 use reuben_api::surface::{
     check_midi_control, MidiKind, MidiSource, NumberPattern, SurfaceControl, SurfaceKind,
 };
 
 use crate::edit::Verb;
+use crate::surface_edit;
 
 /// The route a control is given on `kind`: on the channel and controller of the route it had,
 /// else channel 1 and, for `cc`, controller 1.
@@ -201,84 +198,17 @@ impl MidiMapModel {
     }
 }
 
-/// One edit of the map that the table asks for.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Action {
-    /// Write `control` at `index`, or append it.
-    Set {
-        index: Option<usize>,
-        // Boxed: a control is many times the size of the other variants.
-        control: Box<SurfaceControl>,
-    },
-    Remove(usize),
-    Move {
-        from: usize,
-        to: usize,
-    },
-}
-
-impl Action {
-    /// The row the edit is of; `None` for an append.
-    pub fn row(&self) -> Option<usize> {
-        match self {
-            Self::Set { index, .. } => *index,
-            Self::Remove(index) | Self::Move { from: index, .. } => Some(*index),
-        }
-    }
-}
-
-/// Move the row at `index` up one; `None` for the first row.
-pub fn up(index: usize) -> Option<Action> {
-    let to = index.checked_sub(1)?;
-    Some(Action::Move { from: index, to })
-}
-
-/// Move the row at `index` of `len` down one; `None` for the last row.
-pub fn down(index: usize, len: usize) -> Option<Action> {
-    let to = index + 1;
-    (to < len).then_some(Action::Move { from: index, to })
-}
+pub use crate::surface_edit::{down, up, Action};
 
 /// The verb that makes `action` on the MIDI map of the instrument the server names `top`, guarded
 /// by the `expect` it is handed.
 pub fn verb(top: &str, action: &Action) -> impl FnOnce(Option<String>) -> Verb {
-    let source = top.to_string();
-    let action = action.clone();
-    move |expect| match action {
-        Action::Set { index, control } => Verb::of(
-            names::SET_INSTRUMENT_SURFACE_CONTROL,
-            &SetInstrumentSurfaceControl {
-                source,
-                surface: SurfaceKind::Midi,
-                index,
-                control: *control,
-                expect,
-            },
-        ),
-        Action::Remove(index) => Verb::of(
-            names::REMOVE_INSTRUMENT_SURFACE_CONTROL,
-            &RemoveInstrumentSurfaceControl {
-                source,
-                surface: SurfaceKind::Midi,
-                index,
-                expect,
-            },
-        ),
-        Action::Move { from, to } => Verb::of(
-            names::MOVE_INSTRUMENT_SURFACE_CONTROL,
-            &MoveInstrumentSurfaceControl {
-                source,
-                surface: SurfaceKind::Midi,
-                from,
-                to,
-                expect,
-            },
-        ),
-    }
+    surface_edit::verb(top, SurfaceKind::Midi, action)
 }
 
 #[cfg(test)]
 mod tests {
+    use reuben_agent_tools::names;
     use serde_json::json;
 
     use super::*;

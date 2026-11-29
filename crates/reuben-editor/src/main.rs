@@ -28,6 +28,7 @@ mod sends;
 mod session;
 mod side;
 mod start;
+mod surface_edit;
 mod theme;
 #[cfg(test)]
 mod ui_tests;
@@ -39,6 +40,7 @@ use std::time::Instant;
 use clap::{CommandFactory, Parser};
 use eframe::egui;
 use reuben_api::engine::{Channel, Event};
+use reuben_api::surface::SurfaceKind;
 use reuben_native::cli::{EngineFlags, InstrumentRoot};
 use reuben_native::engine::{EngineConfig, Instrument};
 use reuben_native::engine_channel::SwapHold;
@@ -417,6 +419,54 @@ impl Editor {
             .show(ui, |ui| self.pattern.show(ui, sender.as_ref()));
     }
 
+    /// Write the edit the controls panel's edit mode asked for to the open instrument's surface doc.
+    fn surface_edit(&mut self, ui: &egui::Ui) {
+        let (Some(write), Some(session)) = (self.controls.take_asked(), &mut self.session) else {
+            return;
+        };
+        let top = session.top().to_string();
+        let channel = || self.engine.channel();
+        let screen =
+            |action: &surface_edit::Action| surface_edit::verb(&top, SurfaceKind::Screen, action);
+        let held = matches!(session.status(), Status::Held(_));
+        // Whether any of it was written, or why none of it was tried.
+        let written = match &write {
+            controls::Write::One {
+                source,
+                expect,
+                action,
+            } => {
+                let result =
+                    edit::write_to(session, &channel, source, expect.clone(), screen(action));
+                Ok(matches!(result, Ok(edit) if edit.written))
+            }
+            controls::Write::Create { source, actions } => {
+                match Controls::doc_exists(&top, &channel) {
+                    Some(false) => {
+                        let verbs = actions.iter().map(|action| screen(action)(None)).collect();
+                        Ok(edit::create(session, &channel, source, verbs).1)
+                    }
+                    Some(true) => Err("The surface doc was created since the panel read it, so \
+                                       nothing was written. Make the edit again."),
+                    None => Err("The surface doc could not be read, so nothing was written."),
+                }
+            }
+        };
+        match written {
+            Ok(written) => self.controls.answered(&write, written),
+            Err(why) => self.controls.refuse(why.to_string()),
+        }
+        // A tree that does not load keeps the panel of the instrument still playing, as `poll`
+        // does. Otherwise the panel reads the doc again whatever came of the write: what was
+        // written shows on the next frame, and a doc changed where no `SurfaceChanged` reports it
+        // (by hand, by a checkout) is read afresh, so the next edit is not refused against a stale
+        // hash as well.
+        if !held {
+            self.controls.reload(Some(&top), &channel);
+        }
+        ui.ctx().request_repaint();
+    }
+
     /// Draw the MIDI map table down the right of `ui`, and write the edit asked of it to the map
     /// of the open instrument.
     fn midi_map_table(&mut self, ui: &mut egui::Ui) {
@@ -492,6 +542,7 @@ impl eframe::App for Editor {
         {
             egui::Panel::bottom("meters").show(ui, |ui| meter_strip::show(ui, meters));
         }
+        self.surface_edit(ui);
         // Whether or not it is shown: a save's sends land, and the file follows the instrument.
         (self.pattern).instrument(self.session.as_ref().map(Session::top));
         self.pattern.poll(self.engine.live().as_ref());

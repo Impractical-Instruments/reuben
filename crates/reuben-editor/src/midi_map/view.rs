@@ -7,6 +7,7 @@ use eframe::egui;
 use reuben_api::surface::{MidiKind, MidiSource, NumberPattern, SurfaceControl};
 
 use super::model::{self, Action, MidiMapModel, Row, Status};
+use crate::surface_edit::committed;
 use crate::theme;
 
 // Minimum widths, not desired ones: a Grid cell is only as wide as its column was last frame,
@@ -283,19 +284,6 @@ fn row(
         }
     });
     asked
-}
-
-/// Whether the edit in `field` is committed this frame: Enter, or focus leaving it. Escape leaves
-/// it too, but puts `draft` back to `shown`, what the map holds, and commits nothing.
-fn committed(ui: &egui::Ui, field: &egui::Response, draft: &mut String, shown: &str) -> bool {
-    if !field.lost_focus() {
-        return false;
-    }
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        *draft = shown.to_string();
-        return false;
-    }
-    true
 }
 
 /// The edit writing the control at `at` with its route changed by `change`; a refusal for a row
