@@ -1,5 +1,5 @@
 //! The side area down the right of the window: one of the inspector, the pattern panel and the MIDI
-//! map table at a time, chosen by the tabs in the top bar.
+//! map table at a time, chosen by the tabs that head it. Closed, it is a strip of the tabs alone.
 
 use eframe::egui;
 
@@ -48,7 +48,7 @@ impl Side {
         self.chosen.filter(|tab| tab.available(session_open))
     }
 
-    /// Draw the tabs into `ui`, a row of the top bar, and return the one clicked.
+    /// Draw the tabs into `ui`, the head of the open side area, and return the one clicked.
     ///
     /// The caller hands it to [`choose`](Self::choose) only after drawing the side area: a text
     /// box there that had focus commits on the frame the click takes focus from it, and a box not
@@ -67,6 +67,33 @@ impl Side {
         clicked
     }
 
+    /// Draw the closed side area: a narrow strip of the tabs, each laid sideways, and return the one
+    /// clicked. Same hand-off as [`tabs`](Self::tabs).
+    pub fn strip(&self, ui: &mut egui::Ui, session_open: bool) -> Option<Tab> {
+        let mut clicked = None;
+        // Its own id: the open area's panel remembers its width.
+        let width = ui.text_style_height(&egui::TextStyle::Button)
+            + ui.spacing().button_padding.y * 2.0
+            + egui::Frame::side_top_panel(ui.style())
+                .total_margin()
+                .sum()
+                .x;
+        egui::Panel::right("side_strip")
+            .resizable(false)
+            .exact_size(width)
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    for tab in Tab::ALL.into_iter().filter(|t| t.available(session_open)) {
+                        if sideways_tab(ui, tab.label()) {
+                            clicked = Some(tab);
+                        }
+                    }
+                });
+            });
+        clicked
+    }
+
     /// Show `tab`, or close the area when `tab` is the one shown.
     pub fn choose(&mut self, tab: Tab, session_open: bool) {
         self.chosen = (self.shown(session_open) != Some(tab)).then_some(tab);
@@ -76,6 +103,36 @@ impl Side {
     pub fn inspect(&mut self) {
         self.chosen = Some(Tab::Inspector);
     }
+}
+
+/// A button whose label reads upward, so a column of them stays narrow. True when clicked.
+fn sideways_tab(ui: &mut egui::Ui, label: &str) -> bool {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        egui::TextStyle::Button.resolve(ui.style()),
+        ui.visuals().text_color(),
+    );
+    let pad = ui.spacing().button_padding;
+    let size = egui::vec2(galley.size().y, galley.size().x) + pad * 2.0;
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    let visuals = ui.style().interact(&response);
+    ui.painter().rect(
+        rect,
+        visuals.corner_radius,
+        visuals.weak_bg_fill,
+        visuals.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    // The rotation turns the galley about its top-left corner, so it starts at the bottom left.
+    let origin = egui::pos2(rect.left() + pad.y, rect.bottom() - pad.x);
+    ui.painter().add(
+        egui::epaint::TextShape::new(origin, galley, visuals.text_color())
+            .with_angle(-std::f32::consts::FRAC_PI_2),
+    );
+    response.clicked()
 }
 
 #[cfg(test)]

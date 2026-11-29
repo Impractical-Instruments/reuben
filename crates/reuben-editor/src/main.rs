@@ -410,15 +410,6 @@ impl Editor {
         }
     }
 
-    /// Draw the pattern panel down the right of `ui`, for the open instrument.
-    fn pattern_panel(&mut self, ui: &mut egui::Ui) {
-        let sender = self.engine.live();
-        egui::Panel::right("pattern_file")
-            .resizable(true)
-            .default_size(460.0)
-            .show(ui, |ui| self.pattern.show(ui, sender.as_ref()));
-    }
-
     /// Write the edit the controls panel's edit mode asked for to the open instrument's surface doc.
     fn surface_edit(&mut self, ui: &egui::Ui) {
         let (Some(write), Some(session)) = (self.controls.take_asked(), &mut self.session) else {
@@ -467,18 +458,53 @@ impl Editor {
         ui.ctx().request_repaint();
     }
 
-    /// Draw the MIDI map table down the right of `ui`, and write the edit asked of it to the map
-    /// of the open instrument.
-    fn midi_map_table(&mut self, ui: &mut egui::Ui) {
-        let asked = egui::Panel::right("midi_map")
-            .resizable(true)
-            .default_size(520.0)
-            .show(ui, |ui| self.midi_map.show(ui))
-            .inner;
-        let (Some(action), Some(session)) = (asked, &mut self.session) else {
-            return;
+    /// Draw the side area down the right of `ui`: the tabs on top and the chosen tab below, or a
+    /// strip of the tabs alone while none is chosen. Returns the tab clicked.
+    ///
+    /// The one place the side area is drawn.
+    fn side_area(&mut self, ui: &mut egui::Ui) -> Option<Tab> {
+        let session_open = self.session.is_some();
+        let Some(shown) = self.side.shown(session_open) else {
+            return self.side.strip(ui, session_open);
         };
-        let Some(map) = self.midi_map.view() else {
+        let sender = self.engine.live();
+        let (clicked, midi_ask) = egui::Panel::right("side_area")
+            .resizable(true)
+            .default_size(SIDE_AREA_WIDTH)
+            .show(ui, |ui| {
+                let clicked = self.side.tabs(ui, session_open);
+                ui.separator();
+                let mut midi_ask = None;
+                match shown {
+                    Tab::Inspector => {
+                        if let Some(session) = &mut self.session {
+                            let channel = || self.engine.channel();
+                            let live = || self.engine.live();
+                            inspector::show(
+                                ui,
+                                &mut self.inspector,
+                                session,
+                                &channel,
+                                &live,
+                                self.canvas.selection(),
+                            );
+                        }
+                    }
+                    Tab::Pattern => self.pattern.show(ui, sender.as_ref()),
+                    Tab::MidiMap => midi_ask = self.midi_map.show(ui),
+                }
+                (clicked, midi_ask)
+            })
+            .inner;
+        if let Some(action) = midi_ask {
+            self.midi_map_write(ui.ctx(), &action);
+        }
+        clicked
+    }
+
+    /// Write the edit asked of the MIDI map table to the map of the open instrument.
+    fn midi_map_write(&mut self, ctx: &egui::Context, action: &midi_map::Action) {
+        let (Some(session), Some(map)) = (&mut self.session, self.midi_map.view()) else {
             return;
         };
         let (source, expect) = (map.source.clone(), map.hash.clone());
@@ -489,19 +515,22 @@ impl Editor {
             &channel,
             &source,
             expect,
-            midi_map::verb(&top, &action),
+            midi_map::verb(&top, action),
         );
-        self.midi_map.answered(&action, &result);
+        self.midi_map.answered(action, &result);
         self.midi_map.reload(Some(&top), &channel);
-        ui.ctx().request_repaint();
+        ctx.request_repaint();
     }
 }
+
+/// The side area's opening width. One panel holds every tab, so the width is shared; the MIDI map
+/// table is the widest of them.
+const SIDE_AREA_WIDTH: f32 = 520.0;
 
 impl eframe::App for Editor {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.follow_files(ui);
         let mut clicked = None;
-        let mut tab = None;
         egui::Panel::top("audio").show(ui, |ui| {
             ui.horizontal(|ui| {
                 theme::logo(ui, 22.0);
@@ -516,7 +545,6 @@ impl eframe::App for Editor {
                         clicked = session::bar(ui, session);
                     }
                 });
-                tab = self.side.tabs(ui, self.session.is_some());
             });
         });
         let probes = match self.metered() && !self.start.shown() {
@@ -546,25 +574,7 @@ impl eframe::App for Editor {
         // Whether or not it is shown: a save's sends land, and the file follows the instrument.
         (self.pattern).instrument(self.session.as_ref().map(Session::top));
         self.pattern.poll(self.engine.live().as_ref());
-        match self.side.shown(self.session.is_some()) {
-            Some(Tab::Inspector) => {
-                if let Some(session) = &mut self.session {
-                    let channel = || self.engine.channel();
-                    let live = || self.engine.live();
-                    inspector::show(
-                        ui,
-                        &mut self.inspector,
-                        session,
-                        &channel,
-                        &live,
-                        self.canvas.selection(),
-                    );
-                }
-            }
-            Some(Tab::Pattern) => self.pattern_panel(ui),
-            Some(Tab::MidiMap) => self.midi_map_table(ui),
-            None => {}
-        }
+        let tab = self.side_area(ui);
         // The root `Ui` paints no background of its own, leaving eframe's clear color; the panel
         // frame paints the theme's fill instead.
         let gestures = egui::Frame::central_panel(ui.style()).show(ui, |ui| {
