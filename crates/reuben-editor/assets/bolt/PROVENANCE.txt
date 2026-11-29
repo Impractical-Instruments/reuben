@@ -1,0 +1,8 @@
+bolt: the lightning bolt thrown off a sounding node's box.
+
+Source: II-Web-Bolt.svg, Impractical Instruments' website bolt (viewBox 0 0 18 8.64).
+
+Recipe: not shipped as a file. The SVG's single path is transcribed into `BOLT` in `src/ink.rs`:
+each of its 14 cubic Bezier segments sampled at 4 points, centred and scaled to a unit width.
+
+© Impractical Instruments, used with permission.

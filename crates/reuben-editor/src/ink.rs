@@ -354,6 +354,144 @@ pub fn jack(painter: &Painter, center: Pos2, radius: f32, kind: Color32, ink: Co
     painter.circle_filled(center, radius * 0.3, ink);
 }
 
+/// The site's bolt (`II-Web-Bolt.svg`), each Bezier segment of its path sampled at four points,
+/// centred on the origin and scaled to a unit width. Concave, so it is filled from
+/// [`bolt_triangles`] rather than as one convex polygon.
+const BOLT: [Vec2; 56] = [
+    Vec2::new(0.2181, -0.1282),
+    Vec2::new(0.2099, -0.1459),
+    Vec2::new(0.1780, -0.1545),
+    Vec2::new(0.1406, -0.1571),
+    Vec2::new(0.1157, -0.1567),
+    Vec2::new(-0.0026, -0.1449),
+    Vec2::new(-0.1198, -0.1331),
+    Vec2::new(-0.2368, -0.1215),
+    Vec2::new(-0.3548, -0.1108),
+    Vec2::new(-0.3864, -0.1100),
+    Vec2::new(-0.4339, -0.1089),
+    Vec2::new(-0.4782, -0.1048),
+    Vec2::new(-0.5000, -0.0953),
+    Vec2::new(-0.4942, -0.0848),
+    Vec2::new(-0.4857, -0.0791),
+    Vec2::new(-0.4754, -0.0763),
+    Vec2::new(-0.4640, -0.0742),
+    Vec2::new(-0.4034, -0.0639),
+    Vec2::new(-0.3397, -0.0552),
+    Vec2::new(-0.2767, -0.0480),
+    Vec2::new(-0.2182, -0.0419),
+    Vec2::new(-0.1889, -0.0412),
+    Vec2::new(-0.1531, -0.0404),
+    Vec2::new(-0.1207, -0.0339),
+    Vec2::new(-0.1016, -0.0165),
+    Vec2::new(-0.1071, 0.0277),
+    Vec2::new(-0.1387, 0.0716),
+    Vec2::new(-0.1702, 0.1121),
+    Vec2::new(-0.1754, 0.1461),
+    Vec2::new(-0.1590, 0.1571),
+    Vec2::new(-0.1346, 0.1564),
+    Vec2::new(-0.1077, 0.1505),
+    Vec2::new(-0.0836, 0.1461),
+    Vec2::new(0.0490, 0.1369),
+    Vec2::new(0.1855, 0.1292),
+    Vec2::new(0.3219, 0.1192),
+    Vec2::new(0.4545, 0.1033),
+    Vec2::new(0.4802, 0.0983),
+    Vec2::new(0.4985, 0.0911),
+    Vec2::new(0.5000, 0.0811),
+    Vec2::new(0.4750, 0.0673),
+    Vec2::new(0.4508, 0.0610),
+    Vec2::new(0.4258, 0.0584),
+    Vec2::new(0.4007, 0.0573),
+    Vec2::new(0.3757, 0.0555),
+    Vec2::new(0.3398, 0.0496),
+    Vec2::new(0.3043, 0.0409),
+    Vec2::new(0.2686, 0.0321),
+    Vec2::new(0.2323, 0.0257),
+    Vec2::new(0.2050, 0.0257),
+    Vec2::new(0.1801, 0.0275),
+    Vec2::new(0.1556, 0.0246),
+    Vec2::new(0.1293, 0.0102),
+    Vec2::new(0.1298, -0.0198),
+    Vec2::new(0.1544, -0.0637),
+    Vec2::new(0.1886, -0.1049),
+];
+
+/// [`BOLT`] cut into triangles by ear clipping, once.
+fn bolt_triangles() -> &'static [[usize; 3]] {
+    static CUT: std::sync::OnceLock<Vec<[usize; 3]>> = std::sync::OnceLock::new();
+    CUT.get_or_init(|| ear_clip(&BOLT))
+}
+
+fn cross(o: Vec2, a: Vec2, b: Vec2) -> f32 {
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+}
+
+/// Triangulates a simple polygon, whichever way it winds, into `len - 2` triangles of indices.
+fn ear_clip(poly: &[Vec2]) -> Vec<[usize; 3]> {
+    let area: f32 = (0..poly.len())
+        .map(|i| {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            a.x * b.y - b.x * a.y
+        })
+        .sum();
+    let sign = area.signum();
+    let mut rest: Vec<usize> = (0..poly.len()).collect();
+    let mut out = Vec::with_capacity(poly.len().saturating_sub(2));
+    while rest.len() > 3 {
+        let n = rest.len();
+        let ear = (0..n).find(|&i| {
+            let (a, b, c) = (rest[(i + n - 1) % n], rest[i], rest[(i + 1) % n]);
+            if cross(poly[a], poly[b], poly[c]) * sign <= 0.0 {
+                return false;
+            }
+            let inside = |p: Vec2| {
+                let d = [
+                    cross(poly[a], poly[b], p),
+                    cross(poly[b], poly[c], p),
+                    cross(poly[c], poly[a], p),
+                ];
+                d.iter().all(|v| v * sign >= 0.0)
+            };
+            !rest
+                .iter()
+                .any(|&k| ![a, b, c].contains(&k) && inside(poly[k]))
+        });
+        // A degenerate polygon with no ear left: clip the first corner so it still terminates.
+        let i = ear.unwrap_or(0);
+        out.push([rest[(i + n - 1) % n], rest[i], rest[(i + 1) % n]]);
+        rest.remove(i);
+    }
+    out.push([rest[0], rest[1], rest[2]]);
+    out
+}
+
+/// The site's bolt, `size` wide, centred on `at`, its long axis pointing `angle` radians clockwise
+/// of straight up on screen: filled `fill` and outlined in `ink`.
+pub fn bolt(painter: &Painter, at: Pos2, size: f32, angle: f32, fill: Color32, ink: Color32) {
+    let turn = angle - std::f32::consts::FRAC_PI_2;
+    let (sin, cos) = turn.sin_cos();
+    let place = |p: Vec2| at + Vec2::new(p.x * cos - p.y * sin, p.x * sin + p.y * cos) * size;
+    let outline: Vec<Pos2> = BOLT.iter().map(|&p| place(p)).collect();
+    let mesh = Mesh {
+        vertices: (outline.iter())
+            .map(|&pos| Vertex {
+                pos,
+                uv: WHITE_UV,
+                color: fill,
+            })
+            .collect(),
+        indices: (bolt_triangles().iter().flatten())
+            .map(|&i| i as u32)
+            .collect(),
+        ..Mesh::default()
+    };
+    painter.add(Shape::mesh(mesh));
+    painter.add(Shape::closed_line(
+        outline,
+        Stroke::new((size * 0.04).max(1.0), ink),
+    ));
+}
+
 /// Points per canvas unit of a cable's control polygon, so a long cable stays smooth.
 const FLATTEN_PER_UNIT: f32 = 1.0 / 8.0;
 const MIN_FLATTEN: usize = 8;
@@ -623,5 +761,36 @@ mod tests {
     #[test]
     fn seed_is_stable() {
         assert_eq!(seed(&["osc", "out"]), 12_121_535_373_053_407_812);
+    }
+
+    fn shoelace(points: &[Vec2]) -> f32 {
+        let n = points.len();
+        (0..n)
+            .map(|i| points[i].x * points[(i + 1) % n].y - points[(i + 1) % n].x * points[i].y)
+            .sum::<f32>()
+            .abs()
+            / 2.0
+    }
+
+    #[test]
+    fn the_bolt_is_wider_than_tall() {
+        let (lo, hi) = BOLT.iter().fold(
+            (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)),
+            |(lo, hi), p| (lo.min(*p), hi.max(*p)),
+        );
+        assert!((hi.x - lo.x - 1.0).abs() < 1e-3);
+        assert!(hi.y - lo.y < 0.5 * (hi.x - lo.x));
+    }
+
+    #[test]
+    fn the_triangulated_bolt_covers_the_polygon() {
+        let triangles = bolt_triangles();
+        assert_eq!(triangles.len(), BOLT.len() - 2);
+        let area: f32 = triangles
+            .iter()
+            .map(|t| shoelace(&[BOLT[t[0]], BOLT[t[1]], BOLT[t[2]]]))
+            .sum();
+        let whole = shoelace(&BOLT);
+        assert!((area - whole).abs() < 0.01 * whole, "{area} vs {whole}");
     }
 }

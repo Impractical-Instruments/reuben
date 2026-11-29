@@ -44,6 +44,9 @@ const CARD_INK: f32 = 1.2;
 /// How far the selection halo reaches past a card, in canvas units.
 const HALO: f32 = 10.0;
 
+/// A bolt's width, in lines.
+const SPARK: f32 = 1.2;
+
 /// The radius of the ring round a port a problem names, in port radii: clear of the dot's own
 /// outline, inside the wiring ring's.
 const PROBLEM_RING: f32 = 1.6;
@@ -104,6 +107,18 @@ impl Scene<'_> {
         self.wiring(painter, visuals, &ink, &ids);
         cache.turn();
         ctx.data_mut(|d| d.insert_temp(paths_id(), cache));
+    }
+
+    /// Three bolts fanned off the top-right corner of the box at `rect`.
+    fn sparks(&self, painter: &Painter, rect: Rect, scheme: &theme::Scheme) {
+        let size = SPARK * LINE * self.camera.zoom;
+        let corner = self.at(rect.right_top());
+        for degrees in [-30.0_f32, 0.0, 30.0] {
+            let angle = degrees.to_radians();
+            let out = Vec2::new(angle.sin(), -angle.cos());
+            let at = corner + out * (size * 0.5);
+            ink::bolt(painter, at, size, angle, scheme.selection, scheme.strong);
+        }
     }
 
     fn wiring(&self, painter: &Painter, visuals: &Visuals, ink: &Ink, ids: &[String]) {
@@ -274,6 +289,9 @@ impl Scene<'_> {
                 meters::paint(painter, bars, &slots, visuals);
                 let named = slots.len() > 1;
                 meters::describe(painter.ctx(), bars, address, &slots, named);
+                if ink.pen.detail == Detail::Full && meters::sounding(&slots) {
+                    self.sparks(painter, rect, scheme);
+                }
             }
             painter.line_segment(
                 [
@@ -597,5 +615,85 @@ mod tests {
         assert_eq!(failing, Stroke::new(picked.width, Color32::RED));
         // Zoomed far out the one-point floor still leaves the selection heavier.
         assert!(card_ink(0.1, true, None, strong).width > card_ink(0.1, false, None, strong).width);
+    }
+
+    /// How many meshes `scene` paints in the selection colour (a bolt's fill; nothing else of a
+    /// box is a mesh of it) at `zoom`.
+    fn bolt_fills(levels: &[Vec<PortLevel>], zoom: f32) -> usize {
+        use super::super::graph::{Port, PortKind};
+        let node = NodeBox {
+            item: Item::Node("osc".into()),
+            title: "osc".into(),
+            subtitle: "sine".into(),
+            inputs: Vec::new(),
+            outputs: vec![Port {
+                name: "out".into(),
+                kind: PortKind::Signal,
+            }],
+            stored: None,
+            problems: Vec::new(),
+            nested: None,
+        };
+        let graph = Graph {
+            boxes: vec![node],
+            wires: Vec::new(),
+            problems: Vec::new(),
+        };
+        let rects = [Rect::from_min_size(
+            Pos2::new(60.0, 60.0),
+            Vec2::new(160.0, 70.0),
+        )];
+        let scene = Scene {
+            graph: &graph,
+            rects: &rects,
+            camera: Camera {
+                offset: Vec2::ZERO,
+                zoom,
+            },
+            origin: Pos2::ZERO,
+            selected: Vec::new(),
+            wire: None,
+            wiring: None,
+            extra: &[],
+            meters: levels,
+        };
+        let ctx = egui::Context::default();
+        let visuals = Visuals::light();
+        let selection = theme::scheme(&visuals).selection;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.ctx().layer_painter(egui::LayerId::background());
+            scene.paint(&painter, &visuals);
+        });
+        let shapes = std::mem::take(&mut out.shapes);
+        out.drop_without_applying_deltas();
+        shapes
+            .iter()
+            .filter(|clipped| {
+                matches!(&clipped.shape, egui::Shape::Mesh(m)
+                    if m.vertices.first().is_some_and(|v| v.color == selection))
+            })
+            .count()
+    }
+
+    fn at_level(rms_dbfs: f32) -> Vec<Vec<PortLevel>> {
+        vec![vec![PortLevel {
+            port: "out".into(),
+            level: reuben_api::engine::ChannelLevel {
+                rms_dbfs,
+                peak_dbfs: rms_dbfs,
+            },
+        }]]
+    }
+
+    #[test]
+    fn a_sounding_box_throws_off_three_bolts_only_when_inked_in_full() {
+        assert_eq!(bolt_fills(&at_level(-12.0), 1.0), 3);
+        assert_eq!(bolt_fills(&at_level(-12.0), 0.1), 0);
+    }
+
+    #[test]
+    fn a_silent_or_unread_box_throws_off_no_bolts() {
+        assert_eq!(bolt_fills(&at_level(-90.0), 1.0), 0);
+        assert_eq!(bolt_fills(&[], 1.0), 0);
     }
 }
