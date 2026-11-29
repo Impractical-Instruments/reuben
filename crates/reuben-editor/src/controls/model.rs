@@ -287,8 +287,6 @@ impl Panel {
     }
 }
 
-/// One surface-doc control resolved against the boundary, with any adjustment made to it — or why
-/// it was skipped.
 /// A selector over an enum input's variants, resting on its default; an input with no default, or
 /// one naming no variant, rests on the first.
 fn choice_kind(port: &PortInfo) -> Kind {
@@ -304,6 +302,8 @@ fn choice_kind(port: &PortInfo) -> Kind {
     }
 }
 
+/// One surface-doc control resolved against the boundary, with any adjustment made to it — or why
+/// it was skipped.
 fn resolve(
     control: &SurfaceControl,
     boundary: &Boundary,

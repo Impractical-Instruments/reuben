@@ -36,7 +36,7 @@ such a host with no emit step; only the `.tosc` needs regenerating.
   (no string-sending control yet).
 
 **The TouchOSC skip table** — `emit` never fails silently; each dropped control gets one stderr
-warning naming it: a reserved/web-only/unknown `widget`; a `bind` naming no pipe; a message
+warning naming it: a reserved/web-only/unknown `widget`, or a `selector`; a `bind` naming no pipe; a message
 (`note`) pipe bound with no explicit widget (nothing inferable); a `note-toggle` missing `note`
 or `chord-button` missing `degree`. An out-of-range `min`/`max` override is *clamped* into the
 pipe range with a warning (the control is kept — the subset law). A
@@ -71,8 +71,9 @@ Semantics (full schema in `surfaces/surface.schema.json`):
   `chord-button`s on its one note pipe, degrees 0–6).
 - `label` defaults to the pipe name, underscores as spaces, each word's first letter uppercased
   (`kick_step1` → "Kick Step1") — pinned so both resolvers agree byte-for-byte.
-- `widget` defaults to the type inference (`f32` or ranged `f32_buffer` → fader); a message pipe
-  has no inferable widget, so binding one requires an explicit widget.
+- `widget` defaults to the type inference (`f32` or ranged `f32_buffer` → fader; an enum pipe with
+  variants → selector, which TouchOSC does not render); a message pipe has no inferable widget,
+  so binding one requires an explicit widget.
 - `min`/`max` may only *narrow* the pipe range. The widget rests at the pipe `default` clamped
   into the effective range; a pipe with no default rests at the floor.
 - `unit`/`curve` come from the **pipe only** — they describe the quantity, not one rendering.
