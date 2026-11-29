@@ -16,6 +16,8 @@ mod engine;
 mod feedback;
 mod follow;
 mod held_swap;
+#[expect(dead_code)]
+mod ink;
 mod inspector;
 mod link;
 mod meter_strip;
