@@ -298,10 +298,7 @@ impl Canvas {
     /// to the selection, or take it out.
     fn click(&mut self, point: Pos2, zoom: f32, shift: bool) {
         match (self.at(point, zoom), shift) {
-            (Target::Box(item), true) if self.wire.is_none() => {
-                self.toggle(item);
-                self.picked = true;
-            }
+            (Target::Box(item), true) if self.wire.is_none() => self.picked |= self.toggle(item),
             (Target::Box(item), _) => self.pick(item),
             (Target::Wire(_), true) => {}
             (Target::Wire(wire), false) => {
@@ -327,16 +324,20 @@ impl Canvas {
         self.picked = true;
     }
 
-    fn toggle(&mut self, item: Item) {
+    /// Add `item` to the selection, or take it out. Returns whether it was added.
+    fn toggle(&mut self, item: Item) -> bool {
         if self.selection.as_ref() == Some(&item) {
             self.selection = (!self.also.is_empty()).then(|| self.also.remove(0));
         } else if let Some(i) = self.also.iter().position(|a| a == &item) {
             self.also.remove(i);
         } else if self.selection.is_none() {
             self.selection = Some(item);
+            return true;
         } else {
             self.also.push(item);
+            return true;
         }
+        false
     }
 
     /// Begin a drag pressed at `point`, in canvas units: a wire from the output port there, else a
@@ -363,8 +364,9 @@ impl Canvas {
             self.drag = Some(Drag::Pan);
             return;
         };
+        // No pick: moving boxes about is not asking to inspect one. The click that ends a press
+        // with no drag picks.
         let item = doc.graph.boxes[i].item.clone();
-        self.picked = true;
         if !self.selected().contains(&&item) {
             if shift && self.wire.is_none() {
                 self.toggle(item);
@@ -1464,6 +1466,34 @@ mod tests {
     }
 
     #[test]
+    fn only_a_click_that_selects_a_box_is_a_pick() {
+        let seed = Seed::new();
+        let mut canvas = seed.canvas();
+        let (osc, clock) = (Item::Node("/osc".into()), Item::Node("/clock".into()));
+        canvas.click(middle_of(&canvas, &osc), 1.0, false);
+        assert!(canvas.take_picked());
+        assert!(!canvas.take_picked(), "taken once");
+        canvas.click(middle_of(&canvas, &osc), 1.0, false);
+        assert!(canvas.take_picked(), "even the box already selected");
+        canvas.click(middle_of(&canvas, &clock), 1.0, true);
+        assert!(canvas.take_picked(), "a box added with shift");
+        canvas.click(middle_of(&canvas, &clock), 1.0, true);
+        assert!(!canvas.take_picked(), "a box taken out with shift");
+
+        canvas.press(middle_of(&canvas, &clock), false, &no_engine);
+        canvas.drag_to(Pos2::ZERO, Vec2::new(5.0, 0.0));
+        canvas.release(Pos2::ZERO);
+        assert!(!canvas.take_picked(), "a box moved");
+
+        canvas.click(on_wire(&canvas, &Item::Node("/filter".into())), 1.0, false);
+        assert!(!canvas.take_picked(), "a wire");
+        let doc = doc(&canvas);
+        let nowhere = geometry::bounds(doc.rects.iter().copied()).unwrap().max + Vec2::splat(500.0);
+        canvas.click(nowhere, 1.0, false);
+        assert!(!canvas.take_picked(), "nothing");
+    }
+
+    #[test]
     fn a_box_pressed_without_moving_is_no_edit() {
         let seed = Seed::new();
         let mut canvas = seed.canvas();
@@ -1577,6 +1607,7 @@ mod tests {
         };
         canvas.applied(&add, &landed(true));
         assert_eq!(canvas.selection, Some(Item::Node("/oscillator".into())));
+        assert!(canvas.take_picked(), "an added node is picked");
 
         let rename = Gesture::Rename {
             from: "/oscillator".into(),
@@ -1584,6 +1615,10 @@ mod tests {
         };
         canvas.applied(&rename, &landed(true));
         assert_eq!(canvas.selection, Some(Item::Node("/lead".into())));
+        assert!(
+            !canvas.take_picked(),
+            "a rename follows the node, picking nothing"
+        );
 
         canvas.applied(&add, &landed(false));
         assert_eq!(canvas.selection, Some(Item::Node("/lead".into())));
