@@ -48,6 +48,7 @@ use self::graph::{Graph, PortRef, Problem};
 use self::meters::Tap;
 use self::palette::Palette;
 use crate::session::Session;
+use crate::theme;
 
 /// How near a port's dot a press or drop must be to take it, in canvas units: half a port row,
 /// so a press never takes the port of the row next to it.
@@ -826,7 +827,7 @@ impl Canvas {
             .resizable(false)
             .fixed_pos(at)
             .show(ui.ctx(), |ui| {
-                let field = ui.text_edit_singleline(&mut renaming.text);
+                let field = theme::field(ui, |ui| ui.text_edit_singleline(&mut renaming.text));
                 field.request_focus();
                 if field.changed() {
                     renaming.refused = None;

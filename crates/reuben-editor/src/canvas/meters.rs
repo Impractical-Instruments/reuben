@@ -162,6 +162,7 @@ pub fn place(rect: Rect, ports: usize, pad: f32, height: f32) -> Rect {
 /// filled over the peak level faded, on the meter strip's scale.
 pub fn paint(painter: &Painter, rect: Rect, slots: &[Slot], visuals: &Visuals) {
     let tick = Stroke::new(1.0, visuals.strong_text_color());
+    let meter = theme::scheme(visuals).meter;
     for (column, slot) in columns(rect, slots.len()).zip(slots) {
         painter.rect_filled(column, 0.0, visuals.extreme_bg_color);
         let Some(port) = slot.level else {
@@ -172,12 +173,8 @@ pub fn paint(painter: &Painter, rect: Rect, slots: &[Slot], visuals: &Visuals) {
             filled.set_top(column.bottom() - column.height() * fraction(dbfs));
             filled
         };
-        painter.rect_filled(
-            up_to(port.level.peak_dbfs),
-            0.0,
-            theme::METER.gamma_multiply(0.4),
-        );
-        painter.rect_filled(up_to(port.level.rms_dbfs), 0.0, theme::METER);
+        painter.rect_filled(up_to(port.level.peak_dbfs), 0.0, meter.gamma_multiply(0.4));
+        painter.rect_filled(up_to(port.level.rms_dbfs), 0.0, meter);
         if port.level.peak_dbfs > SCALE_FLOOR_DBFS {
             let y = column.bottom() - column.height() * fraction(port.level.peak_dbfs);
             painter.hline(column.x_range(), y, tick);

@@ -11,6 +11,7 @@ use crate::canvas::Item;
 use crate::feedback::Feedback;
 use crate::sends::Live;
 use crate::session::Session;
+use crate::theme;
 
 const SLIDER_WIDTH: f32 = 180.0;
 
@@ -382,14 +383,16 @@ fn number(
                 slider = slider.integer();
             }
             let slid = ui.add(slider);
-            slid | ui.add(typed(value, &suffix, integer).range(min..=max))
+            slid | theme::field(ui, |ui| {
+                ui.add(typed(value, &suffix, integer).range(min..=max))
+            })
         }
         Widget::Drag { min, max } => {
             let speed = drag_speed(*value, integer);
             let drag = typed(value, &suffix, integer)
                 .speed(speed)
                 .range(min.unwrap_or(f64::NEG_INFINITY)..=max.unwrap_or(f64::INFINITY));
-            ui.add(drag)
+            theme::field(ui, |ui| ui.add(drag))
         }
     }
 }
@@ -434,9 +437,8 @@ pub(super) fn text(
         egui::TextEdit::singleline(&mut text)
     };
     let label = ui.label(label);
-    let response = ui
-        .add(edit.desired_width(f32::INFINITY))
-        .labelled_by(label.id);
+    let response =
+        theme::field(ui, |ui| ui.add(edit.desired_width(f32::INFINITY))).labelled_by(label.id);
     let typing = Typing {
         text,
         focused: response.has_focus(),

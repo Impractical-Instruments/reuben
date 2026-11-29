@@ -1,6 +1,8 @@
 //! The operator palette: every Operator a node can be added as, with a filter to type into.
 
 use eframe::egui;
+
+use crate::theme;
 use reuben_api::authoring::{describe_operators, DescribeOperators, OperatorInfo};
 
 /// The most rows the palette lists at once; typing narrows the rest.
@@ -49,11 +51,13 @@ impl Palette {
     /// [`ui`](Self::ui) without the type `except`: a node being changed to another type is
     /// already that one.
     pub fn ui_except(&mut self, ui: &mut egui::Ui, except: &str) -> Option<String> {
-        let field = ui.add(
-            egui::TextEdit::singleline(&mut self.filter)
-                .hint_text("Filter operators")
-                .desired_width(180.0),
-        );
+        let field = theme::field(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.filter)
+                    .hint_text("Filter operators")
+                    .desired_width(180.0),
+            )
+        });
         if !field.has_focus() && self.filter.is_empty() {
             field.request_focus();
         }

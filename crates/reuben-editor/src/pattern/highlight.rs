@@ -15,7 +15,7 @@ use reuben_native::live::{parse_pattern_file, Entry, PatternLine};
 use reuben_pattern::{tokens, Class};
 
 use super::model::Mark;
-use crate::theme;
+use crate::theme::Scheme;
 
 /// The colour a run of text is drawn in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,6 +184,7 @@ pub fn layout_job(
     font: FontId,
     row_height: f32,
     wrap_width: f32,
+    scheme: &Scheme,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     for section in sections {
@@ -191,13 +192,13 @@ pub fn layout_job(
             font_id: font.clone(),
             // A taller line keeps its glyphs at the top, so the extra row is free beneath them.
             line_height: section.room.then_some(2.0 * row_height),
-            color: color(section.role),
+            color: color(section.role, scheme),
             underline: match section.underline {
-                true => Stroke::new(1.5, theme::PATTERN_ERROR),
+                true => Stroke::new(1.5, scheme.pattern.error),
                 false => Stroke::NONE,
             },
             background: match section.wash {
-                true => theme::PATTERN_MATCH,
+                true => scheme.pattern.matched,
                 false => Color32::TRANSPARENT,
             },
             ..TextFormat::default()
@@ -226,12 +227,13 @@ pub fn under_line(galley: &Galley, line: usize, row_height: f32) -> Option<Rect>
     None
 }
 
-fn color(role: Role) -> Color32 {
+fn color(role: Role, scheme: &Scheme) -> Color32 {
+    let p = &scheme.pattern;
     match role {
-        Role::Ink => theme::PATTERN_INK,
-        Role::Weak => theme::PATTERN_WEAK,
-        Role::Blue => theme::PATTERN_STRUCTURE,
-        Role::Rust => theme::PATTERN_MODIFIER,
+        Role::Ink => p.ink,
+        Role::Weak => p.weak,
+        Role::Blue => p.structure,
+        Role::Rust => p.modifier,
     }
 }
 
@@ -239,6 +241,7 @@ fn color(role: Role) -> Color32 {
 mod tests {
     use super::*;
     use crate::pattern::model::MarkKind;
+    use crate::theme;
 
     /// Each section's text and role, with `_` after the role when it is underlined and `^` when
     /// washed.
@@ -340,6 +343,7 @@ mod tests {
             FontId::monospace(12.0),
             14.0,
             100.0,
+            &theme::LIGHT,
         );
         // Runs drawn alike are one section of the job.
         let colours: Vec<(&str, Color32)> = (job.sections.iter())
@@ -353,11 +357,11 @@ mod tests {
         assert_eq!(
             colours,
             [
-                ("/a", theme::PATTERN_STRUCTURE),
-                (" 0", theme::PATTERN_INK),
-                ("*2", theme::PATTERN_MODIFIER),
-                (" ", theme::PATTERN_INK),
-                ("~", theme::PATTERN_WEAK),
+                ("/a", theme::LIGHT.pattern.structure),
+                (" 0", theme::LIGHT.pattern.ink),
+                ("*2", theme::LIGHT.pattern.modifier),
+                (" ", theme::LIGHT.pattern.ink),
+                ("~", theme::LIGHT.pattern.weak),
             ]
         );
         assert_eq!(job.text, text);
@@ -377,7 +381,14 @@ mod tests {
             let font = FontId::monospace(12.0);
             let row = ui.fonts_mut(|f| f.row_height(&font));
             let lay = |marks: &[Mark]| {
-                let job = layout_job(text, &sections(text, marks, None), font.clone(), row, 400.0);
+                let job = layout_job(
+                    text,
+                    &sections(text, marks, None),
+                    font.clone(),
+                    row,
+                    400.0,
+                    &theme::LIGHT,
+                );
                 ui.fonts_mut(|f| f.layout_job(job))
             };
             let (plain, marked) = (lay(&[]), lay(std::slice::from_ref(&mark)));
