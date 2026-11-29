@@ -233,6 +233,14 @@ fn a_closed_side_area_leaves_a_strip_of_tabs_that_reopens_it() {
     let open = harness.get_by_label("Inspector").rect();
     assert!(open.left() > 600.0, "the tabs are in the side area");
     assert!(open.width() > open.height(), "the tabs read across");
+    let row: Vec<_> = ["Inspector", "Pattern", "MIDI map"]
+        .map(|label| harness.get_by_label(label).rect())
+        .into();
+    assert!(
+        row.windows(2)
+            .all(|pair| pair[0].top() == pair[1].top() && pair[0].left() < pair[1].left()),
+        "the tabs share a row: {row:?}"
+    );
     assert!(harness.query_by_label("min").is_some());
 
     harness.get_by_label("Inspector").click();
