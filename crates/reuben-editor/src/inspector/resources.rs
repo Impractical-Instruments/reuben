@@ -25,6 +25,7 @@ use super::{Edit, Inspector};
 use crate::chooser;
 use crate::edit::Verb;
 use crate::names::lexical;
+use crate::theme;
 
 /// One change to the resources table, or to what a node reads from it.
 #[derive(Debug, Clone, PartialEq)]
@@ -358,10 +359,12 @@ pub fn list(
         .num_columns(2)
         .show(ui, |ui| {
             ui.label("Id");
-            ui.add(
-                egui::TextEdit::singleline(&mut inspector.resource.id)
-                    .hint_text("from the file name"),
-            );
+            theme::field(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut inspector.resource.id)
+                        .hint_text("from the file name"),
+                )
+            });
             ui.end_row();
         });
     ui.horizontal(|ui| {

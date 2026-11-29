@@ -50,6 +50,8 @@ pub struct Scheme {
     /// Text on [`Self::selection`], and a held key's outline. egui recolours selected text to
     /// this, so it has to read on the yellow.
     pub selected: Color32,
+    /// The selection inside a text field, under [`Self::strong`]; see [`field`].
+    pub field_selection: Color32,
     pub rust: Color32,
     /// Reads as text at 4.5:1 on every ground.
     pub blue: Color32,
@@ -158,6 +160,7 @@ pub static LIGHT: Scheme = Scheme {
     rule: rgb(0x5E, 0x7F, 0x8F),
     selection: SELECTION,
     selected: light::STRONG,
+    field_selection: SELECTION,
     rust: light::RUST,
     blue: light::BLUE,
     warn: rgb(0x7A, 0x50, 0x00),
@@ -209,6 +212,8 @@ pub static DARK: Scheme = Scheme {
     selection: SELECTION,
     // Paper-white cannot read on the yellow; the panels' ink-blue can.
     selected: dark::PAPER,
+    // The slate blue at mid depth: white text reads on it, and it stands off a field's card.
+    field_selection: rgb(0x3D, 0x6A, 0x88),
     rust: dark::RUST,
     blue: dark::BLUE,
     warn: rgb(0xE8, 0xB4, 0x4C),
@@ -259,6 +264,8 @@ pub fn install(ctx: &egui::Context, preference: egui::ThemePreference) {
     ctx.set_fonts(fonts());
     ctx.set_style_of(Theme::Light, style(&LIGHT));
     ctx.set_style_of(Theme::Dark, style(&DARK));
+    // egui falls back to dark when the OS reports no theme; the light scheme is the familiar one.
+    ctx.options_mut(|o| o.fallback_theme = Theme::Light);
     ctx.set_theme(preference);
     if let Some(mark) = decode(MARK) {
         let image = ColorImage::from_rgba_unmultiplied(
@@ -278,6 +285,23 @@ pub fn install(ctx: &egui::Context, preference: egui::ThemePreference) {
             d.insert_temp(egui::Id::new("theme-logo-handle"), texture);
         });
     }
+}
+
+/// Run `add`, which draws a text field or a `DragValue`, in a field's own selection colours.
+///
+/// egui draws both a focused field's border and any text on a selection in the selection stroke.
+/// In the dark scheme no one colour reads on the yellow and on a dark field, so inside a field the
+/// selection is [`Scheme::field_selection`] under [`Scheme::strong`]. Every editable field the
+/// editor draws goes through here, or its focus border vanishes in the dark scheme.
+pub fn field<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let s = scheme(ui.visuals());
+    let outside = ui.visuals().selection;
+    let v = ui.visuals_mut();
+    v.selection.bg_fill = s.field_selection;
+    v.selection.stroke.color = s.strong;
+    let drawn = add(ui);
+    ui.visuals_mut().selection = outside;
+    drawn
 }
 
 /// The window and taskbar icon.
@@ -595,6 +619,11 @@ mod tests {
             assert!(failures.is_empty(), "{name}: below 4.5:1: {failures:#?}");
             let selected = contrast(v.selection.stroke.color, v.selection.bg_fill);
             assert!(selected >= 4.5, "{name}: selected text: {selected:.2}");
+            let in_field = contrast(s.strong, s.field_selection);
+            assert!(
+                in_field >= 4.5,
+                "{name}: selected text in a field: {in_field:.2}"
+            );
         }
     }
 
@@ -625,16 +654,86 @@ mod tests {
         }
     }
 
-    /// A selected node's outline, and the ring on a port a dragged wire can land on.
+    /// `strong` as an outline: a selected node, the ring on a port a dragged wire can land on, and
+    /// a focused field's border.
     #[test]
-    fn the_selected_outline_stands_out_from_the_canvas_and_its_box() {
+    fn the_strong_outline_stands_out_from_every_ground_it_rings() {
         for (name, s) in SCHEMES {
             let v = visuals(s);
-            for ground in [v.extreme_bg_color, v.window_fill] {
+            for (ground_name, ground) in [
+                ("canvas", v.extreme_bg_color),
+                ("node", v.window_fill),
+                ("boundary box", v.widgets.inactive.bg_fill),
+                ("text field", v.text_edit_bg_color()),
+                ("panel", v.panel_fill),
+            ] {
                 let ratio = contrast(s.strong, ground);
-                assert!(ratio >= 3.0, "{name}: {ratio:.2}");
+                assert!(ratio >= 3.0, "{name}: on {ground_name}: {ratio:.2}");
             }
         }
+    }
+
+    /// The colours of the rect strokes a frame paints.
+    fn rect_strokes(shapes: &[egui::epaint::ClippedShape]) -> Vec<Color32> {
+        fn visit(shape: &egui::Shape, out: &mut Vec<Color32>) {
+            match shape {
+                egui::Shape::Rect(rect) => out.push(rect.stroke.color),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| visit(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        shapes.iter().for_each(|c| visit(&c.shape, &mut out));
+        out
+    }
+
+    #[test]
+    fn a_focused_field_is_bordered_in_strong_in_the_dark() {
+        let ctx = egui::Context::default();
+        install(&ctx, egui::ThemePreference::Dark);
+        let mut text = String::from("cutoff");
+        let mut frame = |inside_field: bool| {
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let mut edit = |ui: &mut egui::Ui| ui.text_edit_singleline(&mut text);
+                let response = if inside_field {
+                    field(ui, edit)
+                } else {
+                    edit(ui)
+                };
+                response.request_focus();
+            });
+            let strokes = rect_strokes(&output.shapes);
+            output.drop_without_applying_deltas();
+            strokes
+        };
+        frame(true);
+        assert!(frame(true).contains(&DARK.strong));
+        // Unwrapped, egui borders it in the selection stroke, the dark ink of the field itself.
+        let bare = frame(false);
+        assert!(!bare.contains(&DARK.strong) && bare.contains(&DARK.selected));
+    }
+
+    #[test]
+    fn a_field_leaves_the_selection_as_it_found_it() {
+        egui::Context::default()
+            .run_ui(egui::RawInput::default(), |ui| {
+                let before = ui.visuals().selection;
+                field(ui, |ui| ui.label("inside"));
+                assert_eq!(ui.visuals().selection, before);
+            })
+            .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn with_no_theme_from_the_system_the_editor_starts_light() {
+        let ctx = egui::Context::default();
+        install(&ctx, egui::ThemePreference::System);
+        let mut light = false;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            light = std::ptr::eq(scheme(ui.visuals()), &LIGHT);
+        })
+        .drop_without_applying_deltas();
+        assert!(light);
     }
 
     #[test]
@@ -735,7 +834,8 @@ mod tests {
         for (scheme_name, s) in SCHEMES {
             let v = visuals(s);
             for (name, status) in [
-                ("selected", s.strong),
+                ("selected outline", s.strong),
+                ("selected text", v.selection.stroke.color),
                 ("error", v.error_fg_color),
                 ("warning", v.warn_fg_color),
             ] {

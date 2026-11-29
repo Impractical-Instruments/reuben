@@ -209,7 +209,7 @@ fn fader(ui: &mut egui::Ui, label: &str, kind: &Kind, value: &mut f64, vertical:
             if let Some(max) = max {
                 drag = drag.range(f64::NEG_INFINITY..=*max);
             }
-            ui.add(drag);
+            theme::field(ui, |ui| ui.add(drag));
         });
         return;
     };

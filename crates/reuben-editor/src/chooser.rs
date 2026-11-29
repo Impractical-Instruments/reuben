@@ -6,6 +6,7 @@ use std::path::Path;
 use eframe::egui;
 
 use crate::inspector::relative_source;
+use crate::theme;
 
 /// How tall the list may grow before it scrolls, in points: about ten names.
 const LIST_HEIGHT: f32 = 200.0;
@@ -20,11 +21,13 @@ pub fn show(
     relative_to: &str,
 ) -> Option<String> {
     let mut filter: String = ui.data_mut(|data| data.get_temp(id)).unwrap_or_default();
-    ui.add(
-        egui::TextEdit::singleline(&mut filter)
-            .id(id.with("filter"))
-            .hint_text("filter"),
-    );
+    theme::field(ui, |ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut filter)
+                .id(id.with("filter"))
+                .hint_text("filter"),
+        )
+    });
     let shown = entries(names, relative_to, &filter);
     let mut picked = None;
     egui::ScrollArea::vertical()

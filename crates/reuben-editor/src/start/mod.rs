@@ -22,6 +22,7 @@ use crate::edit::{self, Verb};
 use crate::engine::Engine;
 use crate::pick;
 use crate::session::{Session, Status};
+use crate::theme;
 
 /// What the start screen says while there is no server to list the library.
 pub const NO_ENGINE: &str = "No engine is running, so there is no library to list.";
@@ -360,11 +361,13 @@ impl Start {
         };
         ui.horizontal(|ui| {
             ui.label("New instrument");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.new_name)
-                    .hint_text("name")
-                    .desired_width(160.0),
-            );
+            theme::field(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.new_name)
+                        .hint_text("name")
+                        .desired_width(160.0),
+                )
+            });
             if self.new_dir >= dirs.len() {
                 self.new_dir = 0;
             }

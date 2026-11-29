@@ -21,6 +21,7 @@ use super::model::{pipe_field, wire_source};
 use super::view::{labelled_row, listed, text, Ask, Current, Problem};
 use super::{Edit, Inspector};
 use crate::edit::Verb;
+use crate::theme;
 
 /// The types an interface input pipe can be declared as, besides an enum type's name.
 const PIPE_TYPES: [&str; 7] = [
@@ -305,15 +306,16 @@ pub fn list(
     let mut add = false;
     egui::Grid::new("add input").num_columns(2).show(ui, |ui| {
         ui.label("Name");
-        add |=
-            entered(ui.add(egui::TextEdit::singleline(&mut adding.input_name).hint_text("cutoff")));
+        add |= entered(theme::field(ui, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut adding.input_name).hint_text("cutoff"))
+        }));
         ui.end_row();
         ui.label("Type");
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut adding.input_type).desired_width(90.0))
-                .on_hover_text(
-                    "f32, f32_buffer, i32, str, note, harmony, pitch, or an enum type name",
-                );
+            theme::field(ui, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut adding.input_type).desired_width(90.0))
+            })
+            .on_hover_text("f32, f32_buffer, i32, str, note, harmony, pitch, or an enum type name");
             egui::ComboBox::from_id_salt("pipe types")
                 .selected_text("")
                 .width(20.0)
@@ -325,9 +327,9 @@ pub fn list(
         });
         ui.end_row();
         ui.label("Value");
-        add |= entered(
-            ui.add(egui::TextEdit::singleline(&mut adding.input_value).hint_text("optional")),
-        );
+        add |= entered(theme::field(ui, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut adding.input_value).hint_text("optional"))
+        }));
         ui.end_row();
     });
     if ui.button("Add input").clicked() || add {
@@ -352,7 +354,9 @@ pub fn list(
     egui::Grid::new("add output").num_columns(2).show(ui, |ui| {
         ui.label("Name");
         let hint = free_output_name(top);
-        add |= entered(ui.add(egui::TextEdit::singleline(&mut adding.output_name).hint_text(hint)));
+        add |= entered(theme::field(ui, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut adding.output_name).hint_text(hint))
+        }));
         ui.end_row();
         ui.label("Fed from");
         let shown = (adding.output_from.clone())

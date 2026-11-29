@@ -158,21 +158,23 @@ impl PatternPanel {
         let before = self.model.buffer().to_string();
         let edited = egui::ScrollArea::vertical()
             .show(ui, |ui| {
-                let output = egui::TextEdit::multiline(self.model.buffer_mut())
-                    .id(id)
-                    .font(egui::TextStyle::Monospace)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(16)
-                    // Escape keeps focus, and Tab types a tab: the box never drops or rewrites
-                    // what was typed.
-                    .event_filter(egui::EventFilter {
-                        tab: true,
-                        horizontal_arrows: true,
-                        vertical_arrows: true,
-                        escape: true,
-                    })
-                    .layouter(&mut layouter)
-                    .show(ui);
+                let output = theme::field(ui, |ui| {
+                    egui::TextEdit::multiline(self.model.buffer_mut())
+                        .id(id)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(16)
+                        // Escape keeps focus, and Tab types a tab: the box never drops or rewrites
+                        // what was typed.
+                        .event_filter(egui::EventFilter {
+                            tab: true,
+                            horizontal_arrows: true,
+                            vertical_arrows: true,
+                            escape: true,
+                        })
+                        .layouter(&mut layouter)
+                        .show(ui)
+                });
                 // Each message in the row of room its line was laid out with, so the buffer stays
                 // the file's bytes. The marks are the ones this frame's layout was made from.
                 for mark in &marks {
