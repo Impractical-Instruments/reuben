@@ -465,7 +465,7 @@ fn load_column(ui: &mut egui::Ui, load: &mut LoadBar, height: f32, color: Color3
 fn paint_load(ui: &egui::Ui, rect: egui::Rect, load: &LoadBar, color: Color32) {
     let painter = ui.painter();
     let inner = track(ui, rect, ink::seed(&["meter track", "load"]));
-    let y = |share: f32| inner.bottom() - inner.height() * share.clamp(0.0, 1.0);
+    let y = |share: f32| value_y(inner, share);
     let mut filled = inner;
     filled.set_top(y(load.reading.load));
     painter.rect_filled(filled, 0.0, color);
@@ -506,10 +506,22 @@ fn inside(rect: egui::Rect) -> egui::Rect {
     rect.shrink(TRACK_INSET)
 }
 
-/// Where `dbfs` falls on the track allocated at `rect`.
+/// Where `share`, 0 at the bottom of `inner` and 1 at its top, falls on it.
+fn value_y(inner: egui::Rect, share: f32) -> f32 {
+    inner.bottom() - inner.height() * share.clamp(0.0, 1.0)
+}
+
+/// Where `dbfs` falls on the track allocated at `rect`: the top of its fill, its tick and its
+/// scale label.
 fn level_y(rect: egui::Rect, dbfs: f32) -> f32 {
-    let inner = inside(rect);
-    inner.bottom() - inner.height() * fraction(dbfs)
+    value_y(inside(rect), fraction(dbfs))
+}
+
+/// The fill of the track allocated at `rect`, up to `dbfs`.
+fn filled_to(rect: egui::Rect, dbfs: f32) -> egui::Rect {
+    let mut filled = inside(rect);
+    filled.set_top(level_y(rect, dbfs));
+    filled
 }
 
 /// The dB marks beside the bars, lined up with them.
@@ -579,20 +591,19 @@ fn channel(
 fn paint(ui: &egui::Ui, rect: egui::Rect, bar: &Bar, color: Color32, name: &str) {
     let painter = ui.painter();
     let inner = track(ui, rect, ink::seed(&["meter track", name]));
-    let up_to = |dbfs: f32| {
-        let mut filled = inner;
-        filled.set_top(inner.bottom() - inner.height() * fraction(dbfs));
-        filled
-    };
-    painter.rect_filled(up_to(bar.level.peak_dbfs), 0.0, color.gamma_multiply(0.4));
-    painter.rect_filled(up_to(bar.level.rms_dbfs), 0.0, color);
+    painter.rect_filled(
+        filled_to(rect, bar.level.peak_dbfs),
+        0.0,
+        color.gamma_multiply(0.4),
+    );
+    painter.rect_filled(filled_to(rect, bar.level.rms_dbfs), 0.0, color);
     let tick = ui.visuals().widgets.noninteractive.bg_stroke;
     for dbfs in MARKS {
-        let y = inner.bottom() - inner.height() * fraction(dbfs);
+        let y = level_y(rect, dbfs);
         painter.hline(inner.x_range(), y, tick);
     }
     if bar.held > SCALE_FLOOR_DBFS {
-        let y = inner.bottom() - inner.height() * fraction(bar.held);
+        let y = level_y(rect, bar.held);
         painter.hline(
             inner.x_range(),
             y,
@@ -854,10 +865,11 @@ mod tests {
     #[test]
     fn the_scale_labels_line_up_with_the_fills() {
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 10.0), Vec2::new(BAR_WIDTH, 200.0));
-        let inner = inside(rect);
-        assert_eq!(level_y(rect, 0.0), inner.top());
-        assert_eq!(level_y(rect, SCALE_FLOOR_DBFS), inner.bottom());
-        assert_eq!(level_y(rect, -30.0), inner.center().y);
+        for dbfs in MARKS {
+            assert_eq!(filled_to(rect, dbfs).top(), level_y(rect, dbfs), "{dbfs}");
+        }
+        assert_eq!(filled_to(rect, 0.0).top(), inside(rect).top());
+        assert_eq!(filled_to(rect, SCALE_FLOOR_DBFS).height(), 0.0);
     }
 
     #[test]
