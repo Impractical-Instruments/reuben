@@ -98,24 +98,7 @@ pub fn wobble(points: &[Pos2], seed: u64, amplitude: f32) -> Vec<Pos2> {
     }
     let turns = ((total / WOBBLE_WAVELENGTH).round() as usize).clamp(1, MAX_TURNS);
     let spacing = total / turns as f32;
-    let mut rng = SplitMix64(seed);
-    let knots: Vec<f32> = (0..=turns)
-        .map(|i| {
-            if i == 0 || i == turns {
-                0.0
-            } else {
-                rng.signed_unit() * amplitude
-            }
-        })
-        .collect();
-    // Cosine easing between knots: never past either knot, so never past `amplitude`.
-    let sway = |s: f32| {
-        let at = (s / spacing).clamp(0.0, turns as f32);
-        let i = (at as usize).min(turns - 1);
-        let t = at - i as f32;
-        let ease = (1.0 - (std::f32::consts::PI * t).cos()) / 2.0;
-        knots[i] + (knots[i + 1] - knots[i]) * ease
-    };
+    let mut sway = Sway::new(SplitMix64(seed), amplitude, spacing, turns);
     let step = spacing / 4.0;
     let last = points.len() - 1;
     let mut out = vec![points[0]];
@@ -130,13 +113,13 @@ pub fn wobble(points: &[Pos2], seed: u64, amplitude: f32) -> Vec<Pos2> {
         let n = ((len / step).ceil() as usize).clamp(1, MAX_SUBDIVISIONS);
         for i in 1..n {
             let f = i as f32 / n as f32;
-            out.push(a + d * f + normals[k] * sway(walked + len * f));
+            out.push(a + d * f + normals[k] * sway.at(walked + len * f));
         }
         walked += len;
         if k + 1 < last {
             let joint = (normals[k] + normals[k + 1]).normalized();
             let joint = if joint.is_finite() { joint } else { normals[k] };
-            out.push(b + joint * sway(walked));
+            out.push(b + joint * sway.at(walked));
         } else {
             out.push(b);
         }
@@ -146,6 +129,57 @@ pub fn wobble(points: &[Pos2], seed: u64, amplitude: f32) -> Vec<Pos2> {
         *end = points[last];
     }
     out
+}
+
+/// The sideways offset along a wobbled line, eased between seeded knots one `spacing` apart: 0 at
+/// both ends, the interior ones drawn from the seed's stream in order as the line is walked.
+struct Sway {
+    rng: SplitMix64,
+    amplitude: f32,
+    spacing: f32,
+    turns: usize,
+    /// The knot the current span starts at, and the offsets at its two ends.
+    from: usize,
+    span: [f32; 2],
+}
+
+impl Sway {
+    fn new(rng: SplitMix64, amplitude: f32, spacing: f32, turns: usize) -> Self {
+        let mut sway = Self {
+            rng,
+            amplitude,
+            spacing,
+            turns,
+            from: 0,
+            span: [0.0; 2],
+        };
+        sway.span[1] = sway.knot(1);
+        sway
+    }
+
+    /// Knot `i`'s offset, drawing the next value from the stream for an interior knot.
+    fn knot(&mut self, i: usize) -> f32 {
+        if i == self.turns {
+            0.0
+        } else {
+            self.rng.signed_unit() * self.amplitude
+        }
+    }
+
+    /// The offset `s` along the line. `s` must not decrease from one call to the next, since each
+    /// knot is drawn once, as it is reached.
+    fn at(&mut self, s: f32) -> f32 {
+        let at = (s / self.spacing).clamp(0.0, self.turns as f32);
+        let i = (at as usize).min(self.turns - 1);
+        while self.from < i {
+            self.from += 1;
+            self.span = [self.span[1], self.knot(self.from + 1)];
+        }
+        let t = at - self.from as f32;
+        // Cosine easing: never past either knot, so never past `amplitude`.
+        let ease = (1.0 - (std::f32::consts::PI * t).cos()) / 2.0;
+        self.span[0] + (self.span[1] - self.span[0]) * ease
+    }
 }
 
 /// Paints `points` as an inked line, through the points as given: the caller wobbles them, in
