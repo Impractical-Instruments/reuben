@@ -8,7 +8,7 @@ use eframe::egui::{
     Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, Vec2,
 };
 
-use crate::theme::{over, KindStyle, Pattern};
+use crate::theme::{over, KindStyle, Pattern, Scheme};
 
 /// Samples per input segment, so a long segment cannot allocate without bound.
 const MAX_SUBDIVISIONS: usize = 256;
@@ -16,6 +16,11 @@ const MAX_SUBDIVISIONS: usize = 256;
 /// The length of one undulation of the wobble, in canvas units: long enough that the line sways
 /// rather than fuzzes at the zooms that ink in full.
 pub const WOBBLE_WAVELENGTH: f32 = 16.0;
+
+/// How far card and cable ink strays from true, in canvas units: the half-point floor on screen at
+/// the farthest zoom the canvas inks at `Full`, so zooming never re-inks a line. The canvas's
+/// `view.rs` asserts it.
+pub const WOBBLE: f32 = 0.5 * 12.0 / 5.0;
 
 /// Undulations along one line, so a very long line cannot allocate its knots without bound.
 const MAX_TURNS: usize = 4096;
@@ -413,6 +418,25 @@ pub fn card(painter: &Painter, path: &CardPath, seed: u64, fill: Color32, ink: S
     }
 }
 
+/// [`card_path`] at [`WOBBLE`] (none at `Plain`) then [`card`], for a caller that paints at one place and does not
+/// keep the path.
+pub fn card_at(
+    painter: &Painter,
+    rect: Rect,
+    seed: u64,
+    radius: f32,
+    fill: Color32,
+    ink: Stroke,
+    pen: Pen,
+) {
+    let amplitude = match pen.detail {
+        Detail::Full => WOBBLE,
+        Detail::Plain => 0.0,
+    };
+    let path = card_path(rect, seed, amplitude, radius);
+    card(painter, &path, seed, fill, ink, pen);
+}
+
 /// `line` with its first and last points pushed `by` further out along its end segments.
 fn extend(line: &[Pos2], by: f32) -> Vec<Pos2> {
     let mut out = line.to_vec();
@@ -431,6 +455,277 @@ fn extend(line: &[Pos2], by: f32) -> Vec<Pos2> {
     out[0] += outward(line[1], line[0]);
     out[n - 1] += outward(line[n - 2], line[n - 1]);
     out
+}
+
+/// Ticks round a knob: one at each end of its sweep and nine between.
+const KNOB_TICKS: usize = 11;
+
+/// A knob turns through this much of a circle, centred on straight up.
+pub const KNOB_SWEEP: f32 = 1.5 * std::f32::consts::PI;
+
+/// A knob's or fader's ink, in points; hovered it is [`WIDGET_HOVER_INK`] times thicker.
+const WIDGET_INK: f32 = 1.5;
+const WIDGET_HOVER_INK: f32 = 1.3;
+
+/// A knob's cap, as a share of its body's radius.
+const KNOB_CAP: f32 = 0.35;
+
+/// How far a tick starts and ends outside a knob's body, in points.
+const TICK_FROM: f32 = 2.0;
+const TICK_TO: f32 = 4.5;
+
+/// How far past a knob's body its ink can reach, ticks and their width included, so a caller can
+/// size the body to leave this much inside its cell.
+pub const KNOB_REACH: f32 = TICK_TO + WIDGET_INK * WIDGET_HOVER_INK / 2.0 + 0.5;
+
+/// A knob at `center`: an inked body of `radius`, [`KNOB_TICKS`] ticks outside it over
+/// [`KNOB_SWEEP`], a coral cap, and a pointer from the cap to the rim at
+/// `turn` (0 to 1) through the sweep. Everything reaches `radius + TICK_TO` plus half its ink from
+/// `center`. The wobble is a function of `seed` alone, so only the pointer moves with `turn`.
+pub fn knob(
+    painter: &Painter,
+    center: Pos2,
+    radius: f32,
+    turn: f32,
+    seed: u64,
+    scheme: &Scheme,
+    hovered: bool,
+) {
+    let pen = Pen {
+        detail: Detail::Full,
+        zoom: 1.0,
+    };
+    let width = if hovered {
+        WIDGET_INK * WIDGET_HOVER_INK
+    } else {
+        WIDGET_INK
+    };
+    let ink = Stroke::new(width, scheme.strong);
+    let at = |angle: f32, r: f32| center + r * Vec2::new(angle.sin(), -angle.cos());
+    let angle = |t: f32| (t - 0.5) * KNOB_SWEEP;
+
+    let body = Rect::from_center_size(center, Vec2::splat(2.0 * radius));
+    // The hatch of a round body would stray past the circle.
+    let mut path = card_path(body, seed, WOBBLE, radius);
+    path.hatch.clear();
+    card(painter, &path, seed, scheme.card, ink, pen);
+
+    for i in 0..KNOB_TICKS {
+        let a = angle(i as f32 / (KNOB_TICKS - 1) as f32);
+        let tick = [at(a, radius + TICK_FROM), at(a, radius + TICK_TO)];
+        stroke(
+            painter,
+            &tick,
+            seed.wrapping_add(1 + i as u64),
+            width,
+            scheme.strong,
+            pen,
+        );
+    }
+
+    let a = angle(turn.clamp(0.0, 1.0));
+    let pointer = wobble(&[center, at(a, radius)], seed.wrapping_add(100), WOBBLE);
+    stroke(
+        painter,
+        &pointer,
+        seed.wrapping_add(100),
+        width,
+        scheme.strong,
+        pen,
+    );
+
+    let cap = Rect::from_center_size(center, Vec2::splat(2.0 * radius * KNOB_CAP));
+    card_at(
+        painter,
+        cap,
+        seed.wrapping_add(101),
+        radius * KNOB_CAP,
+        scheme.coral,
+        ink,
+        pen,
+    );
+}
+
+/// A fader's handle, ink included, reaches this share of its track's thickness along the track,
+/// less its ink's reach once: about the reach of egui's slider handle.
+const FADER_HANDLE: f32 = 0.8;
+
+/// How far a fader card's ink reaches past its outline: the wobble, then half its heavy edge at
+/// the widest swing, plus the point-wide feather. Taken at the hovered width so the handle and
+/// slot keep their size as the pointer arrives.
+const FADER_REACH: f32 =
+    WOBBLE + (WIDGET_INK * WIDGET_HOVER_INK * HEAVY_EDGE * (1.0 + WIDTH_SWING) + 1.0) / 2.0;
+
+/// A fader's slot, across the track, as a share of the track's thickness.
+const FADER_SLOT: f32 = 0.35;
+
+/// Half a fader handle's reach along its track, ink included, on a track `thickness` thick.
+fn handle_half(thickness: f32) -> f32 {
+    (thickness * FADER_HANDLE - FADER_REACH) / 2.0 + FADER_REACH
+}
+
+/// Where a fader handle's centre sits along `track` at 0 and at 1: `x` across a horizontal
+/// track, and `y` up an upright one, so 0 is at the bottom.
+pub fn fader_travel(track: Rect, vertical: bool) -> (f32, f32) {
+    if vertical {
+        let half = handle_half(track.width());
+        (track.bottom() - half, track.top() + half)
+    } else {
+        let half = handle_half(track.height());
+        (track.left() + half, track.right() - half)
+    }
+}
+
+/// A fader filling `track`: an inked slot down its length, and a coral handle across it at
+/// `position` (0 to 1) along [`fader_travel`]. All the ink stays inside `track`. The wobble is a
+/// function of `seed` alone, so only the handle moves with `position`.
+pub fn fader(
+    painter: &Painter,
+    track: Rect,
+    position: f32,
+    vertical: bool,
+    seed: u64,
+    scheme: &Scheme,
+    hovered: bool,
+) {
+    let pen = Pen {
+        detail: Detail::Full,
+        zoom: 1.0,
+    };
+    let width = if hovered {
+        WIDGET_INK * WIDGET_HOVER_INK
+    } else {
+        WIDGET_INK
+    };
+    let ink = Stroke::new(width, scheme.strong);
+    // How far a card's ink reaches past its outline: the wobble, then half its heavy edge at the
+    // widest swing, plus the point-wide feather.
+    let reach = FADER_REACH;
+    let (from, to) = fader_travel(track, vertical);
+    let along = from + (to - from) * position.clamp(0.0, 1.0);
+    let thickness = if vertical {
+        track.width()
+    } else {
+        track.height()
+    };
+    let slot_across = thickness * FADER_SLOT;
+    let slot_along = (if vertical {
+        track.height()
+    } else {
+        track.width()
+    }) - 2.0 * reach;
+    let handle_across = thickness - 2.0 * reach;
+    let handle_along = thickness * FADER_HANDLE - reach;
+    let c = track.center();
+    let (slot, handle, grip) = if vertical {
+        let at = Pos2::new(c.x, along);
+        (
+            Rect::from_center_size(c, Vec2::new(slot_across, slot_along)),
+            Rect::from_center_size(at, Vec2::new(handle_across, handle_along)),
+            [
+                at - Vec2::X * handle_across / 3.0,
+                at + Vec2::X * handle_across / 3.0,
+            ],
+        )
+    } else {
+        let at = Pos2::new(along, c.y);
+        (
+            Rect::from_center_size(c, Vec2::new(slot_along, slot_across)),
+            Rect::from_center_size(at, Vec2::new(handle_along, handle_across)),
+            [
+                at - Vec2::Y * handle_across / 3.0,
+                at + Vec2::Y * handle_across / 3.0,
+            ],
+        )
+    };
+
+    card_at(
+        painter,
+        slot,
+        seed,
+        slot_across / 2.0,
+        scheme.card,
+        ink,
+        pen,
+    );
+    card_at(
+        painter,
+        handle,
+        seed.wrapping_add(1),
+        2.0,
+        scheme.coral,
+        ink,
+        pen,
+    );
+    stroke(
+        painter,
+        &grip,
+        seed.wrapping_add(2),
+        width,
+        scheme.strong,
+        pen,
+    );
+}
+
+/// The ink line of a bulb's outline and the most its wobble strays from true.
+const BULB_INK: f32 = 1.0;
+const BULB_WOBBLE: f32 = 0.25;
+const BULB_SIDES: usize = 20;
+
+/// The shapes of a bulb fitted to `rect`: a round glass on the left, filled `lit` or left empty,
+/// and a small screw base on the right, lying on its side to use a wide, short `rect`. Every
+/// shape, ink included, stays inside `rect`.
+pub fn bulb_shapes(rect: Rect, lit: Option<Color32>, seed: u64, ink: Color32) -> Vec<Shape> {
+    let inner = rect.shrink(BULB_INK / 2.0 + BULB_WOBBLE + 0.05);
+    if inner.width() <= 0.0 || inner.height() <= 0.0 {
+        return Vec::new();
+    }
+    let stroke = Stroke::new(BULB_INK, ink);
+    let diameter = inner.height().min(inner.width() * 0.7);
+    let radius = diameter / 2.0;
+    let center = Pos2::new(inner.left() + radius, inner.center().y);
+    let mut ring: Vec<Pos2> = (0..=BULB_SIDES)
+        .map(|i| {
+            let a = std::f32::consts::TAU * i as f32 / BULB_SIDES as f32;
+            center + Vec2::angled(a) * radius
+        })
+        .collect();
+    ring = wobble(&ring, seed, BULB_WOBBLE);
+    let mut shapes = Vec::new();
+    if let Some(glass) = lit {
+        shapes.push(Shape::convex_polygon(ring.clone(), glass, Stroke::NONE));
+    }
+    shapes.push(Shape::line(ring, stroke));
+    let base = Rect::from_min_max(
+        Pos2::new(center.x + radius * 0.9, center.y - radius * 0.55),
+        Pos2::new(inner.right(), center.y + radius * 0.55),
+    );
+    if base.width() > 0.0 {
+        shapes.push(Shape::closed_line(
+            vec![
+                base.left_top(),
+                base.right_top(),
+                base.right_bottom(),
+                base.left_bottom(),
+            ],
+            stroke,
+        ));
+        let thread = base.center().x;
+        shapes.push(Shape::line_segment(
+            [
+                Pos2::new(thread, base.top()),
+                Pos2::new(thread, base.bottom()),
+            ],
+            stroke,
+        ));
+    }
+    shapes
+}
+
+/// A small inked bulb, like the logo's, fitted to `rect`: its glass filled `lit` or left empty,
+/// outlined in `ink`.
+pub fn bulb(painter: &Painter, rect: Rect, lit: Option<Color32>, seed: u64, ink: Color32) {
+    painter.extend(bulb_shapes(rect, lit, seed, ink));
 }
 
 /// A soft-edged fill behind a card at `rect`, reaching `spread` past it and fading out over that
@@ -1014,5 +1309,49 @@ mod tests {
         assert!(circles > 1, "{circles} dots");
         let dashes = strokes(&far_out(PortKind::Int));
         assert!(dashes > 1, "{dashes} dashes");
+    }
+
+    fn fader_at(position: f32) -> Vec<Shape> {
+        let track = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(144.0, 18.0));
+        let ctx = eframe::egui::Context::default();
+        let mut out = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+            let painter = ui.ctx().layer_painter(eframe::egui::LayerId::background());
+            fader(
+                &painter,
+                track,
+                position,
+                false,
+                9,
+                &crate::theme::LIGHT,
+                false,
+            );
+        });
+        let shapes = std::mem::take(&mut out.shapes);
+        out.drop_without_applying_deltas();
+        shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    #[test]
+    fn only_the_fader_handle_moves() {
+        let (low, high) = (fader_at(0.2), fader_at(0.8));
+        assert_eq!(low.len(), high.len());
+        let (from, to) = fader_travel(
+            Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(144.0, 18.0)),
+            false,
+        );
+        let shift = Vec2::X * (to - from) * 0.6;
+        let (mut moved, mut steady) = (0, 0);
+        for (a, b) in low.iter().zip(&high) {
+            if a == b {
+                steady += 1;
+                continue;
+            }
+            let (a, b) = (a.visual_bounding_rect(), b.visual_bounding_rect());
+            let off = (b.min - (a.min + shift)).length() + (b.max - (a.max + shift)).length();
+            assert!(off < 1e-3, "{a:?} did not move to {b:?}");
+            moved += 1;
+        }
+        assert!(moved > 0, "the handle did not move");
+        assert!(steady > 0, "the slot moved");
     }
 }
