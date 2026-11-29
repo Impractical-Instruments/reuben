@@ -37,6 +37,7 @@ const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(5);
 /// tree references, and may first wait for the Coordinator behind another such request, so a
 /// large sample set on a cold disk takes several times [`DEFAULT_READ_TIMEOUT`]. Past this the
 /// answer is [`ChannelError::NoAnswer`], not a dead engine: the request may still be applied.
+/// `close` loads nothing but takes it too, for the wait behind such a request.
 const DEFAULT_WORK_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The read budget for `ping` specifically. A pong is **immediate** — the engine-channel server answers
@@ -95,7 +96,7 @@ impl fmt::Display for ChannelError {
 
 impl std::error::Error for ChannelError {}
 
-/// The outcome of an `open` that reached the engine — every arm is an answer, not a failure
+/// The outcome of an `open` or a `close` that reached the engine — every arm is an answer, not a failure
 /// (transport failures are [`ChannelError`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum SwapOutcome {
@@ -276,6 +277,17 @@ impl Channel {
                 "swap_report/conflict/held/refused",
                 &other,
             )),
+        }
+    }
+
+    /// Unload the open instrument and play nothing, leaving nothing open. An optional `expect`
+    /// content-hash guard rejects the close on mismatch.
+    pub fn close(&self, expect: Option<String>) -> Result<SwapOutcome, ChannelError> {
+        match self.exchange_with(&Request::Close { expect }, self.work_read_timeout)? {
+            Response::SwapReport(report) => Ok(SwapOutcome::Installed(report)),
+            Response::Conflict(conflict) => Ok(SwapOutcome::Conflict(conflict)),
+            Response::Error { message } => Err(ChannelError::Channel(message)),
+            other => Err(unexpected("close", "swap_report/conflict", &other)),
         }
     }
 

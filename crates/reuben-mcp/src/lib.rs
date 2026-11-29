@@ -1225,6 +1225,7 @@ mod tests {
                     .find(|(scripted, _)| scripted == tool)
                     .map(|(_, response)| response),
                 Request::SetProbes { .. }
+                | Request::Close { .. }
                 | Request::List { .. }
                 | Request::Library
                 | Request::SendMidi { .. }

@@ -312,6 +312,32 @@ impl Editor {
         self.session = Some(session);
     }
 
+    /// Have the server close the open instrument, so the engine plays nothing, and show the start
+    /// screen in its place. A close the server did not make leaves the session as it is, and the
+    /// start screen says why.
+    fn close(&mut self) {
+        let Some(session) = &self.session else {
+            self.start.show_again();
+            return;
+        };
+        match start::close(session.top(), &self.engine) {
+            Ok(()) => self.closed(),
+            Err(why) => self.start.refused(why),
+        }
+    }
+
+    /// Nothing is open on the server now: drop the session, put everything drawn for it back to
+    /// how it is with no instrument, and show the start screen.
+    fn closed(&mut self) {
+        self.held.closed();
+        self.session = None;
+        self.canvas = Canvas::empty();
+        self.inspector = Inspector::default();
+        self.controls = Controls::open(None, &|| self.engine.channel());
+        self.midi_map = MidiMap::open(None, &|| self.engine.channel());
+        self.start.show_again();
+    }
+
     /// Follow what the attached engine plays, as it changes: open the document it names, with no
     /// Swap, since it plays it already.
     fn follow_attached(&mut self, ctx: &egui::Context) {
@@ -343,6 +369,16 @@ impl Editor {
         *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = self.engine.channel();
         self.follow_attached(ui.ctx());
         let events = self.follow.drain();
+        if self.session.is_none() {
+            return;
+        }
+        // Closed by another client, and not opened again since.
+        let last = (events.iter().rev())
+            .find(|event| matches!(event, Event::Opened { .. } | Event::Closed));
+        if last == Some(&Event::Closed) {
+            self.closed();
+            return;
+        }
         let Some(session) = &mut self.session else {
             return;
         };
@@ -571,8 +607,7 @@ impl eframe::App for Editor {
             if self.session.is_none() || self.start.shown() {
                 let engine = &self.engine;
                 let embedded = engine.link().is_none();
-                let chosen =
-                    (self.start).show(ui, self.session.is_some(), embedded, &|| engine.channel());
+                let chosen = (self.start).show(ui, embedded, &|| engine.channel());
                 match chosen {
                     Some(Choice::Open(name)) => self.open(&name, ui.ctx()),
                     Some(Choice::OpenFile(path)) => {
@@ -584,7 +619,8 @@ impl eframe::App for Editor {
                 return Vec::new();
             }
             if ui.button("Start screen").clicked() {
-                self.start.show_again();
+                self.close();
+                return Vec::new();
             }
             if let Some(session) = &mut self.session {
                 if let Some(asked) = session::trail(ui, session, &|| self.engine.channel()) {

@@ -247,6 +247,8 @@ pub enum Notice {
     /// `name` was opened in place of what the sends were made to; every line is sent on the next
     /// save.
     Reopened { name: String },
+    /// The instrument the sends were made to was closed; every line is sent on the next save.
+    Closed,
 }
 
 /// What `reuben live` remembers between saves of one pattern file.
@@ -430,6 +432,12 @@ impl Live {
                 }
                 self.sent.clear();
             }
+            Event::Closed => {
+                if !self.sent.is_empty() {
+                    notices.push(Notice::Closed);
+                }
+                self.sent.clear();
+            }
             Event::Changed { reset, .. } => {
                 let gone: Vec<String> = match reset {
                     Some(reset) => reset
@@ -468,6 +476,10 @@ impl Live {
                 Notice::Reopened { name } => writeln!(
                     out,
                     "reuben live: {name} was opened; every line is sent on the next save"
+                )?,
+                Notice::Closed => writeln!(
+                    out,
+                    "reuben live: the instrument was closed; every line is sent on the next save"
                 )?,
                 Notice::Reset { address } => writeln!(
                     out,
@@ -999,5 +1011,17 @@ mod tests {
             },
         );
         assert!(live.sent.is_empty());
+    }
+
+    #[test]
+    fn a_close_sends_every_line_again_on_the_next_save() {
+        let mut live = Live::new("s.rpat");
+        live.sent.insert("/a/in".to_string(), "1".to_string());
+        assert_eq!(
+            shown(&mut live, Event::Closed),
+            "reuben live: the instrument was closed; every line is sent on the next save\n"
+        );
+        assert!(live.sent.is_empty());
+        assert_eq!(live.hear(&Event::Closed), vec![]);
     }
 }

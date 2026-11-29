@@ -178,6 +178,11 @@ impl Engine {
                     });
                     None
                 }
+                // The empty hash is the server's word that nothing is open.
+                Change::Up {
+                    source: None,
+                    content_hash,
+                } if content_hash.is_empty() => None,
                 Change::Up { source: None, .. } => Some(
                     "plays the built-in default rig, started without a file, so there is no file \
                      to open"
