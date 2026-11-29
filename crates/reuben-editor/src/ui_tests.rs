@@ -1748,17 +1748,95 @@ fn a_refused_line_is_marked_and_the_mark_clears_when_the_line_is_edited() {
 }
 
 #[test]
-fn the_pattern_panel_opens_with_no_instrument_loaded() {
+fn the_pattern_panel_is_not_offered_on_the_start_screen() {
+    let scratch = Scratch::new("ui_pattern_start_screen");
     let config = TempConfig::new();
-    // Nothing listens there: no engine, no session, no controls panel.
-    let mut harness = harness(attached("127.0.0.1:1".to_string(), &config, None));
-    // Of the side area's tabs, only Pattern is offered without an instrument.
-    assert!(harness.query_by_label("MIDI map").is_none());
-    assert!(harness.query_by_label("Inspector").is_none());
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
     harness.get_by_label("Pattern").click();
     harness.run_steps(2);
     assert!(harness.query_by_label("PATTERN FILE").is_some());
-    assert!(harness.query_by_label("Open…").is_some());
+
+    harness.state_mut().start.show_again();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("PATTERN FILE").is_none());
+    assert!(harness.query_by_label("Pattern").is_none());
+    assert!(harness.query_by_label("Open…").is_none());
+}
+
+/// The labels of everything the instrument view draws around the start screen's own widgets.
+const AROUND: [&str; 6] = [
+    "Inspector",
+    "Pattern",
+    "MIDI map",
+    "CONTROLS",
+    "Undo",
+    "Start screen",
+];
+
+/// Assert that none of the instrument view's panels, tabs or rows is drawn.
+fn assert_taken_over(harness: &Harness<'_, Editor>) {
+    for label in AROUND {
+        assert!(
+            harness.query_by_label_contains(label).is_none(),
+            "{label:?} is drawn on the start screen"
+        );
+    }
+    assert!(harness.query_by_label_contains("Meters:").is_none());
+    assert!(harness.query_by_label("PATTERN FILE").is_none());
+    assert!(harness.query_by_label("Playing ui.").is_none());
+    harness.get_by_label("Choose an instrument to play, or make a new one.");
+}
+
+#[test]
+fn with_no_instrument_the_start_screen_takes_over_the_whole_window() {
+    let config = TempConfig::new();
+    // Nothing listens there: no engine, no session, and the controls panel never loaded.
+    let harness = harness(attached("127.0.0.1:1".to_string(), &config, None));
+    assert_taken_over(&harness);
+    // The top bar's engine-link row stays.
+    assert!(harness
+        .query_all_by_label_contains("engine on 127.0.0.1:1")
+        .next()
+        .is_some());
+}
+
+#[test]
+fn the_start_screen_shown_again_takes_over_and_the_instrument_view_returns_as_it_was() {
+    let scratch = Scratch::new("ui_takeover_return");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    harness.get_by_label("Pattern").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("PATTERN FILE").is_some());
+    assert!(harness.query_by_label_contains("Meters:").is_some());
+
+    harness.state_mut().start.show_again();
+    harness.run_steps(2);
+    assert_taken_over(&harness);
+
+    harness.get_by_label("Back to the open instrument").click();
+    harness.run_steps(3);
+    assert!(
+        harness.query_by_label("PATTERN FILE").is_some(),
+        "the side area is on the tab it had"
+    );
+    assert!(harness.query_by_label_contains("CONTROLS").is_some());
+    assert!(harness.query_by_label_contains("Meters:").is_some());
+    assert!(harness.query_by_label_contains("Undo").is_some());
+}
+
+#[test]
+fn an_engine_that_failed_to_start_shows_its_error_on_the_start_screen() {
+    let scratch = Scratch::new("ui_takeover_engine_error");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut editor = editor(&top, &config);
+    editor.engine = Engine::not_started("io-map does-not-exist.json: no such file");
+    editor.session = None;
+    let harness = harness(editor);
+    harness.get_by_label_contains("does-not-exist.json: no such file");
 }
 
 /// [`instrument`], with an enum input `mode` and a note input `notes` after `gain`.
