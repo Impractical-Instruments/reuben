@@ -576,7 +576,8 @@ impl eframe::App for Editor {
             }
         }
         // Before the central panel, which takes whatever space is left. The meters ride the
-        // controls' right edge, or have the bottom edge to themselves while no instrument is open.
+        // controls' right edge, or have the bottom edge to themselves when the controls panel never
+        // loaded.
         if !start_screen {
             let meters = &mut self.meters;
             if !self
@@ -669,13 +670,12 @@ impl eframe::App for Editor {
             self.side.inspect();
             ui.ctx().request_repaint();
         }
-        // Over the canvas's lower corner: the feedback banner sits at the top of the same panel,
-        // and the controls and inspector panels stay uncovered.
-        if start_screen {
-            return;
-        }
-        if let Some(name) = held_swap::show(ui.ctx(), &self.held, gestures.response.rect) {
-            self.open(&name, ui.ctx());
+        if !start_screen {
+            // Over the canvas's lower corner: the feedback banner sits at the top of the same
+            // panel, and the controls and inspector panels stay uncovered.
+            if let Some(name) = held_swap::show(ui.ctx(), &self.held, gestures.response.rect) {
+                self.open(&name, ui.ctx());
+            }
         }
     }
 

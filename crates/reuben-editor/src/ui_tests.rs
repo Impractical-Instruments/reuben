@@ -1748,7 +1748,7 @@ fn a_refused_line_is_marked_and_the_mark_clears_when_the_line_is_edited() {
 }
 
 #[test]
-fn the_pattern_panel_is_not_offered_on_the_start_screen_and_keeps_its_state() {
+fn the_pattern_panel_is_not_offered_on_the_start_screen() {
     let scratch = Scratch::new("ui_pattern_start_screen");
     let config = TempConfig::new();
     let top = instrument(&scratch);
@@ -1790,15 +1790,15 @@ fn assert_taken_over(harness: &Harness<'_, Editor>) {
 
 #[test]
 fn with_no_instrument_the_start_screen_takes_over_the_whole_window() {
-    let scratch = Scratch::new("ui_takeover_first_launch");
     let config = TempConfig::new();
-    let top = instrument(&scratch);
-    let mut editor = editor(&top, &config);
-    editor.session = None;
-    let harness = harness(editor);
+    // Nothing listens there: no engine, no session, and the controls panel never loaded.
+    let harness = harness(attached("127.0.0.1:1".to_string(), &config, None));
     assert_taken_over(&harness);
-    // The top bar's device row stays.
-    assert!(harness.query_by_label("Sample rate").is_some());
+    // The top bar's engine-link row stays.
+    assert!(harness
+        .query_all_by_label_contains("engine on 127.0.0.1:1")
+        .next()
+        .is_some());
 }
 
 #[test]
