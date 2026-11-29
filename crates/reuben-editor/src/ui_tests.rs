@@ -95,7 +95,7 @@ fn harness(editor: Editor) -> Harness<'static, Editor> {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_eframe(move |cc| {
-            theme::install(&cc.egui_ctx);
+            theme::install(&cc.egui_ctx, egui::ThemePreference::System);
             editor.take().expect("built once")
         });
     harness.run_steps(4);

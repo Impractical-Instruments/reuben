@@ -1,6 +1,7 @@
 //! The editor's look, adapted from impracticalinstruments.com: ink on paper, the site's blue wash
-//! behind the canvas, yellow for what is selected, rust for what the pointer is over. Every colour
-//! the editor draws is decided here; panels read them back through `ui.visuals()`.
+//! behind the canvas, yellow for what is selected, rust for what the pointer is over. Two schemes,
+//! [`LIGHT`] and [`DARK`], differ in colour only. Every colour the editor draws is decided here;
+//! panels read them back through `ui.visuals()`, or [`scheme`] for what `Visuals` does not carry.
 //!
 //! Type is two faces. Cuomotype (CC0) sets headings and section titles; its weathered glyphs
 //! smear below about 14 px, so body text, numbers and the canvas are Courier Prime (OFL). Each
@@ -28,7 +29,10 @@ const BODY: &str = "courier-prime";
 /// Every colour the editor draws.
 #[derive(Clone, Copy, Debug)]
 pub struct Scheme {
+    /// Whether egui's dark defaults sit under this scheme, and the flag [`scheme`] reads back.
+    pub dark_mode: bool,
     pub ink: Color32,
+    /// Also a selected node's outline and the ring on a port a dragged wire can land on.
     pub strong: Color32,
     pub weak: Color32,
     pub paper: Color32,
@@ -43,17 +47,36 @@ pub struct Scheme {
     /// Held 3:1 against [`Self::wash`] as a 1 px rule.
     pub rule: Color32,
     pub selection: Color32,
+    /// Text on [`Self::selection`], and a held key's outline. egui recolours selected text to
+    /// this, so it has to read on the yellow.
+    pub selected: Color32,
     pub rust: Color32,
     /// Reads as text at 4.5:1 on every ground.
     pub blue: Color32,
     pub warn: Color32,
     pub error: Color32,
+    pub kinds: KindColors,
     pub pattern: PatternColors,
     pub keys: KeyColors,
     /// A level meter's RMS bar; its peak bar is the same colour, fainter.
     pub meter: Color32,
     /// A level meter's clip lamp, once lit.
     pub clip: Color32,
+}
+
+/// One colour per [`PortKind`]; read through [`Scheme::kind`].
+#[derive(Clone, Copy, Debug)]
+pub struct KindColors {
+    pub signal: Color32,
+    pub value: Color32,
+    pub int: Color32,
+    pub enumeration: Color32,
+    pub message: Color32,
+    pub harmony: Color32,
+    pub vocab: Color32,
+    pub text: Color32,
+    pub arg: Color32,
+    pub unknown: Color32,
 }
 
 /// The pattern panel's highlighting: what sounds is ink, when it sounds is colour.
@@ -84,53 +107,159 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+/// The logo's hard yellow, in both schemes.
+const SELECTION: Color32 = rgb(0xFF, 0xF2, 0x00);
+
+// Each scheme's colours that more than one role shares, bound once so the roles cannot drift.
+mod light {
+    use super::{rgb, Color32};
+
+    pub const INK: Color32 = rgb(0x1E, 0x1C, 0x19);
+    pub const STRONG: Color32 = rgb(0x00, 0x00, 0x00);
+    pub const WEAK: Color32 = rgb(0x5C, 0x58, 0x50);
+    pub const CARD: Color32 = rgb(0xFD, 0xFC, 0xF9);
+    // The site's wash, `rgba(117, 155, 174, 0.16)`, flattened onto the paper.
+    pub const WASH: Color32 = rgb(0xE3, 0xE7, 0xE5);
+    pub const RUST: Color32 = rgb(0xBC, 0x4C, 0x26);
+    // The site's blue, darkened from `#2076a3`.
+    pub const BLUE: Color32 = rgb(0x18, 0x5D, 0x85);
+    pub const ERROR: Color32 = rgb(0xB0, 0x10, 0x2E);
+}
+
+// The garden art at night: ink-blue panels, the art's slate blue `#769CAF` deepened for the
+// canvas, paper-white ink. Every hue keeps its light-scheme hue and only gains lightness.
+mod dark {
+    use super::{rgb, Color32};
+
+    pub const PAPER: Color32 = rgb(0x14, 0x20, 0x29);
+    pub const INK: Color32 = rgb(0xEE, 0xEA, 0xE0);
+    pub const WEAK: Color32 = rgb(0xB0, 0xBC, 0xC4);
+    pub const CARD: Color32 = rgb(0x1C, 0x2E, 0x3B);
+    // `#769CAF` held to its hue and darkened until weak text and error text read on it at 4.5:1.
+    pub const WASH: Color32 = rgb(0x24, 0x3A, 0x48);
+    pub const RUST: Color32 = rgb(0xF0, 0x87, 0x5A);
+    pub const BLUE: Color32 = rgb(0x8C, 0xC4, 0xE8);
+    pub const ERROR: Color32 = rgb(0xFF, 0x8F, 0x9A);
+}
+
 pub static LIGHT: Scheme = Scheme {
-    ink: rgb(0x1E, 0x1C, 0x19),
-    strong: rgb(0x00, 0x00, 0x00),
-    weak: rgb(0x5C, 0x58, 0x50),
+    dark_mode: false,
+    ink: light::INK,
+    strong: light::STRONG,
+    weak: light::WEAK,
     paper: rgb(0xF7, 0xF5, 0xEF),
-    card: rgb(0xFD, 0xFC, 0xF9),
-    // The site's wash, `rgba(117, 155, 174, 0.16)`, flattened onto `paper`.
-    wash: rgb(0xE3, 0xE7, 0xE5),
+    card: light::CARD,
+    wash: light::WASH,
     stripe: rgb(0xF0, 0xED, 0xE4),
     button: rgb(0xEE, 0xEB, 0xE2),
     hover: rgb(0xE9, 0xE4, 0xD6),
     pressed: rgb(0xDD, 0xD6, 0xC3),
     // The site's band blue, darkened until a 1 px rule holds 3:1 against `wash`.
     rule: rgb(0x5E, 0x7F, 0x8F),
-    selection: rgb(0xFF, 0xF2, 0x00),
-    rust: rgb(0xBC, 0x4C, 0x26),
-    // The site's blue, darkened from `#2076a3`.
-    blue: rgb(0x18, 0x5D, 0x85),
+    selection: SELECTION,
+    selected: light::STRONG,
+    rust: light::RUST,
+    blue: light::BLUE,
     warn: rgb(0x7A, 0x50, 0x00),
-    error: rgb(0xB0, 0x10, 0x2E),
+    error: light::ERROR,
+    kinds: KindColors {
+        signal: light::RUST,
+        value: rgb(0x1A, 0x6A, 0x94),
+        int: rgb(0x0F, 0x70, 0x69),
+        enumeration: rgb(0x6E, 0x4B, 0xA8),
+        message: rgb(0x35, 0x6E, 0x23),
+        harmony: rgb(0xB0, 0x30, 0x7A),
+        vocab: rgb(0x6E, 0x6A, 0x00),
+        text: rgb(0x7A, 0x4E, 0x2D),
+        arg: rgb(0x2B, 0x2B, 0x2B),
+        unknown: rgb(0x6B, 0x6B, 0x6B),
+    },
     pattern: PatternColors {
-        ink: rgb(0x1E, 0x1C, 0x19),
-        weak: rgb(0x5C, 0x58, 0x50),
-        structure: rgb(0x18, 0x5D, 0x85),
-        modifier: rgb(0xBC, 0x4C, 0x26),
-        error: rgb(0xB0, 0x10, 0x2E),
-        matched: rgb(0xE3, 0xE7, 0xE5),
+        ink: light::INK,
+        weak: light::WEAK,
+        structure: light::BLUE,
+        modifier: light::RUST,
+        error: light::ERROR,
+        matched: light::WASH,
     },
     keys: KeyColors {
-        white: rgb(0xFD, 0xFC, 0xF9),
-        black: rgb(0x1E, 0x1C, 0x19),
-        edge: rgb(0x5C, 0x58, 0x50),
+        white: light::CARD,
+        black: light::INK,
+        edge: light::WEAK,
     },
-    meter: rgb(0x18, 0x5D, 0x85),
-    clip: rgb(0xB0, 0x10, 0x2E),
+    meter: light::BLUE,
+    clip: light::ERROR,
+};
+
+pub static DARK: Scheme = Scheme {
+    dark_mode: true,
+    ink: dark::INK,
+    // Pure white, so a selected outline is a step above the ink it surrounds.
+    strong: rgb(0xFF, 0xFF, 0xFF),
+    weak: dark::WEAK,
+    paper: dark::PAPER,
+    card: dark::CARD,
+    wash: dark::WASH,
+    stripe: rgb(0x1A, 0x28, 0x33),
+    button: rgb(0x21, 0x34, 0x42),
+    hover: rgb(0x28, 0x3F, 0x4E),
+    pressed: rgb(0x2E, 0x46, 0x55),
+    // Paper-white with the slate's blue in it, so a rule sits under the ink.
+    rule: rgb(0xB8, 0xC8, 0xD0),
+    selection: SELECTION,
+    // Paper-white cannot read on the yellow; the panels' ink-blue can.
+    selected: dark::PAPER,
+    rust: dark::RUST,
+    blue: dark::BLUE,
+    warn: rgb(0xE8, 0xB4, 0x4C),
+    error: dark::ERROR,
+    kinds: KindColors {
+        signal: dark::RUST,
+        value: rgb(0x6C, 0xB4, 0xE0),
+        int: rgb(0x4C, 0xC7, 0xB8),
+        enumeration: rgb(0xB4, 0x9A, 0xF0),
+        message: rgb(0x8C, 0xCF, 0x6A),
+        harmony: rgb(0xF0, 0x8C, 0xC8),
+        vocab: rgb(0xD8, 0xD0, 0x60),
+        text: rgb(0xD0, 0xA2, 0x7A),
+        // Two greys a lightness alone cannot hold 25 apart while `unknown` keeps 3:1 on the canvas
+        // and `arg` stays 15 from the white outline, so `arg` leans warm and `unknown` cool.
+        arg: rgb(0xDC, 0xD4, 0xC4),
+        unknown: rgb(0x94, 0x94, 0x9C),
+    },
+    pattern: PatternColors {
+        ink: dark::INK,
+        weak: dark::WEAK,
+        structure: dark::BLUE,
+        modifier: dark::RUST,
+        error: dark::ERROR,
+        matched: dark::WASH,
+    },
+    // White keys stay paper-white at night; the black keys are cards.
+    keys: KeyColors {
+        white: rgb(0xE4, 0xE0, 0xD6),
+        black: dark::CARD,
+        edge: dark::PAPER,
+    },
+    meter: dark::BLUE,
+    clip: dark::ERROR,
 };
 
 /// The scheme `visuals` is drawn in.
-pub fn scheme(_visuals: &Visuals) -> &'static Scheme {
-    &LIGHT
+pub fn scheme(visuals: &Visuals) -> &'static Scheme {
+    if visuals.dark_mode {
+        &DARK
+    } else {
+        &LIGHT
+    }
 }
 
 /// Make the editor look like this module says, on every frame from the next one.
-pub fn install(ctx: &egui::Context) {
+pub fn install(ctx: &egui::Context, preference: egui::ThemePreference) {
     ctx.set_fonts(fonts());
-    ctx.set_theme(Theme::Light);
     ctx.set_style_of(Theme::Light, style(&LIGHT));
+    ctx.set_style_of(Theme::Dark, style(&DARK));
+    ctx.set_theme(preference);
     if let Some(mark) = decode(MARK) {
         let image = ColorImage::from_rgba_unmultiplied(
             [mark.width as usize, mark.height as usize],
@@ -224,7 +353,11 @@ fn style(s: &Scheme) -> Style {
 }
 
 fn visuals(s: &Scheme) -> Visuals {
-    let mut v = Visuals::light();
+    let mut v = if s.dark_mode {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
     v.override_text_color = None;
     v.weak_text_color = Some(s.weak);
     v.hyperlink_color = s.blue;
@@ -239,9 +372,9 @@ fn visuals(s: &Scheme) -> Visuals {
     v.window_stroke = Stroke::new(1.0, s.rule);
     v.panel_fill = s.paper;
     v.selection.bg_fill = s.selection;
-    // The colour a selected label's text takes, and the outline of a selected node or held key.
-    // Ink rather than a hue, so it never reads as a port kind.
-    v.selection.stroke = Stroke::new(2.0, s.strong);
+    // The colour a selected label's text takes, and the outline of a held key. Ink rather than a
+    // hue, so it never reads as a port kind.
+    v.selection.stroke = Stroke::new(2.0, s.selected);
     v.text_cursor.stroke = Stroke::new(2.0, s.blue);
 
     let w = &mut v.widgets;
@@ -283,17 +416,18 @@ pub const RESTING_WIRE: f32 = 0.8;
 impl Scheme {
     /// A port's colour, and the colour of the wires it sends or takes.
     pub fn kind(&self, kind: PortKind) -> Color32 {
+        let k = &self.kinds;
         match kind {
-            PortKind::Signal => self.rust,
-            PortKind::Value => Color32::from_rgb(0x1A, 0x6A, 0x94),
-            PortKind::Int => Color32::from_rgb(0x0F, 0x70, 0x69),
-            PortKind::Enum => Color32::from_rgb(0x6E, 0x4B, 0xA8),
-            PortKind::Message => Color32::from_rgb(0x35, 0x6E, 0x23),
-            PortKind::Harmony => Color32::from_rgb(0xB0, 0x30, 0x7A),
-            PortKind::Vocab => Color32::from_rgb(0x6E, 0x6A, 0x00),
-            PortKind::Text => Color32::from_rgb(0x7A, 0x4E, 0x2D),
-            PortKind::Arg => Color32::from_rgb(0x2B, 0x2B, 0x2B),
-            PortKind::Unknown => Color32::from_rgb(0x6B, 0x6B, 0x6B),
+            PortKind::Signal => k.signal,
+            PortKind::Value => k.value,
+            PortKind::Int => k.int,
+            PortKind::Enum => k.enumeration,
+            PortKind::Message => k.message,
+            PortKind::Harmony => k.harmony,
+            PortKind::Vocab => k.vocab,
+            PortKind::Text => k.text,
+            PortKind::Arg => k.arg,
+            PortKind::Unknown => k.unknown,
         }
     }
 }
@@ -343,7 +477,7 @@ pub fn draws(text_style: &egui::TextStyle, text: &str) -> bool {
 mod tests {
     use super::*;
 
-    const SCHEMES: [(&str, &Scheme); 1] = [("light", &LIGHT)];
+    const SCHEMES: [(&str, &Scheme); 2] = [("light", &LIGHT), ("dark", &DARK)];
 
     const KINDS: [PortKind; 10] = [
         PortKind::Signal,
@@ -410,7 +544,9 @@ mod tests {
 
     /// Every colour enabled text is drawn in, against every ground text is drawn on. Not every
     /// pair occurs on screen; checking them all means no new placement can fall below the line.
-    /// Disabled widgets fade their text to `disabled_alpha`, which WCAG exempts.
+    /// Disabled widgets fade their text to `disabled_alpha`, which WCAG exempts. The selection
+    /// ground is checked on its own: egui recolours any text it draws on it to the selection
+    /// stroke, the one colour that has to read on the yellow.
     fn text_and_grounds(v: &Visuals) -> (Vec<Named>, Vec<Named>) {
         let w = &v.widgets;
         let text = vec![
@@ -420,7 +556,6 @@ mod tests {
             ("warn", v.warn_fg_color),
             ("error", v.error_fg_color),
             ("hyperlink", v.hyperlink_color),
-            ("selected", v.selection.stroke.color),
             ("button", w.inactive.fg_stroke.color),
             ("hovered", w.hovered.fg_stroke.color),
             ("pressed", w.active.fg_stroke.color),
@@ -433,7 +568,6 @@ mod tests {
             ("text field", v.text_edit_bg_color()),
             ("stripe", v.faint_bg_color),
             ("code", v.code_bg_color),
-            ("selection", v.selection.bg_fill),
             ("label", w.noninteractive.bg_fill),
             ("button / pipe", w.inactive.bg_fill),
             ("button weak", w.inactive.weak_bg_fill),
@@ -459,6 +593,69 @@ mod tests {
                 }
             }
             assert!(failures.is_empty(), "{name}: below 4.5:1: {failures:#?}");
+            let selected = contrast(v.selection.stroke.color, v.selection.bg_fill);
+            assert!(selected >= 4.5, "{name}: selected text: {selected:.2}");
+        }
+    }
+
+    /// The pattern panel's text sits in a text field; a matched bracket sits on its own ground.
+    #[test]
+    fn pattern_text_meets_wcag_aa_in_its_field() {
+        for (name, s) in SCHEMES {
+            let field = visuals(s).text_edit_bg_color();
+            let p = s.pattern;
+            for (role, fg, ground) in [
+                ("ink", p.ink, field),
+                ("weak", p.weak, field),
+                ("structure", p.structure, field),
+                ("modifier", p.modifier, field),
+                ("matched bracket", p.structure, p.matched),
+            ] {
+                let ratio = contrast(fg, ground);
+                assert!(ratio >= 4.5, "{name}: pattern {role}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_rule_holds_three_to_one_against_the_canvas() {
+        for (name, s) in SCHEMES {
+            let ratio = contrast(s.rule, s.wash);
+            assert!(ratio >= 3.0, "{name}: {ratio:.2}");
+        }
+    }
+
+    /// A selected node's outline, and the ring on a port a dragged wire can land on.
+    #[test]
+    fn the_selected_outline_stands_out_from_the_canvas_and_its_box() {
+        for (name, s) in SCHEMES {
+            let v = visuals(s);
+            for ground in [v.extreme_bg_color, v.window_fill] {
+                let ratio = contrast(s.strong, ground);
+                assert!(ratio >= 3.0, "{name}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_dark_visuals_are_dark() {
+        assert!(visuals(&DARK).dark_mode && !visuals(&LIGHT).dark_mode);
+    }
+
+    #[test]
+    fn the_scheme_follows_the_active_theme() {
+        for (preference, expected) in [
+            (egui::ThemePreference::Dark, &DARK),
+            (egui::ThemePreference::Light, &LIGHT),
+        ] {
+            let ctx = egui::Context::default();
+            install(&ctx, preference);
+            let mut followed = false;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                followed = std::ptr::eq(scheme(ui.visuals()), expected);
+            })
+            .drop_without_applying_deltas();
+            assert!(followed, "{preference:?}");
         }
     }
 
@@ -538,7 +735,7 @@ mod tests {
         for (scheme_name, s) in SCHEMES {
             let v = visuals(s);
             for (name, status) in [
-                ("selected", v.selection.stroke.color),
+                ("selected", s.strong),
                 ("error", v.error_fg_color),
                 ("warning", v.warn_fg_color),
             ] {
@@ -556,7 +753,7 @@ mod tests {
     #[test]
     fn body_text_is_courier_prime_and_headings_cuomotype() {
         let ctx = egui::Context::default();
-        install(&ctx);
+        install(&ctx, egui::ThemePreference::Light);
         // Fonts take effect at the start of a frame; nothing here paints.
         ctx.run_ui(egui::RawInput::default(), |_| {})
             .drop_without_applying_deltas();
@@ -576,7 +773,7 @@ mod tests {
         let mark = decode(MARK).expect("the embedded mark is a PNG");
         assert_eq!((mark.width, mark.height), (128, 128));
         let ctx = egui::Context::default();
-        install(&ctx);
+        install(&ctx, egui::ThemePreference::Light);
         let mut drawn = None;
         ctx.run_ui(egui::RawInput::default(), |ui| {
             let before = ui.min_rect().height();

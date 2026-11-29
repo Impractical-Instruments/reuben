@@ -333,7 +333,7 @@ fn keyboard(
             // MIDI 60 is C4.
             ui.weak(format!("from C{}", i16::from(*low_key) / 12 - 1));
         });
-        let keys = model::keys(*low_key, WHITE_KEYS);
+        let layout = model::keys(*low_key, WHITE_KEYS);
         let size = Vec2::new(WHITE_KEY.x * WHITE_KEYS as f32, WHITE_KEY.y);
         let (rect, response) = ui.allocate_exact_size(size, Sense::drag());
 
@@ -344,7 +344,7 @@ fn keyboard(
             .flatten()
             .and_then(|pos| {
                 let at = pos - rect.min;
-                model::key_at(&keys, at.x / WHITE_KEY.x, at.y / WHITE_KEY.y)
+                model::key_at(&layout, at.x / WHITE_KEY.x, at.y / WHITE_KEY.y)
             });
         if under != *held {
             if let Some(midi) = *held {
@@ -359,10 +359,10 @@ fn keyboard(
         let painter = ui.painter();
         let held = *held;
         let selection = ui.visuals().selection;
-        let keys_scheme = theme::scheme(ui.visuals()).keys;
+        let keys = theme::scheme(ui.visuals()).keys;
         // White keys first, so the black keys paint over the boundaries they straddle.
         for black in [false, true] {
-            for key in keys.iter().filter(|k| k.black == black) {
+            for key in layout.iter().filter(|k| k.black == black) {
                 let depth = if black { BLACK_DEPTH } else { 1.0 };
                 let key_rect = Rect::from_min_max(
                     rect.min + Vec2::new(key.left * WHITE_KEY.x, 0.0),
@@ -373,9 +373,9 @@ fn keyboard(
                 let (fill, edge) = if held == Some(key.midi) {
                     (selection.bg_fill, selection.stroke)
                 } else if black {
-                    (keys_scheme.black, Stroke::new(1.0, keys_scheme.edge))
+                    (keys.black, Stroke::new(1.0, keys.edge))
                 } else {
-                    (keys_scheme.white, Stroke::new(1.0, keys_scheme.edge))
+                    (keys.white, Stroke::new(1.0, keys.edge))
                 };
                 painter.rect(key_rect, 2.0, fill, edge, StrokeKind::Inside);
             }

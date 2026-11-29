@@ -121,7 +121,7 @@ fn main() -> eframe::Result {
         // The engine starts here rather than before `run_native` so a session whose window never
         // opens never takes the audio device or the ports.
         Box::new(|cc| {
-            theme::install(&cc.egui_ctx);
+            theme::install(&cc.egui_ctx, egui::ThemePreference::System);
             let wake = {
                 let ctx = cc.egui_ctx.clone();
                 move || ctx.request_repaint()

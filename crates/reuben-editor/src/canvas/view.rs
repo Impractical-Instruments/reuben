@@ -87,7 +87,7 @@ impl Scene<'_> {
             Color32::TRANSPARENT,
             Stroke::new(width, color),
         ));
-        let ring = Stroke::new(2.0, visuals.selection.stroke.color);
+        let ring = Stroke::new(2.0, theme::scheme(visuals).strong);
         for (port, verdict) in wiring.verdicts {
             if verdict.is_none() {
                 let b = &self.graph.boxes[port.node];
@@ -144,7 +144,7 @@ impl Scene<'_> {
             b.problems.iter().chain(extra.map(|(_, p)| p))
         };
         let outline = if selected {
-            Stroke::new(2.0, visuals.selection.stroke.color)
+            Stroke::new(2.0, theme::scheme(visuals).strong)
         } else if problems().any(|p| p.error) {
             Stroke::new(1.5, visuals.error_fg_color)
         } else if problems().next().is_some() {
