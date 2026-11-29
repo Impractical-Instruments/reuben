@@ -51,7 +51,8 @@ STEP_COLS = 16  # a gate-step lane lays out as a full-width row, wrapping past t
 
 # The widget vocabulary this target renders (the shipped kinds). Everything else in
 # the superset vocabulary — the reserved/web-only kinds ("xy-pad", "grid", "visualizer",
-# "keyboard") and any unknown name — is skipped loudly by the resolver.
+# "keyboard"), "selector" (an enum's variants: TouchOSC has no string-sending control here) and
+# any unknown name — is skipped loudly by the resolver.
 SHIPPED_WIDGETS = {"fader", "radial", "param-toggle", "note-toggle", "chord-button"}
 
 # Widget kinds that ARE their own resolution kind; everything else ("fader", "radial", and any

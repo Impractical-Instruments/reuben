@@ -9,7 +9,7 @@ use crate::authoring::{Boundary, PortInfo};
 use crate::surface::SurfaceControl;
 
 /// Every widget kind the surface schema names, drawn or reserved.
-const WIDGETS: [&str; 9] = [
+const WIDGETS: [&str; 10] = [
     "fader",
     "radial",
     "param-toggle",
@@ -19,6 +19,7 @@ const WIDGETS: [&str; 9] = [
     "grid",
     "visualizer",
     "keyboard",
+    "selector",
 ];
 
 /// One screen control checked against its interface input, with the defaults filled in and the
@@ -61,6 +62,11 @@ pub fn clamp(value: f64, min: Option<f64>, max: Option<f64>) -> f64 {
     max.map_or(value, |max| value.min(max))
 }
 
+/// Whether a `selector` can drive this input: an enum with at least one variant to pick.
+pub fn picks_a_variant(port: &PortInfo) -> bool {
+    port.kind == "enum" && !port.variants.is_empty()
+}
+
 /// Whether a value control can drive this input: a held scalar, an integer, or a signal with a
 /// declared range. A signal with none is audio.
 pub fn takes_a_value(port: &PortInfo) -> bool {
@@ -74,12 +80,14 @@ pub fn takes_a_value(port: &PortInfo) -> bool {
 /// Whether a `widget` from [`WIDGETS`] can drive `port`. A value widget sends a number and a note
 /// widget sends a note, so each needs the input kind that takes one. A `grid` is a field of cells
 /// that are steps or pads, so it takes either; a `visualizer` shows its input and sends nothing.
+/// A `selector` sends one of an enum's variants, so it needs an enum that has some.
 fn fits(widget: &str, port: &PortInfo) -> bool {
     match widget {
         "fader" | "radial" | "param-toggle" | "xy-pad" => takes_a_value(port),
         "note-toggle" | "chord-button" | "keyboard" => port.kind == "message",
         "grid" => takes_a_value(port) || port.kind == "message",
         "visualizer" => true,
+        "selector" => picks_a_variant(port),
         // Unreachable while every widget in `WIDGETS` has an arm above: an unknown widget is
         // refused before this. A widget added there without one fits nothing until it gets one.
         _ => false,
@@ -102,6 +110,7 @@ pub fn check_screen_control(
     let widget = match control.widget.as_deref() {
         Some(widget) => widget,
         None if port.channel.is_none() && takes_a_value(port) => "fader",
+        None if picks_a_variant(port) => "selector",
         None => {
             return Err(format!(
                 "surface control `{label}` binds `{bind}` ({}) with no `widget`, and that input \
@@ -215,6 +224,7 @@ mod tests {
                 {"name": "notes", "kind": "message"},
                 {"name": "mode", "kind": "enum", "variants": ["a", "b"]},
                 {"name": "audio", "kind": "signal"},
+                {"name": "blank", "kind": "enum"},
             ],
             "outputs": [],
         }))
@@ -261,6 +271,10 @@ mod tests {
             ("level", "note-toggle", "value"),
             ("level", "chord-button", "value"),
             ("mode", "grid", "enum"),
+            ("level", "selector", "value"),
+            ("notes", "selector", "message"),
+            ("audio", "selector", "signal"),
+            ("blank", "selector", "enum"),
         ] {
             let c = control(&format!(
                 r#"{{"bind":"{bind}","widget":"{widget}","note":60,"degree":1}}"#
@@ -281,9 +295,28 @@ mod tests {
             r#"{"bind":"level","widget":"param-toggle"}"#,
             r#"{"bind":"notes","widget":"note-toggle","note":60}"#,
             r#"{"bind":"notes","widget":"chord-button","degree":2}"#,
+            r#"{"bind":"mode","widget":"selector"}"#,
         ] {
             check_screen_control(&control(json), &boundary()).expect(json);
         }
+    }
+
+    #[test]
+    fn an_enum_control_with_no_widget_is_a_selector_with_no_range_or_payload() {
+        let c = control(r#"{"bind":"mode","min":0,"max":1,"note":60,"degree":1}"#);
+        let (screen, warnings) = check_screen_control(&c, &boundary()).expect("ok");
+        assert_eq!(screen.widget, "selector");
+        assert_eq!(screen.label, "Mode");
+        assert_eq!((screen.min, screen.max), (None, None));
+        assert_eq!((screen.note, screen.degree), (None, None));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn an_enum_with_no_variants_has_no_default_widget() {
+        let error = check_screen_control(&control(r#"{"bind":"blank"}"#), &boundary())
+            .expect_err("no variant to pick");
+        assert!(error.contains("no default widget"), "{error}");
     }
 
     #[test]

@@ -31,6 +31,9 @@ such a host with no emit step; only the `.tosc` needs regenerating.
   same `/in` port).
 - **Reserved** (format-allowed, web-only, **not built**): `xy-pad`, `grid`, `visualizer`,
   `keyboard`.
+- **Selector** (`selector`): picks one of an enum pipe's variants, sending the variant's symbol.
+  The default widget for an enum pipe. Drawn by the desktop editor's panel; TouchOSC skips it
+  (no string-sending control yet).
 
 **The TouchOSC skip table** — `emit` never fails silently; each dropped control gets one stderr
 warning naming it: a reserved/web-only/unknown `widget`; a `bind` naming no pipe; a message
