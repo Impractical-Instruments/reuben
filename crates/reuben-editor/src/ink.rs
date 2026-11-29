@@ -8,7 +8,7 @@ use eframe::egui::{
     Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, Vec2,
 };
 
-use crate::theme::{over, KindStyle, Pattern};
+use crate::theme::{over, KindStyle, Pattern, Scheme};
 
 /// Samples per input segment, so a long segment cannot allocate without bound.
 const MAX_SUBDIVISIONS: usize = 256;
@@ -16,6 +16,11 @@ const MAX_SUBDIVISIONS: usize = 256;
 /// The length of one undulation of the wobble, in canvas units: long enough that the line sways
 /// rather than fuzzes at the zooms that ink in full.
 pub const WOBBLE_WAVELENGTH: f32 = 16.0;
+
+/// How far card and cable ink strays from true, in canvas units: half a point at the farthest zoom
+/// that still inks with `Full` detail (12-point text shrunk to 5), so at every such zoom it is the
+/// same and zooming never re-inks a line. Under half a point the ink reads as a ruled line.
+pub const WOBBLE: f32 = 0.5 * 12.0 / 5.0;
 
 /// Undulations along one line, so a very long line cannot allocate its knots without bound.
 const MAX_TURNS: usize = 4096;
@@ -413,6 +418,21 @@ pub fn card(painter: &Painter, path: &CardPath, seed: u64, fill: Color32, ink: S
     }
 }
 
+/// [`card_path`] at [`WOBBLE`] then [`card`], for a caller that paints at one place and does not
+/// keep the path.
+pub fn card_at(
+    painter: &Painter,
+    rect: Rect,
+    seed: u64,
+    radius: f32,
+    fill: Color32,
+    ink: Stroke,
+    pen: Pen,
+) {
+    let path = card_path(rect, seed, WOBBLE, radius);
+    card(painter, &path, seed, fill, ink, pen);
+}
+
 /// `line` with its first and last points pushed `by` further out along its end segments.
 fn extend(line: &[Pos2], by: f32) -> Vec<Pos2> {
     let mut out = line.to_vec();
@@ -431,6 +451,92 @@ fn extend(line: &[Pos2], by: f32) -> Vec<Pos2> {
     out[0] += outward(line[1], line[0]);
     out[n - 1] += outward(line[n - 2], line[n - 1]);
     out
+}
+
+/// Ticks round a knob: one at each end of its sweep and nine between.
+const KNOB_TICKS: usize = 11;
+
+/// A knob turns through this much of a circle, centred on straight up.
+pub const KNOB_SWEEP: f32 = 1.5 * std::f32::consts::PI;
+
+/// A knob's ink, in points; hovered it is [`KNOB_HOVER_INK`] times thicker.
+const KNOB_INK: f32 = 1.5;
+const KNOB_HOVER_INK: f32 = 1.3;
+
+/// A knob's cap, as a share of its body's radius.
+const KNOB_CAP: f32 = 0.35;
+
+/// How far a tick starts and ends outside a knob's body, in points.
+const TICK_FROM: f32 = 2.0;
+const TICK_TO: f32 = 4.5;
+
+/// How far past a knob's body its ink can reach, ticks and their width included, so a caller can
+/// size the body to leave this much inside its cell.
+pub const KNOB_REACH: f32 = TICK_TO + KNOB_INK * KNOB_HOVER_INK / 2.0 + 0.5;
+
+/// A knob at `center`: an inked body of `radius`, [`KNOB_TICKS`] ticks outside it over
+/// [`KNOB_SWEEP`], a coral cap, and a pointer from the cap to the rim at
+/// `turn` (0 to 1) through the sweep. Everything reaches `radius + TICK_TO` plus half its ink from
+/// `center`. The wobble is a function of `seed` alone, so only the pointer moves with `turn`.
+pub fn knob(
+    painter: &Painter,
+    center: Pos2,
+    radius: f32,
+    turn: f32,
+    seed: u64,
+    scheme: &Scheme,
+    hovered: bool,
+) {
+    let pen = Pen {
+        detail: Detail::Full,
+        zoom: 1.0,
+    };
+    let width = if hovered {
+        KNOB_INK * KNOB_HOVER_INK
+    } else {
+        KNOB_INK
+    };
+    let ink = Stroke::new(width, scheme.strong);
+    let at = |angle: f32, r: f32| center + r * Vec2::new(angle.sin(), -angle.cos());
+    let angle = |t: f32| (t - 0.5) * KNOB_SWEEP;
+
+    let body = Rect::from_center_size(center, Vec2::splat(2.0 * radius));
+    card_at(painter, body, seed, radius, scheme.card, ink, pen);
+
+    for i in 0..KNOB_TICKS {
+        let a = angle(i as f32 / (KNOB_TICKS - 1) as f32);
+        let tick = [at(a, radius + TICK_FROM), at(a, radius + TICK_TO)];
+        stroke(
+            painter,
+            &tick,
+            seed.wrapping_add(1 + i as u64),
+            width,
+            scheme.strong,
+            pen,
+        );
+    }
+
+    let a = angle(turn.clamp(0.0, 1.0));
+    let pointer = wobble(&[center, at(a, radius)], seed.wrapping_add(100), WOBBLE);
+    stroke(
+        painter,
+        &pointer,
+        seed.wrapping_add(100),
+        width,
+        scheme.strong,
+        pen,
+    );
+
+    let cap = Rect::from_center_size(center, Vec2::splat(2.0 * radius * KNOB_CAP));
+    card_at(
+        painter,
+        cap,
+        seed.wrapping_add(101),
+        radius * KNOB_CAP,
+        scheme.coral,
+        ink,
+        pen,
+    );
 }
 
 /// A soft-edged fill behind a card at `rect`, reaching `spread` past it and fading out over that

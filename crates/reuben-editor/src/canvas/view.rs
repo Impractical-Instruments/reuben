@@ -31,14 +31,6 @@ const UNSELECTED_WIRE: f32 = 0.2;
 /// How much of its colour an input keeps while a wire is drawn that it does not take.
 const REFUSING_PORT: f32 = 0.25;
 
-/// The least wobble on screen, in points; under it the ink reads as a ruled line.
-const MIN_WOBBLE: f32 = 0.5;
-
-/// How far card and cable ink strays from true, in canvas units: the screen floor at the
-/// farthest zoom that still inks with `Full` detail, so at every zoom that does it is the same
-/// and zooming never re-inks a line.
-const WOBBLE: f32 = MIN_WOBBLE * TEXT_SIZE / MIN_TEXT;
-
 /// How far the ink of the widest cable a click can meet, a Signal cable touching a selected box,
 /// reaches from its unwobbled curve at `zoom`, in canvas units: its half-width, its outline's
 /// point on screen, and the wobble. Zoomed far out the one-point width floor makes it wider on
@@ -46,7 +38,7 @@ const WOBBLE: f32 = MIN_WOBBLE * TEXT_SIZE / MIN_TEXT;
 pub(super) fn cable_reach(zoom: f32) -> f32 {
     // Widths are the same in every scheme.
     let signal = theme::LIGHT.kind_style(super::PortKind::Signal).width;
-    signal * WIRE_WIDTH * TOUCHING_WIRE / 2.0 + 1.0 / zoom + WOBBLE
+    signal * WIRE_WIDTH * TOUCHING_WIRE / 2.0 + 1.0 / zoom + ink::WOBBLE
 }
 
 /// How much heavier a selected card's ink is than a resting one's.
@@ -408,7 +400,7 @@ fn card_ink(zoom: f32, selected: bool, worst: Option<Color32>, strong: Color32) 
     Stroke::new(width, worst.unwrap_or(strong))
 }
 
-/// How the ink is drawn at one zoom: the pen, and the wobble in canvas units, which is [`WOBBLE`]
+/// How the ink is drawn at one zoom: the pen, and the wobble in canvas units, which is [`ink::WOBBLE`]
 /// at every zoom inked with `Full` detail and none under it.
 struct Ink {
     pen: ink::Pen,
@@ -423,7 +415,7 @@ impl Ink {
             Detail::Full
         };
         let amplitude = match detail {
-            Detail::Full => WOBBLE,
+            Detail::Full => ink::WOBBLE,
             Detail::Plain => 0.0,
         };
         Self {
@@ -819,7 +811,7 @@ mod tests {
         let joints = ink::cable_path(curve, seed, 0.0);
         let k = ((t * (joints.len() - 1) as f32) as usize).min(joints.len() - 2);
         let between = joints[k] + (joints[k + 1] - joints[k]) / 2.0;
-        let drawn = ink::cable_path(curve, seed, WOBBLE);
+        let drawn = ink::cable_path(curve, seed, ink::WOBBLE);
         let i = (0..drawn.len())
             .min_by(|&a, &b| {
                 drawn[a]

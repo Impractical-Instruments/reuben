@@ -6,7 +6,7 @@ use reuben_api::engine::ControlSendMessage;
 
 use super::model::{self, Control, Gesture, Kind, Panel, Shape, BLACK_DEPTH};
 use super::Setting;
-use crate::theme;
+use crate::{ink, theme};
 
 pub(super) const CELL_WIDTH: f32 = 72.0;
 const SLIDER_LENGTH: f32 = 96.0;
@@ -20,9 +20,6 @@ const WHITE_KEYS: usize = 15;
 /// The lowest and highest C the keyboard can start on, so its top key stays a MIDI note.
 const LOWEST_KEY: u8 = 0;
 const HIGHEST_LOW_KEY: u8 = 96;
-
-/// A knob turns through this much of a circle, centred on straight up.
-const KNOB_SWEEP: f32 = 1.5 * std::f32::consts::PI;
 
 /// Pointer travel, in points, that takes a knob across its whole range.
 const KNOB_TRAVEL: f32 = 160.0;
@@ -294,15 +291,16 @@ fn knob(ui: &mut egui::Ui, label: &str, kind: &Kind, value: &mut f64) {
                 *value = *rest;
             }
         }
-        let visuals = ui.style().interact(&response);
-        let painter = ui.painter();
-        let radius = rect.width() / 2.0 - 2.0;
-        painter.circle(rect.center(), radius, visuals.bg_fill, visuals.fg_stroke);
-        let angle = (unit_value as f32 - 0.5) * KNOB_SWEEP;
-        let tip = rect.center() + radius * Vec2::new(angle.sin(), -angle.cos());
-        painter.line_segment(
-            [rect.center(), tip],
-            Stroke::new(2.0, visuals.fg_stroke.color),
+        // Ticks reach TICK_TO past the body, and the wobble a little past that.
+        let radius = rect.width() / 2.0 - ink::KNOB_REACH;
+        ink::knob(
+            ui.painter(),
+            rect.center(),
+            radius,
+            unit_value as f32,
+            ink::seed(&[&format!("{:?}", response.id)]),
+            theme::scheme(ui.visuals()),
+            response.hovered() || response.dragged(),
         );
         ui.weak(readout(*value, *integer, unit));
     });
@@ -548,6 +546,73 @@ mod tests {
 
         assert_eq!(stage.setting, Setting::Value(0.25));
         assert_eq!(gestures, vec![Gesture::Set(0.25)]);
+    }
+
+    /// Every painted shape that is not text, flattened out of the layers.
+    fn inked(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Shape> {
+        fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(inner) => inner.iter().for_each(|s| flatten(s, out)),
+                egui::Shape::Text(_) | egui::Shape::Noop => {}
+                other => out.push(other.clone()),
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            flatten(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn the_knob_draws_within_its_cell() {
+        const LABEL: f32 = 18.0;
+        let cell = Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(CELL_WIDTH, LABEL + KNOB_DIAMETER + LABEL),
+        );
+        let knob_rect = Rect::from_min_size(Pos2::new(0.0, LABEL), Vec2::splat(KNOB_DIAMETER));
+        for (visuals, scheme) in [
+            (egui::Visuals::light(), &theme::LIGHT),
+            (egui::Visuals::dark(), &theme::DARK),
+        ] {
+            let control = Control {
+                bind: "x".to_string(),
+                label: "X".to_string(),
+                group: None,
+                kind: value_kind(Shape::Radial, 0.0, 1.0, 1.0, false),
+            };
+            let mut setting = Setting::at_rest(&control);
+            let mut low_key = 48;
+            let ctx = egui::Context::default();
+            ctx.set_visuals(visuals);
+            let mut drawn = Vec::new();
+            for _ in 0..2 {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 400.0))),
+                    ..Default::default()
+                };
+                let output = ctx.run_ui(input, |ui| {
+                    draw(ui, &control, &mut setting, false, &mut low_key);
+                });
+                drawn = inked(&output.shapes);
+                output.drop_without_applying_deltas();
+            }
+            assert!(!drawn.is_empty());
+            let mut cap = false;
+            for shape in &drawn {
+                let bounds = shape.visual_bounding_rect();
+                assert!(
+                    knob_rect.contains_rect(bounds),
+                    "{bounds:?} outside {knob_rect:?}"
+                );
+                assert!(cell.contains_rect(bounds));
+                if let egui::Shape::Path(path) = shape {
+                    cap |= path.fill == scheme.coral;
+                }
+            }
+            assert!(cap, "no coral cap among {} shapes", drawn.len());
+        }
     }
 
     #[test]
