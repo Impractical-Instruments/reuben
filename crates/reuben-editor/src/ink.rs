@@ -16,9 +16,9 @@ const MAX_SUBDIVISIONS: usize = 64;
 /// How far the full-detail stroke's width swings either side of the nominal width.
 const WIDTH_SWING: f32 = 0.25;
 
-/// The length of one swell of the width, in points. The same for every width, so a fill and the
-/// wider outline under it, given the same seed, swell together and the outline never thins out
-/// from under the fill.
+/// The length of one swell of the width, in canvas units, so a swell stays put on its line while
+/// the view zooms. The same for every width, so a fill and the wider outline under it, given the
+/// same seed, swell together and the outline never thins out from under the fill.
 const SWING_WAVELENGTH: f32 = 18.0;
 
 /// Whether a stroke is inked by hand or drawn plain (the zoomed-out fallback).
@@ -26,6 +26,14 @@ const SWING_WAVELENGTH: f32 = 18.0;
 pub enum Detail {
     Full,
     Plain,
+}
+
+/// How strokes are inked at one view: their detail, and the zoom that maps canvas lengths
+/// along a line onto the screen points it arrives in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pen {
+    pub detail: Detail,
+    pub zoom: f32,
 }
 
 /// FNV-1a over the parts, with a separator byte so `["ab","c"]` differs from `["a","bc"]`.
@@ -89,31 +97,32 @@ pub fn wobble(points: &[Pos2], seed: u64, amplitude: f32) -> Vec<Pos2> {
 /// Paints `points` as an inked line, through the points as given: the caller wobbles them, in
 /// canvas units, before mapping them to screen. `Full` swings the width along the line; `Plain`
 /// holds it constant.
-pub fn stroke(
-    painter: &Painter,
-    points: &[Pos2],
-    seed: u64,
-    width: f32,
-    color: Color32,
-    detail: Detail,
-) {
-    match detail {
+pub fn stroke(painter: &Painter, points: &[Pos2], seed: u64, width: f32, color: Color32, pen: Pen) {
+    match pen.detail {
         Detail::Plain => {
             painter.add(Shape::line(points.to_vec(), Stroke::new(width, color)));
         }
         Detail::Full => {
             let feather = 1.0 / painter.pixels_per_point();
-            if let Some(mesh) = ribbon(points, seed, width, color, feather) {
+            let wavelength = SWING_WAVELENGTH * pen.zoom;
+            if let Some(mesh) = ribbon(points, seed, width, color, feather, wavelength) {
                 painter.add(Shape::mesh(mesh));
             }
         }
     }
 }
 
-/// A triangle strip along `line`, its half-width swinging by [`WIDTH_SWING`] on a seeded sine,
-/// with a `feather`-wide fade to transparent along both sides as egui's own lines have, so the
+/// A triangle strip along `line`, its half-width swinging by [`WIDTH_SWING`] on a seeded sine of
+/// `wavelength`, with a `feather`-wide fade to transparent along both sides as egui's own lines have, so the
 /// switch to a `Plain` line does not change its edge. Thinner than `feather`, it fades instead.
-fn ribbon(line: &[Pos2], seed: u64, width: f32, color: Color32, feather: f32) -> Option<Mesh> {
+fn ribbon(
+    line: &[Pos2],
+    seed: u64,
+    width: f32,
+    color: Color32,
+    feather: f32,
+    wavelength: f32,
+) -> Option<Mesh> {
     if line.len() < 2 {
         return None;
     }
@@ -137,8 +146,7 @@ fn ribbon(line: &[Pos2], seed: u64, width: f32, color: Color32, feather: f32) ->
         let dir = (after - before).normalized();
         let dir = if dir.is_finite() { dir } else { Vec2::X };
         let normal = Vec2::new(-dir.y, dir.x);
-        let swing =
-            1.0 + WIDTH_SWING * (phase + along / SWING_WAVELENGTH * std::f32::consts::TAU).sin();
+        let swing = 1.0 + WIDTH_SWING * (phase + along / wavelength * std::f32::consts::TAU).sin();
         let inner = ((width * swing - feather) * 0.5).max(0.0);
         let outer = inner + feather;
         for (offset, color) in [
@@ -284,33 +292,49 @@ pub fn card_path(rect: Rect, seed: u64, amplitude: f32, radius: f32) -> CardPath
 }
 
 /// Paints a card from its outline, already on screen: the fill, then each edge in `ink`, the
-/// bottom and right [`HEAVY_EDGE`] times heavier, then with `Full` the hatch.
-pub fn card(
-    painter: &Painter,
-    path: &CardPath,
-    seed: u64,
-    fill: Color32,
-    ink: Stroke,
-    detail: Detail,
-) {
+/// bottom and right [`HEAVY_EDGE`] times heavier, then with `Full` the hatch. Each edge runs half
+/// its own width past its ends, so two edges meeting square at a corner leave no notch.
+pub fn card(painter: &Painter, path: &CardPath, seed: u64, fill: Color32, ink: Stroke, pen: Pen) {
     painter.add(Shape::convex_polygon(path.fill.clone(), fill, Stroke::NONE));
     for (i, edge) in path.edges.iter().enumerate() {
         let heavy = if i == 1 || i == 2 { HEAVY_EDGE } else { 1.0 };
+        let width = ink.width * heavy;
+        let edge = extend(edge, width / 2.0);
         stroke(
             painter,
-            edge,
+            &edge,
             seed.wrapping_add(i as u64),
-            ink.width * heavy,
+            width,
             ink.color,
-            detail,
+            pen,
         );
     }
-    if detail == Detail::Full {
+    if pen.detail == Detail::Full {
         let tick = Stroke::new(ink.width * 0.7, ink.color);
         for &segment in &path.hatch {
             painter.line_segment(segment, tick);
         }
     }
+}
+
+/// `line` with its first and last points pushed `by` further out along its end segments.
+fn extend(line: &[Pos2], by: f32) -> Vec<Pos2> {
+    let mut out = line.to_vec();
+    let n = out.len();
+    if n < 2 {
+        return out;
+    }
+    let outward = |from: Pos2, to: Pos2| {
+        let dir = (to - from).normalized();
+        if dir.is_finite() {
+            dir * by
+        } else {
+            Vec2::ZERO
+        }
+    };
+    out[0] += outward(line[1], line[0]);
+    out[n - 1] += outward(line[n - 2], line[n - 1]);
+    out
 }
 
 /// A soft-edged fill behind a card at `rect`, reaching `spread` past it and fading out over that
@@ -355,8 +379,10 @@ pub fn cable_path(curve: [Pos2; 4], seed: u64, amplitude: f32) -> Vec<Pos2> {
 
 /// Paints a cable along `path`, already on screen. The fill is `style.width * scale` wide, over an
 /// ink outline two points wider when the kind is `outlined`, then drawn in the kind's pattern.
-/// `dim` fades both. Pattern lengths are on screen, with floors that keep them readable however
-/// far out the view is.
+/// `dim` fades both. Pattern lengths are multiples of the on-screen width, which scales with the
+/// zoom down to the one-point floor on the width; under that the floors keep them readable, so
+/// zoomed far out the dashes, dots and ticks hold their screen size and slide a little as the
+/// view zooms.
 #[expect(clippy::too_many_arguments)]
 pub fn cable(
     painter: &Painter,
@@ -366,26 +392,19 @@ pub fn cable(
     ink: Color32,
     scale: f32,
     dim: f32,
-    detail: Detail,
+    pen: Pen,
 ) {
     let w = style.width * scale;
     let color = style.color.gamma_multiply(dim);
     if style.outlined {
-        stroke(
-            painter,
-            path,
-            seed,
-            w + 2.0,
-            ink.gamma_multiply(dim),
-            detail,
-        );
+        stroke(painter, path, seed, w + 2.0, ink.gamma_multiply(dim), pen);
     }
     match style.pattern {
-        Pattern::Solid => stroke(painter, path, seed, w, color, detail),
+        Pattern::Solid => stroke(painter, path, seed, w, color, pen),
         Pattern::Dashed => {
             let runs = dashes(path, (4.0 * w).max(5.0), (2.5 * w).max(3.0));
             for (k, run) in runs.iter().enumerate() {
-                stroke(painter, run, seed.wrapping_add(k as u64), w, color, detail);
+                stroke(painter, run, seed.wrapping_add(k as u64), w, color, pen);
             }
         }
         Pattern::Dotted => {
@@ -394,7 +413,7 @@ pub fn cable(
             }
         }
         Pattern::Striped => {
-            stroke(painter, path, seed, w, color, detail);
+            stroke(painter, path, seed, w, color, pen);
             let reach = (1.5 * w).max(2.0);
             let tick = Stroke::new((0.6 * w).max(0.8), color);
             for (p, dir) in along(path, (5.0 * w).max(6.0)) {
@@ -413,7 +432,7 @@ pub fn cable(
                     seed.wrapping_add(k as u64),
                     thin,
                     color,
-                    detail,
+                    pen,
                 );
             }
         }
@@ -570,7 +589,7 @@ mod tests {
     fn a_ribbon_indexes_only_its_own_vertices() {
         for width in [0.3, 1.0, 4.0] {
             let mesh =
-                ribbon(&wobble(&pts(), 7, 2.0), 7, width, Color32::RED, 1.0).expect("a mesh");
+                ribbon(&wobble(&pts(), 7, 2.0), 7, width, Color32::RED, 1.0, 18.0).expect("a mesh");
             assert_eq!(mesh.indices.len() % 3, 0);
             let n = mesh.vertices.len() as u32;
             assert!(

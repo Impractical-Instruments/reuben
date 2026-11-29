@@ -27,14 +27,16 @@ const UNSELECTED_WIRE: f32 = 0.2;
 /// How much of its colour an input keeps while a wire is drawn that it does not take.
 const REFUSING_PORT: f32 = 0.25;
 
-/// How far a card's ink strays from true, in canvas units, before the screen floor.
-const CARD_WOBBLE: f32 = 0.8;
-
-/// How far a cable's ink strays from its curve, in canvas units, before the screen floor.
-const CABLE_WOBBLE: f32 = 0.8;
-
 /// The least wobble on screen, in points; under it the ink reads as a ruled line.
 const MIN_WOBBLE: f32 = 0.5;
+
+/// How far card and cable ink strays from true, in canvas units: the screen floor at the
+/// farthest zoom that still inks with `Full` detail, so at every zoom that does it is the same
+/// and zooming never re-inks a line.
+const WOBBLE: f32 = MIN_WOBBLE * TEXT_SIZE / MIN_TEXT;
+
+/// How much heavier a selected card's ink is than a resting one's.
+const SELECTED_INK: f32 = 1.6;
 
 /// A card's ink width in canvas units; never thinner than a point on screen.
 const CARD_INK: f32 = 1.2;
@@ -113,7 +115,7 @@ impl Scene<'_> {
         let port = &b.outputs[wiring.from.port];
         let from = output_pos(b, self.rects[wiring.from.node], wiring.from.port);
         let seed = ink::seed(&[&ids[wiring.from.node], &port.name]);
-        let path: Vec<Pos2> = ink::cable_path(curve(from, wiring.to), seed, ink.cable)
+        let path: Vec<Pos2> = ink::cable_path(curve(from, wiring.to), seed, ink.amplitude)
             .into_iter()
             .map(|p| self.at(p))
             .collect();
@@ -127,7 +129,7 @@ impl Scene<'_> {
             scheme.strong,
             width,
             1.0,
-            ink.detail,
+            ink.pen,
         );
         let ring = Stroke::new(2.0, theme::scheme(visuals).strong);
         for (port, verdict) in wiring.verdicts {
@@ -193,7 +195,7 @@ impl Scene<'_> {
                 scheme.strong,
                 scale,
                 dim,
-                ink.detail,
+                ink.pen,
             );
         }
     }
@@ -222,21 +224,22 @@ impl Scene<'_> {
             let extra = (self.extra.iter()).filter(|(j, _)| *j == i);
             b.problems.iter().chain(extra.map(|(_, p)| p))
         };
-        let width = (CARD_INK * zoom).max(1.0);
-        let outline = if problems().any(|p| p.error) {
-            Stroke::new(width, visuals.error_fg_color)
+        let selected = self.selected.contains(&i);
+        let worst = if problems().any(|p| p.error) {
+            Some(visuals.error_fg_color)
         } else if problems().next().is_some() {
-            Stroke::new(width, visuals.warn_fg_color)
+            Some(visuals.warn_fg_color)
         } else {
-            Stroke::new(width, scheme.strong)
+            None
         };
-        if self.selected.contains(&i) {
+        let outline = card_ink(zoom, selected, worst, scheme.strong);
+        if selected {
             let screen = self.camera.rect_to_screen(self.origin, rect);
             ink::halo(painter, screen, scheme.selection, HALO * zoom);
         }
         let seed = ink::seed(&[id]);
         let card = cache.card(rect, radius, seed, ink).map(|p| self.at(p));
-        ink::card(painter, &card, seed, fill, outline, ink.detail);
+        ink::card(painter, &card, seed, fill, outline, ink.pen);
 
         let font = FontId::monospace(TEXT_SIZE * zoom);
         let legible = font.size >= MIN_TEXT;
@@ -342,36 +345,41 @@ impl Scene<'_> {
     }
 }
 
-/// How the ink is drawn at one zoom: its detail, and its wobble in canvas units. The wobble is
-/// worked out from the zoom rounded to an eighth of an octave, so a zoom gesture re-inks at most
-/// once per step rather than every frame.
-pub struct Ink {
-    detail: Detail,
-    bucket: i32,
+/// A card's outline: in the colour of the worst problem on it, if any, else in `strong` ink; a
+/// point wide at least, and [`SELECTED_INK`] times heavier when selected.
+fn card_ink(zoom: f32, selected: bool, worst: Option<Color32>, strong: Color32) -> Stroke {
+    let width = (CARD_INK * zoom).max(1.0);
+    let width = if selected {
+        width * SELECTED_INK
+    } else {
+        width
+    };
+    Stroke::new(width, worst.unwrap_or(strong))
+}
+
+/// How the ink is drawn at one zoom: the pen, and the wobble in canvas units, which is [`WOBBLE`]
+/// at every zoom inked with `Full` detail and none under it.
+struct Ink {
+    pen: ink::Pen,
     dark: bool,
-    card: f32,
-    cable: f32,
+    amplitude: f32,
 }
 
 impl Ink {
     fn new(zoom: f32, dark: bool) -> Self {
-        let bucket = (zoom.log2() * 8.0).round() as i32;
-        let floor = MIN_WOBBLE / 2f32.powf(bucket as f32 / 8.0);
         let detail = if TEXT_SIZE * zoom < MIN_TEXT {
             Detail::Plain
         } else {
             Detail::Full
         };
-        let amplitude = |base: f32| match detail {
-            Detail::Full => base.max(floor),
+        let amplitude = match detail {
+            Detail::Full => WOBBLE,
             Detail::Plain => 0.0,
         };
         Self {
-            detail,
-            bucket,
+            pen: ink::Pen { detail, zoom },
             dark,
-            card: amplitude(CARD_WOBBLE),
-            cable: amplitude(CABLE_WOBBLE),
+            amplitude,
         }
     }
 
@@ -379,8 +387,7 @@ impl Ink {
         Key {
             seed,
             shape: shape.map(|v| (v / QUANTUM).round() as i32),
-            bucket: self.bucket,
-            plain: self.detail == Detail::Plain,
+            plain: self.pen.detail == Detail::Plain,
             dark: self.dark,
         }
     }
@@ -395,7 +402,6 @@ const QUANTUM: f32 = 0.5;
 struct Key {
     seed: u64,
     shape: [i32; 3],
-    bucket: i32,
     plain: bool,
     dark: bool,
 }
@@ -447,7 +453,7 @@ impl Paths {
         let key = ink.key(seed, [size.x, size.y, radius]);
         let path = self.cards.get(key, || {
             let at_zero = Rect::from_min_size(Pos2::ZERO, size);
-            Arc::new(ink::card_path(at_zero, seed, ink.card, radius))
+            Arc::new(ink::card_path(at_zero, seed, ink.amplitude, radius))
         });
         path.map(|p| p + rect.min.to_vec2())
     }
@@ -460,7 +466,7 @@ impl Paths {
         let key = ink.key(seed, [offset.x, offset.y, 0.0]);
         let inked = self.cables.get(key, || {
             let relative = curve.map(|p| p - from.to_vec2());
-            Arc::new((offset, ink::cable_path(relative, seed, ink.cable)))
+            Arc::new((offset, ink::cable_path(relative, seed, ink.amplitude)))
         });
         let (inked_for, points) = &*inked;
         let drift = offset - *inked_for;
@@ -504,10 +510,6 @@ fn identity(item: &Item) -> String {
 mod tests {
     use super::*;
 
-    fn curve_between(from: Pos2, to: Pos2) -> [Pos2; 4] {
-        curve(from, to)
-    }
-
     #[test]
     fn moving_one_card_reinks_only_its_own_cables() {
         let ink = Ink::new(1.0, false);
@@ -517,14 +519,14 @@ mod tests {
             Pos2::new(200.0, 40.0),
             Pos2::new(400.0, 0.0),
         );
-        let ab = paths.cable(curve_between(a, b), 1, &ink);
-        let bc = paths.cable(curve_between(b, c), 2, &ink);
+        let ab = paths.cable(curve(a, b), 1, &ink);
+        let bc = paths.cable(curve(b, c), 2, &ink);
         paths.turn();
 
         // `c` moves; the cable into it is inked afresh, the one between `a` and `b` is the same.
         let moved = c + Vec2::new(30.0, 25.0);
-        assert_eq!(paths.cable(curve_between(a, b), 1, &ink), ab);
-        let bc_moved = paths.cable(curve_between(b, moved), 2, &ink);
+        assert_eq!(paths.cable(curve(a, b), 1, &ink), ab);
+        let bc_moved = paths.cable(curve(b, moved), 2, &ink);
         assert_ne!(bc_moved.len(), 0);
         assert_eq!(bc_moved.first(), Some(&b));
         assert!((*bc_moved.last().expect("points") - moved).length() < 1e-3);
@@ -544,8 +546,8 @@ mod tests {
         }
 
         let (from, to) = (Pos2::new(0.0, 0.0), Pos2::new(150.0, 60.0));
-        let cable = paths.cable(curve_between(from, to), 3, &ink);
-        let moved = paths.cable(curve_between(from + by, to + by), 3, &ink);
+        let cable = paths.cable(curve(from, to), 3, &ink);
+        let moved = paths.cable(curve(from + by, to + by), 3, &ink);
         for (p, q) in cable.iter().zip(&moved) {
             assert!((*p + by - *q).length() < 1e-3);
         }
@@ -561,5 +563,39 @@ mod tests {
         assert_eq!(paths.cards.last.len(), 1);
         paths.turn();
         assert!(paths.cards.last.is_empty());
+    }
+    #[test]
+    fn zooming_while_inked_in_full_leaves_every_line_where_it_was() {
+        let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(120.0, 80.0));
+        let (from, to) = (Pos2::new(0.0, 0.0), Pos2::new(150.0, 60.0));
+        let near = Ink::new(MIN_TEXT / TEXT_SIZE + 0.01, false);
+        let mut drawn = None;
+        for zoom in [near.pen.zoom, 0.5, 0.55, 0.6, 1.0, 3.0] {
+            let ink = Ink::new(zoom, false);
+            assert_eq!(ink.pen.detail, Detail::Full, "{zoom}");
+            let mut paths = Paths::default();
+            let now = (
+                paths.card(rect, 0.0, 9, &ink),
+                paths.cable(curve(from, to), 3, &ink),
+            );
+            assert_eq!(
+                *drawn.get_or_insert_with(|| now.clone()),
+                now,
+                "at zoom {zoom}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_selected_card_is_inked_heavier_in_its_problems_colour() {
+        let strong = Color32::BLACK;
+        let rest = card_ink(1.0, false, None, strong);
+        let picked = card_ink(1.0, true, None, strong);
+        assert_eq!(picked.color, strong);
+        assert!((picked.width - rest.width * SELECTED_INK).abs() < 1e-6);
+        let failing = card_ink(1.0, true, Some(Color32::RED), strong);
+        assert_eq!(failing, Stroke::new(picked.width, Color32::RED));
+        // Zoomed far out the one-point floor still leaves the selection heavier.
+        assert!(card_ink(0.1, true, None, strong).width > card_ink(0.1, false, None, strong).width);
     }
 }
