@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use eframe::egui::{
     self, Color32, ColorImage, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
-    IconData, RichText, Stroke, Style, TextStyle, TextureFilter, TextureId, TextureOptions, Theme,
-    Vec2, Visuals,
+    IconData, RichText, Stroke, Style, TextStyle, TextureFilter, TextureId, TextureOptions,
+    TextureWrapMode, Theme, Vec2, Visuals,
 };
 
 use crate::canvas::PortKind;
@@ -22,6 +22,11 @@ use crate::canvas::PortKind;
 const ICON: &[u8] = include_bytes!("../assets/logo/icon-256.png");
 /// Twice the largest size [`logo`] is drawn at, for 2x displays.
 const MARK: &[u8] = include_bytes!("../assets/logo/mark-128.png");
+
+// The site's paper grain, a seamless 512 px tile; see `assets/paper/PROVENANCE.txt`.
+const PAPER: &[u8] = include_bytes!("../assets/paper/paper.png");
+/// Texels per side of [`PAPER`].
+const PAPER_SIZE: f32 = 512.0;
 
 const DISPLAY: &str = "cuomotype";
 const BODY: &str = "courier-prime";
@@ -36,6 +41,13 @@ pub struct Scheme {
     pub strong: Color32,
     pub weak: Color32,
     pub paper: Color32,
+    /// Whether [`paint_paper`] lays the paper texture behind the panels. If so, `paper` is not
+    /// painted: the texture is.
+    pub paper_texture: bool,
+    /// The texture's darkest tone: what a translucent ground is laid over, worst case.
+    // Read only by the contrast tests, which flatten translucent grounds onto it.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub paper_darkest: Color32,
     /// A sheet laid on the paper: node boxes, menus, text fields.
     pub card: Color32,
     /// The canvas's ground.
@@ -122,7 +134,7 @@ mod light {
     pub const CARD: Color32 = rgb(0xFD, 0xFC, 0xF9);
     // The site's wash, `rgba(117, 155, 174, 0.16)`, flattened onto the paper.
     pub const WASH: Color32 = rgb(0xE3, 0xE7, 0xE5);
-    pub const RUST: Color32 = rgb(0xBC, 0x4C, 0x26);
+    pub const RUST: Color32 = rgb(0xB0, 0x44, 0x20);
     // The site's blue, darkened from `#2076a3`.
     pub const BLUE: Color32 = rgb(0x18, 0x5D, 0x85);
     pub const ERROR: Color32 = rgb(0xB0, 0x10, 0x2E);
@@ -150,14 +162,18 @@ pub static LIGHT: Scheme = Scheme {
     strong: light::STRONG,
     weak: light::WEAK,
     paper: rgb(0xF7, 0xF5, 0xEF),
+    paper_texture: true,
+    paper_darkest: rgb(0xE4, 0xE4, 0xE4),
     card: light::CARD,
-    wash: light::WASH,
+    // The site's wash, `rgba(117, 155, 174, 0.16)`, laid over the paper texture; the channels are
+    // premultiplied by the 41/255 alpha, which `from_rgba_unmultiplied` cannot do in a static.
+    wash: Color32::from_rgba_premultiplied(19, 25, 28, 41),
     stripe: rgb(0xF0, 0xED, 0xE4),
     button: rgb(0xEE, 0xEB, 0xE2),
     hover: rgb(0xE9, 0xE4, 0xD6),
     pressed: rgb(0xDD, 0xD6, 0xC3),
     // The site's band blue, darkened until a 1 px rule holds 3:1 against `wash`.
-    rule: rgb(0x5E, 0x7F, 0x8F),
+    rule: rgb(0x56, 0x77, 0x87),
     selection: SELECTION,
     selected: light::STRONG,
     field_selection: SELECTION,
@@ -172,10 +188,10 @@ pub static LIGHT: Scheme = Scheme {
         enumeration: rgb(0x6E, 0x4B, 0xA8),
         message: rgb(0x35, 0x6E, 0x23),
         harmony: rgb(0xB0, 0x30, 0x7A),
-        vocab: rgb(0x6E, 0x6A, 0x00),
+        vocab: rgb(0x66, 0x62, 0x00),
         text: rgb(0x7A, 0x4E, 0x2D),
-        arg: rgb(0x2B, 0x2B, 0x2B),
-        unknown: rgb(0x6B, 0x6B, 0x6B),
+        arg: rgb(0x18, 0x26, 0x3A),
+        unknown: rgb(0x64, 0x5E, 0x66),
     },
     pattern: PatternColors {
         ink: light::INK,
@@ -201,6 +217,8 @@ pub static DARK: Scheme = Scheme {
     strong: rgb(0xFF, 0xFF, 0xFF),
     weak: dark::WEAK,
     paper: dark::PAPER,
+    paper_texture: false,
+    paper_darkest: dark::PAPER,
     card: dark::CARD,
     wash: dark::WASH,
     stripe: rgb(0x1A, 0x28, 0x33),
@@ -267,6 +285,21 @@ pub fn install(ctx: &egui::Context, preference: egui::ThemePreference) {
     // egui falls back to dark when the OS reports no theme; the light scheme is the familiar one.
     ctx.options_mut(|o| o.fallback_theme = Theme::Light);
     ctx.set_theme(preference);
+    if let Some(paper) = decode(PAPER) {
+        let image = ColorImage::from_rgba_unmultiplied(
+            [paper.width as usize, paper.height as usize],
+            &paper.rgba,
+        );
+        let options = TextureOptions {
+            wrap_mode: TextureWrapMode::Repeat,
+            ..TextureOptions::LINEAR
+        };
+        let texture = ctx.load_texture("paper", image, options);
+        ctx.data_mut(|d| {
+            d.insert_temp(paper_id(), texture.id());
+            d.insert_temp(egui::Id::new("theme-paper-handle"), texture);
+        });
+    }
     if let Some(mark) = decode(MARK) {
         let image = ColorImage::from_rgba_unmultiplied(
             [mark.width as usize, mark.height as usize],
@@ -285,6 +318,32 @@ pub fn install(ctx: &egui::Context, preference: egui::ThemePreference) {
             d.insert_temp(egui::Id::new("theme-logo-handle"), texture);
         });
     }
+}
+
+fn paper_id() -> egui::Id {
+    egui::Id::new("theme-paper")
+}
+
+/// Tile the paper texture across the screen, behind every panel, when the active scheme has one.
+/// Paints nothing on a context [`install`] has not set up.
+pub fn paint_paper(ctx: &egui::Context) {
+    if !scheme(&ctx.global_style().visuals).paper_texture {
+        return;
+    }
+    let Some(texture) = ctx.data(|d| d.get_temp::<TextureId>(paper_id())) else {
+        return;
+    };
+    let screen = ctx.content_rect();
+    // One texel per point, so the grain keeps its size at any window size.
+    let uv_max = egui::pos2(screen.width() / PAPER_SIZE, screen.height() / PAPER_SIZE);
+    let mut mesh = egui::Mesh::with_texture(texture);
+    mesh.add_rect_with_uv(
+        screen,
+        egui::Rect::from_min_max(egui::Pos2::ZERO, uv_max),
+        Color32::WHITE,
+    );
+    ctx.layer_painter(egui::LayerId::background())
+        .add(egui::Shape::mesh(mesh));
 }
 
 /// Run `add`, which draws a text field or a `DragValue`, in a field's own selection colours.
@@ -394,7 +453,12 @@ fn visuals(s: &Scheme) -> Visuals {
     v.error_fg_color = s.error;
     v.window_fill = s.card;
     v.window_stroke = Stroke::new(1.0, s.rule);
-    v.panel_fill = s.paper;
+    // The texture behind a textured scheme's panels shows through.
+    v.panel_fill = if s.paper_texture {
+        Color32::TRANSPARENT
+    } else {
+        s.paper
+    };
     v.selection.bg_fill = s.selection;
     // The colour a selected label's text takes, and the outline of a held key. Ink rather than a
     // hue, so it never reads as a port kind.
@@ -571,7 +635,7 @@ mod tests {
     /// Disabled widgets fade their text to `disabled_alpha`, which WCAG exempts. The selection
     /// ground is checked on its own: egui recolours any text it draws on it to the selection
     /// stroke, the one colour that has to read on the yellow.
-    fn text_and_grounds(v: &Visuals) -> (Vec<Named>, Vec<Named>) {
+    fn text_and_grounds(s: &Scheme, v: &Visuals) -> (Vec<Named>, Vec<Named>) {
         let w = &v.widgets;
         let text = vec![
             ("text", v.text_color()),
@@ -586,9 +650,9 @@ mod tests {
             ("open", w.open.fg_stroke.color),
         ];
         let grounds = vec![
-            ("panel", v.panel_fill),
+            ("panel", flat(s, v.panel_fill)),
             ("window / node", v.window_fill),
-            ("canvas", v.extreme_bg_color),
+            ("canvas", flat(s, v.extreme_bg_color)),
             ("text field", v.text_edit_bg_color()),
             ("stripe", v.faint_bg_color),
             ("code", v.code_bg_color),
@@ -606,7 +670,7 @@ mod tests {
     fn all_text_meets_wcag_aa_against_every_ground() {
         for (name, s) in SCHEMES {
             let v = visuals(s);
-            let (text, grounds) = text_and_grounds(&v);
+            let (text, grounds) = text_and_grounds(s, &v);
             let mut failures = Vec::new();
             for (fg_name, fg) in &text {
                 for (bg_name, bg) in &grounds {
@@ -649,7 +713,7 @@ mod tests {
     #[test]
     fn a_rule_holds_three_to_one_against_the_canvas() {
         for (name, s) in SCHEMES {
-            let ratio = contrast(s.rule, s.wash);
+            let ratio = contrast(s.rule, flat(s, s.wash));
             assert!(ratio >= 3.0, "{name}: {ratio:.2}");
         }
     }
@@ -661,11 +725,11 @@ mod tests {
         for (name, s) in SCHEMES {
             let v = visuals(s);
             for (ground_name, ground) in [
-                ("canvas", v.extreme_bg_color),
+                ("canvas", flat(s, v.extreme_bg_color)),
                 ("node", v.window_fill),
                 ("boundary box", v.widgets.inactive.bg_fill),
                 ("text field", v.text_edit_bg_color()),
-                ("panel", v.panel_fill),
+                ("panel", flat(s, v.panel_fill)),
             ] {
                 let ratio = contrast(s.strong, ground);
                 assert!(ratio >= 3.0, "{name}: on {ground_name}: {ratio:.2}");
@@ -771,6 +835,24 @@ mod tests {
         }
     }
 
+    /// What a ground paints as: a translucent one is laid over the paper behind the panels, at
+    /// its darkest in the light scheme.
+    fn flat(s: &Scheme, c: Color32) -> Color32 {
+        let base = if s.paper_texture {
+            s.paper_darkest
+        } else {
+            s.paper
+        };
+        // `Color32` is premultiplied, so `c` already carries its own alpha.
+        let keep = 1.0 - f32::from(c.a()) / 255.0;
+        let mix = |c: u8, base: u8| (f32::from(c) + f32::from(base) * keep).round() as u8;
+        Color32::from_rgb(
+            mix(c.r(), base.r()),
+            mix(c.g(), base.g()),
+            mix(c.b(), base.b()),
+        )
+    }
+
     /// `c` laid over `ground` at `alpha`, as egui paints a `gamma_multiply`'d colour.
     fn over(c: Color32, alpha: f32, ground: Color32) -> Color32 {
         let mix =
@@ -788,7 +870,7 @@ mod tests {
     fn every_port_kind_stands_out_from_the_canvas_and_its_box() {
         for (scheme_name, s) in SCHEMES {
             let v = visuals(s);
-            let canvas = v.extreme_bg_color;
+            let canvas = flat(s, v.extreme_bg_color);
             for kind in KINDS {
                 let c = s.kind(kind);
                 for (name, fg, ground) in [
@@ -809,7 +891,7 @@ mod tests {
     #[test]
     fn port_kinds_are_distinguishable_from_one_another() {
         for (name, s) in SCHEMES {
-            let canvas = visuals(s).extreme_bg_color;
+            let canvas = flat(s, visuals(s).extreme_bg_color);
             for (i, a) in KINDS.iter().enumerate() {
                 for b in &KINDS[i + 1..] {
                     let (ca, cb) = (s.kind(*a), s.kind(*b));
@@ -864,6 +946,35 @@ mod tests {
         assert!((width(display(100.0), 'i') - 34.0).abs() < 0.5);
         // The canvas sizes its boxes on the monospace advance; Courier Prime's is 0.6 em.
         assert!((width(FontId::monospace(100.0), 'W') - 60.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn paper_darkest_is_no_lighter_than_the_texture() {
+        let paper = decode(PAPER).expect("the embedded paper is a PNG");
+        assert_eq!((paper.width, paper.height), (512, 512));
+        let (pixels, _) = paper.rgba.as_chunks::<4>();
+        let darkest = pixels
+            .iter()
+            .map(|p| luminance(Color32::from_rgb(p[0], p[1], p[2])))
+            .fold(f64::MAX, f64::min);
+        assert!(luminance(LIGHT.paper_darkest) <= darkest);
+    }
+
+    #[test]
+    fn the_light_panels_paint_the_paper() {
+        for (preference, textured) in [
+            (egui::ThemePreference::Light, true),
+            (egui::ThemePreference::Dark, false),
+        ] {
+            let ctx = egui::Context::default();
+            install(&ctx, preference);
+            let output = ctx.run_ui(egui::RawInput::default(), |ui| paint_paper(ui.ctx()));
+            let on_background = (output.shapes.iter())
+                .filter(|c| matches!(&c.shape, egui::Shape::Mesh(m) if m.texture_id != TextureId::default()))
+                .count();
+            output.drop_without_applying_deltas();
+            assert_eq!(on_background, usize::from(textured));
+        }
     }
 
     #[test]

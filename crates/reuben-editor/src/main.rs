@@ -597,6 +597,7 @@ const SIDE_AREA_WIDTH: f32 = 520.0;
 
 impl eframe::App for Editor {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        theme::paint_paper(ui.ctx());
         self.follow_files(ui);
         // The start screen takes over the window: only the top bar's device row stays beside it.
         let start_screen = self.session.is_none() || self.start.shown();

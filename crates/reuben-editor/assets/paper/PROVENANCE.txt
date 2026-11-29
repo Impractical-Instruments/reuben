@@ -1,0 +1,9 @@
+paper.png: the paper grain behind the light panels.
+
+Source: II-Web-bg.jpg, Impractical Instruments' website background.
+
+Recipe: convert to greyscale (L); crop (400, 300, 912, 812); Lanczos-resize to 256x256; paste the
+tile with its horizontal mirror, its vertical flip and both, as a 2x2, so the 512x512 result tiles
+without a seam. Saved as an optimised PNG; grey range 228..255.
+
+© Impractical Instruments, used with permission.
