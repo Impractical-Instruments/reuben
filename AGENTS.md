@@ -10,6 +10,11 @@ sidecar: `reuben-mcp`. This repo is the **SDK** — the
 browser player and its chat-authoring agent were extracted to the private `reuben-web` repo,
 which consumes this one as a submodule.
 
+**Default branch: `dev`.** Branch from `dev` and open every PR against it. `main` is the release
+branch, and only [`promote.yml`](.github/workflows/promote.yml) advances it. A fresh clone may
+have no `origin/HEAD`, so don't infer the base branch from it.
+See [CONTRIBUTING.md](CONTRIBUTING.md#branching--release-flow).
+
 ## Commands
 
 ```sh
