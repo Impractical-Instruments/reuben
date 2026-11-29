@@ -21,6 +21,10 @@ const MIN_TEXT: f32 = 5.0;
 
 const WIRE_WIDTH: f32 = 1.5;
 
+/// How much wider than at rest a wire is drawn while a box it touches is selected, and while it
+/// is being drawn.
+const TOUCHING_WIRE: f32 = 1.6;
+
 /// How much of its colour a wire keeps while a box it does not touch is selected.
 const UNSELECTED_WIRE: f32 = 0.2;
 
@@ -35,6 +39,16 @@ const MIN_WOBBLE: f32 = 0.5;
 /// and zooming never re-inks a line.
 const WOBBLE: f32 = MIN_WOBBLE * TEXT_SIZE / MIN_TEXT;
 
+/// How far the ink of the widest cable a click can meet, a Signal cable touching a selected box,
+/// reaches from its unwobbled curve at `zoom`, in canvas units: its half-width, its outline's
+/// point on screen, and the wobble. Zoomed far out the one-point width floor makes it wider on
+/// screen than this, and the click reach dwarfs both.
+pub(super) fn cable_reach(zoom: f32) -> f32 {
+    // Widths are the same in every scheme.
+    let signal = theme::LIGHT.kind_style(super::PortKind::Signal).width;
+    signal * WIRE_WIDTH * TOUCHING_WIRE / 2.0 + 1.0 / zoom + WOBBLE
+}
+
 /// How much heavier a selected card's ink is than a resting one's.
 const SELECTED_INK: f32 = 1.6;
 
@@ -46,6 +60,13 @@ const HALO: f32 = 10.0;
 
 /// A bolt's width, in lines.
 const SPARK: f32 = 1.2;
+
+/// The least width of a bolt on screen, in points, so the three stay bolts and not a crown.
+const MIN_SPARK: f32 = 14.0;
+
+/// How far along its ray from the corner a bolt's centre sits, in bolt widths: half a width so
+/// its inner end clears the corner, and the rest so neighbouring bolts clear one another.
+const SPARK_OUT: f32 = 0.5 + 0.3;
 
 /// The radius of the ring round a port a problem names, in port radii: clear of the dot's own
 /// outline, inside the wiring ring's.
@@ -86,14 +107,17 @@ impl Scene<'_> {
         let mut cache = ctx
             .data_mut(|d| d.remove_temp::<Paths>(paths_id()))
             .unwrap_or_default();
-        let ink = Ink::new(self.camera.zoom, visuals.dark_mode);
+        let ink = Ink::new(self.camera.zoom);
         let ids: Vec<String> = self.graph.boxes.iter().map(|b| identity(&b.item)).collect();
         self.wires(painter, visuals, clip, &ink, &ids, &mut cache);
+        // A card's halo and its bolts reach past it.
+        let margin =
+            (HALO * self.camera.zoom).max(spark_size(self.camera.zoom) * (SPARK_OUT + 0.5));
         #[cfg(test)]
         let mut first = true;
         for (i, rect) in self.rects.iter().enumerate() {
             let screen = self.camera.rect_to_screen(self.origin, *rect);
-            if clip.intersects(screen.expand(HALO * self.camera.zoom)) {
+            if clip.intersects(screen.expand(margin)) {
                 let card = self.node(painter, visuals, i, *rect, &ink, &ids[i], &mut cache);
                 #[cfg(test)]
                 if std::mem::take(&mut first) {
@@ -111,12 +135,12 @@ impl Scene<'_> {
 
     /// Three bolts fanned off the top-right corner of the box at `rect`.
     fn sparks(&self, painter: &Painter, rect: Rect, scheme: &theme::Scheme) {
-        let size = SPARK * LINE * self.camera.zoom;
+        let size = spark_size(self.camera.zoom);
         let corner = self.at(rect.right_top());
         for degrees in [-30.0_f32, 0.0, 30.0] {
             let angle = degrees.to_radians();
             let out = Vec2::new(angle.sin(), -angle.cos());
-            let at = corner + out * (size * 0.5);
+            let at = corner + out * (size * SPARK_OUT);
             ink::bolt(painter, at, size, angle, scheme.selection, scheme.strong);
         }
     }
@@ -135,13 +159,14 @@ impl Scene<'_> {
             .map(|p| self.at(p))
             .collect();
         let style = scheme.kind_style(port.kind);
-        let width = (WIRE_WIDTH * self.camera.zoom).max(1.0) * 1.6;
+        let width = (WIRE_WIDTH * self.camera.zoom).max(1.0) * TOUCHING_WIRE;
         ink::cable(
             painter,
             &path,
             seed,
             &style,
             scheme.strong,
+            scheme.ground(),
             width,
             1.0,
             ink.pen,
@@ -195,7 +220,7 @@ impl Scene<'_> {
             let (scale, dim) = if self.wire == Some(index) {
                 (width * 2.4, 1.0)
             } else if self.selected.iter().any(touches) {
-                (width * 1.6, 1.0)
+                (width * TOUCHING_WIRE, 1.0)
             } else if self.selected.is_empty() && self.wire.is_none() {
                 (width, theme::RESTING_WIRE)
             } else {
@@ -208,6 +233,7 @@ impl Scene<'_> {
                 seed,
                 &style,
                 scheme.strong,
+                scheme.ground(),
                 scale,
                 dim,
                 ink.pen,
@@ -307,8 +333,10 @@ impl Scene<'_> {
                 painter,
                 self.at(at),
                 PORT_RADIUS * zoom,
-                color.gamma_multiply(dim),
-                scheme.strong.gamma_multiply(dim),
+                color,
+                scheme.strong,
+                scheme.ground(),
+                dim,
             );
         };
         // A port a problem names is ringed in the colour of the worst of them. A name that is both
@@ -363,6 +391,11 @@ impl Scene<'_> {
     }
 }
 
+/// A bolt's width on screen at `zoom`.
+fn spark_size(zoom: f32) -> f32 {
+    (SPARK * LINE * zoom).max(MIN_SPARK)
+}
+
 /// A card's outline: in the colour of the worst problem on it, if any, else in `strong` ink; a
 /// point wide at least, and [`SELECTED_INK`] times heavier when selected.
 fn card_ink(zoom: f32, selected: bool, worst: Option<Color32>, strong: Color32) -> Stroke {
@@ -379,12 +412,11 @@ fn card_ink(zoom: f32, selected: bool, worst: Option<Color32>, strong: Color32) 
 /// at every zoom inked with `Full` detail and none under it.
 struct Ink {
     pen: ink::Pen,
-    dark: bool,
     amplitude: f32,
 }
 
 impl Ink {
-    fn new(zoom: f32, dark: bool) -> Self {
+    fn new(zoom: f32) -> Self {
         let detail = if TEXT_SIZE * zoom < MIN_TEXT {
             Detail::Plain
         } else {
@@ -396,7 +428,6 @@ impl Ink {
         };
         Self {
             pen: ink::Pen { detail, zoom },
-            dark,
             amplitude,
         }
     }
@@ -406,7 +437,6 @@ impl Ink {
             seed,
             shape: shape.map(|v| (v / QUANTUM).round() as i32),
             plain: self.pen.detail == Detail::Plain,
-            dark: self.dark,
         }
     }
 }
@@ -421,7 +451,6 @@ struct Key {
     seed: u64,
     shape: [i32; 3],
     plain: bool,
-    dark: bool,
 }
 
 /// Paths used this frame and last. A path not used in a frame is gone after the next.
@@ -526,11 +555,13 @@ fn identity(item: &Item) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::graph::{Port, PortKind, Wire};
     use super::*;
+    use egui::Shape;
 
     #[test]
     fn moving_one_card_reinks_only_its_own_cables() {
-        let ink = Ink::new(1.0, false);
+        let ink = Ink::new(1.0);
         let mut paths = Paths::default();
         let (a, b, c) = (
             Pos2::new(0.0, 0.0),
@@ -553,7 +584,7 @@ mod tests {
 
     #[test]
     fn a_card_or_cable_moved_whole_keeps_its_ink() {
-        let ink = Ink::new(1.0, false);
+        let ink = Ink::new(1.0);
         let mut paths = Paths::default();
         let by = Vec2::new(13.25, -7.5);
         let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(120.0, 80.0));
@@ -573,7 +604,7 @@ mod tests {
 
     #[test]
     fn a_path_unused_for_a_frame_is_dropped() {
-        let ink = Ink::new(1.0, false);
+        let ink = Ink::new(1.0);
         let mut paths = Paths::default();
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 50.0));
         paths.card(rect, 0.0, 1, &ink);
@@ -586,10 +617,10 @@ mod tests {
     fn zooming_while_inked_in_full_leaves_every_line_where_it_was() {
         let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(120.0, 80.0));
         let (from, to) = (Pos2::new(0.0, 0.0), Pos2::new(150.0, 60.0));
-        let near = Ink::new(MIN_TEXT / TEXT_SIZE + 0.01, false);
+        let near = Ink::new(MIN_TEXT / TEXT_SIZE + 0.01);
         let mut drawn = None;
         for zoom in [near.pen.zoom, 0.5, 0.55, 0.6, 1.0, 3.0] {
-            let ink = Ink::new(zoom, false);
+            let ink = Ink::new(zoom);
             assert_eq!(ink.pen.detail, Detail::Full, "{zoom}");
             let mut paths = Paths::default();
             let now = (
@@ -617,35 +648,31 @@ mod tests {
         assert!(card_ink(0.1, true, None, strong).width > card_ink(0.1, false, None, strong).width);
     }
 
-    /// How many meshes `scene` paints in the selection colour (a bolt's fill; nothing else of a
-    /// box is a mesh of it) at `zoom`.
-    fn bolt_fills(levels: &[Vec<PortLevel>], zoom: f32) -> usize {
-        use super::super::graph::{Port, PortKind};
-        let node = NodeBox {
-            item: Item::Node("osc".into()),
-            title: "osc".into(),
+    fn node_box(address: &str, inputs: Vec<Port>, outputs: Vec<Port>) -> NodeBox {
+        NodeBox {
+            item: Item::Node(address.into()),
+            title: address.into(),
             subtitle: "sine".into(),
-            inputs: Vec::new(),
-            outputs: vec![Port {
-                name: "out".into(),
-                kind: PortKind::Signal,
-            }],
+            inputs,
+            outputs,
             stored: None,
             problems: Vec::new(),
             nested: None,
-        };
-        let graph = Graph {
-            boxes: vec![node],
-            wires: Vec::new(),
-            problems: Vec::new(),
-        };
-        let rects = [Rect::from_min_size(
-            Pos2::new(60.0, 60.0),
-            Vec2::new(160.0, 70.0),
-        )];
+        }
+    }
+
+    fn port(name: &str, kind: PortKind) -> Port {
+        Port {
+            name: name.into(),
+            kind,
+        }
+    }
+
+    /// The shapes `graph` paints at `rects`, at `zoom`, nothing selected, in the light scheme.
+    fn painted(graph: &Graph, rects: &[Rect], levels: &[Vec<PortLevel>], zoom: f32) -> Vec<Shape> {
         let scene = Scene {
-            graph: &graph,
-            rects: &rects,
+            graph,
+            rects,
             camera: Camera {
                 offset: Vec2::ZERO,
                 zoom,
@@ -658,21 +685,41 @@ mod tests {
             meters: levels,
         };
         let ctx = egui::Context::default();
-        let visuals = Visuals::light();
-        let selection = theme::scheme(&visuals).selection;
+        let visuals = theme::visuals(&theme::LIGHT);
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.ctx().layer_painter(egui::LayerId::background());
             scene.paint(&painter, &visuals);
         });
         let shapes = std::mem::take(&mut out.shapes);
         out.drop_without_applying_deltas();
-        shapes
-            .iter()
-            .filter(|clipped| {
-                matches!(&clipped.shape, egui::Shape::Mesh(m)
-                    if m.vertices.first().is_some_and(|v| v.color == selection))
+        shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    /// The meshes a lone box with one output of `kind` paints in the selection colour (a bolt's
+    /// fill; nothing else of a box is a mesh of it) at `zoom`, in paint order.
+    fn bolts(kind: PortKind, levels: &[Vec<PortLevel>], zoom: f32) -> Vec<egui::Mesh> {
+        let graph = Graph {
+            boxes: vec![node_box("osc", Vec::new(), vec![port("out", kind)])],
+            wires: Vec::new(),
+            problems: Vec::new(),
+        };
+        let rects = [Rect::from_min_size(
+            Pos2::new(60.0, 60.0),
+            Vec2::new(160.0, 70.0),
+        )];
+        let selection = theme::LIGHT.selection;
+        (painted(&graph, &rects, levels, zoom).into_iter())
+            .filter_map(|shape| match shape {
+                Shape::Mesh(m) if m.vertices.first().is_some_and(|v| v.color == selection) => {
+                    Some(Arc::unwrap_or_clone(m))
+                }
+                _ => None,
             })
-            .count()
+            .collect()
+    }
+
+    fn bolt_fills(levels: &[Vec<PortLevel>], zoom: f32) -> usize {
+        bolts(PortKind::Signal, levels, zoom).len()
     }
 
     fn at_level(rms_dbfs: f32) -> Vec<Vec<PortLevel>> {
@@ -695,5 +742,165 @@ mod tests {
     fn a_silent_or_unread_box_throws_off_no_bolts() {
         assert_eq!(bolt_fills(&at_level(-90.0), 1.0), 0);
         assert_eq!(bolt_fills(&[], 1.0), 0);
+    }
+
+    #[test]
+    fn a_box_with_only_a_value_output_throws_off_no_bolts_however_loud() {
+        assert!(bolts(PortKind::Value, &at_level(-6.0), 1.0).is_empty());
+    }
+
+    /// Whether `p` lies inside the closed polygon `poly`, by the even-odd rule.
+    fn inside(p: Pos2, poly: &[Pos2]) -> bool {
+        let mut odd = false;
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+                odd = !odd;
+            }
+        }
+        odd
+    }
+
+    #[test]
+    fn the_bolts_stand_clear_of_one_another() {
+        for zoom in [0.42, 0.5, 1.0] {
+            let fills = bolts(PortKind::Signal, &at_level(-12.0), zoom);
+            assert_eq!(fills.len(), 3, "at zoom {zoom}");
+            let outlines: Vec<Vec<Pos2>> = (fills.iter())
+                .map(|m| m.vertices.iter().map(|v| v.pos).collect())
+                .collect();
+            for (i, a) in outlines.iter().enumerate() {
+                for (j, b) in outlines.iter().enumerate() {
+                    if i != j {
+                        let stray = a.iter().find(|&&p| inside(p, b));
+                        assert!(
+                            stray.is_none(),
+                            "zoom {zoom}: bolt {i} at {stray:?} is in {j}"
+                        );
+                    }
+                }
+            }
+            // Painted fanned at -30, 0 and 30 degrees clockwise of straight up.
+            for (outline, degrees) in outlines.iter().zip([-30.0_f32, 0.0, 30.0]) {
+                let across = Vec2::new(degrees.to_radians().cos(), degrees.to_radians().sin());
+                let (lo, hi) = (outline.iter())
+                    .map(|p| p.to_vec2().dot(across))
+                    .fold((f32::MAX, f32::MIN), |(lo, hi), d| (lo.min(d), hi.max(d)));
+                assert!(
+                    hi - lo >= 4.0,
+                    "zoom {zoom}: a bolt {} points across",
+                    hi - lo
+                );
+            }
+        }
+    }
+
+    /// `osc`'s Signal output wired to `amp`'s Signal input.
+    fn osc_into_amp() -> Graph {
+        Graph {
+            boxes: vec![
+                node_box("osc", Vec::new(), vec![port("out", PortKind::Signal)]),
+                node_box("amp", vec![port("in", PortKind::Signal)], Vec::new()),
+            ],
+            wires: vec![Wire {
+                from: PortRef { node: 0, port: 0 },
+                to: PortRef { node: 1, port: 0 },
+                kind: PortKind::Signal,
+            }],
+            problems: Vec::new(),
+        }
+    }
+
+    /// A point half a point inside the edge of the widest ink wire 0 of `graph` is drawn in at
+    /// `zoom`, on either side, beside the drawn line midway between the flattening joints either
+    /// side of `t`.
+    fn inside_the_edge(graph: &Graph, rects: &[Rect], t: f32, zoom: f32, seed: u64) -> [Pos2; 2] {
+        let curve = wire_curve(graph, rects, &graph.wires[0]);
+        let joints = ink::cable_path(curve, seed, 0.0);
+        let k = ((t * (joints.len() - 1) as f32) as usize).min(joints.len() - 2);
+        let between = joints[k] + (joints[k + 1] - joints[k]) / 2.0;
+        let drawn = ink::cable_path(curve, seed, WOBBLE);
+        let i = (0..drawn.len())
+            .min_by(|&a, &b| {
+                drawn[a]
+                    .distance(between)
+                    .total_cmp(&drawn[b].distance(between))
+            })
+            .expect("points");
+        let dir = (drawn[(i + 1).min(drawn.len() - 1)] - drawn[i.saturating_sub(1)]).normalized();
+        let normal = Vec2::new(-dir.y, dir.x);
+        let style = theme::LIGHT.kind_style(PortKind::Signal);
+        // As `wires` and `ink::cable` paint a Signal cable touching a selected box: the fill and
+        // the outline a point past it each side.
+        let fill = (WIRE_WIDTH * zoom).max(1.0) * TOUCHING_WIRE * style.width;
+        let half = (fill / 2.0 + 1.0 - 0.5) / zoom;
+        [drawn[i] + normal * half, drawn[i] - normal * half]
+    }
+
+    #[test]
+    fn a_click_on_a_fat_cables_edge_selects_it() {
+        let graph = osc_into_amp();
+        let rects = [
+            Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(120.0, 70.0)),
+            Rect::from_min_size(Pos2::new(400.0, 100.0), Vec2::new(120.0, 70.0)),
+        ];
+        let zoom = 3.0;
+        for seed in 0..16 {
+            for point in inside_the_edge(&graph, &rects, 0.5, zoom, seed) {
+                let found = super::super::geometry::wire_at(
+                    &graph,
+                    &rects,
+                    point,
+                    super::super::wire_reach(zoom),
+                );
+                assert_eq!(found, Some(0), "seed {seed}: {point:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_right_to_left_cables_edge_selects_it() {
+        let graph = osc_into_amp();
+        // The output's box sits right of the input's.
+        let rects = [
+            Rect::from_min_size(Pos2::new(400.0, 0.0), Vec2::new(120.0, 70.0)),
+            Rect::from_min_size(Pos2::new(0.0, 60.0), Vec2::new(120.0, 70.0)),
+        ];
+        let zoom = 3.0;
+        for seed in 0..16 {
+            for point in inside_the_edge(&graph, &rects, 0.3, zoom, seed) {
+                let found = super::super::geometry::wire_at(
+                    &graph,
+                    &rects,
+                    point,
+                    super::super::wire_reach(zoom),
+                );
+                assert_eq!(found, Some(0), "seed {seed}: {point:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_resting_signal_cable_is_filled_butter_over_the_canvas_as_measured() {
+        let graph = osc_into_amp();
+        let rects = [
+            Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(120.0, 70.0)),
+            Rect::from_min_size(Pos2::new(400.0, 100.0), Vec2::new(120.0, 70.0)),
+        ];
+        let s = &theme::LIGHT;
+        let canvas = s.flatten(theme::visuals(s).extreme_bg_color);
+        let fill = theme::over(s.butter, theme::RESTING_WIRE, canvas);
+        let outline = theme::over(s.strong, theme::RESTING_WIRE, canvas);
+        let colours: Vec<Color32> = (painted(&graph, &rects, &[], 1.0).iter())
+            .filter_map(|shape| match shape {
+                Shape::Mesh(m) => m.vertices.iter().map(|v| v.color).find(|c| c.a() > 0),
+                _ => None,
+            })
+            .collect();
+        assert!(colours.contains(&fill), "no {fill:?} fill in {colours:?}");
+        assert!(
+            colours.contains(&outline),
+            "no {outline:?} outline in {colours:?}"
+        );
     }
 }

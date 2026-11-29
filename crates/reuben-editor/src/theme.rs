@@ -45,8 +45,6 @@ pub struct Scheme {
     /// painted: the texture is.
     pub paper_texture: bool,
     /// The darkest tone behind the panels: what a translucent ground is laid over, worst case.
-    // Read only by the contrast tests, which flatten translucent grounds onto it.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub paper_darkest: Color32,
     /// A sheet laid on the paper: node boxes, menus, text fields.
     pub card: Color32,
@@ -276,7 +274,6 @@ pub static DARK: Scheme = Scheme {
 
 impl Scheme {
     /// What `c` paints as: a translucent ground laid over [`Self::paper_darkest`].
-    #[cfg(test)]
     pub(crate) fn flatten(&self, c: Color32) -> Color32 {
         // `Color32` is premultiplied, so `c` already carries its own alpha.
         let keep = 1.0 - f32::from(c.a()) / 255.0;
@@ -288,6 +285,22 @@ impl Scheme {
             mix(c.b(), base.b()),
         )
     }
+
+    /// The canvas's ground as it paints, worst case: what a faded wire or port is mixed toward.
+    pub fn ground(&self) -> Color32 {
+        self.flatten(self.wash)
+    }
+}
+
+/// `c` laid over the opaque `ground` at `alpha`, as one opaque colour: how a faded wire or port is
+/// painted, so the layers of an outlined wire never show through one another.
+pub fn over(c: Color32, alpha: f32, ground: Color32) -> Color32 {
+    let mix = |a: u8, b: u8| (f32::from(a) * alpha + f32::from(b) * (1.0 - alpha)).round() as u8;
+    Color32::from_rgb(
+        mix(c.r(), ground.r()),
+        mix(c.g(), ground.g()),
+        mix(c.b(), ground.b()),
+    )
 }
 
 /// The scheme `visuals` is drawn in.
@@ -465,7 +478,7 @@ fn style(s: &Scheme) -> Style {
     style
 }
 
-fn visuals(s: &Scheme) -> Visuals {
+pub(crate) fn visuals(s: &Scheme) -> Visuals {
     let mut v = if s.dark_mode {
         Visuals::dark()
     } else {
@@ -548,7 +561,8 @@ pub struct KindStyle {
     pub color: Color32,
     /// A multiple of the base wire width.
     pub width: f32,
-    /// Drawn as a tube in [`Scheme::strong`] ink around `color`, which carries its contrast.
+    /// Drawn as a tube: `color` inside a [`Scheme::strong`] ink outline, and the outline carries
+    /// its 3:1.
     pub outlined: bool,
     pub pattern: Pattern,
 }
@@ -899,20 +913,9 @@ mod tests {
         s.flatten(c)
     }
 
-    /// `c` laid over `ground` at `alpha`, as egui paints a `gamma_multiply`'d colour.
-    fn over(c: Color32, alpha: f32, ground: Color32) -> Color32 {
-        let mix =
-            |a: u8, b: u8| (f32::from(a) * alpha + f32::from(b) * (1.0 - alpha)).round() as u8;
-        Color32::from_rgb(
-            mix(c.r(), ground.r()),
-            mix(c.g(), ground.g()),
-            mix(c.b(), ground.b()),
-        )
-    }
-
     /// WCAG's 3:1 for graphical objects: a port against the canvas and the node box it sits on,
     /// and a wire at rest against the canvas. An outlined kind is carried by its ink outline, so
-    /// the outline is what is measured.
+    /// the outline is what is measured, faded toward the canvas at rest as it is painted.
     #[test]
     fn every_port_kind_stands_out_from_the_canvas_and_its_box() {
         for (scheme_name, s) in SCHEMES {
@@ -921,7 +924,7 @@ mod tests {
             for kind in KINDS {
                 let style = s.kind_style(kind);
                 let (c, resting) = if style.outlined {
-                    (s.strong, s.strong)
+                    (s.strong, over(s.strong, RESTING_WIRE, canvas))
                 } else {
                     (style.color, over(style.color, RESTING_WIRE, canvas))
                 };

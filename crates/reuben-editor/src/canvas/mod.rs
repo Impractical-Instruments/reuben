@@ -59,6 +59,13 @@ const PORT_REACH: f32 = geometry::LINE / 2.0;
 /// How near a wire a click must be to select it, in points on screen.
 const WIRE_REACH: f32 = 6.0;
 
+/// How near a wire's unwobbled curve a click at `zoom` must be to select it, in canvas units:
+/// [`WIRE_REACH`] past the edge of the widest ink a cable is drawn in, so the whole of a fat cable
+/// zoomed in is clickable.
+fn wire_reach(zoom: f32) -> f32 {
+    WIRE_REACH / zoom + view::cable_reach(zoom)
+}
+
 /// A document's graph and where each of its boxes is, in canvas units.
 #[derive(Debug)]
 struct Document {
@@ -297,7 +304,7 @@ impl Canvas {
         if let Some(i) = geometry::hit(&doc.rects, point) {
             return Target::Box(doc.graph.boxes[i].item.clone());
         }
-        match geometry::wire_at(&doc.graph, &doc.rects, point, WIRE_REACH / zoom) {
+        match geometry::wire_at(&doc.graph, &doc.rects, point, wire_reach(zoom)) {
             Some(wire) => Target::Wire(wire),
             None => Target::Nothing,
         }

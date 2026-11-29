@@ -8,10 +8,17 @@ use eframe::egui::{
     Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, Vec2,
 };
 
-use crate::theme::{KindStyle, Pattern};
+use crate::theme::{over, KindStyle, Pattern};
 
-/// Subdivisions per segment, so a tiny amplitude cannot allocate without bound.
-const MAX_SUBDIVISIONS: usize = 64;
+/// Samples per input segment, so a long segment cannot allocate without bound.
+const MAX_SUBDIVISIONS: usize = 256;
+
+/// The length of one undulation of the wobble, in canvas units: long enough that the line sways
+/// rather than fuzzes at the zooms that ink in full.
+pub const WOBBLE_WAVELENGTH: f32 = 16.0;
+
+/// Undulations along one line, so a very long line cannot allocate its knots without bound.
+const MAX_TURNS: usize = 4096;
 
 /// How far the full-detail stroke's width swings either side of the nominal width.
 const WIDTH_SWING: f32 = 0.25;
@@ -19,7 +26,7 @@ const WIDTH_SWING: f32 = 0.25;
 /// The length of one swell of the width, in canvas units, so a swell stays put on its line while
 /// the view zooms. The same for every width, so a fill and the wider outline under it, given the
 /// same seed, swell together and the outline never thins out from under the fill.
-const SWING_WAVELENGTH: f32 = 18.0;
+const SWING_WAVELENGTH: f32 = 40.0;
 
 /// Whether a stroke is inked by hand or drawn plain (the zoomed-out fallback).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,29 +74,76 @@ impl SplitMix64 {
     }
 }
 
-/// Subdivides each segment every `4 * amplitude` units and nudges each new point sideways by up
-/// to `amplitude`. The input's own points (endpoints and joints) never move.
+/// Sways `points` sideways by up to `amplitude`, in one undulation every [`WOBBLE_WAVELENGTH`]
+/// or so of arc length along the whole line, and resamples it finely enough to follow the sway.
+/// The ends never move; interior input points move along the mean of their segments' normals.
 pub fn wobble(points: &[Pos2], seed: u64, amplitude: f32) -> Vec<Pos2> {
     if points.len() < 2 || !(amplitude.is_finite() && amplitude > 0.0) {
         return points.to_vec();
     }
+    let normals: Vec<Vec2> = (points.windows(2))
+        .map(|w| {
+            let d = w[1] - w[0];
+            let len = d.length();
+            if len > 0.0 {
+                Vec2::new(-d.y, d.x) / len
+            } else {
+                Vec2::ZERO
+            }
+        })
+        .collect();
+    let total: f32 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
+    if !(total.is_finite() && total > 0.0) {
+        return points.to_vec();
+    }
+    let turns = ((total / WOBBLE_WAVELENGTH).round() as usize).clamp(1, MAX_TURNS);
+    let spacing = total / turns as f32;
     let mut rng = SplitMix64(seed);
+    let knots: Vec<f32> = (0..=turns)
+        .map(|i| {
+            if i == 0 || i == turns {
+                0.0
+            } else {
+                rng.signed_unit() * amplitude
+            }
+        })
+        .collect();
+    // Cosine easing between knots: never past either knot, so never past `amplitude`.
+    let sway = |s: f32| {
+        let at = (s / spacing).clamp(0.0, turns as f32);
+        let i = (at as usize).min(turns - 1);
+        let t = at - i as f32;
+        let ease = (1.0 - (std::f32::consts::PI * t).cos()) / 2.0;
+        knots[i] + (knots[i + 1] - knots[i]) * ease
+    };
+    let step = spacing / 4.0;
+    let last = points.len() - 1;
     let mut out = vec![points[0]];
-    for w in points.windows(2) {
+    let mut walked = 0.0;
+    for (k, w) in points.windows(2).enumerate() {
         let (a, b) = (w[0], w[1]);
         let d = b - a;
         let len = d.length();
-        let n = ((len / (4.0 * amplitude)).ceil() as usize).clamp(1, MAX_SUBDIVISIONS);
-        let normal = if len > 0.0 {
-            Vec2::new(-d.y, d.x) / len
-        } else {
-            Vec2::ZERO
-        };
-        for i in 1..n {
-            let base = a + d * (i as f32 / n as f32);
-            out.push(base + normal * (rng.signed_unit() * amplitude));
+        if len <= 0.0 {
+            continue;
         }
-        out.push(b);
+        let n = ((len / step).ceil() as usize).clamp(1, MAX_SUBDIVISIONS);
+        for i in 1..n {
+            let f = i as f32 / n as f32;
+            out.push(a + d * f + normals[k] * sway(walked + len * f));
+        }
+        walked += len;
+        if k + 1 < last {
+            let joint = (normals[k] + normals[k + 1]).normalized();
+            let joint = if joint.is_finite() { joint } else { normals[k] };
+            out.push(b + joint * sway(walked));
+        } else {
+            out.push(b);
+        }
+    }
+    // A zero-length last segment leaves the joint before it last; the end itself never moves.
+    if let Some(end) = out.last_mut() {
+        *end = points[last];
     }
     out
 }
@@ -113,8 +167,9 @@ pub fn stroke(painter: &Painter, points: &[Pos2], seed: u64, width: f32, color: 
 }
 
 /// A triangle strip along `line`, its half-width swinging by [`WIDTH_SWING`] on a seeded sine of
-/// `wavelength`, with a `feather`-wide fade to transparent along both sides as egui's own lines have, so the
-/// switch to a `Plain` line does not change its edge. Thinner than `feather`, it fades instead.
+/// `wavelength`, with a `feather`-wide fade to transparent along both sides as egui's own lines
+/// have, so the switch to a `Plain` line does not change its edge. Thinner than `feather`, it fades
+/// instead.
 fn ribbon(
     line: &[Pos2],
     seed: u64,
@@ -208,6 +263,12 @@ impl CardPath {
     }
 }
 
+/// The space between a card's hatch ticks, in its own units.
+const HATCH_STEP: f32 = 6.0;
+
+/// The least space between hatch ticks on screen, in points; closer, they read as serration.
+const MIN_HATCH_GAP: f32 = 3.0;
+
 /// Segments per rounded corner; even, so the corner's midpoint is a vertex the edges split at.
 const ARC_STEPS: usize = 6;
 
@@ -274,10 +335,10 @@ pub fn card_path(rect: Rect, seed: u64, amplitude: f32, radius: f32) -> CardPath
     };
     let hatch = if a > 0.0 {
         let run = (rect.height() * 0.4).min(24.0);
-        let ticks = (run / 3.0) as usize;
+        let ticks = (run / HATCH_STEP) as usize;
         (0..ticks)
             .map(|k| {
-                let y = rect.bottom() - run + 3.0 * k as f32;
+                let y = rect.bottom() - run + HATCH_STEP * k as f32;
                 let mut nudge = || Vec2::new(0.0, rng.signed_unit() * 0.5 * a);
                 [
                     Pos2::new(rect.right() + 1.5, y) + nudge(),
@@ -292,8 +353,9 @@ pub fn card_path(rect: Rect, seed: u64, amplitude: f32, radius: f32) -> CardPath
 }
 
 /// Paints a card from its outline, already on screen: the fill, then each edge in `ink`, the
-/// bottom and right [`HEAVY_EDGE`] times heavier, then with `Full` the hatch. Each edge runs half
-/// its own width past its ends, so two edges meeting square at a corner leave no notch.
+/// bottom and right [`HEAVY_EDGE`] times heavier, then with `Full` the hatch, unless its ticks
+/// would sit closer than [`MIN_HATCH_GAP`] on screen. Each edge runs half its own width past its
+/// ends, so two edges meeting square at a corner leave no notch.
 pub fn card(painter: &Painter, path: &CardPath, seed: u64, fill: Color32, ink: Stroke, pen: Pen) {
     painter.add(Shape::convex_polygon(path.fill.clone(), fill, Stroke::NONE));
     for (i, edge) in path.edges.iter().enumerate() {
@@ -309,7 +371,7 @@ pub fn card(painter: &Painter, path: &CardPath, seed: u64, fill: Color32, ink: S
             pen,
         );
     }
-    if pen.detail == Detail::Full {
+    if pen.detail == Detail::Full && HATCH_STEP * pen.zoom >= MIN_HATCH_GAP {
         let tick = Stroke::new(ink.width * 0.7, ink.color);
         for &segment in &path.hatch {
             painter.line_segment(segment, tick);
@@ -346,8 +408,18 @@ pub fn halo(painter: &Painter, rect: Rect, color: Color32, spread: f32) {
 }
 
 /// A port: an outer ring in `ink`, an inner disc in the `kind` colour, and a centre dot in `ink`.
-/// The ring carries the port's contrast against the card, whatever the kind's colour.
-pub fn jack(painter: &Painter, center: Pos2, radius: f32, kind: Color32, ink: Color32) {
+/// The ring carries the port's contrast against the card, whatever the kind's colour. `dim` mixes
+/// each colour toward `ground`, opaque, so a faded port is a paler port and not a dark blot.
+pub fn jack(
+    painter: &Painter,
+    center: Pos2,
+    radius: f32,
+    kind: Color32,
+    ink: Color32,
+    ground: Color32,
+    dim: f32,
+) {
+    let (kind, ink) = (over(kind, dim, ground), over(ink, dim, ground));
     let ring = (radius * 0.35).max(1.0);
     painter.circle_filled(center, radius, ink);
     painter.circle_filled(center, (radius - ring).max(0.0), kind);
@@ -517,7 +589,7 @@ pub fn cable_path(curve: [Pos2; 4], seed: u64, amplitude: f32) -> Vec<Pos2> {
 
 /// Paints a cable along `path`, already on screen. The fill is `style.width * scale` wide, over an
 /// ink outline two points wider when the kind is `outlined`, then drawn in the kind's pattern.
-/// `dim` fades both. Pattern lengths are multiples of the on-screen width, which scales with the
+/// `dim` mixes both toward `ground`, each opaque, so the outline never shows through the fill. Pattern lengths are multiples of the on-screen width, which scales with the
 /// zoom down to the one-point floor on the width; under that the floors keep them readable, so
 /// zoomed far out the dashes, dots and ticks hold their screen size and slide a little as the
 /// view zooms.
@@ -528,14 +600,15 @@ pub fn cable(
     seed: u64,
     style: &KindStyle,
     ink: Color32,
+    ground: Color32,
     scale: f32,
     dim: f32,
     pen: Pen,
 ) {
     let w = style.width * scale;
-    let color = style.color.gamma_multiply(dim);
+    let color = over(style.color, dim, ground);
     if style.outlined {
-        stroke(painter, path, seed, w + 2.0, ink.gamma_multiply(dim), pen);
+        stroke(painter, path, seed, w + 2.0, over(ink, dim, ground), pen);
     }
     match style.pattern {
         Pattern::Solid => stroke(painter, path, seed, w, color, pen),
@@ -705,9 +778,67 @@ mod tests {
     }
 
     #[test]
-    fn a_tiny_amplitude_stays_bounded() {
-        let out = wobble(&pts(), 7, 1e-9);
-        assert!(out.len() <= 3 * (MAX_SUBDIVISIONS + 1));
+    fn a_long_line_stays_bounded() {
+        let line = [Pos2::ZERO, Pos2::new(1e6, 0.0)];
+        let out = wobble(&line, 7, 1.2);
+        assert!(out.len() <= MAX_SUBDIVISIONS + 1, "{} points", out.len());
+    }
+
+    /// Each point of `line`, a wobbled horizontal line from the origin, as (distance along it,
+    /// sideways offset).
+    fn profile(line: &[Pos2]) -> Vec<(f32, f32)> {
+        line.iter().map(|p| (p.x, p.y)).collect()
+    }
+
+    /// The steepest the sway climbs between neighbouring points: a cosine eased between knots at
+    /// most `2a` apart over a wavelength climbs at most `pi * a / wavelength`.
+    fn steepest(profile: &[(f32, f32)]) -> f32 {
+        (profile.windows(2))
+            .map(|w| (w[1].1 - w[0].1).abs() / (w[1].0 - w[0].0))
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn wobble_undulates_rather_than_fuzzes() {
+        let a = 1.2;
+        let line = [Pos2::ZERO, Pos2::new(25.0 * WOBBLE_WAVELENGTH, 0.0)];
+        let out = profile(&wobble(&line, 11, a));
+        for w in out.windows(2) {
+            let gap = w[1].0 - w[0].0;
+            assert!(
+                gap <= WOBBLE_WAVELENGTH / 4.0 + 1e-3,
+                "{gap} between samples"
+            );
+        }
+        let bound = std::f32::consts::PI * a / WOBBLE_WAVELENGTH + 1e-3;
+        let slope = steepest(&out);
+        assert!(slope <= bound, "climbs {slope}, more than {bound}");
+        let widest = out.iter().map(|(_, y)| y.abs()).fold(0.0, f32::max);
+        assert!(widest >= 0.5 * a, "sways only {widest}");
+    }
+
+    #[test]
+    fn a_cable_wobbles_across_its_flattening_joints() {
+        let a = 1.2;
+        let long = 10.0 * WOBBLE_WAVELENGTH;
+        let curve = [
+            Pos2::ZERO,
+            Pos2::new(long / 3.0, 0.0),
+            Pos2::new(2.0 * long / 3.0, 0.0),
+            Pos2::new(long, 0.0),
+        ];
+        let flat = cable_path(curve, 5, 0.0);
+        let joints = &flat[1..flat.len() - 1];
+        assert!(!joints.is_empty());
+        let path = cable_path(curve, 5, a);
+        let moved = (path.iter())
+            .filter(|p| joints.iter().any(|j| (p.x - j.x).abs() < 1e-3))
+            .filter(|p| p.y.abs() > 1e-3)
+            .count();
+        assert!(moved > 0, "every flattening joint sits on the line");
+        let bound = std::f32::consts::PI * a / WOBBLE_WAVELENGTH + 1e-3;
+        let slope = steepest(&profile(&path));
+        assert!(slope <= bound, "climbs {slope}, more than {bound}");
     }
 
     #[test]
@@ -792,5 +923,62 @@ mod tests {
             .sum();
         let whole = shoelace(&BOLT);
         assert!((area - whole).abs() < 0.01 * whole, "{area} vs {whole}");
+    }
+
+    /// The shapes `cable` paints for `kind` along a long straight path, zoomed far out.
+    fn far_out(kind: crate::canvas::PortKind) -> Vec<Shape> {
+        let style = crate::theme::LIGHT.kind_style(kind);
+        let path = cable_path(
+            [
+                Pos2::new(0.0, 0.0),
+                Pos2::new(70.0, 0.0),
+                Pos2::new(130.0, 0.0),
+                Pos2::new(200.0, 0.0),
+            ],
+            3,
+            0.0,
+        );
+        let ctx = eframe::egui::Context::default();
+        let mut out = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+            let painter = ui.ctx().layer_painter(eframe::egui::LayerId::background());
+            let pen = Pen {
+                detail: Detail::Plain,
+                zoom: 0.1,
+            };
+            cable(
+                &painter,
+                &path,
+                3,
+                &style,
+                Color32::BLACK,
+                Color32::WHITE,
+                1.0,
+                1.0,
+                pen,
+            );
+        });
+        let shapes = std::mem::take(&mut out.shapes);
+        out.drop_without_applying_deltas();
+        shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    #[test]
+    fn zoomed_far_out_signal_is_a_tube_and_rare_kinds_keep_their_pattern() {
+        use crate::canvas::PortKind;
+        let strokes = |shapes: &[Shape]| {
+            (shapes.iter())
+                .filter(|s| matches!(s, Shape::Path(_)))
+                .count()
+        };
+        let signal = far_out(PortKind::Signal);
+        assert_eq!(strokes(&signal), 2, "an outline and a fill: {signal:?}");
+        let dots = far_out(PortKind::Message);
+        let circles = dots
+            .iter()
+            .filter(|s| matches!(s, Shape::Circle(_)))
+            .count();
+        assert!(circles > 1, "{circles} dots");
+        let dashes = strokes(&far_out(PortKind::Int));
+        assert!(dashes > 1, "{dashes} dashes");
     }
 }
