@@ -425,7 +425,16 @@ pub fn show(ui: &mut egui::Ui, strip: &mut MeterStrip) {
 /// The load column: the overrun lamp, which a click puts out, a bar filled to the share of the
 /// budget with the held peak marked, and the overrun count.
 fn load_column(ui: &mut egui::Ui, load: &mut LoadBar, height: f32, color: Color32) {
-    ui.vertical_centered(|ui| {
+    let xruns = format!("{} xruns", load.reading.xruns);
+    let text_width = |text: &str, style: egui::TextStyle| {
+        let font = style.resolve(ui.style());
+        let galley = (ui.painter()).layout_no_wrap(text.to_owned(), font, Color32::PLACEHOLDER);
+        galley.size().x
+    };
+    let width = (text_width("Load", egui::TextStyle::Body))
+        .max(text_width(&xruns, egui::TextStyle::Small))
+        .max(BAR_WIDTH + 2.0 * SPACING);
+    column(ui, width, |ui| {
         ui.label("Load");
         let (rect, clicked) = ui.allocate_exact_size(LAMP, Sense::click());
         let overran = load.overran();
@@ -458,7 +467,18 @@ fn load_column(ui: &mut egui::Ui, load: &mut LoadBar, height: f32, color: Color3
         if ui.is_rect_visible(rect) {
             paint_load(ui, rect, load, color);
         }
-        ui.small(format!("{} xruns", load.reading.xruns));
+        ui.small(xruns);
+    });
+}
+
+/// A column `width` wide whose contents are centred in it. Its width is fixed rather than the
+/// room left beside it, as `vertical_centered` would take: the strip rides a panel sized to its
+/// contents, so a column that fills what it is given keeps the panel as wide as it ever was.
+fn column(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    let layout = egui::Layout::top_down(egui::Align::Center);
+    ui.allocate_ui_with_layout(Vec2::new(width, 0.0), layout, |ui| {
+        ui.set_width(width);
+        add(ui);
     });
 }
 
@@ -571,8 +591,7 @@ fn channel(
     color: Color32,
 ) {
     let name = format!("{title} {number}");
-    ui.vertical_centered(|ui| {
-        ui.set_width(BAR_WIDTH + 2.0 * SPACING);
+    column(ui, BAR_WIDTH + 2.0 * SPACING, |ui| {
         lamp(ui, &name, bar);
         let described = format!(
             "peak {}, RMS {}",
@@ -1190,6 +1209,96 @@ mod tests {
             harness.step();
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// The strip in a right panel sized to its contents, as it rides the controls' right edge,
+    /// in a window `width` wide. `shown` holds the panel's width as each frame drew it.
+    fn beside_controls(
+        engine: &Canned,
+        width: f32,
+        shown: Arc<Mutex<f32>>,
+    ) -> Harness<'static, MeterStrip> {
+        let engine = engine.clone();
+        Harness::builder()
+            .with_size(egui::vec2(width, 800.0))
+            .build_ui_state(
+                move |ui, strip: &mut MeterStrip| {
+                    let channel = engine.up().then(|| engine.channel());
+                    strip.poll(Instant::now(), channel, &[]);
+                    egui::Panel::bottom("controls")
+                        .default_size(320.0)
+                        .show(ui, |ui| {
+                            let panel = egui::Panel::right("beside_controls")
+                                .resizable(false)
+                                .show(ui, |ui| show(ui, strip));
+                            *shown.lock().expect("unpoisoned") = panel.response.rect.width();
+                        });
+                },
+                MeterStrip::new(|| {}),
+            )
+    }
+
+    #[test]
+    fn the_strip_beside_the_controls_is_as_wide_as_its_contents_whatever_it_showed_before() {
+        let outputs = || vec![level(-6.0, -9.0), SILENT];
+        // The width once it holds still, which it must within a few frames.
+        let settled = |harness: &mut Harness<'_, MeterStrip>, shown: &Arc<Mutex<f32>>| {
+            harness.run_steps(3);
+            let width = *shown.lock().expect("unpoisoned");
+            harness.run_steps(3);
+            assert_eq!(*shown.lock().expect("unpoisoned"), width, "still changing");
+            width
+        };
+
+        // Its width with two outputs and the load column, from a cold start.
+        let engine = Canned::new(outputs(), Vec::new());
+        engine.set_load(Some(reading(0.25, 0.5, 0)));
+        let shown = Arc::new(Mutex::new(0.0));
+        let mut fresh = beside_controls(&engine, 1280.0, shown.clone());
+        until_value(&mut fresh, "Render load", "load 25%, peak 50%, 0 xruns");
+        let narrow = settled(&mut fresh, &shown);
+        assert!(narrow < 400.0, "{narrow}");
+
+        // Not a function of the room it is given.
+        let shown = Arc::new(Mutex::new(0.0));
+        let mut wide = beside_controls(&engine, 2000.0, shown.clone());
+        until_value(&mut wide, "Render load", "load 25%, peak 50%, 0 xruns");
+        assert_eq!(settled(&mut wide, &shown), narrow, "in a wider window");
+
+        // An input channel that comes and goes leaves it as it was.
+        let engine = Canned::new(outputs(), vec![level(-18.0, -24.0)]);
+        engine.set_load(Some(reading(0.25, 0.5, 0)));
+        let shown = Arc::new(Mutex::new(0.0));
+        let mut harness = beside_controls(&engine, 2000.0, shown.clone());
+        until_value(
+            &mut harness,
+            "In 1 level",
+            "peak -18.0 dBFS, RMS -24.0 dBFS",
+        );
+        let with_input = settled(&mut harness, &shown);
+        assert!(with_input > narrow, "{with_input} {narrow}");
+        assert!(with_input < 400.0, "{with_input}");
+        engine.set(outputs(), Vec::new());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while harness.query_by_label("In 1 level").is_some() {
+            assert!(Instant::now() < deadline, "the input never went");
+            harness.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            settled(&mut harness, &shown),
+            narrow,
+            "after the input went"
+        );
+
+        // So does a message shown before the levels arrive.
+        engine.down.store(true, Ordering::SeqCst);
+        until_shown(&mut harness, "Meters: no engine to read");
+        let message = settled(&mut harness, &shown);
+        assert!(message < 400.0, "{message}");
+        engine.down.store(false, Ordering::SeqCst);
+        until_value(&mut harness, "Render load", "load 25%, peak 50%, 0 xruns");
+        assert_eq!(settled(&mut harness, &shown), narrow, "after a message");
     }
 
     #[test]
