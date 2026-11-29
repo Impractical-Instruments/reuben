@@ -77,8 +77,7 @@ fn editor(top: &Path, config: &TempConfig) -> Editor {
         audio: AudioSettings::load_with(config.dir(), two_devices),
         controls,
         midi_map,
-        midi_map_shown: false,
-        pattern_shown: false,
+        side: Side::default(),
         pattern: PatternPanel::new(config.dir()),
         canvas,
         inspector,
@@ -299,8 +298,7 @@ fn attached_with(
         audio: AudioSettings::load_with(config.dir(), two_devices),
         controls: Controls::open(None, &|| None),
         midi_map: MidiMap::default(),
-        midi_map_shown: false,
-        pattern_shown: false,
+        side: Side::default(),
         pattern: PatternPanel::new(config.dir()),
         canvas: Canvas::empty(),
         inspector: Inspector::default(),
@@ -1472,7 +1470,7 @@ fn patterned(scratch: &Scratch) -> PathBuf {
     top
 }
 
-/// The editor playing [`patterned`], its pattern panel shown through the top bar's toggle and open on
+/// The editor playing [`patterned`], its pattern panel shown through the top bar's tab and open on
 /// a pattern file in `scratch` holding `text`, the text box focused with the caret at its start.
 fn pattern_panel(
     scratch: &Scratch,
@@ -1481,7 +1479,7 @@ fn pattern_panel(
 ) -> (Harness<'static, Editor>, PathBuf) {
     let top = patterned(scratch);
     let mut harness = harness(editor(&top, config));
-    harness.get_by_label("Pattern panel").click();
+    harness.get_by_label("Pattern").click();
     harness.run_steps(2);
     let file = scratch.path("live.rpat");
     std::fs::write(&file, text).expect("seed the pattern file");
@@ -1633,7 +1631,7 @@ fn the_pattern_panel_opens_with_no_instrument_loaded() {
     // Nothing listens there: no engine, no session, no controls panel.
     let mut harness = harness(attached("127.0.0.1:1".to_string(), &config, None));
     assert!(harness.query_by_label("MIDI map").is_none());
-    harness.get_by_label("Pattern panel").click();
+    harness.get_by_label("Pattern").click();
     harness.run_steps(2);
     assert!(harness.query_by_label("PATTERN FILE").is_some());
     assert!(harness.query_by_label("Open…").is_some());

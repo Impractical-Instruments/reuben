@@ -26,6 +26,7 @@ mod pick;
 mod reaches_no_files;
 mod sends;
 mod session;
+mod side;
 mod start;
 mod theme;
 #[cfg(test)]
@@ -54,6 +55,7 @@ use crate::meter_strip::MeterStrip;
 use crate::midi_map::MidiMap;
 use crate::pattern::PatternPanel;
 use crate::session::{Session, Status, TrailAsk};
+use crate::side::{Side, Tab};
 use crate::start::{Choice, Start};
 
 #[derive(Parser)]
@@ -160,8 +162,7 @@ fn main() -> eframe::Result {
                 audio,
                 controls,
                 midi_map,
-                midi_map_shown: false,
-                pattern_shown: false,
+                side: Side::default(),
                 pattern: PatternPanel::new(ConfigDir::user()),
                 canvas,
                 inspector,
@@ -251,11 +252,7 @@ struct Editor {
     audio: AudioSettings,
     controls: Controls,
     midi_map: MidiMap,
-    /// Whether the MIDI map table is shown, as the controls panel's header toggles it.
-    midi_map_shown: bool,
-    /// Whether the pattern panel is shown, as the top bar toggles it: there whether or not an
-    /// instrument loaded, since the pattern file is no part of the document.
-    pattern_shown: bool,
+    side: Side,
     pattern: PatternPanel,
     canvas: Canvas,
     inspector: Inspector,
@@ -468,7 +465,7 @@ impl eframe::App for Editor {
                         clicked = session::bar(ui, session);
                     }
                 });
-                ui.toggle_value(&mut self.pattern_shown, "Pattern panel");
+                self.side.tabs(ui, self.session.is_some());
             });
         });
         let probes = match self.metered() && !self.start.shown() {
@@ -490,32 +487,32 @@ impl eframe::App for Editor {
         let meters = &mut self.meters;
         if !self
             .controls
-            .show(ui, &self.engine, &mut self.midi_map_shown, |ui| {
-                meter_strip::show(ui, meters)
-            })
+            .show(ui, &self.engine, |ui| meter_strip::show(ui, meters))
         {
             egui::Panel::bottom("meters").show(ui, |ui| meter_strip::show(ui, meters));
-        }
-        if self.midi_map_shown {
-            self.midi_map_table(ui);
         }
         // Whether or not it is shown: a save's sends land, and the file follows the instrument.
         (self.pattern).instrument(self.session.as_ref().map(Session::top));
         self.pattern.poll(self.engine.live().as_ref());
-        if self.pattern_shown {
-            self.pattern_panel(ui);
-        }
-        if let Some(session) = &mut self.session {
-            let channel = || self.engine.channel();
-            let live = || self.engine.live();
-            inspector::show(
-                ui,
-                &mut self.inspector,
-                session,
-                &channel,
-                &live,
-                self.canvas.selection(),
-            );
+        self.side.follow(self.canvas.selection());
+        match self.side.shown(self.session.is_some()) {
+            Some(Tab::Inspector) => {
+                if let Some(session) = &mut self.session {
+                    let channel = || self.engine.channel();
+                    let live = || self.engine.live();
+                    inspector::show(
+                        ui,
+                        &mut self.inspector,
+                        session,
+                        &channel,
+                        &live,
+                        self.canvas.selection(),
+                    );
+                }
+            }
+            Some(Tab::Pattern) => self.pattern_panel(ui),
+            Some(Tab::MidiMap) => self.midi_map_table(ui),
+            None => {}
         }
         // The root `Ui` paints no background of its own, leaving eframe's clear color; the panel
         // frame paints the theme's fill instead.
