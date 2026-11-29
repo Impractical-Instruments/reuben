@@ -189,34 +189,22 @@ The deterministic tier of the eval harness: each task's **reference solution** (
   <img alt="Agent-surface eval: fixed grounding per task" src="charts/eval-fixed-light.svg">
 </picture>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="charts/eval-payload-dark.svg">
-  <img alt="Agent-surface eval: document chars per task" src="charts/eval-payload-light.svg">
-</picture>
-
 | Task | Metric | Latest | vs prev | vs first | since |
 |---|---|---:|---:|---:|---|
-| `from_scratch` | grounding tokens | 22,725 | **+6.0%** | **+19.1%** | 2026-07-28 |
-| `from_scratch` | fixed grounding | 22,352 | **+5.7%** | **+19.0%** | 2026-07-28 |
-| `from_scratch` | document chars | 0 | — | — | 2026-07-28 |
-| `intent_fan_out` | grounding tokens | 22,943 | **+7.2%** | **+20.6%** | 2026-07-28 |
-| `intent_fan_out` | fixed grounding | 22,352 | **+5.7%** | **+19.0%** | 2026-07-28 |
-| `intent_fan_out` | document chars | 0 | — | — | 2026-07-28 |
-| `intent_word` | grounding tokens | 22,560 | **+6.1%** | **+19.4%** | 2026-07-28 |
-| `intent_word` | fixed grounding | 22,352 | **+5.7%** | **+19.0%** | 2026-07-28 |
-| `intent_word` | document chars | 0 | — | — | 2026-07-28 |
-| `repair` | grounding tokens | 22,707 | **+6.3%** | **+19.6%** | 2026-07-28 |
-| `repair` | fixed grounding | 22,352 | **+5.7%** | **+19.0%** | 2026-07-28 |
-| `repair` | document chars | 0 | — | — | 2026-07-28 |
-| `repair_and_note` | grounding tokens | 22,778 | **+6.3%** | **+6.3%** | 2026-11-19 |
-| `repair_and_note` | fixed grounding | 22,352 | **+5.7%** | **+5.7%** | 2026-11-19 |
-| `repair_and_note` | document chars | 0 | — | — | 2026-11-19 |
-| `tweak` | grounding tokens | 22,509 | **+6.2%** | **+19.5%** | 2026-07-28 |
-| `tweak` | fixed grounding | 22,352 | **+5.7%** | **+19.0%** | 2026-07-28 |
-| `tweak` | document chars | 0 | — | — | 2026-07-28 |
+| `from_scratch` | grounding tokens | 32,354 | **+42.4%** | **+69.6%** | 2026-07-28 |
+| `from_scratch` | fixed grounding | 31,981 | **+43.1%** | **+70.3%** | 2026-07-28 |
+| `intent_fan_out` | grounding tokens | 32,572 | **+42.0%** | **+71.2%** | 2026-07-28 |
+| `intent_fan_out` | fixed grounding | 31,981 | **+43.1%** | **+70.3%** | 2026-07-28 |
+| `intent_word` | grounding tokens | 32,189 | **+42.7%** | **+70.4%** | 2026-07-28 |
+| `intent_word` | fixed grounding | 31,981 | **+43.1%** | **+70.3%** | 2026-07-28 |
+| `repair` | grounding tokens | 32,334 | **+42.4%** | **+70.3%** | 2026-07-28 |
+| `repair` | fixed grounding | 31,981 | **+43.1%** | **+70.3%** | 2026-07-28 |
+| `repair_and_note` | grounding tokens | 32,401 | **+42.2%** | **+51.2%** | 2026-11-19 |
+| `repair_and_note` | fixed grounding | 31,981 | **+43.1%** | **+51.3%** | 2026-11-19 |
+| `tweak` | grounding tokens | 32,138 | **+42.8%** | **+70.6%** | 2026-07-28 |
+| `tweak` | fixed grounding | 31,981 | **+43.1%** | **+70.3%** | 2026-07-28 |
 
 - **Fixed grounding** is what every turn of every task pays before the model does anything: the server `instructions` plus every tool schema. It creeps when a tool description or the authoring guide grows, and nothing else watches it.
-- **Document chars** is freehand JSON the model had to emit, **echoes included** — a whole-document re-emit for a one-value tweak costs full price here, which is exactly the cost the surface work is chasing.
 - A **reference-solution rewrite** landed at `e01869d`. Every series steps there at once because the ideal call sequence itself changed; read that discontinuity as a re-baseline, not as the surface moving.
 
 
