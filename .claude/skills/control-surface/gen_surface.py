@@ -51,7 +51,8 @@ STEP_COLS = 16  # a gate-step lane lays out as a full-width row, wrapping past t
 
 # The widget vocabulary this target renders (the shipped kinds). Everything else in
 # the superset vocabulary — the reserved/web-only kinds ("xy-pad", "grid", "visualizer",
-# "keyboard") and any unknown name — is skipped loudly by the resolver.
+# "keyboard"), "selector" (an enum's variants: TouchOSC has no string-sending control here) and
+# any unknown name — is skipped loudly by the resolver.
 SHIPPED_WIDGETS = {"fader", "radial", "param-toggle", "note-toggle", "chord-button"}
 
 # Widget kinds that ARE their own resolution kind; everything else ("fader", "radial", and any
@@ -84,7 +85,9 @@ def infer_widget(pipe: dict) -> str | None:
     default exists. A held scalar (`f32`), a held integer (`i32`), or a *ranged* dense
     signal (`f32_buffer` with declared min & max) backs a fader; a channel-bound pipe (a device
     binding, not a control), a bare `f32_buffer` (no range to scale into), and a message pipe
-    (`note`/`harmony`/enum — a default cannot guess its payload) infer nothing."""
+    (`note`/`harmony` — a default cannot guess its payload) infer nothing. An enum pipe's default
+    is `selector`, which this target does not render; its type here is a vocabulary name, not
+    `enum`, so it is not told apart and infers nothing, which skips it all the same."""
     if pipe.get("channel") is not None:
         return None
     t = pipe.get("type")

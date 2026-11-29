@@ -7,6 +7,7 @@ emitted .tosc *loads in TouchOSC* is the on-device verify step the skill calls o
 be asserted here."""
 
 
+import copy
 import json
 import shutil
 import subprocess
@@ -169,13 +170,25 @@ class SurfaceResolveTest(unittest.TestCase):
         widgets, warnings = resolve(
             {"bind": "brightness", "widget": "xy-pad", "label": "Pad"},
             {"bind": "brightness", "widget": "wobble", "label": "Wob"},
+            {"bind": "brightness", "widget": "selector", "label": "Pick"},
             {"bind": "brightness", "label": "Brightness"})
         self.assertEqual([w["label"] for w in widgets], ["Brightness"])
-        self.assertEqual(len(warnings), 2)
+        self.assertEqual(len(warnings), 3)
         self.assertIn("Pad", warnings[0])
         self.assertIn("xy-pad", warnings[0])
         self.assertIn("Wob", warnings[1])
         self.assertIn("wobble", warnings[1])
+        self.assertIn("Pick", warnings[2])
+        self.assertIn("selector", warnings[2])
+
+    def test_enum_pipe_with_no_widget_warns_and_skips(self):
+        # An enum's default widget is `selector`, which this target does not render.
+        instrument = copy.deepcopy(INSTRUMENT)
+        instrument["interface"]["inputs"]["mode"] = {"type": "FilterMode", "default": "Lp"}
+        widgets, warnings = resolve({"bind": "mode"}, instrument=instrument)
+        self.assertEqual(widgets, [])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("mode", warnings[0])
 
     def test_message_pipe_with_no_widget_warns_and_skips(self):
         widgets, warnings = resolve({"bind": "notes"})

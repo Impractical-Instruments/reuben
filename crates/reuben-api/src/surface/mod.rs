@@ -21,7 +21,9 @@ use serde::{Deserialize, Serialize};
 
 pub use midi::{check_midi_control, MidiKind, MidiRoute, MidiSource, Scale};
 pub use pattern::{NumberPattern, NumberSet, PatternError};
-pub use screen::{check_screen_control, clamp, default_label, takes_a_value, ScreenControl};
+pub use screen::{
+    check_screen_control, clamp, default_label, picks_a_variant, takes_a_value, ScreenControl,
+};
 
 /// The one `surface_version` this reader knows.
 const SURFACE_VERSION: i64 = 1;
@@ -66,7 +68,8 @@ pub struct SurfaceControl {
     // A string, not an enum: a kind this reader does not know is a skipped control, not a doc
     // that fails to parse.
     /// The widget: `fader`, `radial`, `param-toggle`, `note-toggle`, `chord-button`, `xy-pad`,
-    /// `grid`, `visualizer` or `keyboard`. Omit for a value input's default fader.
+    /// `grid`, `visualizer`, `keyboard` or `selector`. Omit for a value input's default fader or
+    /// an enum input's default selector.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub widget: Option<String>,
     /// Adjacent controls sharing a group are drawn on one row.

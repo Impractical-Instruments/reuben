@@ -500,6 +500,40 @@ fn screen_set_accepts_xy_pad() {
 }
 
 #[test]
+fn screen_set_accepts_a_selector_on_an_enum_named_or_defaulted() {
+    let store = store();
+    for control in [
+        json!({"bind": "mode", "widget": "selector"}),
+        json!({"bind": "mode"}),
+    ] {
+        let result = edit(
+            &store,
+            "set_instrument_surface_control",
+            json!({"source": "synth.json", "surface": "screen", "control": control}),
+        );
+        assert!(result.written, "{control}: {result:?}");
+    }
+    let view = describe(&store, "screen");
+    assert_eq!(view.controls.len(), 2);
+    for control in &view.controls {
+        assert_eq!(control.skipped, None, "{control:?}");
+    }
+    let refused = edit(
+        &store,
+        "set_instrument_surface_control",
+        json!({"source": "synth.json", "surface": "screen",
+               "control": {"bind": "cutoff", "widget": "selector"}}),
+    );
+    assert!(!refused.written, "{refused:?}");
+    assert!(
+        refused.report.errors[0]
+            .message
+            .contains("`selector`, which cannot drive a value input"),
+        "{refused:?}"
+    );
+}
+
+#[test]
 fn a_store_that_keeps_no_surface_docs_refuses_every_verb() {
     let store = DocumentHistory::new(MemoryStore {
         texts: RefCell::new(BTreeMap::new()),

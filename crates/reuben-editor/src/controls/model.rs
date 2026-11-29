@@ -8,7 +8,7 @@ use reuben_api::authoring::{Boundary, PortInfo};
 use reuben_api::engine::ControlSendMessage;
 use serde_json::json;
 
-use reuben_api::surface::{check_screen_control, SurfaceControl, SurfaceDoc};
+use reuben_api::surface::{check_screen_control, picks_a_variant, SurfaceControl, SurfaceDoc};
 
 /// Widgets per row for controls with no `group`, when the surface doc gives no `cols`.
 pub const DEFAULT_COLS: usize = 4;
@@ -25,6 +25,7 @@ const PARAM_TOGGLE: &str = "param-toggle";
 const NOTE_TOGGLE: &str = "note-toggle";
 const CHORD_BUTTON: &str = "chord-button";
 const KEYBOARD: &str = "keyboard";
+const SELECTOR: &str = "selector";
 
 /// The resolved panel for one instrument.
 #[derive(Debug, Clone, PartialEq)]
@@ -203,17 +204,8 @@ impl Panel {
                 continue;
             } else if takes_a_value(port) {
                 value_kind(port, Shape::Fader, port.min, port.max)
-            } else if port.kind == "enum" && !port.variants.is_empty() {
-                let rest = port
-                    .default
-                    .as_ref()
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(|symbol| port.variants.iter().position(|v| v == symbol))
-                    .unwrap_or(0);
-                Kind::Choice {
-                    variants: port.variants.clone(),
-                    rest,
-                }
+            } else if picks_a_variant(port) {
+                choice_kind(port)
             } else if port.kind == "message" {
                 Kind::Keyboard
             } else {
@@ -295,6 +287,21 @@ impl Panel {
     }
 }
 
+/// A selector over an enum input's variants, resting on its default; an input with no default, or
+/// one naming no variant, rests on the first.
+fn choice_kind(port: &PortInfo) -> Kind {
+    let rest = port
+        .default
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .and_then(|symbol| port.variants.iter().position(|v| v == symbol))
+        .unwrap_or(0);
+    Kind::Choice {
+        variants: port.variants.clone(),
+        rest,
+    }
+}
+
 /// One surface-doc control resolved against the boundary, with any adjustment made to it — or why
 /// it was skipped.
 fn resolve(
@@ -328,6 +335,7 @@ fn resolve(
             degree: checked.degree.expect("the check requires a degree"),
         },
         KEYBOARD => Kind::Keyboard,
+        SELECTOR => choice_kind(port),
         other => {
             return Err(format!(
                 "surface control `{label}` asks for a `{other}` widget, which the editor does \
@@ -595,6 +603,28 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_selector_on_an_enum_resolves_to_the_choice_the_generated_panel_gives_it() {
+        let inputs = boundary(vec![PortInfo {
+            default: Some(json!("Tukey")),
+            variants: vec!["Hann".to_string(), "Tukey".to_string()],
+            ..port("window", "enum")
+        }]);
+        let generated = Panel::generated(&inputs);
+        for controls in [
+            r#"[{"bind":"window","widget":"selector"}]"#,
+            r#"[{"bind":"window"}]"#,
+        ] {
+            let panel = Panel::from_surface(&doc(controls), &inputs);
+            assert_eq!(panel.controls, generated.controls, "{controls}");
+            assert!(
+                panel.warnings.is_empty(),
+                "{controls}: {:?}",
+                panel.warnings
+            );
+        }
     }
 
     #[test]

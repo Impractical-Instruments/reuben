@@ -79,6 +79,8 @@ jobs:
               - 'rust-toolchain.toml'
               - '.cargo/config.toml'
               - 'instruments/**'
+              # reuben-api's tests hold its screen widgets to the schema's widget list.
+              - 'surfaces/surface.schema.json'
               - '.github/workflows/ci.yml'
               - '.github/actions/setup-rust/**'
             # Pure text check: the pin, the MSRV declaration it must equal, and its own
@@ -90,11 +92,12 @@ jobs:
               - '.github/scripts/check-msrv-lockstep.sh'
               - '.github/workflows/ci.yml'
             # fmt + clippy + workspace test, PLUS the skill Python suites (control-surface today), so
-            # a skill-only change still re-runs its tests. (The control-surface suite reads committed
-            # instruments/ — covered by *workspace — but no committed surfaces/, so no surfaces/ trigger.)
+            # a skill-only change still re-runs its tests. The control-surface suite reads committed
+            # instruments/ (covered by *workspace) and checks every committed surfaces/ doc.
             check:
               - *workspace
               - '.claude/skills/**'
+              - 'surfaces/**'
             windows:
               - *workspace
             # The bare-metal cross build, and deliberately NARROWER than *workspace rather than

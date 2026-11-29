@@ -44,7 +44,7 @@
           "type": "string"
         },
         "widget": {
-          "description": "Widget kind from the superset vocabulary. Defaults to the type-inferred widget for the bound pipe. Shipped: fader, radial, param-toggle, note-toggle, chord-button. Reserved (format-allowed, web-only, not yet built): xy-pad, grid, visualizer, keyboard. Targets skip kinds they cannot render, loudly.",
+          "description": "Widget kind from the superset vocabulary. Defaults to the type-inferred widget for the bound pipe. Shipped: fader, radial, param-toggle, note-toggle, chord-button. Reserved (format-allowed, web-only, not yet built): xy-pad, grid, visualizer, keyboard. selector picks one of an enum pipe's variants; the default for an enum pipe, not rendered on TouchOSC. Targets skip kinds they cannot render, loudly.",
           "type": "string",
           "enum": [
             "fader",
@@ -55,7 +55,8 @@
             "xy-pad",
             "grid",
             "visualizer",
-            "keyboard"
+            "keyboard",
+            "selector"
           ]
         },
         "group": {
