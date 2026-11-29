@@ -649,6 +649,67 @@ pub fn fader(
     );
 }
 
+/// The ink line of a bulb's outline and the most its wobble strays from true.
+const BULB_INK: f32 = 1.0;
+const BULB_WOBBLE: f32 = 0.25;
+const BULB_SIDES: usize = 20;
+
+/// The shapes of a bulb fitted to `rect`: a round glass on the left, filled `lit` or left empty,
+/// and a small screw base on the right, lying on its side to use a wide, short `rect`. Every
+/// shape, ink included, stays inside `rect`.
+pub fn bulb_shapes(rect: Rect, lit: Option<Color32>, seed: u64, ink: Color32) -> Vec<Shape> {
+    let inner = rect.shrink(BULB_INK / 2.0 + BULB_WOBBLE + 0.05);
+    if inner.width() <= 0.0 || inner.height() <= 0.0 {
+        return Vec::new();
+    }
+    let stroke = Stroke::new(BULB_INK, ink);
+    let diameter = inner.height().min(inner.width() * 0.7);
+    let radius = diameter / 2.0;
+    let center = Pos2::new(inner.left() + radius, inner.center().y);
+    let mut ring: Vec<Pos2> = (0..=BULB_SIDES)
+        .map(|i| {
+            let a = std::f32::consts::TAU * i as f32 / BULB_SIDES as f32;
+            center + Vec2::angled(a) * radius
+        })
+        .collect();
+    ring = wobble(&ring, seed, BULB_WOBBLE);
+    let mut shapes = Vec::new();
+    if let Some(glass) = lit {
+        shapes.push(Shape::convex_polygon(ring.clone(), glass, Stroke::NONE));
+    }
+    shapes.push(Shape::line(ring, stroke));
+    let base = Rect::from_min_max(
+        Pos2::new(center.x + radius * 0.9, center.y - radius * 0.55),
+        Pos2::new(inner.right(), center.y + radius * 0.55),
+    );
+    if base.width() > 0.0 {
+        shapes.push(Shape::closed_line(
+            vec![
+                base.left_top(),
+                base.right_top(),
+                base.right_bottom(),
+                base.left_bottom(),
+            ],
+            stroke,
+        ));
+        let thread = base.center().x;
+        shapes.push(Shape::line_segment(
+            [
+                Pos2::new(thread, base.top()),
+                Pos2::new(thread, base.bottom()),
+            ],
+            stroke,
+        ));
+    }
+    shapes
+}
+
+/// A small inked bulb, like the logo's, fitted to `rect`: its glass filled `lit` or left empty,
+/// outlined in `ink`.
+pub fn bulb(painter: &Painter, rect: Rect, lit: Option<Color32>, seed: u64, ink: Color32) {
+    painter.extend(bulb_shapes(rect, lit, seed, ink));
+}
+
 /// A soft-edged fill behind a card at `rect`, reaching `spread` past it and fading out over that
 /// distance.
 pub fn halo(painter: &Painter, rect: Rect, color: Color32, spread: f32) {
