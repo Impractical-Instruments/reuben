@@ -2436,3 +2436,23 @@ fn the_top_bar_switches_to_dark() {
     assert_eq!(harness.ctx.theme(), egui::Theme::Dark);
     assert_eq!(Appearance::load(config.dir()).choice(), ThemeChoice::Dark);
 }
+
+#[test]
+fn panning_moves_nothing_relative_to_its_card() {
+    let scratch = Scratch::new("ui_pan_ink");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    let ctx = harness.ctx.clone();
+    let before = crate::canvas::last_card_path(&ctx).expect("a card is painted");
+
+    let by = egui::vec2(37.0, 11.0);
+    harness.state_mut().canvas.pan_by(by);
+    harness.run_steps(2);
+    let after = crate::canvas::last_card_path(&ctx).expect("a card is painted");
+
+    assert_eq!(before.len(), after.len());
+    for (a, b) in before.iter().zip(&after) {
+        assert!((*a + by - *b).length() < 1e-3, "{a:?} moved to {b:?}");
+    }
+}

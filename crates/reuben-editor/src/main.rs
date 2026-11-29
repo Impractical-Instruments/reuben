@@ -16,6 +16,7 @@ mod engine;
 mod feedback;
 mod follow;
 mod held_swap;
+mod ink;
 mod inspector;
 mod link;
 mod meter_strip;

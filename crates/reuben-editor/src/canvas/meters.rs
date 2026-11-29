@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use eframe::egui::{self, accesskit, Painter, Rect, Stroke, Visuals};
+use eframe::egui::{self, accesskit, Painter, Rect, Stroke, StrokeKind, Visuals};
 use reuben_api::authoring::WireSource;
 use reuben_api::engine::{PortLevel, ProbeLevels, MAX_PROBES};
 
@@ -147,6 +147,15 @@ pub fn slots<'a>(outputs: &'a [Port], levels: &'a [PortLevel]) -> Vec<Slot<'a>> 
         .collect()
 }
 
+/// The RMS level above which a bar counts as sounding.
+pub const SOUNDING_DBFS: f32 = -48.0;
+
+/// Whether any of `slots` has a reading above [`SOUNDING_DBFS`]. A box with no Signal output, or
+/// none read yet, does not sound.
+pub fn sounding(slots: &[Slot]) -> bool {
+    (slots.iter()).any(|slot| slot.level.is_some_and(|l| l.level.rms_dbfs > SOUNDING_DBFS))
+}
+
 /// Where the bars of `ports` sit within a node box at `rect`, in its own units: in the header's
 /// right-hand corner, `pad` in from the edge, `height` tall.
 pub fn place(rect: Rect, ports: usize, pad: f32, height: f32) -> Rect {
@@ -158,13 +167,15 @@ pub fn place(rect: Rect, ports: usize, pad: f32, height: f32) -> Rect {
     )
 }
 
-/// Paint one upright bar per slot across `rect`, on screen: the track, and over it the RMS level
-/// filled over the peak level faded, on the meter strip's scale.
+/// Paint one upright bar per slot across `rect`, on screen: the track outlined in ink, and over it
+/// the RMS level filled over the peak level faded, on the meter strip's scale.
 pub fn paint(painter: &Painter, rect: Rect, slots: &[Slot], visuals: &Visuals) {
     let tick = Stroke::new(1.0, visuals.strong_text_color());
-    let meter = theme::scheme(visuals).meter;
+    let scheme = theme::scheme(visuals);
+    let (meter, ink) = (scheme.meter, Stroke::new(1.0, scheme.strong));
     for (column, slot) in columns(rect, slots.len()).zip(slots) {
         painter.rect_filled(column, 0.0, visuals.extreme_bg_color);
+        painter.rect_stroke(column, 0.0, ink, StrokeKind::Outside);
         let Some(port) = slot.level else {
             continue;
         };
@@ -236,6 +247,57 @@ mod tests {
 
     use super::*;
     use crate::session::test_support::{probed, Rig, Scratch};
+
+    fn level(rms_dbfs: f32) -> PortLevel {
+        PortLevel {
+            port: "out".into(),
+            level: ChannelLevel {
+                rms_dbfs,
+                peak_dbfs: rms_dbfs,
+            },
+        }
+    }
+
+    #[test]
+    fn a_box_sounds_when_any_bar_reads_above_the_threshold() {
+        let (quiet, loud) = (level(-80.0), level(-20.0));
+        let slots = [
+            Slot {
+                output: "a",
+                level: Some(&quiet),
+            },
+            Slot {
+                output: "b",
+                level: Some(&loud),
+            },
+        ];
+        assert!(sounding(&slots));
+    }
+
+    #[test]
+    fn a_box_with_no_reading_does_not_sound() {
+        let slots = [
+            Slot {
+                output: "a",
+                level: None,
+            },
+            Slot {
+                output: "b",
+                level: None,
+            },
+        ];
+        assert!(!sounding(&slots));
+        assert!(!sounding(&[]));
+    }
+
+    #[test]
+    fn a_box_at_the_threshold_does_not_sound() {
+        let at = level(SOUNDING_DBFS);
+        assert!(!sounding(&[Slot {
+            output: "a",
+            level: Some(&at)
+        }]));
+    }
 
     fn path(segments: &[&str]) -> Vec<String> {
         segments.iter().map(|s| s.to_string()).collect()

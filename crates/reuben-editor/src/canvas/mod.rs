@@ -47,6 +47,8 @@ pub(crate) use self::graph::PortKind;
 use self::graph::{Graph, PortRef, Problem};
 use self::meters::Tap;
 use self::palette::Palette;
+#[cfg(test)]
+pub(crate) use self::view::last_card_path;
 use crate::session::Session;
 use crate::theme;
 
@@ -56,6 +58,13 @@ const PORT_REACH: f32 = geometry::LINE / 2.0;
 
 /// How near a wire a click must be to select it, in points on screen.
 const WIRE_REACH: f32 = 6.0;
+
+/// How near a wire's unwobbled curve a click at `zoom` must be to select it, in canvas units:
+/// [`WIRE_REACH`] past the edge of the widest ink a cable is drawn in, so the whole of a fat cable
+/// zoomed in is clickable.
+fn wire_reach(zoom: f32) -> f32 {
+    WIRE_REACH / zoom + view::cable_reach(zoom)
+}
 
 /// A document's graph and where each of its boxes is, in canvas units.
 #[derive(Debug)]
@@ -230,6 +239,12 @@ impl Canvas {
             .is_some_and(|doc| doc.graph.index_of(item).is_some())
     }
 
+    /// Move the view by `delta` points, as a scroll does.
+    #[cfg(test)]
+    pub(crate) fn pan_by(&mut self, delta: Vec2) {
+        self.pan(delta);
+    }
+
     /// Ask for the voice or patch of the node at `address` to be opened, as a double-click on it
     /// does.
     #[cfg(test)]
@@ -289,7 +304,7 @@ impl Canvas {
         if let Some(i) = geometry::hit(&doc.rects, point) {
             return Target::Box(doc.graph.boxes[i].item.clone());
         }
-        match geometry::wire_at(&doc.graph, &doc.rects, point, WIRE_REACH / zoom) {
+        match geometry::wire_at(&doc.graph, &doc.rects, point, wire_reach(zoom)) {
             Some(wire) => Target::Wire(wire),
             None => Target::Nothing,
         }
