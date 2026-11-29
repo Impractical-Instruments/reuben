@@ -631,12 +631,18 @@ pub fn choice(ui: &mut egui::Ui, enabled: bool, label: &str) -> egui::Response {
                 detail: ink::Detail::Full,
                 zoom: 1.0,
             };
-            let seed = ink::seed(&[label]);
+            let seed = ink::seed(&[&format!("{:?}", response.id)]);
+            // The card's ink strays past its rect: the hatch on the right, the wobble and heavy
+            // edge on every side. Insetting it keeps all of it inside the allocation.
+            let card = egui::Rect::from_min_max(
+                rect.min + Vec2::splat(5.0),
+                egui::pos2(rect.right() - 9.0, rect.bottom() - 5.0),
+            );
             let hot = enabled && (response.hovered() || response.has_focus());
             let heavy = if hot { 2.0 } else { 1.25 };
             ink::card_at(
                 painter,
-                rect,
+                card,
                 seed,
                 3.0,
                 scheme.card,
@@ -645,19 +651,20 @@ pub fn choice(ui: &mut egui::Ui, enabled: bool, label: &str) -> egui::Response {
             );
             if response.has_focus() {
                 painter.rect_stroke(
-                    rect.expand(2.0),
-                    5.0,
+                    rect.shrink(0.75),
+                    3.0,
                     Stroke::new(1.5, scheme.strong),
-                    egui::StrokeKind::Outside,
+                    egui::StrokeKind::Inside,
                 );
             }
-            let pad = 10.0;
+            let pad = 14.0;
             let mut job = egui::text::LayoutJob::simple_singleline(
                 label.to_owned(),
                 FontId::proportional(16.0),
                 ui.visuals().strong_text_color(),
             );
-            job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 2.0 * pad);
+            job.wrap =
+                egui::text::TextWrapping::truncate_at_width(card.width() - 2.0 * (pad - 5.0));
             let galley = ui.fonts_mut(|f| f.layout_job(job));
             let at = egui::pos2(rect.left() + pad, rect.center().y - galley.size().y / 2.0);
             let underline = hot.then(|| {
@@ -665,7 +672,7 @@ pub fn choice(ui: &mut egui::Ui, enabled: bool, label: &str) -> egui::Response {
                 (egui::pos2(at.x, y), egui::pos2(at.x + galley.size().x, y))
             });
             let painter = ui.painter();
-            painter.galley(at, galley, scheme.ink);
+            painter.galley(at, galley, Color32::PLACEHOLDER);
             if let Some((from, to)) = underline {
                 painter.line_segment([from, to], Stroke::new(2.0, scheme.coral));
             }
@@ -1233,6 +1240,7 @@ mod tests {
         rect: egui::Rect,
         shapes: Vec<egui::epaint::ClippedShape>,
         tooltip: bool,
+        disabled_tooltip: bool,
     }
 
     /// One `choice` run through a frame per entry of `frames`, each fed those events, in a fresh
@@ -1245,7 +1253,7 @@ mod tests {
     ) -> Vec<Frame> {
         let ctx = egui::Context::default();
         ctx.set_visuals(visuals);
-        ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+        ctx.all_styles_mut(|s| s.interaction.tooltip_delay = if enabled { 1e9 } else { 0.0 });
         let mut out = Vec::new();
         for (i, events) in frames.into_iter().enumerate() {
             let input = egui::RawInput {
@@ -1259,6 +1267,7 @@ mod tests {
             };
             let mut frame = None;
             let mut tooltip = false;
+            let mut disabled_tooltip = false;
             let output = ctx.run_ui(input, |ui| {
                 let response = choice(ui, enabled, label)
                     .on_hover_ui(|ui| {
@@ -1266,7 +1275,7 @@ mod tests {
                         ui.label("about");
                     })
                     .on_disabled_hover_ui(|ui| {
-                        tooltip = true;
+                        disabled_tooltip = true;
                         ui.label("why not");
                     });
                 frame = Some((response.clicked(), response.enabled(), response.rect));
@@ -1280,6 +1289,7 @@ mod tests {
                 rect,
                 shapes,
                 tooltip,
+                disabled_tooltip,
             });
         }
         out
@@ -1362,7 +1372,11 @@ mod tests {
                 !off_fills.is_empty() && off_fills.iter().all(|f| f.a() < 255),
                 "{name}: disabled card not faded: {off_fills:?}"
             );
-            assert!(off.iter().any(|f| f.tooltip), "{name}: no tooltip");
+            assert!(off.iter().any(|f| f.disabled_tooltip), "{name}: no tooltip");
+            assert!(
+                off.iter().all(|f| !f.tooltip),
+                "{name}: enabled tooltip on a disabled card"
+            );
         }
     }
 
@@ -1379,13 +1393,60 @@ mod tests {
             );
             let ring = frames[2].shapes.iter().any(|c| {
                 matches!(&c.shape, egui::Shape::Rect(r)
-                    if r.stroke.color == scheme.strong && r.rect.contains_rect(frames[2].rect))
+                    if r.stroke.color == scheme.strong && r.stroke.width >= 1.5
+                        && frames[2].rect.contains_rect(r.rect))
             });
             assert!(ring, "{name}: no focus ring");
             assert!(
                 frames.iter().any(|f| f.clicked),
                 "{name}: Enter did not activate"
             );
+        }
+    }
+
+    #[test]
+    fn space_activates_a_focused_choice() {
+        let frames = run_choice(
+            Visuals::light(),
+            true,
+            "entry",
+            vec![
+                vec![],
+                key(egui::Key::Tab),
+                vec![],
+                key(egui::Key::Space),
+                vec![],
+            ],
+        );
+        assert!(frames.iter().any(|f| f.clicked));
+    }
+
+    #[test]
+    fn a_choices_ink_stays_inside_its_allocation_hovered_and_focused() {
+        let pos = egui::pos2(100.0, 20.0);
+        for (name, visuals, _) in BOTH {
+            for (state, frames) in [
+                ("rest", vec![vec![], vec![]]),
+                ("hovered", vec![vec![egui::Event::PointerMoved(pos)]; 3]),
+                ("focused", vec![vec![], key(egui::Key::Tab), vec![]]),
+            ] {
+                let frames = run_choice(visuals(), true, "entry", frames);
+                let f = frames.last().unwrap();
+                let mut inked = 0;
+                for c in &f.shapes {
+                    if matches!(c.shape, egui::Shape::Text(_)) {
+                        continue;
+                    }
+                    inked += 1;
+                    let b = c.shape.visual_bounding_rect();
+                    assert!(
+                        f.rect.contains_rect(b.expand(-0.01)),
+                        "{name} {state}: {b:?} outside {:?}",
+                        f.rect
+                    );
+                }
+                assert!(inked > 0, "{name} {state}");
+            }
         }
     }
 
