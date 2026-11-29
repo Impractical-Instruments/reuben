@@ -398,7 +398,7 @@ pub fn show(ui: &mut egui::Ui, strip: &mut MeterStrip) {
     let color = if stopped {
         ui.visuals().weak_text_color()
     } else {
-        theme::METER
+        theme::scheme(ui.visuals()).meter
     };
     // What a column draws above and below its bar: the clip lamp, and the channel's number.
     let chrome = LAMP.y + ui.text_style_height(&egui::TextStyle::Small) + 3.0 * SPACING;
@@ -441,7 +441,7 @@ fn load_column(ui: &mut egui::Ui, load: &mut LoadBar, height: f32, color: Color3
             load.cleared = load.reading.xruns;
         }
         let fill = if load.overran() {
-            theme::CLIP
+            theme::scheme(ui.visuals()).clip
         } else {
             Color32::TRANSPARENT
         };
@@ -597,7 +597,7 @@ fn lamp(ui: &mut egui::Ui, name: &str, bar: &mut Bar) {
         bar.clipped = false;
     }
     let fill = if bar.clipped {
-        theme::CLIP
+        theme::scheme(ui.visuals()).clip
     } else {
         Color32::TRANSPARENT
     };

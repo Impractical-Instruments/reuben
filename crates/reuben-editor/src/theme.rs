@@ -25,50 +25,112 @@ const MARK: &[u8] = include_bytes!("../assets/logo/mark-128.png");
 const DISPLAY: &str = "cuomotype";
 const BODY: &str = "courier-prime";
 
-const INK: Color32 = Color32::from_rgb(0x1E, 0x1C, 0x19);
-const STRONG: Color32 = Color32::from_rgb(0x00, 0x00, 0x00);
-const WEAK: Color32 = Color32::from_rgb(0x5C, 0x58, 0x50);
-const PAPER: Color32 = Color32::from_rgb(0xF7, 0xF5, 0xEF);
-/// A sheet laid on the paper: node boxes, menus, text fields.
-const CARD: Color32 = Color32::from_rgb(0xFD, 0xFC, 0xF9);
-/// The site's wash, `rgba(117, 155, 174, 0.16)`, flattened onto [`PAPER`].
-const WASH: Color32 = Color32::from_rgb(0xE3, 0xE7, 0xE5);
-const STRIPE: Color32 = Color32::from_rgb(0xF0, 0xED, 0xE4);
-const BUTTON: Color32 = Color32::from_rgb(0xEE, 0xEB, 0xE2);
-const HOVER: Color32 = Color32::from_rgb(0xE9, 0xE4, 0xD6);
-const PRESSED: Color32 = Color32::from_rgb(0xDD, 0xD6, 0xC3);
-/// The site's band blue, darkened until a 1 px rule holds 3:1 against [`WASH`].
-const RULE: Color32 = Color32::from_rgb(0x5E, 0x7F, 0x8F);
-const YELLOW: Color32 = Color32::from_rgb(0xFF, 0xF2, 0x00);
-const RUST: Color32 = Color32::from_rgb(0xBC, 0x4C, 0x26);
-/// The site's blue, darkened from `#2076a3` until it reads as text at 4.5:1 on every ground.
-const BLUE: Color32 = Color32::from_rgb(0x18, 0x5D, 0x85);
-const WARN: Color32 = Color32::from_rgb(0x7A, 0x50, 0x00);
-const ERROR: Color32 = Color32::from_rgb(0xB0, 0x10, 0x2E);
+/// Every colour the editor draws.
+#[derive(Clone, Copy, Debug)]
+pub struct Scheme {
+    pub ink: Color32,
+    pub strong: Color32,
+    pub weak: Color32,
+    pub paper: Color32,
+    /// A sheet laid on the paper: node boxes, menus, text fields.
+    pub card: Color32,
+    /// The canvas's ground.
+    pub wash: Color32,
+    pub stripe: Color32,
+    pub button: Color32,
+    pub hover: Color32,
+    pub pressed: Color32,
+    /// Held 3:1 against [`Self::wash`] as a 1 px rule.
+    pub rule: Color32,
+    pub selection: Color32,
+    pub rust: Color32,
+    /// Reads as text at 4.5:1 on every ground.
+    pub blue: Color32,
+    pub warn: Color32,
+    pub error: Color32,
+    pub pattern: PatternColors,
+    pub keys: KeyColors,
+    /// A level meter's RMS bar; its peak bar is the same colour, fainter.
+    pub meter: Color32,
+    /// A level meter's clip lamp, once lit.
+    pub clip: Color32,
+}
 
 /// The pattern panel's highlighting: what sounds is ink, when it sounds is colour.
-pub const PATTERN_INK: Color32 = INK;
-/// Rests and comments.
-pub const PATTERN_WEAK: Color32 = WEAK;
-/// Brackets, separators and addresses.
-pub const PATTERN_STRUCTURE: Color32 = BLUE;
-/// Modifiers and their arguments.
-pub const PATTERN_MODIFIER: Color32 = RUST;
-/// The underline under a span the engine refused.
-pub const PATTERN_ERROR: Color32 = ERROR;
-/// Behind the bracket the caret touches and its partner.
-pub const PATTERN_MATCH: Color32 = WASH;
+#[derive(Clone, Copy, Debug)]
+pub struct PatternColors {
+    pub ink: Color32,
+    /// Rests and comments.
+    pub weak: Color32,
+    /// Brackets, separators and addresses.
+    pub structure: Color32,
+    /// Modifiers and their arguments.
+    pub modifier: Color32,
+    /// The underline under a span the engine refused.
+    pub error: Color32,
+    /// Behind the bracket the caret touches and its partner.
+    pub matched: Color32,
+}
 
 /// The controls panel's keyboard.
-pub const KEY_WHITE: Color32 = CARD;
-pub const KEY_BLACK: Color32 = INK;
-pub const KEY_EDGE: Color32 = WEAK;
+#[derive(Clone, Copy, Debug)]
+pub struct KeyColors {
+    pub white: Color32,
+    pub black: Color32,
+    pub edge: Color32,
+}
+
+const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+pub static LIGHT: Scheme = Scheme {
+    ink: rgb(0x1E, 0x1C, 0x19),
+    strong: rgb(0x00, 0x00, 0x00),
+    weak: rgb(0x5C, 0x58, 0x50),
+    paper: rgb(0xF7, 0xF5, 0xEF),
+    card: rgb(0xFD, 0xFC, 0xF9),
+    // The site's wash, `rgba(117, 155, 174, 0.16)`, flattened onto `paper`.
+    wash: rgb(0xE3, 0xE7, 0xE5),
+    stripe: rgb(0xF0, 0xED, 0xE4),
+    button: rgb(0xEE, 0xEB, 0xE2),
+    hover: rgb(0xE9, 0xE4, 0xD6),
+    pressed: rgb(0xDD, 0xD6, 0xC3),
+    // The site's band blue, darkened until a 1 px rule holds 3:1 against `wash`.
+    rule: rgb(0x5E, 0x7F, 0x8F),
+    selection: rgb(0xFF, 0xF2, 0x00),
+    rust: rgb(0xBC, 0x4C, 0x26),
+    // The site's blue, darkened from `#2076a3`.
+    blue: rgb(0x18, 0x5D, 0x85),
+    warn: rgb(0x7A, 0x50, 0x00),
+    error: rgb(0xB0, 0x10, 0x2E),
+    pattern: PatternColors {
+        ink: rgb(0x1E, 0x1C, 0x19),
+        weak: rgb(0x5C, 0x58, 0x50),
+        structure: rgb(0x18, 0x5D, 0x85),
+        modifier: rgb(0xBC, 0x4C, 0x26),
+        error: rgb(0xB0, 0x10, 0x2E),
+        matched: rgb(0xE3, 0xE7, 0xE5),
+    },
+    keys: KeyColors {
+        white: rgb(0xFD, 0xFC, 0xF9),
+        black: rgb(0x1E, 0x1C, 0x19),
+        edge: rgb(0x5C, 0x58, 0x50),
+    },
+    meter: rgb(0x18, 0x5D, 0x85),
+    clip: rgb(0xB0, 0x10, 0x2E),
+};
+
+/// The scheme `visuals` is drawn in.
+pub fn scheme(_visuals: &Visuals) -> &'static Scheme {
+    &LIGHT
+}
 
 /// Make the editor look like this module says, on every frame from the next one.
 pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
     ctx.set_theme(Theme::Light);
-    ctx.set_style_of(Theme::Light, style());
+    ctx.set_style_of(Theme::Light, style(&LIGHT));
     if let Some(mark) = decode(MARK) {
         let image = ColorImage::from_rgba_unmultiplied(
             [mark.width as usize, mark.height as usize],
@@ -145,9 +207,9 @@ fn display(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(DISPLAY.into()))
 }
 
-fn style() -> Style {
+fn style(s: &Scheme) -> Style {
     let mut style = Style {
-        visuals: visuals(),
+        visuals: visuals(s),
         ..Style::default()
     };
     style.text_styles = [
@@ -161,48 +223,48 @@ fn style() -> Style {
     style
 }
 
-fn visuals() -> Visuals {
+fn visuals(s: &Scheme) -> Visuals {
     let mut v = Visuals::light();
     v.override_text_color = None;
-    v.weak_text_color = Some(WEAK);
-    v.hyperlink_color = BLUE;
-    v.faint_bg_color = STRIPE;
+    v.weak_text_color = Some(s.weak);
+    v.hyperlink_color = s.blue;
+    v.faint_bg_color = s.stripe;
     // The canvas's ground; text fields keep a sheet of their own.
-    v.extreme_bg_color = WASH;
-    v.text_edit_bg_color = Some(CARD);
-    v.code_bg_color = STRIPE;
-    v.warn_fg_color = WARN;
-    v.error_fg_color = ERROR;
-    v.window_fill = CARD;
-    v.window_stroke = Stroke::new(1.0, RULE);
-    v.panel_fill = PAPER;
-    v.selection.bg_fill = YELLOW;
+    v.extreme_bg_color = s.wash;
+    v.text_edit_bg_color = Some(s.card);
+    v.code_bg_color = s.stripe;
+    v.warn_fg_color = s.warn;
+    v.error_fg_color = s.error;
+    v.window_fill = s.card;
+    v.window_stroke = Stroke::new(1.0, s.rule);
+    v.panel_fill = s.paper;
+    v.selection.bg_fill = s.selection;
     // The colour a selected label's text takes, and the outline of a selected node or held key.
     // Ink rather than a hue, so it never reads as a port kind.
-    v.selection.stroke = Stroke::new(2.0, STRONG);
-    v.text_cursor.stroke = Stroke::new(2.0, BLUE);
+    v.selection.stroke = Stroke::new(2.0, s.strong);
+    v.text_cursor.stroke = Stroke::new(2.0, s.blue);
 
     let w = &mut v.widgets;
-    w.noninteractive.bg_fill = PAPER;
-    w.noninteractive.weak_bg_fill = PAPER;
-    w.noninteractive.bg_stroke = Stroke::new(1.0, RULE);
-    w.noninteractive.fg_stroke = Stroke::new(1.0, INK);
-    w.inactive.bg_fill = BUTTON;
-    w.inactive.weak_bg_fill = BUTTON;
-    w.inactive.bg_stroke = Stroke::new(1.0, RULE);
-    w.inactive.fg_stroke = Stroke::new(1.0, INK);
-    w.hovered.bg_fill = HOVER;
-    w.hovered.weak_bg_fill = HOVER;
-    w.hovered.bg_stroke = Stroke::new(1.0, RUST);
-    w.hovered.fg_stroke = Stroke::new(1.5, STRONG);
-    w.active.bg_fill = PRESSED;
-    w.active.weak_bg_fill = PRESSED;
-    w.active.bg_stroke = Stroke::new(1.0, RUST);
-    w.active.fg_stroke = Stroke::new(2.0, STRONG);
-    w.open.bg_fill = HOVER;
-    w.open.weak_bg_fill = HOVER;
-    w.open.bg_stroke = Stroke::new(1.0, RULE);
-    w.open.fg_stroke = Stroke::new(1.0, STRONG);
+    w.noninteractive.bg_fill = s.paper;
+    w.noninteractive.weak_bg_fill = s.paper;
+    w.noninteractive.bg_stroke = Stroke::new(1.0, s.rule);
+    w.noninteractive.fg_stroke = Stroke::new(1.0, s.ink);
+    w.inactive.bg_fill = s.button;
+    w.inactive.weak_bg_fill = s.button;
+    w.inactive.bg_stroke = Stroke::new(1.0, s.rule);
+    w.inactive.fg_stroke = Stroke::new(1.0, s.ink);
+    w.hovered.bg_fill = s.hover;
+    w.hovered.weak_bg_fill = s.hover;
+    w.hovered.bg_stroke = Stroke::new(1.0, s.rust);
+    w.hovered.fg_stroke = Stroke::new(1.5, s.strong);
+    w.active.bg_fill = s.pressed;
+    w.active.weak_bg_fill = s.pressed;
+    w.active.bg_stroke = Stroke::new(1.0, s.rust);
+    w.active.fg_stroke = Stroke::new(2.0, s.strong);
+    w.open.bg_fill = s.hover;
+    w.open.weak_bg_fill = s.hover;
+    w.open.bg_stroke = Stroke::new(1.0, s.rule);
+    w.open.fg_stroke = Stroke::new(1.0, s.strong);
     for widget in [
         &mut w.noninteractive,
         &mut w.inactive,
@@ -215,27 +277,24 @@ fn visuals() -> Visuals {
     v
 }
 
-/// A level meter's RMS bar; its peak bar is the same colour, fainter.
-pub const METER: Color32 = BLUE;
-/// A level meter's clip lamp, once lit.
-pub const CLIP: Color32 = ERROR;
-
 /// How much of its colour a wire keeps while nothing is selected.
 pub const RESTING_WIRE: f32 = 0.8;
 
-/// A port's colour, and the colour of the wires it sends or takes.
-pub fn kind_color(kind: PortKind) -> Color32 {
-    match kind {
-        PortKind::Signal => RUST,
-        PortKind::Value => Color32::from_rgb(0x1A, 0x6A, 0x94),
-        PortKind::Int => Color32::from_rgb(0x0F, 0x70, 0x69),
-        PortKind::Enum => Color32::from_rgb(0x6E, 0x4B, 0xA8),
-        PortKind::Message => Color32::from_rgb(0x35, 0x6E, 0x23),
-        PortKind::Harmony => Color32::from_rgb(0xB0, 0x30, 0x7A),
-        PortKind::Vocab => Color32::from_rgb(0x6E, 0x6A, 0x00),
-        PortKind::Text => Color32::from_rgb(0x7A, 0x4E, 0x2D),
-        PortKind::Arg => Color32::from_rgb(0x2B, 0x2B, 0x2B),
-        PortKind::Unknown => Color32::from_rgb(0x6B, 0x6B, 0x6B),
+impl Scheme {
+    /// A port's colour, and the colour of the wires it sends or takes.
+    pub fn kind(&self, kind: PortKind) -> Color32 {
+        match kind {
+            PortKind::Signal => self.rust,
+            PortKind::Value => Color32::from_rgb(0x1A, 0x6A, 0x94),
+            PortKind::Int => Color32::from_rgb(0x0F, 0x70, 0x69),
+            PortKind::Enum => Color32::from_rgb(0x6E, 0x4B, 0xA8),
+            PortKind::Message => Color32::from_rgb(0x35, 0x6E, 0x23),
+            PortKind::Harmony => Color32::from_rgb(0xB0, 0x30, 0x7A),
+            PortKind::Vocab => Color32::from_rgb(0x6E, 0x6A, 0x00),
+            PortKind::Text => Color32::from_rgb(0x7A, 0x4E, 0x2D),
+            PortKind::Arg => Color32::from_rgb(0x2B, 0x2B, 0x2B),
+            PortKind::Unknown => Color32::from_rgb(0x6B, 0x6B, 0x6B),
+        }
     }
 }
 
@@ -271,7 +330,7 @@ pub fn draws(text_style: &egui::TextStyle, text: &str) -> bool {
     use skrifa::{FontRef, MetadataProvider};
 
     let fonts = fonts();
-    let family = &style().text_styles[text_style].family;
+    let family = &style(&LIGHT).text_styles[text_style].family;
     let faces: Vec<_> = (fonts.families[family].iter())
         .map(|name| &fonts.font_data[name])
         .filter_map(|data| FontRef::from_index(&data.font, data.index).ok())
@@ -283,6 +342,8 @@ pub fn draws(text_style: &egui::TextStyle, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SCHEMES: [(&str, &Scheme); 1] = [("light", &LIGHT)];
 
     const KINDS: [PortKind; 10] = [
         PortKind::Signal,
@@ -385,28 +446,33 @@ mod tests {
 
     #[test]
     fn all_text_meets_wcag_aa_against_every_ground() {
-        let v = visuals();
-        let (text, grounds) = text_and_grounds(&v);
-        let mut failures = Vec::new();
-        for (fg_name, fg) in &text {
-            for (bg_name, bg) in &grounds {
-                let ratio = contrast(*fg, *bg);
-                if ratio < 4.5 {
-                    failures.push(format!("{fg_name} on {bg_name}: {ratio:.2}"));
+        for (name, s) in SCHEMES {
+            let v = visuals(s);
+            let (text, grounds) = text_and_grounds(&v);
+            let mut failures = Vec::new();
+            for (fg_name, fg) in &text {
+                for (bg_name, bg) in &grounds {
+                    let ratio = contrast(*fg, *bg);
+                    if ratio < 4.5 {
+                        failures.push(format!("{fg_name} on {bg_name}: {ratio:.2}"));
+                    }
                 }
             }
+            assert!(failures.is_empty(), "{name}: below 4.5:1: {failures:#?}");
         }
-        assert!(failures.is_empty(), "below 4.5:1: {failures:#?}");
     }
 
     #[test]
     fn the_keyboard_keys_meet_wcag_non_text_contrast() {
-        let held = visuals().selection;
-        assert!(contrast(KEY_BLACK, KEY_WHITE) >= 3.0);
-        assert!(contrast(KEY_EDGE, KEY_WHITE) >= 3.0);
-        assert!(contrast(held.bg_fill, KEY_BLACK) >= 3.0);
-        // A held white key is told from its neighbours by its outline.
-        assert!(contrast(held.stroke.color, KEY_WHITE) >= 3.0);
+        for (name, s) in SCHEMES {
+            let held = visuals(s).selection;
+            let k = s.keys;
+            assert!(contrast(k.black, k.white) >= 3.0, "{name}");
+            assert!(contrast(k.edge, k.white) >= 3.0, "{name}");
+            assert!(contrast(held.bg_fill, k.black) >= 3.0, "{name}");
+            // A held white key is told from its neighbours by its outline.
+            assert!(contrast(held.stroke.color, k.white) >= 3.0, "{name}");
+        }
     }
 
     /// `c` laid over `ground` at `alpha`, as egui paints a `gamma_multiply`'d colour.
@@ -424,17 +490,19 @@ mod tests {
     /// and a wire at rest against the canvas.
     #[test]
     fn every_port_kind_stands_out_from_the_canvas_and_its_box() {
-        let v = visuals();
-        let canvas = v.extreme_bg_color;
-        for kind in KINDS {
-            let c = kind_color(kind);
-            for (name, fg, ground) in [
-                ("port on canvas", c, canvas),
-                ("port on node", c, v.window_fill),
-                ("resting wire", over(c, RESTING_WIRE, canvas), canvas),
-            ] {
-                let ratio = contrast(fg, ground);
-                assert!(ratio >= 3.0, "{kind:?} {name}: {ratio:.2}");
+        for (scheme_name, s) in SCHEMES {
+            let v = visuals(s);
+            let canvas = v.extreme_bg_color;
+            for kind in KINDS {
+                let c = s.kind(kind);
+                for (name, fg, ground) in [
+                    ("port on canvas", c, canvas),
+                    ("port on node", c, v.window_fill),
+                    ("resting wire", over(c, RESTING_WIRE, canvas), canvas),
+                ] {
+                    let ratio = contrast(fg, ground);
+                    assert!(ratio >= 3.0, "{scheme_name}: {kind:?} {name}: {ratio:.2}");
+                }
             }
         }
     }
@@ -444,17 +512,22 @@ mod tests {
     /// selection are meant to recede, and are not held to this.
     #[test]
     fn port_kinds_are_distinguishable_from_one_another() {
-        let canvas = visuals().extreme_bg_color;
-        for (i, a) in KINDS.iter().enumerate() {
-            for b in &KINDS[i + 1..] {
-                let (ca, cb) = (kind_color(*a), kind_color(*b));
-                let d = delta_e(ca, cb);
-                assert!(d >= 25.0, "{a:?} and {b:?} are {d:.1} apart");
-                let d = delta_e(
-                    over(ca, RESTING_WIRE, canvas),
-                    over(cb, RESTING_WIRE, canvas),
-                );
-                assert!(d >= 20.0, "resting {a:?} and {b:?} wires are {d:.1} apart");
+        for (name, s) in SCHEMES {
+            let canvas = visuals(s).extreme_bg_color;
+            for (i, a) in KINDS.iter().enumerate() {
+                for b in &KINDS[i + 1..] {
+                    let (ca, cb) = (s.kind(*a), s.kind(*b));
+                    let d = delta_e(ca, cb);
+                    assert!(d >= 25.0, "{name}: {a:?} and {b:?} are {d:.1} apart");
+                    let d = delta_e(
+                        over(ca, RESTING_WIRE, canvas),
+                        over(cb, RESTING_WIRE, canvas),
+                    );
+                    assert!(
+                        d >= 20.0,
+                        "{name}: resting {a:?} and {b:?} wires are {d:.1} apart"
+                    );
+                }
             }
         }
     }
@@ -462,15 +535,20 @@ mod tests {
     /// A node's outline says selected, error or warning; none of them may pass for a port kind.
     #[test]
     fn status_outlines_are_not_mistaken_for_port_kinds() {
-        let v = visuals();
-        for (name, status) in [
-            ("selected", v.selection.stroke.color),
-            ("error", v.error_fg_color),
-            ("warning", v.warn_fg_color),
-        ] {
-            for kind in KINDS {
-                let d = delta_e(status, kind_color(kind));
-                assert!(d >= 15.0, "{name} and {kind:?} are {d:.1} apart");
+        for (scheme_name, s) in SCHEMES {
+            let v = visuals(s);
+            for (name, status) in [
+                ("selected", v.selection.stroke.color),
+                ("error", v.error_fg_color),
+                ("warning", v.warn_fg_color),
+            ] {
+                for kind in KINDS {
+                    let d = delta_e(status, s.kind(kind));
+                    assert!(
+                        d >= 15.0,
+                        "{scheme_name}: {name} and {kind:?} are {d:.1} apart"
+                    );
+                }
             }
         }
     }

@@ -145,7 +145,14 @@ impl PatternPanel {
         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap_width: f32| {
             let text = text.as_str();
             let sections = highlight::sections(text, &marks, caret.map(|(byte, _)| byte));
-            let job = highlight::layout_job(text, &sections, font.clone(), row_height, wrap_width);
+            let job = highlight::layout_job(
+                text,
+                &sections,
+                font.clone(),
+                row_height,
+                wrap_width,
+                theme::scheme(ui.visuals()),
+            );
             ui.fonts_mut(|fonts| fonts.layout_job(job))
         };
         let before = self.model.buffer().to_string();
@@ -176,7 +183,7 @@ impl PatternPanel {
                     let room = room.translate(output.galley_pos.to_vec2());
                     let message = egui::RichText::new(&mark.message)
                         .font(font.clone())
-                        .color(theme::PATTERN_ERROR);
+                        .color(theme::scheme(ui.visuals()).pattern.error);
                     let label = egui::Label::new(message).selectable(false).truncate();
                     ui.put(room.intersect(output.text_clip_rect), label);
                 }

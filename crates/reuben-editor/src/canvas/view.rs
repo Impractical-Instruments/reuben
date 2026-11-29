@@ -15,7 +15,7 @@ use super::geometry::{
 };
 use super::graph::{Graph, Item, NodeBox, PortRef, Problem};
 use super::meters;
-use crate::theme::{self, kind_color};
+use crate::theme;
 
 /// Below this many points text is a smear, so it is left out and the boxes read as shapes.
 const MIN_TEXT: f32 = 5.0;
@@ -63,7 +63,7 @@ impl Scene<'_> {
     pub fn paint(&self, painter: &Painter, visuals: &Visuals) {
         let clip = painter.clip_rect();
         painter.rect_filled(clip, CornerRadius::ZERO, visuals.extreme_bg_color);
-        self.wires(painter, clip);
+        self.wires(painter, visuals, clip);
         for (i, rect) in self.rects.iter().enumerate() {
             if clip.intersects(self.camera.rect_to_screen(self.origin, *rect)) {
                 self.node(painter, visuals, i, *rect, self.selected.contains(&i));
@@ -79,7 +79,7 @@ impl Scene<'_> {
         let b = &self.graph.boxes[wiring.from.node];
         let from = output_pos(b, self.rects[wiring.from.node], wiring.from.port);
         let points = curve(from, wiring.to).map(|p| self.at(p));
-        let color = kind_color(b.outputs[wiring.from.port].kind);
+        let color = theme::scheme(visuals).kind(b.outputs[wiring.from.port].kind);
         let width = (WIRE_WIDTH * self.camera.zoom).max(1.0) * 1.6;
         painter.add(CubicBezierShape::from_points_stroke(
             points,
@@ -101,7 +101,8 @@ impl Scene<'_> {
         self.camera.to_screen(self.origin, p)
     }
 
-    fn wires(&self, painter: &Painter, clip: Rect) {
+    fn wires(&self, painter: &Painter, visuals: &Visuals, clip: Rect) {
+        let scheme = theme::scheme(visuals);
         let width = (WIRE_WIDTH * self.camera.zoom).max(1.0);
         for (index, wire) in self.graph.wires.iter().enumerate() {
             let points = wire_curve(self.graph, self.rects, wire).map(|p| self.at(p));
@@ -109,7 +110,7 @@ impl Scene<'_> {
             if !clip.intersects(Rect::from_points(&points)) {
                 continue;
             }
-            let color = kind_color(wire.kind);
+            let color = scheme.kind(wire.kind);
             let touches = |i: &usize| wire.from.node == *i || wire.to.node == *i;
             let stroke = if self.wire == Some(index) {
                 Stroke::new(width * 2.4, color)
@@ -228,7 +229,7 @@ impl Scene<'_> {
         };
         for (p, port) in b.inputs.iter().enumerate() {
             let at = input_pos(b, rect, p);
-            let mut color = kind_color(port.kind);
+            let mut color = theme::scheme(visuals).kind(port.kind);
             if let Some(wiring) = &self.wiring {
                 let takes = wiring.verdicts.get(&PortRef { node: i, port: p });
                 if !matches!(takes, Some(None)) {
@@ -242,7 +243,7 @@ impl Scene<'_> {
         }
         for (p, port) in b.outputs.iter().enumerate() {
             let at = output_pos(b, rect, p);
-            dot(at, kind_color(port.kind));
+            dot(at, theme::scheme(visuals).kind(port.kind));
             ring(at, &port.name, true);
             let label = Pos2::new(at.x - PAD, at.y);
             text(

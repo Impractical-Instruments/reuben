@@ -359,6 +359,7 @@ fn keyboard(
         let painter = ui.painter();
         let held = *held;
         let selection = ui.visuals().selection;
+        let keys_scheme = theme::scheme(ui.visuals()).keys;
         // White keys first, so the black keys paint over the boundaries they straddle.
         for black in [false, true] {
             for key in keys.iter().filter(|k| k.black == black) {
@@ -372,9 +373,9 @@ fn keyboard(
                 let (fill, edge) = if held == Some(key.midi) {
                     (selection.bg_fill, selection.stroke)
                 } else if black {
-                    (theme::KEY_BLACK, Stroke::new(1.0, theme::KEY_EDGE))
+                    (keys_scheme.black, Stroke::new(1.0, keys_scheme.edge))
                 } else {
-                    (theme::KEY_WHITE, Stroke::new(1.0, theme::KEY_EDGE))
+                    (keys_scheme.white, Stroke::new(1.0, keys_scheme.edge))
                 };
                 painter.rect(key_rect, 2.0, fill, edge, StrokeKind::Inside);
             }
