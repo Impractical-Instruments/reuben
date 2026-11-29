@@ -418,7 +418,7 @@ pub fn card(painter: &Painter, path: &CardPath, seed: u64, fill: Color32, ink: S
     }
 }
 
-/// [`card_path`] at [`WOBBLE`] then [`card`], for a caller that paints at one place and does not
+/// [`card_path`] at [`WOBBLE`] (none at `Plain`) then [`card`], for a caller that paints at one place and does not
 /// keep the path.
 pub fn card_at(
     painter: &Painter,
@@ -429,7 +429,11 @@ pub fn card_at(
     ink: Stroke,
     pen: Pen,
 ) {
-    let path = card_path(rect, seed, WOBBLE, radius);
+    let amplitude = match pen.detail {
+        Detail::Full => WOBBLE,
+        Detail::Plain => 0.0,
+    };
+    let path = card_path(rect, seed, amplitude, radius);
     card(painter, &path, seed, fill, ink, pen);
 }
 
@@ -459,9 +463,9 @@ const KNOB_TICKS: usize = 11;
 /// A knob turns through this much of a circle, centred on straight up.
 pub const KNOB_SWEEP: f32 = 1.5 * std::f32::consts::PI;
 
-/// A knob's ink, in points; hovered it is [`KNOB_HOVER_INK`] times thicker.
-const KNOB_INK: f32 = 1.5;
-const KNOB_HOVER_INK: f32 = 1.3;
+/// A knob's or fader's ink, in points; hovered it is [`WIDGET_HOVER_INK`] times thicker.
+const WIDGET_INK: f32 = 1.5;
+const WIDGET_HOVER_INK: f32 = 1.3;
 
 /// A knob's cap, as a share of its body's radius.
 const KNOB_CAP: f32 = 0.35;
@@ -472,7 +476,7 @@ const TICK_TO: f32 = 4.5;
 
 /// How far past a knob's body its ink can reach, ticks and their width included, so a caller can
 /// size the body to leave this much inside its cell.
-pub const KNOB_REACH: f32 = TICK_TO + KNOB_INK * KNOB_HOVER_INK / 2.0 + 0.5;
+pub const KNOB_REACH: f32 = TICK_TO + WIDGET_INK * WIDGET_HOVER_INK / 2.0 + 0.5;
 
 /// A knob at `center`: an inked body of `radius`, [`KNOB_TICKS`] ticks outside it over
 /// [`KNOB_SWEEP`], a coral cap, and a pointer from the cap to the rim at
@@ -492,16 +496,19 @@ pub fn knob(
         zoom: 1.0,
     };
     let width = if hovered {
-        KNOB_INK * KNOB_HOVER_INK
+        WIDGET_INK * WIDGET_HOVER_INK
     } else {
-        KNOB_INK
+        WIDGET_INK
     };
     let ink = Stroke::new(width, scheme.strong);
     let at = |angle: f32, r: f32| center + r * Vec2::new(angle.sin(), -angle.cos());
     let angle = |t: f32| (t - 0.5) * KNOB_SWEEP;
 
     let body = Rect::from_center_size(center, Vec2::splat(2.0 * radius));
-    card_at(painter, body, seed, radius, scheme.card, ink, pen);
+    // The hatch of a round body would stray past the circle.
+    let mut path = card_path(body, seed, WOBBLE, radius);
+    path.hatch.clear();
+    card(painter, &path, seed, scheme.card, ink, pen);
 
     for i in 0..KNOB_TICKS {
         let a = angle(i as f32 / (KNOB_TICKS - 1) as f32);
@@ -539,21 +546,32 @@ pub fn knob(
     );
 }
 
-/// A fader's handle reaches this share of its track's thickness along the track: the reach of
-/// egui's slider handle, so a pointer lands on the value it landed on before.
+/// A fader's handle, ink included, reaches this share of its track's thickness along the track,
+/// less its ink's reach once: about the reach of egui's slider handle.
 const FADER_HANDLE: f32 = 0.8;
+
+/// How far a fader card's ink reaches past its outline: the wobble, then half its heavy edge at
+/// the widest swing, plus the point-wide feather. Taken at the hovered width so the handle and
+/// slot keep their size as the pointer arrives.
+const FADER_REACH: f32 =
+    WOBBLE + (WIDGET_INK * WIDGET_HOVER_INK * HEAVY_EDGE * (1.0 + WIDTH_SWING) + 1.0) / 2.0;
 
 /// A fader's slot, across the track, as a share of the track's thickness.
 const FADER_SLOT: f32 = 0.35;
+
+/// Half a fader handle's reach along its track, ink included, on a track `thickness` thick.
+fn handle_half(thickness: f32) -> f32 {
+    (thickness * FADER_HANDLE - FADER_REACH) / 2.0 + FADER_REACH
+}
 
 /// Where a fader handle's centre sits along `track` at 0 and at 1: `x` across a horizontal
 /// track, and `y` up an upright one, so 0 is at the bottom.
 pub fn fader_travel(track: Rect, vertical: bool) -> (f32, f32) {
     if vertical {
-        let half = track.width() * FADER_HANDLE / 2.0;
+        let half = handle_half(track.width());
         (track.bottom() - half, track.top() + half)
     } else {
-        let half = track.height() * FADER_HANDLE / 2.0;
+        let half = handle_half(track.height());
         (track.left() + half, track.right() - half)
     }
 }
@@ -575,14 +593,14 @@ pub fn fader(
         zoom: 1.0,
     };
     let width = if hovered {
-        KNOB_INK * KNOB_HOVER_INK
+        WIDGET_INK * WIDGET_HOVER_INK
     } else {
-        KNOB_INK
+        WIDGET_INK
     };
     let ink = Stroke::new(width, scheme.strong);
     // How far a card's ink reaches past its outline: the wobble, then half its heavy edge at the
     // widest swing, plus the point-wide feather.
-    let reach = WOBBLE + (width * HEAVY_EDGE * (1.0 + WIDTH_SWING) + 1.0) / 2.0;
+    let reach = FADER_REACH;
     let (from, to) = fader_travel(track, vertical);
     let along = from + (to - from) * position.clamp(0.0, 1.0);
     let thickness = if vertical {
@@ -597,7 +615,7 @@ pub fn fader(
         track.width()
     }) - 2.0 * reach;
     let handle_across = thickness - 2.0 * reach;
-    let handle_along = thickness * FADER_HANDLE - 2.0 * reach;
+    let handle_along = thickness * FADER_HANDLE - reach;
     let c = track.center();
     let (slot, handle, grip) = if vertical {
         let at = Pos2::new(c.x, along);

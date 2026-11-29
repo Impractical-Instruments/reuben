@@ -488,7 +488,7 @@ fn track(ui: &egui::Ui, rect: egui::Rect, seed: u64) -> egui::Rect {
     };
     ink::card_at(
         ui.painter(),
-        rect,
+        rect.shrink(TRACK_OUTLINE_INSET),
         seed,
         0.0,
         ui.visuals().extreme_bg_color,
@@ -498,8 +498,12 @@ fn track(ui: &egui::Ui, rect: egui::Rect, seed: u64) -> egui::Rect {
     inside(rect)
 }
 
+/// How far a track's outline sits in from its allocation, so the stroke's ends and feather stay
+/// inside it.
+const TRACK_OUTLINE_INSET: f32 = 1.75;
+
 /// How far a track's marks and fills stay in from its outline, wide enough to clear the ink.
-const TRACK_INSET: f32 = 2.0;
+const TRACK_INSET: f32 = 3.0;
 
 /// The room inside a track allocated at `rect`: where its fills, marks and scale labels map to.
 fn inside(rect: egui::Rect) -> egui::Rect {
@@ -870,6 +874,22 @@ mod tests {
         }
         assert_eq!(filled_to(rect, 0.0).top(), inside(rect).top());
         assert_eq!(filled_to(rect, SCALE_FLOOR_DBFS).height(), 0.0);
+    }
+
+    #[test]
+    fn a_track_stays_inside_its_allocation() {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(BAR_WIDTH, 200.0));
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            track(ui, rect, 3);
+        });
+        let shapes = std::mem::take(&mut out.shapes);
+        out.drop_without_applying_deltas();
+        assert!(!shapes.is_empty());
+        for clipped in shapes {
+            let b = clipped.shape.visual_bounding_rect();
+            assert!(rect.contains_rect(b), "{b:?} leaves {rect:?}");
+        }
     }
 
     #[test]

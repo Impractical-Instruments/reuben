@@ -744,6 +744,12 @@ mod tests {
                 output.drop_without_applying_deltas();
             }
             assert!(!drawn.is_empty());
+            assert!(
+                !drawn
+                    .iter()
+                    .any(|s| matches!(s, egui::Shape::LineSegment { .. })),
+                "the round body drew hatch"
+            );
             let mut cap = false;
             for shape in &drawn {
                 let bounds = shape.visual_bounding_rect();
@@ -901,8 +907,37 @@ mod tests {
                     drawn
                 };
                 frame(Vec::new());
+                let rest = frame(Vec::new());
                 // Hovered, which inks heavier.
                 let drawn = frame(vec![Event::PointerMoved(track.center())]);
+                let handle_size = |shapes: &[egui::Shape]| {
+                    shapes
+                        .iter()
+                        .find_map(|shape| match shape {
+                            egui::Shape::Path(p) if p.fill == scheme.coral => {
+                                Some(egui::Rect::from_points(&p.points).size())
+                            }
+                            _ => None,
+                        })
+                        .expect("a coral handle")
+                };
+                let (at_rest, hovered) = (handle_size(&rest), handle_size(&drawn));
+                let along = |size: Vec2| if upright { size.y } else { size.x };
+                // The handle's ink: every shape short of the slot's length along the track.
+                let drawn_rest = rest
+                    .iter()
+                    .map(|s| s.visual_bounding_rect())
+                    .filter(|r| along(r.size()) < track.size().max_elem() * 0.5)
+                    .fold(Rect::NOTHING, |acc, r| acc.union(r));
+                assert!(
+                    along(drawn_rest.size()) >= 12.0,
+                    "handle ink {:?} is a sliver",
+                    drawn_rest.size()
+                );
+                assert!(
+                    (at_rest - hovered).length() < 1e-3,
+                    "handle resized {at_rest:?} -> {hovered:?}"
+                );
                 let mut handle = false;
                 for shape in &drawn {
                     let bounds = shape.visual_bounding_rect();
