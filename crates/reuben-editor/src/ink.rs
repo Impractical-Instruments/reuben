@@ -539,6 +539,116 @@ pub fn knob(
     );
 }
 
+/// A fader's handle reaches this share of its track's thickness along the track: the reach of
+/// egui's slider handle, so a pointer lands on the value it landed on before.
+const FADER_HANDLE: f32 = 0.8;
+
+/// A fader's slot, across the track, as a share of the track's thickness.
+const FADER_SLOT: f32 = 0.35;
+
+/// Where a fader handle's centre sits along `track` at 0 and at 1: `x` across a horizontal
+/// track, and `y` up an upright one, so 0 is at the bottom.
+pub fn fader_travel(track: Rect, vertical: bool) -> (f32, f32) {
+    if vertical {
+        let half = track.width() * FADER_HANDLE / 2.0;
+        (track.bottom() - half, track.top() + half)
+    } else {
+        let half = track.height() * FADER_HANDLE / 2.0;
+        (track.left() + half, track.right() - half)
+    }
+}
+
+/// A fader filling `track`: an inked slot down its length, and a coral handle across it at
+/// `position` (0 to 1) along [`fader_travel`]. All the ink stays inside `track`. The wobble is a
+/// function of `seed` alone, so only the handle moves with `position`.
+pub fn fader(
+    painter: &Painter,
+    track: Rect,
+    position: f32,
+    vertical: bool,
+    seed: u64,
+    scheme: &Scheme,
+    hovered: bool,
+) {
+    let pen = Pen {
+        detail: Detail::Full,
+        zoom: 1.0,
+    };
+    let width = if hovered {
+        KNOB_INK * KNOB_HOVER_INK
+    } else {
+        KNOB_INK
+    };
+    let ink = Stroke::new(width, scheme.strong);
+    // How far a card's ink reaches past its outline: the wobble, then half its heavy edge at the
+    // widest swing, plus the point-wide feather.
+    let reach = WOBBLE + (width * HEAVY_EDGE * (1.0 + WIDTH_SWING) + 1.0) / 2.0;
+    let (from, to) = fader_travel(track, vertical);
+    let along = from + (to - from) * position.clamp(0.0, 1.0);
+    let thickness = if vertical {
+        track.width()
+    } else {
+        track.height()
+    };
+    let slot_across = thickness * FADER_SLOT;
+    let slot_along = (if vertical {
+        track.height()
+    } else {
+        track.width()
+    }) - 2.0 * reach;
+    let handle_across = thickness - 2.0 * reach;
+    let handle_along = thickness * FADER_HANDLE - 2.0 * reach;
+    let c = track.center();
+    let (slot, handle, grip) = if vertical {
+        let at = Pos2::new(c.x, along);
+        (
+            Rect::from_center_size(c, Vec2::new(slot_across, slot_along)),
+            Rect::from_center_size(at, Vec2::new(handle_across, handle_along)),
+            [
+                at - Vec2::X * handle_across / 3.0,
+                at + Vec2::X * handle_across / 3.0,
+            ],
+        )
+    } else {
+        let at = Pos2::new(along, c.y);
+        (
+            Rect::from_center_size(c, Vec2::new(slot_along, slot_across)),
+            Rect::from_center_size(at, Vec2::new(handle_along, handle_across)),
+            [
+                at - Vec2::Y * handle_across / 3.0,
+                at + Vec2::Y * handle_across / 3.0,
+            ],
+        )
+    };
+
+    card_at(
+        painter,
+        slot,
+        seed,
+        slot_across / 2.0,
+        scheme.card,
+        ink,
+        pen,
+    );
+    card_at(
+        painter,
+        handle,
+        seed.wrapping_add(1),
+        2.0,
+        scheme.coral,
+        ink,
+        pen,
+    );
+    stroke(
+        painter,
+        &grip,
+        seed.wrapping_add(2),
+        width,
+        scheme.strong,
+        pen,
+    );
+}
+
 /// A soft-edged fill behind a card at `rect`, reaching `spread` past it and fading out over that
 /// distance.
 pub fn halo(painter: &Painter, rect: Rect, color: Color32, spread: f32) {
@@ -1120,5 +1230,49 @@ mod tests {
         assert!(circles > 1, "{circles} dots");
         let dashes = strokes(&far_out(PortKind::Int));
         assert!(dashes > 1, "{dashes} dashes");
+    }
+
+    fn fader_at(position: f32) -> Vec<Shape> {
+        let track = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(144.0, 18.0));
+        let ctx = eframe::egui::Context::default();
+        let mut out = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+            let painter = ui.ctx().layer_painter(eframe::egui::LayerId::background());
+            fader(
+                &painter,
+                track,
+                position,
+                false,
+                9,
+                &crate::theme::LIGHT,
+                false,
+            );
+        });
+        let shapes = std::mem::take(&mut out.shapes);
+        out.drop_without_applying_deltas();
+        shapes.into_iter().map(|c| c.shape).collect()
+    }
+
+    #[test]
+    fn only_the_fader_handle_moves() {
+        let (low, high) = (fader_at(0.2), fader_at(0.8));
+        assert_eq!(low.len(), high.len());
+        let (from, to) = fader_travel(
+            Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::new(144.0, 18.0)),
+            false,
+        );
+        let shift = Vec2::X * (to - from) * 0.6;
+        let (mut moved, mut steady) = (0, 0);
+        for (a, b) in low.iter().zip(&high) {
+            if a == b {
+                steady += 1;
+                continue;
+            }
+            let (a, b) = (a.visual_bounding_rect(), b.visual_bounding_rect());
+            let off = (b.min - (a.min + shift)).length() + (b.max - (a.max + shift)).length();
+            assert!(off < 1e-3, "{a:?} did not move to {b:?}");
+            moved += 1;
+        }
+        assert!(moved > 0, "the handle did not move");
+        assert!(steady > 0, "the slot moved");
     }
 }
