@@ -6,7 +6,7 @@ use reuben_api::engine::ControlSendMessage;
 
 use super::model::{self, Control, Gesture, Kind, Panel, Shape, BLACK_DEPTH};
 use super::Setting;
-use crate::theme;
+use crate::{ink, theme};
 
 pub(super) const CELL_WIDTH: f32 = 72.0;
 const SLIDER_LENGTH: f32 = 96.0;
@@ -20,9 +20,6 @@ const WHITE_KEYS: usize = 15;
 /// The lowest and highest C the keyboard can start on, so its top key stays a MIDI note.
 const LOWEST_KEY: u8 = 0;
 const HIGHEST_LOW_KEY: u8 = 96;
-
-/// A knob turns through this much of a circle, centred on straight up.
-const KNOB_SWEEP: f32 = 1.5 * std::f32::consts::PI;
 
 /// Pointer travel, in points, that takes a knob across its whole range.
 const KNOB_TRAVEL: f32 = 160.0;
@@ -209,7 +206,7 @@ fn fader(ui: &mut egui::Ui, label: &str, kind: &Kind, value: &mut f64, vertical:
             if let Some(max) = max {
                 drag = drag.range(f64::NEG_INFINITY..=*max);
             }
-            ui.add(drag);
+            theme::field(ui, |ui| ui.add(drag));
         });
         return;
     };
@@ -217,39 +214,177 @@ fn fader(ui: &mut egui::Ui, label: &str, kind: &Kind, value: &mut f64, vertical:
     if vertical {
         ui.vertical(|ui| {
             ui.set_width(BUTTON_SIZE.x);
-            ui.spacing_mut().slider_width = SLIDER_LENGTH;
-            ui.add(slider(value, min, max, exponential, integer).vertical());
-            ui.label(label);
+            let slid = track(
+                ui,
+                label,
+                value,
+                min,
+                max,
+                exponential,
+                integer,
+                true,
+                SLIDER_LENGTH,
+            );
+            slid.labelled_by(ui.label(label).id);
             ui.weak(readout(*value, integer, unit));
         });
     } else {
         ui.vertical(|ui| {
-            ui.spacing_mut().slider_width = SLIDER_LENGTH * 1.5;
-            ui.label(label);
+            let name = ui.label(label).id;
             ui.horizontal(|ui| {
-                ui.add(slider(value, min, max, exponential, integer));
+                let slid = track(
+                    ui,
+                    label,
+                    value,
+                    min,
+                    max,
+                    exponential,
+                    integer,
+                    false,
+                    SLIDER_LENGTH * 1.5,
+                );
+                slid.labelled_by(name);
                 ui.weak(readout(*value, integer, unit));
             });
         });
     }
 }
 
-fn slider(
+/// Share of the unit range one arrow key moves a fader that is not whole-numbered.
+const KEY_STEP: f64 = 0.01;
+
+/// A fader's track, `length` long: a press or drag puts the value under the pointer, and while
+/// focused the arrow keys step it, up and right raising it. An integer fader lands on whole
+/// numbers; an exponential one, with `min > 0`, runs along [`model::to_unit`]'s log curve. The
+/// value is clamped into `min..=max` every frame, as `egui::Slider` clamps it.
+#[expect(clippy::too_many_arguments)]
+fn track(
+    ui: &mut egui::Ui,
+    label: &str,
     value: &mut f64,
     min: f64,
     max: f64,
     exponential: bool,
     integer: bool,
-) -> egui::Slider<'_> {
-    let slider = egui::Slider::new(value, min..=max)
-        // A logarithmic slider cannot start at zero.
-        .logarithmic(exponential && min > 0.0)
-        .show_value(false);
-    if integer {
-        slider.integer()
+    vertical: bool,
+    length: f32,
+) -> egui::Response {
+    use egui::accesskit::{Action, ActionData};
+    use egui::{EventFilter, Key, Modifiers};
+
+    let (low, high) = (min.min(max), min.max(max));
+    // As `egui::Slider::integer` steps: whole steps counted from `min`, then rounded.
+    let land = |v: f64| {
+        let v = v.clamp(low, high);
+        if integer {
+            (min + (v - min).round()).round()
+        } else {
+            v
+        }
+    };
+    let before = *value;
+    *value = land(*value);
+
+    let thickness = ui
+        .text_style_height(&egui::TextStyle::Body)
+        .max(ui.spacing().interact_size.y);
+    let size = if vertical {
+        Vec2::new(thickness, length)
     } else {
-        slider
+        Vec2::new(length, thickness)
+    };
+    let mut response = ui.allocate_response(size, Sense::drag());
+    let rect = response.rect;
+    let (from, to) = ink::fader_travel(rect, vertical);
+
+    if let Some(pointer) = response.interact_pointer_pos() {
+        let at = if vertical { pointer.y } else { pointer.x };
+        let unit = ((at - from) / (to - from)).clamp(0.0, 1.0);
+        *value = land(model::from_unit(f64::from(unit), min, max, exponential));
+        if !response.has_focus() {
+            response.request_focus();
+        }
     }
+
+    let mut steps = ui.input(|input| {
+        input.num_accesskit_action_requests(response.id, Action::Increment) as i64
+            - input.num_accesskit_action_requests(response.id, Action::Decrement) as i64
+    });
+    if response.has_focus() {
+        ui.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                response.id,
+                EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
+        steps += ui.input_mut(|input| {
+            let mut presses = |key| input.count_and_consume_key(Modifiers::NONE, key) as i64;
+            presses(Key::ArrowUp) + presses(Key::ArrowRight)
+                - presses(Key::ArrowDown)
+                - presses(Key::ArrowLeft)
+        });
+    }
+    if steps != 0 {
+        *value = if integer {
+            land(*value + steps as f64)
+        } else {
+            let unit = model::to_unit(*value, min, max, exponential) + steps as f64 * KEY_STEP;
+            land(model::from_unit(unit, min, max, exponential))
+        };
+    }
+    ui.input(|input| {
+        for request in input.accesskit_action_requests(response.id, Action::SetValue) {
+            if let Some(ActionData::NumericValue(set)) = request.data {
+                *value = land(set);
+            }
+        }
+    });
+
+    let now = *value;
+    if now != before {
+        response.mark_changed();
+    }
+    response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), now, label));
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_min_numeric_value(min);
+        node.set_max_numeric_value(max);
+        if integer {
+            node.set_numeric_value_step(1.0);
+        }
+        node.add_action(Action::SetValue);
+        if now < high {
+            node.add_action(Action::Increment);
+        }
+        if now > low {
+            node.add_action(Action::Decrement);
+        }
+    });
+
+    if ui.is_rect_visible(rect) {
+        let scheme = theme::scheme(ui.visuals());
+        if response.has_focus() {
+            ui.painter().rect_stroke(
+                rect.expand(1.0),
+                3.0,
+                Stroke::new(1.5, scheme.strong),
+                StrokeKind::Outside,
+            );
+        }
+        ink::fader(
+            ui.painter(),
+            rect,
+            model::to_unit(now, min, max, exponential) as f32,
+            vertical,
+            ink::seed(&[&format!("{:?}", response.id)]),
+            scheme,
+            response.hovered() || response.dragged(),
+        );
+    }
+    response
 }
 
 fn knob(ui: &mut egui::Ui, label: &str, kind: &Kind, value: &mut f64) {
@@ -294,15 +429,16 @@ fn knob(ui: &mut egui::Ui, label: &str, kind: &Kind, value: &mut f64) {
                 *value = *rest;
             }
         }
-        let visuals = ui.style().interact(&response);
-        let painter = ui.painter();
-        let radius = rect.width() / 2.0 - 2.0;
-        painter.circle(rect.center(), radius, visuals.bg_fill, visuals.fg_stroke);
-        let angle = (unit_value as f32 - 0.5) * KNOB_SWEEP;
-        let tip = rect.center() + radius * Vec2::new(angle.sin(), -angle.cos());
-        painter.line_segment(
-            [rect.center(), tip],
-            Stroke::new(2.0, visuals.fg_stroke.color),
+        // Ticks reach TICK_TO past the body, and the wobble a little past that.
+        let radius = rect.width() / 2.0 - ink::KNOB_REACH;
+        ink::knob(
+            ui.painter(),
+            rect.center(),
+            radius,
+            unit_value as f32,
+            ink::seed(&[&format!("{:?}", response.id)]),
+            theme::scheme(ui.visuals()),
+            response.hovered() || response.dragged(),
         );
         ui.weak(readout(*value, *integer, unit));
     });
@@ -333,7 +469,7 @@ fn keyboard(
             // MIDI 60 is C4.
             ui.weak(format!("from C{}", i16::from(*low_key) / 12 - 1));
         });
-        let keys = model::keys(*low_key, WHITE_KEYS);
+        let layout = model::keys(*low_key, WHITE_KEYS);
         let size = Vec2::new(WHITE_KEY.x * WHITE_KEYS as f32, WHITE_KEY.y);
         let (rect, response) = ui.allocate_exact_size(size, Sense::drag());
 
@@ -344,7 +480,7 @@ fn keyboard(
             .flatten()
             .and_then(|pos| {
                 let at = pos - rect.min;
-                model::key_at(&keys, at.x / WHITE_KEY.x, at.y / WHITE_KEY.y)
+                model::key_at(&layout, at.x / WHITE_KEY.x, at.y / WHITE_KEY.y)
             });
         if under != *held {
             if let Some(midi) = *held {
@@ -359,9 +495,10 @@ fn keyboard(
         let painter = ui.painter();
         let held = *held;
         let selection = ui.visuals().selection;
+        let keys = theme::scheme(ui.visuals()).keys;
         // White keys first, so the black keys paint over the boundaries they straddle.
         for black in [false, true] {
-            for key in keys.iter().filter(|k| k.black == black) {
+            for key in layout.iter().filter(|k| k.black == black) {
                 let depth = if black { BLACK_DEPTH } else { 1.0 };
                 let key_rect = Rect::from_min_max(
                     rect.min + Vec2::new(key.left * WHITE_KEY.x, 0.0),
@@ -372,9 +509,9 @@ fn keyboard(
                 let (fill, edge) = if held == Some(key.midi) {
                     (selection.bg_fill, selection.stroke)
                 } else if black {
-                    (theme::KEY_BLACK, Stroke::new(1.0, theme::KEY_EDGE))
+                    (keys.black, Stroke::new(1.0, keys.edge))
                 } else {
-                    (theme::KEY_WHITE, Stroke::new(1.0, theme::KEY_EDGE))
+                    (keys.white, Stroke::new(1.0, keys.edge))
                 };
                 painter.rect(key_rect, 2.0, fill, edge, StrokeKind::Inside);
             }
@@ -549,6 +686,86 @@ mod tests {
         assert_eq!(gestures, vec![Gesture::Set(0.25)]);
     }
 
+    /// Every painted shape that is not text, flattened out of the layers.
+    fn inked(shapes: &[egui::epaint::ClippedShape]) -> Vec<egui::Shape> {
+        fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+            match shape {
+                egui::Shape::Vec(inner) => inner.iter().for_each(|s| flatten(s, out)),
+                egui::Shape::Text(_) | egui::Shape::Noop => {}
+                other => out.push(other.clone()),
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            flatten(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn the_knob_draws_within_its_cell() {
+        const LABEL: f32 = 18.0;
+        let cell = Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(CELL_WIDTH, LABEL + KNOB_DIAMETER + LABEL),
+        );
+        let knob_rect = Rect::from_min_size(Pos2::new(0.0, LABEL), Vec2::splat(KNOB_DIAMETER));
+        for (visuals, scheme) in [
+            (egui::Visuals::light(), &theme::LIGHT),
+            (egui::Visuals::dark(), &theme::DARK),
+        ] {
+            let control = Control {
+                bind: "x".to_string(),
+                label: "X".to_string(),
+                group: None,
+                kind: value_kind(Shape::Radial, 0.0, 1.0, 1.0, false),
+            };
+            let mut setting = Setting::at_rest(&control);
+            let mut low_key = 48;
+            let ctx = egui::Context::default();
+            ctx.set_visuals(visuals);
+            let mut drawn = Vec::new();
+            for frame in 0..3 {
+                // The last frame is hovered, which inks heavier.
+                let events = if frame == 2 {
+                    vec![Event::PointerMoved(knob_rect.center())]
+                } else {
+                    Vec::new()
+                };
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 400.0))),
+                    events,
+                    ..Default::default()
+                };
+                let output = ctx.run_ui(input, |ui| {
+                    draw(ui, &control, &mut setting, false, &mut low_key);
+                });
+                drawn = inked(&output.shapes);
+                output.drop_without_applying_deltas();
+            }
+            assert!(!drawn.is_empty());
+            assert!(
+                !drawn
+                    .iter()
+                    .any(|s| matches!(s, egui::Shape::LineSegment { .. })),
+                "the round body drew hatch"
+            );
+            let mut cap = false;
+            for shape in &drawn {
+                let bounds = shape.visual_bounding_rect();
+                assert!(
+                    knob_rect.contains_rect(bounds),
+                    "{bounds:?} outside {knob_rect:?}"
+                );
+                assert!(cell.contains_rect(bounds));
+                if let egui::Shape::Path(path) = shape {
+                    cap |= path.fill == scheme.coral;
+                }
+            }
+            assert!(cap, "no coral cap among {} shapes", drawn.len());
+        }
+    }
+
     #[test]
     fn dragging_a_fader_sets_its_value() {
         let mut stage = Stage::new(value_kind(Shape::Fader, 0.0, 1.0, 0.0, false));
@@ -559,5 +776,185 @@ mod tests {
             matches!(gestures.last(), Some(Gesture::Set(v)) if *v > 0.2),
             "{gestures:?}"
         );
+    }
+
+    fn key(key: egui::Key) -> Vec<Event> {
+        vec![Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]
+    }
+
+    #[test]
+    fn arrow_keys_step_a_focused_fader() {
+        let mut stage = Stage::new(value_kind(Shape::Fader, 0.0, 10.0, 2.0, true));
+        stage.frames(key(egui::Key::ArrowUp));
+        assert_eq!(stage.setting, Setting::Value(2.0), "stepped unfocused");
+
+        stage.frames(key(egui::Key::Tab));
+        for _ in 0..3 {
+            stage.frames(key(egui::Key::ArrowUp));
+        }
+        assert_eq!(stage.setting, Setting::Value(5.0));
+
+        stage.frames(key(egui::Key::ArrowLeft));
+        stage.frames(key(egui::Key::ArrowDown));
+        stage.frames(key(egui::Key::ArrowRight));
+        assert_eq!(stage.setting, Setting::Value(4.0));
+    }
+
+    #[test]
+    fn an_exponential_fader_follows_the_log_curve() {
+        let mut stage = Stage::new(Kind::Value {
+            shape: Shape::Fader,
+            min: Some(20.0),
+            max: Some(20000.0),
+            rest: 20.0,
+            integer: false,
+            exponential: true,
+            unit: String::new(),
+        });
+        // The horizontal track starts at the left edge, under the label.
+        let middle = SLIDER_LENGTH * 1.5 / 2.0;
+        let from = Pos2::new(12.0, 30.0);
+        drag_right(&mut stage, from, (middle - from.x) / 17.0, 17);
+
+        let want = model::from_unit(0.5, 20.0, 20000.0, true);
+        let Setting::Value(got) = stage.setting else {
+            panic!("{:?}", stage.setting);
+        };
+        assert!((got - want).abs() / want < 0.01, "{got} against {want}");
+    }
+
+    #[test]
+    fn a_fader_reports_its_value() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        use egui_kittest::Harness;
+
+        for upright in [false, true] {
+            let control = Control {
+                bind: "x".to_string(),
+                label: "Cutoff".to_string(),
+                group: None,
+                kind: value_kind(Shape::Fader, 0.0, 1.0, 0.25, false),
+            };
+            let setting = Setting::at_rest(&control);
+            let harness = Harness::new_ui_state(
+                move |ui, (control, setting, low_key): &mut (Control, Setting, u8)| {
+                    draw(ui, control, setting, upright, low_key);
+                },
+                (control, setting, 48),
+            );
+            let node = harness.get_by_label("Cutoff");
+            assert_eq!(node.accesskit_node().role(), egui::accesskit::Role::Slider);
+            assert_eq!(node.accesskit_node().numeric_value(), Some(0.25));
+        }
+    }
+
+    #[test]
+    fn a_whole_numbered_fader_lands_on_whole_numbers_under_a_drag() {
+        let mut stage = Stage::new(value_kind(Shape::Fader, 0.0, 10.0, 0.0, true));
+
+        let gestures = drag_right(&mut stage, Pos2::new(2.0, 30.0), 1.0, 150);
+
+        assert_eq!(stage.setting, Setting::Value(10.0), "{gestures:?}");
+        assert!(gestures.len() >= 10, "{gestures:?}");
+        assert!(
+            gestures
+                .iter()
+                .all(|g| matches!(g, Gesture::Set(v) if v.fract() == 0.0)),
+            "{gestures:?}"
+        );
+    }
+
+    #[test]
+    fn the_fader_draws_within_its_track_and_rings_its_focus() {
+        for upright in [false, true] {
+            // Where the track sits: the horizontal one under its label, the upright one at the top.
+            let track = if upright {
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(18.0, SLIDER_LENGTH))
+            } else {
+                Rect::from_min_size(Pos2::new(0.0, 18.0), Vec2::new(SLIDER_LENGTH * 1.5, 18.0))
+            };
+            for (visuals, scheme) in [
+                (egui::Visuals::light(), &theme::LIGHT),
+                (egui::Visuals::dark(), &theme::DARK),
+            ] {
+                let control = Control {
+                    bind: "x".to_string(),
+                    label: "X".to_string(),
+                    group: None,
+                    kind: value_kind(Shape::Fader, 0.0, 1.0, 1.0, false),
+                };
+                let mut setting = Setting::at_rest(&control);
+                let mut low_key = 48;
+                let ctx = egui::Context::default();
+                ctx.set_visuals(visuals);
+                let mut frame = |events| {
+                    let input = RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 400.0))),
+                        events,
+                        ..Default::default()
+                    };
+                    let output = ctx.run_ui(input, |ui| {
+                        draw(ui, &control, &mut setting, upright, &mut low_key);
+                    });
+                    let drawn = inked(&output.shapes);
+                    output.drop_without_applying_deltas();
+                    drawn
+                };
+                frame(Vec::new());
+                let rest = frame(Vec::new());
+                // Hovered, which inks heavier.
+                let drawn = frame(vec![Event::PointerMoved(track.center())]);
+                let handle_size = |shapes: &[egui::Shape]| {
+                    shapes
+                        .iter()
+                        .find_map(|shape| match shape {
+                            egui::Shape::Path(p) if p.fill == scheme.coral => {
+                                Some(egui::Rect::from_points(&p.points).size())
+                            }
+                            _ => None,
+                        })
+                        .expect("a coral handle")
+                };
+                let (at_rest, hovered) = (handle_size(&rest), handle_size(&drawn));
+                let along = |size: Vec2| if upright { size.y } else { size.x };
+                // The handle's ink: every shape short of the slot's length along the track.
+                let drawn_rest = rest
+                    .iter()
+                    .map(|s| s.visual_bounding_rect())
+                    .filter(|r| along(r.size()) < track.size().max_elem() * 0.5)
+                    .fold(Rect::NOTHING, |acc, r| acc.union(r));
+                assert!(
+                    along(drawn_rest.size()) >= 12.0,
+                    "handle ink {:?} is a sliver",
+                    drawn_rest.size()
+                );
+                assert!(
+                    (at_rest - hovered).length() < 1e-3,
+                    "handle resized {at_rest:?} -> {hovered:?}"
+                );
+                let mut handle = false;
+                for shape in &drawn {
+                    let bounds = shape.visual_bounding_rect();
+                    assert!(track.contains_rect(bounds), "{bounds:?} outside {track:?}");
+                    if let egui::Shape::Path(path) = shape {
+                        handle |= path.fill == scheme.coral;
+                    }
+                }
+                assert!(handle, "no coral handle among {} shapes", drawn.len());
+
+                frame(key(egui::Key::Tab));
+                let ring = frame(Vec::new()).into_iter().any(|shape| {
+                    matches!(shape, egui::Shape::Rect(r)
+                        if r.stroke.color == scheme.strong && r.rect.contains_rect(track))
+                });
+                assert!(ring, "no focus ring, upright: {upright}");
+            }
+        }
     }
 }

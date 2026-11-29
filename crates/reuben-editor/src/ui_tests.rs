@@ -13,6 +13,7 @@ use reuben_api::FsResolver;
 use serde_json::json;
 
 use super::*;
+use crate::appearance::ThemeChoice;
 use crate::audio::tests::two_devices;
 use crate::canvas::Item;
 use crate::config::test_support::TempConfig;
@@ -75,6 +76,7 @@ fn editor(top: &Path, config: &TempConfig) -> Editor {
     Editor {
         engine,
         audio: AudioSettings::load_with(config.dir(), two_devices),
+        appearance: Appearance::load(config.dir()),
         controls,
         midi_map,
         side: Side::default(),
@@ -95,7 +97,7 @@ fn harness(editor: Editor) -> Harness<'static, Editor> {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_eframe(move |cc| {
-            theme::install(&cc.egui_ctx);
+            theme::install(&cc.egui_ctx, egui::ThemePreference::System);
             editor.take().expect("built once")
         });
     harness.run_steps(4);
@@ -391,6 +393,7 @@ fn attached_with(
     Editor {
         engine,
         audio: AudioSettings::load_with(config.dir(), two_devices),
+        appearance: Appearance::load(config.dir()),
         controls: Controls::open(None, &|| None),
         midi_map: MidiMap::default(),
         side: Side::default(),
@@ -2416,4 +2419,40 @@ fn a_close_that_does_not_reach_an_engine_keeps_the_session_and_says_why() {
     assert!(editor.session.is_some());
     assert!(editor.start.shown());
     harness.get_by_label_contains("was not closed");
+}
+
+#[test]
+fn the_top_bar_switches_to_dark() {
+    let config = TempConfig::new();
+    let scratch = Scratch::new("ui_theme_switch");
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    // The harness starts dark; pin light so the click is what makes it dark.
+    harness.ctx.set_theme(egui::ThemePreference::Light);
+    harness.run_steps(2);
+    assert_eq!(harness.ctx.theme(), egui::Theme::Light);
+    harness.get_by_label("Dark").click();
+    harness.run_steps(2);
+    assert_eq!(harness.ctx.theme(), egui::Theme::Dark);
+    assert_eq!(Appearance::load(config.dir()).choice(), ThemeChoice::Dark);
+}
+
+#[test]
+fn panning_moves_nothing_relative_to_its_card() {
+    let scratch = Scratch::new("ui_pan_ink");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    let ctx = harness.ctx.clone();
+    let before = crate::canvas::last_card_path(&ctx).expect("a card is painted");
+
+    let by = egui::vec2(37.0, 11.0);
+    harness.state_mut().canvas.pan_by(by);
+    harness.run_steps(2);
+    let after = crate::canvas::last_card_path(&ctx).expect("a card is painted");
+
+    assert_eq!(before.len(), after.len());
+    for (a, b) in before.iter().zip(&after) {
+        assert!((*a + by - *b).length() < 1e-3, "{a:?} moved to {b:?}");
+    }
 }

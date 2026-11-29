@@ -44,6 +44,14 @@ const MIN_HANDLE: f32 = 24.0;
 /// canvas does not balloon above and below its ends.
 const MAX_HANDLE: f32 = 160.0;
 
+/// How far a wire's interior control points drop per unit of its length, so a longer cable hangs
+/// lower.
+const SAG_PER_UNIT: f32 = 0.18;
+
+/// The most a wire's interior control points drop, in canvas units, so a wire across the whole
+/// canvas does not hang off the bottom of it.
+const MAX_SAG: f32 = 80.0;
+
 fn text_width(text: &str) -> f32 {
     text.chars().count() as f32 * GLYPH_WIDTH
 }
@@ -123,10 +131,12 @@ pub fn wire_curve(graph: &Graph, rects: &[Rect], wire: &Wire) -> [Pos2; 4] {
 /// `to`.
 pub fn curve(from: Pos2, to: Pos2) -> [Pos2; 4] {
     let handle = ((to.x - from.x).abs() / 2.0).clamp(MIN_HANDLE, MAX_HANDLE);
+    // Canvas y grows downward, so a positive drop hangs below the ends.
+    let sag = Vec2::new(0.0, (from.distance(to) * SAG_PER_UNIT).min(MAX_SAG));
     [
         from,
-        from + Vec2::new(handle, 0.0),
-        to - Vec2::new(handle, 0.0),
+        from + Vec2::new(handle, 0.0) + sag,
+        to - Vec2::new(handle, 0.0) + sag,
         to,
     ]
 }
@@ -306,22 +316,35 @@ mod tests {
     }
 
     #[test]
-    fn a_wire_runs_from_its_output_port_to_its_input_port_leaving_and_arriving_level() {
+    fn a_wire_leaves_rightward_and_arrives_from_the_left() {
         let g = graph();
-        let rects: Vec<Rect> = g
-            .boxes
-            .iter()
-            .enumerate()
-            .map(|(i, b)| rect_of(b, Pos2::new(i as f32 * 300.0, i as f32 * 40.0)))
-            .collect();
+        let rects = spread(&g);
         let wire = &g.wires[0];
         assert_eq!(wire.kind, PortKind::Signal);
         let [a, b, c, d] = wire_curve(&g, &rects, wire);
         assert_eq!(a, output_pos(&g.boxes[1], rects[1], 0));
         assert_eq!(d, input_pos(&g.boxes[2], rects[2], 0));
-        assert_eq!(b.y, a.y);
-        assert_eq!(c.y, d.y);
         assert!(b.x > a.x && c.x < d.x);
+    }
+
+    fn middle(points: [Pos2; 4]) -> Pos2 {
+        let [a, b, c, d] = points;
+        ((a.to_vec2() + b.to_vec2() * 3.0 + c.to_vec2() * 3.0 + d.to_vec2()) / 8.0).to_pos2()
+    }
+
+    #[test]
+    fn a_long_wire_hangs_below_both_ends() {
+        let (from, to) = (Pos2::new(0.0, 0.0), Pos2::new(300.0, 40.0));
+        assert!(middle(curve(from, to)).y > from.y.max(to.y));
+        // Same height: still sags.
+        let level = (Pos2::new(0.0, 10.0), Pos2::new(300.0, 10.0));
+        assert!(middle(curve(level.0, level.1)).y > 10.0);
+    }
+
+    #[test]
+    fn a_right_to_left_wire_still_hangs_down() {
+        let (from, to) = (Pos2::new(300.0, 0.0), Pos2::new(0.0, 40.0));
+        assert!(middle(curve(from, to)).y > from.y.max(to.y));
     }
 
     fn spread(g: &Graph) -> Vec<Rect> {
@@ -371,8 +394,7 @@ mod tests {
         let index = 0;
         let [a, b, c, d] = wire_curve(&g, &rects, &g.wires[index]);
         // The curve's midpoint, t = 0.5.
-        let middle =
-            ((a.to_vec2() + b.to_vec2() * 3.0 + c.to_vec2() * 3.0 + d.to_vec2()) / 8.0).to_pos2();
+        let middle = middle([a, b, c, d]);
         assert_eq!(wire_at(&g, &rects, middle, 2.0), Some(index));
         assert_eq!(
             wire_at(&g, &rects, middle + Vec2::new(0.0, 200.0), 2.0),

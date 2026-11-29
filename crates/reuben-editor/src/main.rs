@@ -5,6 +5,7 @@
 // program still honours (the README gives the command); a debug build keeps the console.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod appearance;
 mod audio;
 mod canvas;
 mod chooser;
@@ -15,6 +16,7 @@ mod engine;
 mod feedback;
 mod follow;
 mod held_swap;
+mod ink;
 mod inspector;
 mod link;
 mod meter_strip;
@@ -45,6 +47,7 @@ use reuben_native::cli::{EngineFlags, InstrumentRoot};
 use reuben_native::engine::{EngineConfig, Instrument};
 use reuben_native::engine_channel::SwapHold;
 
+use crate::appearance::Appearance;
 use crate::audio::AudioSettings;
 use crate::canvas::Canvas;
 use crate::config::ConfigDir;
@@ -121,7 +124,8 @@ fn main() -> eframe::Result {
         // The engine starts here rather than before `run_native` so a session whose window never
         // opens never takes the audio device or the ports.
         Box::new(|cc| {
-            theme::install(&cc.egui_ctx);
+            let appearance = Appearance::load(ConfigDir::user());
+            theme::install(&cc.egui_ctx, appearance.choice().into());
             let wake = {
                 let ctx = cc.egui_ctx.clone();
                 move || ctx.request_repaint()
@@ -162,6 +166,7 @@ fn main() -> eframe::Result {
             Ok(Box::new(Editor {
                 engine,
                 audio,
+                appearance,
                 controls,
                 midi_map,
                 side: Side::default(),
@@ -267,6 +272,7 @@ fn follower(channel: Option<Channel>, wake: impl Fn() + Send + Sync + 'static) -
 struct Editor {
     engine: Engine,
     audio: AudioSettings,
+    appearance: Appearance,
     controls: Controls,
     midi_map: MidiMap,
     side: Side,
@@ -588,7 +594,12 @@ fn report_lines(ui: &mut egui::Ui, engine: &Engine) {
 const SIDE_AREA_WIDTH: f32 = 520.0;
 
 impl eframe::App for Editor {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        theme::scheme(visuals).paper.to_normalized_gamma_f32()
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        theme::paint_paper(ui.ctx());
         self.follow_files(ui);
         // The start screen takes over the window: only the top bar's device row stays beside it.
         let start_screen = self.session.is_none() || self.start.shown();
@@ -596,12 +607,16 @@ impl eframe::App for Editor {
         egui::Panel::top("audio").show(ui, |ui| {
             ui.horizontal(|ui| {
                 theme::logo(ui, 22.0);
+                ui.horizontal(|ui| self.appearance.switch(ui));
                 // Vertical, so the device warnings and the session's rows stack under the device
                 // row rather than beside it.
                 ui.vertical(|ui| {
                     match self.engine.link() {
                         Some(link) => link::show(ui, link),
                         None => self.audio.ui(ui, &mut self.engine),
+                    }
+                    if let Some(notice) = self.appearance.notice() {
+                        ui.colored_label(ui.visuals().warn_fg_color, notice);
                     }
                     if let (Some(session), false) = (&self.session, start_screen) {
                         clicked = session::bar(ui, session);

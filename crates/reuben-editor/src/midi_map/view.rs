@@ -183,13 +183,14 @@ fn row(
     }
 
     let shown = Draft::of(row);
-    let channel = ui
-        .add(
+    let channel = theme::field(ui, |ui| {
+        ui.add(
             egui::TextEdit::singleline(&mut draft.channel)
                 .id_salt(("channel", at))
                 .min_size(egui::vec2(NUMBERS_WIDTH, 0.0)),
         )
-        .labelled_by(number.id);
+    })
+    .labelled_by(number.id);
     if committed(ui, &channel, &mut draft.channel, &shown.channel) && draft.channel != shown.channel
     {
         let typed = NumberPattern::from_text(&draft.channel);
@@ -199,13 +200,14 @@ fn row(
     }
 
     if kind == Some(MidiKind::Cc) {
-        let cc = ui
-            .add(
+        let cc = theme::field(ui, |ui| {
+            ui.add(
                 egui::TextEdit::singleline(&mut draft.cc)
                     .id_salt(("cc", at))
                     .min_size(egui::vec2(NUMBERS_WIDTH, 0.0)),
             )
-            .labelled_by(cc_header);
+        })
+        .labelled_by(cc_header);
         if committed(ui, &cc, &mut draft.cc, &shown.cc) && draft.cc != shown.cc {
             let typed = NumberPattern::from_text(&draft.cc);
             asked = asked
@@ -227,11 +229,13 @@ fn row(
         (&mut draft.max, row.max, &shown.max, false),
     ] {
         let which = if is_min { "min" } else { "max" };
-        let field = ui.add(
-            egui::TextEdit::singleline(text)
-                .id_salt((which, at))
-                .min_size(egui::vec2(BOUND_WIDTH, 0.0)),
-        );
+        let field = theme::field(ui, |ui| {
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .id_salt((which, at))
+                    .min_size(egui::vec2(BOUND_WIDTH, 0.0)),
+            )
+        });
         if !committed(ui, &field, text, was) {
             continue;
         }

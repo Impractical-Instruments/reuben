@@ -29,7 +29,7 @@ use reuben_api::engine::{
     Channel, ChannelLevel, MetersReport, ProbeLevels, RenderLoad, METER_FLOOR_DBFS,
 };
 
-use crate::theme;
+use crate::{ink, theme};
 
 /// The bottom of the drawn scale. The engine reports down to its own floor, far below anything a
 /// bar this size can show apart from silence.
@@ -398,7 +398,7 @@ pub fn show(ui: &mut egui::Ui, strip: &mut MeterStrip) {
     let color = if stopped {
         ui.visuals().weak_text_color()
     } else {
-        theme::METER
+        theme::scheme(ui.visuals()).meter
     };
     // What a column draws above and below its bar: the clip lamp, and the channel's number.
     let chrome = LAMP.y + ui.text_style_height(&egui::TextStyle::Small) + 3.0 * SPACING;
@@ -449,18 +449,10 @@ fn load_column(ui: &mut egui::Ui, load: &mut LoadBar, height: f32, color: Color3
         if clicked.clicked() {
             load.cleared = load.reading.xruns;
         }
-        let fill = if load.overran() {
-            theme::CLIP
-        } else {
-            Color32::TRANSPARENT
-        };
-        ui.painter().rect_filled(rect, 1.0, fill);
-        ui.painter().rect_stroke(
-            rect,
-            1.0,
-            ui.visuals().widgets.noninteractive.fg_stroke,
-            egui::StrokeKind::Inside,
-        );
+        let scheme = theme::scheme(ui.visuals());
+        let lit = load.overran().then_some(scheme.clip);
+        let seed = ink::seed(&["meter lamp", "load"]);
+        ink::bulb(ui.painter(), rect, lit, seed, scheme.strong);
 
         let described = load.described();
         let (rect, response) = ui.allocate_exact_size(Vec2::new(BAR_WIDTH, height), Sense::hover());
@@ -492,24 +484,68 @@ fn column(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
 
 fn paint_load(ui: &egui::Ui, rect: egui::Rect, load: &LoadBar, color: Color32) {
     let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
-    let y = |share: f32| rect.bottom() - rect.height() * share.clamp(0.0, 1.0);
-    let mut filled = rect;
+    let inner = track(ui, rect, ink::seed(&["meter track", "load"]));
+    let y = |share: f32| value_y(inner, share);
+    let mut filled = inner;
     filled.set_top(y(load.reading.load));
     painter.rect_filled(filled, 0.0, color);
     if load.reading.peak_load > 0.0 {
         painter.hline(
-            rect.x_range(),
+            inner.x_range(),
             y(load.reading.peak_load),
             Stroke::new(2.0, ui.visuals().strong_text_color()),
         );
     }
-    painter.rect_stroke(
-        rect,
+}
+
+/// Paint a bar's track at `rect`: its ground and a plain ink outline. Returns the room inside the
+/// outline, which the bar's fills and marks stay within.
+fn track(ui: &egui::Ui, rect: egui::Rect, seed: u64) -> egui::Rect {
+    let scheme = theme::scheme(ui.visuals());
+    let pen = ink::Pen {
+        detail: ink::Detail::Plain,
+        zoom: 1.0,
+    };
+    ink::card_at(
+        ui.painter(),
+        rect.shrink(TRACK_OUTLINE_INSET),
+        seed,
         0.0,
-        ui.visuals().widgets.noninteractive.bg_stroke,
-        egui::StrokeKind::Inside,
+        ui.visuals().extreme_bg_color,
+        Stroke::new(1.0, scheme.strong),
+        pen,
     );
+    inside(rect)
+}
+
+/// How far a track's outline sits in from its allocation, so the stroke's ends and feather stay
+/// inside it.
+const TRACK_OUTLINE_INSET: f32 = 1.75;
+
+/// How far a track's marks and fills stay in from its outline, wide enough to clear the ink.
+const TRACK_INSET: f32 = 3.0;
+
+/// The room inside a track allocated at `rect`: where its fills, marks and scale labels map to.
+fn inside(rect: egui::Rect) -> egui::Rect {
+    rect.shrink(TRACK_INSET)
+}
+
+/// Where `share`, 0 at the bottom of `inner` and 1 at its top, falls on it.
+fn value_y(inner: egui::Rect, share: f32) -> f32 {
+    inner.bottom() - inner.height() * share.clamp(0.0, 1.0)
+}
+
+/// Where `dbfs` falls on the track allocated at `rect`: the top of its fill, its tick and its
+/// scale label.
+fn level_y(rect: egui::Rect, dbfs: f32) -> f32 {
+    value_y(inside(rect), fraction(dbfs))
+}
+
+/// The fill of the track allocated at `rect`, up to `dbfs`.
+fn filled_to(rect: egui::Rect, dbfs: f32) -> egui::Rect {
+    let mut filled = inside(rect);
+    filled.set_top(level_y(rect, dbfs));
+    filled
 }
 
 /// The dB marks beside the bars, lined up with them.
@@ -521,7 +557,7 @@ fn scale(ui: &mut egui::Ui, height: f32) {
         let font = egui::TextStyle::Small.resolve(ui.style());
         let color = ui.visuals().weak_text_color();
         for dbfs in MARKS {
-            let y = rect.bottom() - rect.height() * fraction(dbfs);
+            let y = level_y(rect, dbfs);
             ui.painter().text(
                 egui::pos2(rect.right(), y),
                 egui::Align2::RIGHT_CENTER,
@@ -569,36 +605,34 @@ fn channel(
         });
         response.on_hover_text(format!("{name}: {described}"));
         if ui.is_rect_visible(rect) {
-            paint(ui, rect, bar, color);
+            paint(ui, rect, bar, color, &name);
         }
         ui.small(number.to_string());
     });
 }
 
-fn paint(ui: &egui::Ui, rect: egui::Rect, bar: &Bar, color: Color32) {
+fn paint(ui: &egui::Ui, rect: egui::Rect, bar: &Bar, color: Color32, name: &str) {
     let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
-    let up_to = |dbfs: f32| {
-        let mut filled = rect;
-        filled.set_top(rect.bottom() - rect.height() * fraction(dbfs));
-        filled
-    };
-    painter.rect_filled(up_to(bar.level.peak_dbfs), 0.0, color.gamma_multiply(0.4));
-    painter.rect_filled(up_to(bar.level.rms_dbfs), 0.0, color);
+    let inner = track(ui, rect, ink::seed(&["meter track", name]));
+    painter.rect_filled(
+        filled_to(rect, bar.level.peak_dbfs),
+        0.0,
+        color.gamma_multiply(0.4),
+    );
+    painter.rect_filled(filled_to(rect, bar.level.rms_dbfs), 0.0, color);
     let tick = ui.visuals().widgets.noninteractive.bg_stroke;
     for dbfs in MARKS {
-        let y = rect.bottom() - rect.height() * fraction(dbfs);
-        painter.hline(rect.x_range(), y, tick);
+        let y = level_y(rect, dbfs);
+        painter.hline(inner.x_range(), y, tick);
     }
     if bar.held > SCALE_FLOOR_DBFS {
-        let y = rect.bottom() - rect.height() * fraction(bar.held);
+        let y = level_y(rect, bar.held);
         painter.hline(
-            rect.x_range(),
+            inner.x_range(),
             y,
             Stroke::new(2.0, ui.visuals().strong_text_color()),
         );
     }
-    painter.rect_stroke(rect, 0.0, tick, egui::StrokeKind::Inside);
 }
 
 fn lamp(ui: &mut egui::Ui, name: &str, bar: &mut Bar) {
@@ -615,18 +649,10 @@ fn lamp(ui: &mut egui::Ui, name: &str, bar: &mut Bar) {
     if clicked.clicked() {
         bar.clipped = false;
     }
-    let fill = if bar.clipped {
-        theme::CLIP
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(rect, 1.0, fill);
-    ui.painter().rect_stroke(
-        rect,
-        1.0,
-        ui.visuals().widgets.noninteractive.fg_stroke,
-        egui::StrokeKind::Inside,
-    );
+    let scheme = theme::scheme(ui.visuals());
+    let lit = bar.clipped.then_some(scheme.clip);
+    let seed = ink::seed(&["meter lamp", name]);
+    ink::bulb(ui.painter(), rect, lit, seed, scheme.strong);
 }
 
 #[cfg(test)]
@@ -838,6 +864,63 @@ mod tests {
             peak_load,
             render_us: 0.0,
             xruns,
+        }
+    }
+
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let lum = |c: Color32| {
+            let c = egui::Rgba::from(c);
+            0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+        };
+        let (a, b) = (lum(a), lum(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn a_lit_bulb_stands_out_in_both_schemes() {
+        for (name, s) in [("light", &theme::LIGHT), ("dark", &theme::DARK)] {
+            let ground = s.flatten(theme::visuals(s).extreme_bg_color);
+            assert!(contrast(s.clip, ground) >= 3.0, "{name}");
+            assert!(contrast(s.strong, ground) >= 3.0, "{name} outline");
+        }
+    }
+
+    #[test]
+    fn the_scale_labels_line_up_with_the_fills() {
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 10.0), Vec2::new(BAR_WIDTH, 200.0));
+        for dbfs in MARKS {
+            assert_eq!(filled_to(rect, dbfs).top(), level_y(rect, dbfs), "{dbfs}");
+        }
+        assert_eq!(filled_to(rect, 0.0).top(), inside(rect).top());
+        assert_eq!(filled_to(rect, SCALE_FLOOR_DBFS).height(), 0.0);
+    }
+
+    #[test]
+    fn a_track_stays_inside_its_allocation() {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(BAR_WIDTH, 200.0));
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            track(ui, rect, 3);
+        });
+        let shapes = std::mem::take(&mut out.shapes);
+        out.drop_without_applying_deltas();
+        assert!(!shapes.is_empty());
+        for clipped in shapes {
+            let b = clipped.shape.visual_bounding_rect();
+            assert!(rect.contains_rect(b), "{b:?} leaves {rect:?}");
+        }
+    }
+
+    #[test]
+    fn a_bulb_stays_inside_its_rect_lit_or_not() {
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), LAMP);
+        for lit in [None, Some(theme::DARK.clip)] {
+            let shapes = ink::bulb_shapes(rect, lit, 7, Color32::WHITE);
+            assert!(!shapes.is_empty());
+            for shape in shapes {
+                let b = shape.visual_bounding_rect();
+                assert!(rect.contains_rect(b), "{b:?} leaves {rect:?}");
+            }
         }
     }
 

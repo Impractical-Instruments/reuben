@@ -13,6 +13,7 @@ use super::model::{self, Control, Kind, Panel, Shape};
 use super::view;
 use super::Setting;
 use crate::surface_edit::{self, committed, Action};
+use crate::theme;
 
 /// The widgets the picker offers: the ones the panel draws.
 const WIDGETS: [&str; 7] = [
@@ -283,14 +284,15 @@ fn cell(
             });
             let shown = Draft::of(&cell.control);
             let bind = ui.weak(&cell.control.bind);
-            let label = ui
-                .add(
+            let label = theme::field(ui, |ui| {
+                ui.add(
                     egui::TextEdit::singleline(&mut draft.label)
                         .id_salt("label")
                         .desired_width(view::CELL_WIDTH * 1.5),
                 )
-                .labelled_by(bind.id)
-                .on_hover_text("label");
+            })
+            .labelled_by(bind.id)
+            .on_hover_text("label");
             if committed(ui, &label, &mut draft.label, &shown.label) && draft.label != shown.label {
                 let typed = draft.label.trim().to_string();
                 asked = asked.take().or(set(cell, at, |control| {
@@ -415,11 +417,13 @@ fn keys(
     let field = |ui: &mut egui::Ui, name: &str, text: &mut String, was: &str| -> bool {
         ui.horizontal(|ui| {
             ui.weak(name);
-            let field = ui.add(
-                egui::TextEdit::singleline(text)
-                    .id_salt(name)
-                    .desired_width(view::CELL_WIDTH),
-            );
+            let field = theme::field(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(text)
+                        .id_salt(name)
+                        .desired_width(view::CELL_WIDTH),
+                )
+            });
             committed(ui, &field, text, was) && text.as_str() != was
         })
         .inner
