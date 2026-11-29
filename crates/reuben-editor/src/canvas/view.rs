@@ -79,7 +79,9 @@ impl Scene<'_> {
         let b = &self.graph.boxes[wiring.from.node];
         let from = output_pos(b, self.rects[wiring.from.node], wiring.from.port);
         let points = curve(from, wiring.to).map(|p| self.at(p));
-        let color = theme::scheme(visuals).kind(b.outputs[wiring.from.port].kind);
+        let color = theme::scheme(visuals)
+            .kind_style(b.outputs[wiring.from.port].kind)
+            .color;
         let width = (WIRE_WIDTH * self.camera.zoom).max(1.0) * 1.6;
         painter.add(CubicBezierShape::from_points_stroke(
             points,
@@ -110,7 +112,7 @@ impl Scene<'_> {
             if !clip.intersects(Rect::from_points(&points)) {
                 continue;
             }
-            let color = scheme.kind(wire.kind);
+            let color = scheme.kind_style(wire.kind).color;
             let touches = |i: &usize| wire.from.node == *i || wire.to.node == *i;
             let stroke = if self.wire == Some(index) {
                 Stroke::new(width * 2.4, color)
@@ -229,7 +231,7 @@ impl Scene<'_> {
         };
         for (p, port) in b.inputs.iter().enumerate() {
             let at = input_pos(b, rect, p);
-            let mut color = theme::scheme(visuals).kind(port.kind);
+            let mut color = theme::scheme(visuals).kind_style(port.kind).color;
             if let Some(wiring) = &self.wiring {
                 let takes = wiring.verdicts.get(&PortRef { node: i, port: p });
                 if !matches!(takes, Some(None)) {
@@ -243,7 +245,7 @@ impl Scene<'_> {
         }
         for (p, port) in b.outputs.iter().enumerate() {
             let at = output_pos(b, rect, p);
-            dot(at, theme::scheme(visuals).kind(port.kind));
+            dot(at, theme::scheme(visuals).kind_style(port.kind).color);
             ring(at, &port.name, true);
             let label = Pos2::new(at.x - PAD, at.y);
             text(

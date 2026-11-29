@@ -69,6 +69,10 @@ pub struct Scheme {
     pub blue: Color32,
     pub warn: Color32,
     pub error: Color32,
+    /// The art's cable cream: the Signal kind, and whatever is lit.
+    pub butter: Color32,
+    /// The art's red strings and knobs: the Value kind, and knob caps.
+    pub coral: Color32,
     pub kinds: KindColors,
     pub pattern: PatternColors,
     pub keys: KeyColors,
@@ -78,11 +82,10 @@ pub struct Scheme {
     pub clip: Color32,
 }
 
-/// One colour per [`PortKind`]; read through [`Scheme::kind`].
+/// The thin kinds' muted inks, one per [`PortKind`] other than Signal and Value, which take
+/// [`Scheme::butter`] and [`Scheme::coral`]; read through [`Scheme::kind_style`].
 #[derive(Clone, Copy, Debug)]
 pub struct KindColors {
-    pub signal: Color32,
-    pub value: Color32,
     pub int: Color32,
     pub enumeration: Color32,
     pub message: Color32,
@@ -181,17 +184,19 @@ pub static LIGHT: Scheme = Scheme {
     blue: light::BLUE,
     warn: rgb(0x7A, 0x50, 0x00),
     error: light::ERROR,
+    butter: rgb(0xFF, 0xF1, 0xB2),
+    coral: rgb(0xE0, 0x64, 0x5A),
+    // Dark enough to hold 3:1 on the canvas as a resting wire, and no darker than ink would make
+    // them, so lightness is spent and hue carries the gaps.
     kinds: KindColors {
-        signal: light::RUST,
-        value: rgb(0x1A, 0x6A, 0x94),
-        int: rgb(0x0F, 0x70, 0x69),
-        enumeration: rgb(0x6E, 0x4B, 0xA8),
-        message: rgb(0x35, 0x6E, 0x23),
-        harmony: rgb(0xB0, 0x30, 0x7A),
-        vocab: rgb(0x66, 0x62, 0x00),
-        text: rgb(0x7A, 0x4E, 0x2D),
-        arg: rgb(0x18, 0x26, 0x3A),
-        unknown: rgb(0x64, 0x5E, 0x66),
+        int: rgb(0x0A, 0x6C, 0x6C),
+        enumeration: rgb(0x5E, 0x4E, 0x8C),
+        message: rgb(0x2E, 0x5C, 0x26),
+        harmony: rgb(0x8E, 0x3A, 0x66),
+        vocab: rgb(0x64, 0x60, 0x08),
+        text: rgb(0x6A, 0x3A, 0x26),
+        arg: rgb(0x1E, 0x2C, 0x44),
+        unknown: rgb(0x64, 0x60, 0x66),
     },
     pattern: PatternColors {
         ink: light::INK,
@@ -236,9 +241,10 @@ pub static DARK: Scheme = Scheme {
     blue: dark::BLUE,
     warn: rgb(0xE8, 0xB4, 0x4C),
     error: dark::ERROR,
+    butter: rgb(0xFF, 0xF1, 0xB2),
+    // Coral lifted a step, so it keeps its weight against the dark canvas.
+    coral: rgb(0xE8, 0x70, 0x5F),
     kinds: KindColors {
-        signal: dark::RUST,
-        value: rgb(0x6C, 0xB4, 0xE0),
         int: rgb(0x4C, 0xC7, 0xB8),
         enumeration: rgb(0xB4, 0x9A, 0xF0),
         message: rgb(0x8C, 0xCF, 0x6A),
@@ -525,21 +531,51 @@ fn visuals(s: &Scheme) -> Visuals {
 /// How much of its colour a wire keeps while nothing is selected.
 pub const RESTING_WIRE: f32 = 0.8;
 
+/// How a thin kind's wire is drawn, so colour is never the only cue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pattern {
+    Solid,
+    Dashed,
+    Dotted,
+    Striped,
+    Double,
+}
+
+/// How a port of one kind, and the wires it sends or takes, is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KindStyle {
+    /// The port's fill and the wire's colour; inside the ink outline when `outlined`.
+    pub color: Color32,
+    /// A multiple of the base wire width.
+    pub width: f32,
+    /// Drawn as a tube in [`Scheme::strong`] ink around `color`, which carries its contrast.
+    pub outlined: bool,
+    pub pattern: Pattern,
+}
+
 impl Scheme {
-    /// A port's colour, and the colour of the wires it sends or takes.
-    pub fn kind(&self, kind: PortKind) -> Color32 {
+    /// A port's style, and the style of the wires it sends or takes. Width, outline and pattern
+    /// are the same in every scheme; only the colour is the scheme's.
+    pub fn kind_style(&self, kind: PortKind) -> KindStyle {
         let k = &self.kinds;
-        match kind {
-            PortKind::Signal => k.signal,
-            PortKind::Value => k.value,
-            PortKind::Int => k.int,
-            PortKind::Enum => k.enumeration,
-            PortKind::Message => k.message,
-            PortKind::Harmony => k.harmony,
-            PortKind::Vocab => k.vocab,
-            PortKind::Text => k.text,
-            PortKind::Arg => k.arg,
-            PortKind::Unknown => k.unknown,
+        // Thin kinds that share a pattern are different hue families.
+        let (color, width, outlined, pattern) = match kind {
+            PortKind::Signal => (self.butter, 2.6, true, Pattern::Solid),
+            PortKind::Value => (self.coral, 1.6, true, Pattern::Solid),
+            PortKind::Int => (k.int, 1.0, false, Pattern::Dashed),
+            PortKind::Enum => (k.enumeration, 1.0, false, Pattern::Double),
+            PortKind::Message => (k.message, 1.0, false, Pattern::Dotted),
+            PortKind::Harmony => (k.harmony, 1.0, false, Pattern::Striped),
+            PortKind::Vocab => (k.vocab, 1.0, false, Pattern::Dashed),
+            PortKind::Text => (k.text, 1.0, false, Pattern::Double),
+            PortKind::Arg => (k.arg, 1.0, false, Pattern::Striped),
+            PortKind::Unknown => (k.unknown, 1.0, false, Pattern::Dotted),
+        };
+        KindStyle {
+            color,
+            width,
+            outlined,
+            pattern,
         }
     }
 }
@@ -875,18 +911,24 @@ mod tests {
     }
 
     /// WCAG's 3:1 for graphical objects: a port against the canvas and the node box it sits on,
-    /// and a wire at rest against the canvas.
+    /// and a wire at rest against the canvas. An outlined kind is carried by its ink outline, so
+    /// the outline is what is measured.
     #[test]
     fn every_port_kind_stands_out_from_the_canvas_and_its_box() {
         for (scheme_name, s) in SCHEMES {
             let v = visuals(s);
             let canvas = flat(s, v.extreme_bg_color);
             for kind in KINDS {
-                let c = s.kind(kind);
+                let style = s.kind_style(kind);
+                let (c, resting) = if style.outlined {
+                    (s.strong, s.strong)
+                } else {
+                    (style.color, over(style.color, RESTING_WIRE, canvas))
+                };
                 for (name, fg, ground) in [
                     ("port on canvas", c, canvas),
                     ("port on node", c, v.window_fill),
-                    ("resting wire", over(c, RESTING_WIRE, canvas), canvas),
+                    ("resting wire", resting, canvas),
                 ] {
                     let ratio = contrast(fg, ground);
                     assert!(ratio >= 3.0, "{scheme_name}: {kind:?} {name}: {ratio:.2}");
@@ -904,7 +946,7 @@ mod tests {
             let canvas = flat(s, visuals(s).extreme_bg_color);
             for (i, a) in KINDS.iter().enumerate() {
                 for b in &KINDS[i + 1..] {
-                    let (ca, cb) = (s.kind(*a), s.kind(*b));
+                    let (ca, cb) = (s.kind_style(*a).color, s.kind_style(*b).color);
                     let d = delta_e(ca, cb);
                     assert!(d >= 25.0, "{name}: {a:?} and {b:?} are {d:.1} apart");
                     let d = delta_e(
@@ -932,10 +974,78 @@ mod tests {
                 ("warning", v.warn_fg_color),
             ] {
                 for kind in KINDS {
-                    let d = delta_e(status, s.kind(kind));
+                    let d = delta_e(status, s.kind_style(kind).color);
                     assert!(
                         d >= 15.0,
                         "{scheme_name}: {name} and {kind:?} are {d:.1} apart"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn signal_and_value_stand_out_by_width() {
+        for (name, s) in SCHEMES {
+            let thin = KINDS
+                .iter()
+                .map(|k| s.kind_style(*k))
+                .filter(|style| !style.outlined)
+                .map(|style| style.width)
+                .fold(0.0, f32::max);
+            for kind in [PortKind::Signal, PortKind::Value] {
+                let style = s.kind_style(kind);
+                assert!(style.outlined, "{name}: {kind:?}");
+                assert!(
+                    style.width >= 1.5 * thin,
+                    "{name}: {kind:?} is {} wide against {thin}",
+                    style.width
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_selected_halo_is_not_butter() {
+        for (name, s) in SCHEMES {
+            let d = delta_e(s.selection, s.kind_style(PortKind::Signal).color);
+            assert!(d >= 15.0, "{name}: {d:.1}");
+        }
+    }
+
+    /// CIELAB hue angle, and chroma, of `c`.
+    fn hue(c: Color32) -> (f64, f64) {
+        let [_, a, b] = lab(c);
+        (b.atan2(a).to_degrees().rem_euclid(360.0), a.hypot(b))
+    }
+
+    /// Two thin kinds drawn in one pattern must be different hue families, so neither cue is
+    /// carrying the other alone. A near-grey counts as a family of its own.
+    #[test]
+    fn no_two_thin_kinds_share_both_hue_family_and_pattern() {
+        const GREY: f64 = 10.0;
+        const FAMILY: f64 = 45.0;
+        for (name, s) in SCHEMES {
+            let thin: Vec<_> = KINDS
+                .iter()
+                .map(|k| (*k, s.kind_style(*k)))
+                .filter(|(_, style)| !style.outlined)
+                .collect();
+            for (i, (a, sa)) in thin.iter().enumerate() {
+                assert_ne!(sa.pattern, Pattern::Solid, "{name}: {a:?}");
+                for (b, sb) in &thin[i + 1..] {
+                    if sa.pattern != sb.pattern {
+                        continue;
+                    }
+                    let ((ha, ca), (hb, cb)) = (hue(sa.color), hue(sb.color));
+                    if (ca < GREY) != (cb < GREY) {
+                        continue;
+                    }
+                    let apart = (ha - hb).abs().min(360.0 - (ha - hb).abs());
+                    assert!(
+                        ca >= GREY && apart >= FAMILY,
+                        "{name}: {a:?} and {b:?} share {:?} and are {apart:.0} degrees apart",
+                        sa.pattern
                     );
                 }
             }
