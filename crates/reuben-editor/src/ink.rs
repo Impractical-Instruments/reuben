@@ -589,10 +589,10 @@ pub fn cable_path(curve: [Pos2; 4], seed: u64, amplitude: f32) -> Vec<Pos2> {
 
 /// Paints a cable along `path`, already on screen. The fill is `style.width * scale` wide, over an
 /// ink outline two points wider when the kind is `outlined`, then drawn in the kind's pattern.
-/// `dim` mixes both toward `ground`, each opaque, so the outline never shows through the fill. Pattern lengths are multiples of the on-screen width, which scales with the
-/// zoom down to the one-point floor on the width; under that the floors keep them readable, so
-/// zoomed far out the dashes, dots and ticks hold their screen size and slide a little as the
-/// view zooms.
+/// `dim` mixes both toward `ground`, each opaque, so the outline never shows through the fill.
+/// Pattern lengths are multiples of the on-screen width, which scales with the zoom down to the
+/// one-point floor on the width; under that the floors keep them readable, so zoomed far out the
+/// dashes, dots and ticks hold their screen size and slide a little as the view zooms.
 #[expect(clippy::too_many_arguments)]
 pub fn cable(
     painter: &Painter,
