@@ -221,6 +221,51 @@ fn picking_a_box_brings_the_inspector_forward_over_the_pattern_panel() {
 }
 
 #[test]
+fn a_closed_side_area_leaves_a_strip_of_tabs_that_reopens_it() {
+    let scratch = Scratch::new("ui_side_strip");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut editor = editor(&top, &config);
+    editor.canvas.select(Some(Item::Input("gain".to_string())));
+    let mut harness = harness(editor);
+
+    // Open: the tabs head the panel, which is on the right, below the top bar.
+    let open = harness.get_by_label("Inspector").rect();
+    assert!(open.left() > 600.0, "the tabs are in the side area");
+    assert!(open.width() > open.height(), "the tabs read across");
+    let row: Vec<_> = ["Inspector", "Pattern", "MIDI map"]
+        .map(|label| harness.get_by_label(label).rect())
+        .into();
+    assert!(
+        row.windows(2)
+            .all(|pair| pair[0].top() == pair[1].top() && pair[0].left() < pair[1].left()),
+        "the tabs share a row: {row:?}"
+    );
+    assert!(harness.query_by_label("min").is_some());
+
+    harness.get_by_label("Inspector").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("min").is_none(), "the area closed");
+    let strip = harness.get_by_label("Inspector").rect();
+    assert!(
+        strip.left() > 1200.0,
+        "the strip is at the right edge: {strip:?}"
+    );
+    assert!(strip.height() > strip.width(), "the tabs read sideways");
+    assert!(harness.query_by_label("Pattern").is_some());
+    assert!(harness.query_by_label("MIDI map").is_some());
+
+    harness.get_by_label("Pattern").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("PATTERN FILE").is_some());
+    let reopened = harness.get_by_label("Pattern").rect();
+    assert!(
+        reopened.width() > reopened.height(),
+        "the tabs read across again"
+    );
+}
+
+#[test]
 fn the_edit_banner_leaves_the_inspector_uncovered() {
     let scratch = Scratch::new("ui_banner");
     let config = TempConfig::new();
@@ -818,20 +863,20 @@ fn shared(scratch: &Scratch) -> PathBuf {
 }
 
 #[test]
-fn a_resource_read_by_many_nodes_leaves_the_inspector_its_default_width() {
+fn a_resource_read_by_many_nodes_leaves_the_inspector_the_side_areas_default_width() {
     let scratch = Scratch::new("ui_resource_readers");
     let config = TempConfig::new();
     let top = shared(&scratch);
     let mut harness = harness(editor(&top, &config));
     harness.run_steps(2);
 
-    // The inspector is the rightmost panel, so its width is the window's right edge less its
+    // The side area is the rightmost panel, so its width is the window's right edge less the
     // heading's left, give or take the panel's margin.
     let heading = harness.get_by_label("RESOURCES").rect();
     let width = 1280.0 - heading.left();
     assert!(
-        width <= 320.0,
-        "the inspector is {width} wide, past its default of 320"
+        width <= SIDE_AREA_WIDTH,
+        "the inspector is {width} wide, past the side area's default of {SIDE_AREA_WIDTH}"
     );
     for button in ["Repoint…", "Remove"] {
         let rect = harness.get_by_label(button).rect();
@@ -1547,7 +1592,7 @@ fn patterned(scratch: &Scratch) -> PathBuf {
     top
 }
 
-/// The editor playing [`patterned`], its pattern panel shown through the top bar's tab and open on
+/// The editor playing [`patterned`], its pattern panel shown through the side area's tab and open on
 /// a pattern file in `scratch` holding `text`, the text box focused with the caret at its start.
 fn pattern_panel(
     scratch: &Scratch,

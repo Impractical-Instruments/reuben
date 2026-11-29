@@ -24,7 +24,7 @@ pub(super) enum Ask {
     Refuse(String),
 }
 
-/// Draw the inspector down the right of `ui` for `selection` in the document the session views,
+/// Draw the inspector into `ui`, the side area, for `selection` in the document the session views,
 /// and carry out what was done to it.
 pub fn show(
     ui: &mut egui::Ui,
@@ -36,66 +36,57 @@ pub fn show(
 ) {
     inspector.heard();
     let mut asks = Vec::new();
-    egui::Panel::right("inspector")
-        .resizable(true)
-        .default_size(320.0)
+    egui::ScrollArea::vertical()
+        .auto_shrink(false)
         .show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    let top = match &session.viewed().read {
-                        Ok(top) => top,
-                        Err(e) => {
-                            inspector.unreadable();
-                            ui.colored_label(
-                                ui.visuals().error_fg_color,
-                                format!(
-                                    "Nothing to inspect: the instrument could not be read. {e}"
-                                ),
-                            );
-                            return;
+            let top = match &session.viewed().read {
+                Ok(top) => top,
+                Err(e) => {
+                    inspector.unreadable();
+                    ui.colored_label(
+                        ui.visuals().error_fg_color,
+                        format!("Nothing to inspect: the instrument could not be read. {e}"),
+                    );
+                    return;
+                }
+            };
+            if let Some(e) = &inspector.error {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+                ui.separator();
+            }
+            let rejected = (session.feedback()).map_or(&[][..], |feedback| {
+                feedback.rejected(&session.viewed().source)
+            });
+            let problems = problems(top, rejected, selection);
+            inspector.holds.begin();
+            inspector.drafts.begin();
+            match selection {
+                None => {
+                    instrument(ui, inspector, top, &problems, &mut asks);
+                    interface::list(ui, inspector, top, &mut asks);
+                    let document = std::path::Path::new(&session.viewed().source);
+                    resources::list(ui, inspector, top, document, channel, &mut asks);
+                }
+                Some(Item::Node(address)) => {
+                    match top.nodes.iter().find(|n| &n.address == address) {
+                        Some(node) => {
+                            self::node(ui, inspector, node, &top.hash, &problems, &mut asks);
+                            resources::slots(ui, node, top, &mut asks);
                         }
-                    };
-                    if let Some(e) = &inspector.error {
-                        ui.colored_label(ui.visuals().error_fg_color, e);
-                        ui.separator();
-                    }
-                    let rejected = (session.feedback()).map_or(&[][..], |feedback| {
-                        feedback.rejected(&session.viewed().source)
-                    });
-                    let problems = problems(top, rejected, selection);
-                    inspector.holds.begin();
-                    inspector.drafts.begin();
-                    match selection {
                         None => {
-                            instrument(ui, inspector, top, &problems, &mut asks);
-                            interface::list(ui, inspector, top, &mut asks);
-                            let document = std::path::Path::new(&session.viewed().source);
-                            resources::list(ui, inspector, top, document, channel, &mut asks);
-                        }
-                        Some(Item::Node(address)) => {
-                            match top.nodes.iter().find(|n| &n.address == address) {
-                                Some(node) => {
-                                    self::node(
-                                        ui, inspector, node, &top.hash, &problems, &mut asks,
-                                    );
-                                    resources::slots(ui, node, top, &mut asks);
-                                }
-                                None => {
-                                    ui.weak(format!("{address} is not in the document."));
-                                }
-                            }
-                        }
-                        Some(Item::Input(name)) => {
-                            interface::input(ui, inspector, top, name, &problems, &mut asks)
-                        }
-                        Some(Item::Output(name)) => {
-                            interface::output(ui, inspector, top, name, &problems, &mut asks)
+                            ui.weak(format!("{address} is not in the document."));
                         }
                     }
-                    asks.extend(inspector.holds.end().map(Ask::Step));
-                    inspector.drafts.end();
-                });
+                }
+                Some(Item::Input(name)) => {
+                    interface::input(ui, inspector, top, name, &problems, &mut asks)
+                }
+                Some(Item::Output(name)) => {
+                    interface::output(ui, inspector, top, name, &problems, &mut asks)
+                }
+            }
+            asks.extend(inspector.holds.end().map(Ask::Step));
+            inspector.drafts.end();
         });
     for ask in asks {
         match ask {
