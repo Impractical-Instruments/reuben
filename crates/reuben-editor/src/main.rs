@@ -5,6 +5,7 @@
 // program still honours (the README gives the command); a debug build keeps the console.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod appearance;
 mod audio;
 mod canvas;
 mod chooser;
@@ -45,6 +46,7 @@ use reuben_native::cli::{EngineFlags, InstrumentRoot};
 use reuben_native::engine::{EngineConfig, Instrument};
 use reuben_native::engine_channel::SwapHold;
 
+use crate::appearance::Appearance;
 use crate::audio::AudioSettings;
 use crate::canvas::Canvas;
 use crate::config::ConfigDir;
@@ -121,7 +123,8 @@ fn main() -> eframe::Result {
         // The engine starts here rather than before `run_native` so a session whose window never
         // opens never takes the audio device or the ports.
         Box::new(|cc| {
-            theme::install(&cc.egui_ctx, egui::ThemePreference::System);
+            let (appearance, appearance_warning) = Appearance::load(ConfigDir::user());
+            theme::install(&cc.egui_ctx, appearance.choice().into());
             let wake = {
                 let ctx = cc.egui_ctx.clone();
                 move || ctx.request_repaint()
@@ -162,6 +165,8 @@ fn main() -> eframe::Result {
             Ok(Box::new(Editor {
                 engine,
                 audio,
+                appearance,
+                appearance_notice: appearance_warning.map(|w| format!("warning: {w}")),
                 controls,
                 midi_map,
                 side: Side::default(),
@@ -267,6 +272,9 @@ fn follower(channel: Option<Channel>, wake: impl Fn() + Send + Sync + 'static) -
 struct Editor {
     engine: Engine,
     audio: AudioSettings,
+    appearance: Appearance,
+    /// What the last load or save of `appearance` said went wrong, shown under the switch.
+    appearance_notice: Option<String>,
     controls: Controls,
     midi_map: MidiMap,
     side: Side,
@@ -596,6 +604,16 @@ impl eframe::App for Editor {
         egui::Panel::top("audio").show(ui, |ui| {
             ui.horizontal(|ui| {
                 theme::logo(ui, 22.0);
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        if let Some(e) = self.appearance.switch(ui) {
+                            self.appearance_notice = Some(format!("error: saving the theme: {e}"));
+                        }
+                    });
+                    if let Some(notice) = &self.appearance_notice {
+                        ui.colored_label(ui.visuals().warn_fg_color, notice);
+                    }
+                });
                 // Vertical, so the device warnings and the session's rows stack under the device
                 // row rather than beside it.
                 ui.vertical(|ui| {

@@ -13,6 +13,7 @@ use reuben_api::FsResolver;
 use serde_json::json;
 
 use super::*;
+use crate::appearance::ThemeChoice;
 use crate::audio::tests::two_devices;
 use crate::canvas::Item;
 use crate::config::test_support::TempConfig;
@@ -75,6 +76,8 @@ fn editor(top: &Path, config: &TempConfig) -> Editor {
     Editor {
         engine,
         audio: AudioSettings::load_with(config.dir(), two_devices),
+        appearance: Appearance::load(config.dir()).0,
+        appearance_notice: None,
         controls,
         midi_map,
         side: Side::default(),
@@ -391,6 +394,8 @@ fn attached_with(
     Editor {
         engine,
         audio: AudioSettings::load_with(config.dir(), two_devices),
+        appearance: Appearance::load(config.dir()).0,
+        appearance_notice: None,
         controls: Controls::open(None, &|| None),
         midi_map: MidiMap::default(),
         side: Side::default(),
@@ -2416,4 +2421,20 @@ fn a_close_that_does_not_reach_an_engine_keeps_the_session_and_says_why() {
     assert!(editor.session.is_some());
     assert!(editor.start.shown());
     harness.get_by_label_contains("was not closed");
+}
+
+#[test]
+fn the_top_bar_switches_to_dark() {
+    let config = TempConfig::new();
+    let scratch = Scratch::new("ui_theme_switch");
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    // The harness starts dark; pin light so the click is what makes it dark.
+    harness.ctx.set_theme(egui::ThemePreference::Light);
+    harness.run_steps(2);
+    assert_eq!(harness.ctx.theme(), egui::Theme::Light);
+    harness.get_by_label("Dark").click();
+    harness.run_steps(2);
+    assert_eq!(harness.ctx.theme(), egui::Theme::Dark);
+    assert_eq!(Appearance::load(config.dir()).0.choice(), ThemeChoice::Dark);
 }
