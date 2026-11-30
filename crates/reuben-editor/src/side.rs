@@ -3,6 +3,8 @@
 
 use eframe::egui;
 
+use crate::theme;
+
 /// What the side area can show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -58,10 +60,15 @@ impl Side {
         let mut clicked = None;
         ui.horizontal(|ui| {
             for tab in Tab::ALL.into_iter().filter(|t| t.available(session_open)) {
-                if ui
-                    .selectable_label(shown == Some(tab), tab.label())
-                    .clicked()
-                {
+                let font = theme::tab_font(ui);
+                // Only a selected button pads its label, so every tab claims that height up front
+                // or the row grows by a pixel or two on the tab chosen.
+                let height =
+                    ui.fonts_mut(|f| f.row_height(&font)) + 2.0 * ui.spacing().button_padding.y;
+                let label = egui::RichText::new(tab.label()).font(font);
+                let button = egui::Button::selectable(shown == Some(tab), label)
+                    .min_size(egui::vec2(0.0, height));
+                if ui.add(button).clicked() {
                     clicked = Some(tab);
                 }
             }
@@ -73,7 +80,8 @@ impl Side {
     /// clicked. Same hand-off as [`tabs`](Self::tabs).
     pub fn strip(&self, ui: &mut egui::Ui, session_open: bool) -> Option<Tab> {
         let mut clicked = None;
-        let width = ui.text_style_height(&egui::TextStyle::Button)
+        let font = theme::tab_font(ui);
+        let width = ui.fonts_mut(|f| f.row_height(&font))
             + ui.spacing().button_padding.y * 2.0
             + egui::Frame::side_top_panel(ui.style())
                 .total_margin()
@@ -111,7 +119,7 @@ impl Side {
 fn sideways_tab(ui: &mut egui::Ui, label: &str) -> bool {
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
-        egui::TextStyle::Button.resolve(ui.style()),
+        theme::tab_font(ui),
         egui::Color32::PLACEHOLDER,
     );
     let pad = ui.spacing().button_padding;
