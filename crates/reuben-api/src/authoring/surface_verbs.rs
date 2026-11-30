@@ -131,7 +131,8 @@ pub fn describe_instrument_surface(
 /// the instrument as it is named now.
 ///
 /// A set writes a control's content, never its place: an `at` or `span` that differs from the
-/// control's own is refused, and one left out keeps the control's own. A control appended to a
+/// control's own is refused, and one left out keeps the control's own; a control with no `at`
+/// that its new widget would lay elsewhere is written the cell it is on. A control appended to a
 /// screen doc is written at the first free cell its footprint fits. On a screen doc, a set whose
 /// control would have no place on the grid, or would leave another control none, is refused.
 pub fn set_instrument_surface_control(
@@ -170,6 +171,9 @@ pub fn set_instrument_surface_control(
             let index = match args.index {
                 Some(index) => {
                     doc.controls[index] = control;
+                    if let Some(before) = &before {
+                        keep_in_place(&mut doc, before, index, boundary);
+                    }
                     index
                 }
                 None => {
@@ -225,9 +229,30 @@ fn layout_change(
     })
 }
 
+/// Write the `at` of the control at `index` of `doc`, just written with none, as the cell it is
+/// laid in `before` when a reader would now lay it elsewhere: a control with no `at` is laid by
+/// its footprint, so a widget change would otherwise move it.
+fn keep_in_place(
+    doc: &mut SurfaceDoc,
+    before: &[Result<Placed, String>],
+    index: usize,
+    boundary: &Boundary,
+) {
+    let Ok(was) = &before[index] else { return };
+    if doc.controls[index].at.is_some() {
+        return;
+    }
+    let stays = check_screen_doc(doc, boundary)[index]
+        .as_ref()
+        .is_ok_and(|now| now.cells.col == was.cells.col && now.cells.row == was.cells.row);
+    if !stays {
+        doc.controls[index].at = Some([was.cells.col, was.cells.row]);
+    }
+}
+
 /// The first free cell on `doc`'s grid for `control`, an appended one with no `span` that passed
-/// its own check, given `before`, the doc's controls as they are placed now. Every control a reader places takes its
-/// cells, including one placed with no `at`.
+/// its own check, given `before`, the doc's controls as they are placed now. Every control a
+/// reader places takes its cells, including one placed with no `at`.
 fn free_cell(
     doc: &SurfaceDoc,
     control: &SurfaceControl,

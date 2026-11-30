@@ -1111,3 +1111,40 @@ fn place_refuses_an_index_a_negative_cell_a_midi_map_and_an_unusable_control() {
     let why = refused(&empty, PLACE, place(0, json!([0, 0]), None));
     assert!(why.contains("has no surface doc"), "{why}");
 }
+
+#[test]
+fn a_widget_change_to_a_control_with_no_at_keeps_it_in_its_cell() {
+    let store = store();
+    // The fader cannot fit down the column the radial blocks, so it is laid one column on.
+    put_screen(
+        &store,
+        json!([
+            {"bind": "mode"},
+            {"bind": "cutoff", "widget": "fader"},
+            {"bind": "cutoff", "widget": "radial", "at": [1, 1]}
+        ]),
+    );
+    let result = edit(
+        &store,
+        "set_instrument_surface_control",
+        set_screen(json!({"bind": "cutoff", "widget": "radial"}), Some(1)),
+    );
+    assert!(result.written, "{result:?}");
+    assert_eq!(
+        ats(&screen(&store)),
+        [None, Some([2, 0]), Some([1, 1])],
+        "a smaller widget would otherwise be laid at 1,0"
+    );
+
+    let result = edit(
+        &store,
+        "set_instrument_surface_control",
+        set_screen(json!({"bind": "mode", "label": "Mode"}), Some(0)),
+    );
+    assert!(result.written, "{result:?}");
+    assert_eq!(
+        screen(&store).controls[0].at,
+        None,
+        "a control a set does not move is not pinned"
+    );
+}
