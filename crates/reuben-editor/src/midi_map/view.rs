@@ -1,12 +1,14 @@
 //! Drawing the table. A text field's edit is asked for once, when it is committed: Enter or focus
 //! leaving it, with something different in it.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use eframe::egui;
 use reuben_api::surface::{MidiKind, MidiSource, NumberPattern, SurfaceControl};
 
 use super::model::{Action, MidiMapModel, Row, Status};
+use crate::midi_learn::Origin;
 use crate::surface_edit::committed;
 use crate::theme;
 
@@ -50,6 +52,26 @@ pub enum Asked {
     Edit(Action),
     /// An edit that names no edit to make, on the row at the index, and why.
     Refuse(usize, String),
+    /// Arm learn on the interface input `bind`, for the route `origin` names.
+    Learn {
+        bind: String,
+        origin: Origin,
+    },
+    Disarm,
+}
+
+/// What the table shows of MIDI learn.
+pub struct Learning<'a> {
+    /// What is armed, if anything.
+    pub armed: Option<&'a Origin>,
+    /// The input and origin the prompt is shown at: the armed target, or the one a note was left
+    /// on after learning ended without a write.
+    pub shown: Option<(&'a str, &'a Origin)>,
+    pub prompt: Option<String>,
+    /// The rows lit by a message they match.
+    pub lit: &'a BTreeSet<usize>,
+    /// The open input ports; `None` until the engine has said.
+    pub inputs: Option<&'a [String]>,
 }
 
 /// Draw the map. `refused` is the last edit's refusal and the row it was of, `None` for an append;
@@ -60,6 +82,7 @@ pub fn table(
     drafts: &mut [Draft],
     refused: Option<&(Option<usize>, String)>,
     created: bool,
+    learning: &Learning<'_>,
 ) -> Option<Asked> {
     theme::section(ui, "MIDI map");
     let Some(view) = &model.view else {
@@ -99,10 +122,26 @@ pub fn table(
             .filter(|(of, _)| *of == row)
             .map(|(_, why)| why.as_str())
     };
+    match learning.inputs {
+        Some([]) => {
+            ui.weak("No MIDI input open");
+        }
+        Some(inputs) => {
+            ui.weak(format!("Hearing: {}", inputs.join(", ")));
+        }
+        None => {}
+    }
     let mut asked = None;
+    let lit = ui.visuals().selection.bg_fill;
+    let lit_rows = learning.lit.clone();
     egui::Grid::new("midi_map")
         .striped(true)
         .num_columns(9)
+        // Row 0 of the grid is the header.
+        .with_row_color(move |grid_row, _| {
+            let lit_row = grid_row.checked_sub(1)?;
+            lit_rows.contains(&lit_row).then_some(lit)
+        })
         .show(ui, |ui| {
             let mut cc_header = ui.id();
             for title in [
@@ -118,7 +157,7 @@ pub fn table(
                 // Not under `push_id`: a Grid counts a child `Ui` as one cell, which would draw the
                 // whole row in the first column.
                 let refused = refused_on(Some(row.index));
-                let row_asked = self::row(ui, model, row, draft, refused, cc_header);
+                let row_asked = self::row(ui, model, row, draft, refused, cc_header, learning);
                 asked = asked.take().or(row_asked);
                 ui.end_row();
             }
@@ -126,17 +165,37 @@ pub fn table(
     if model.rows.is_empty() {
         ui.weak("No input is mapped.");
     }
-    match model.added() {
-        Ok(add) => {
-            if ui.button("+ add").clicked() {
-                asked = asked.take().or(Some(Asked::Edit(add)));
+    ui.horizontal(|ui| {
+        match model.added() {
+            Ok(add) => {
+                if ui.button("+ add").clicked() {
+                    asked = asked.take().or(Some(Asked::Edit(add)));
+                }
+            }
+            Err(why) => {
+                ui.add_enabled(false, egui::Button::new("+ add"));
+                ui.colored_label(ui.visuals().warn_fg_color, why);
             }
         }
-        Err(why) => {
-            ui.add_enabled(false, egui::Button::new("+ add"));
-            ui.colored_label(ui.visuals().warn_fg_color, why);
+        ui.add_enabled_ui(model.added().is_ok(), |ui| {
+            ui.menu_button("+ learn", |ui| {
+                for input in &model.inputs {
+                    if ui.button(input).clicked() {
+                        asked = asked.take().or(Some(Asked::Learn {
+                            bind: input.clone(),
+                            origin: Origin::Append,
+                        }));
+                        ui.close();
+                    }
+                }
+            });
+        });
+        if let Some((_, Origin::Append)) = learning.shown {
+            if let Some(prompt) = &learning.prompt {
+                ui.colored_label(ui.visuals().warn_fg_color, prompt);
+            }
         }
-    }
+    });
     if let Some(why) = refused_on(None) {
         ui.colored_label(ui.visuals().error_fg_color, why);
     }
@@ -150,6 +209,7 @@ fn row(
     draft: &mut Draft,
     refused: Option<&str>,
     cc_header: egui::Id,
+    learning: &Learning<'_>,
 ) -> Option<Asked> {
     let at = row.index;
     let mut asked = None;
@@ -260,13 +320,37 @@ fn row(
 
     ui.vertical(|ui| {
         ui.set_min_width(STATUS_WIDTH);
-        status(ui, &row.status);
+        let prompt = match (learning.shown, &learning.prompt) {
+            (Some((bind, Origin::Row(of))), Some(prompt)) if *of == at && bind == row.bind => {
+                Some(prompt)
+            }
+            _ => None,
+        };
+        match prompt {
+            Some(prompt) => {
+                ui.colored_label(ui.visuals().warn_fg_color, prompt);
+            }
+            None => status(ui, &row.status),
+        }
         if let Some(why) = refused {
             ui.colored_label(ui.visuals().error_fg_color, why);
         }
     });
 
     ui.horizontal(|ui| {
+        let here = learning.armed == Some(&Origin::Row(at));
+        if ui
+            .add(egui::Button::new("learn").small().selected(here))
+            .clicked()
+        {
+            asked = asked.take().or(Some(match here {
+                true => Asked::Disarm,
+                false => Asked::Learn {
+                    bind: row.bind.clone(),
+                    origin: Origin::Row(at),
+                },
+            }));
+        }
         if ui.small_button(REMOVE).on_hover_text("Remove").clicked() {
             asked = asked.take().or(Some(Asked::Edit(Action::Remove(at))));
         }

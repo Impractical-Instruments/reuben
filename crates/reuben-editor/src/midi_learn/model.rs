@@ -16,7 +16,7 @@ use crate::midi_map::{Action, MidiMapModel};
 pub const WINDOW: Duration = Duration::from_millis(250);
 
 /// Where a learned route goes.
-// `Row` and `Control` are armed from the table and the Controls panel, which land after this.
+// `Control` is armed from the Controls panel, which lands after this.
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {

@@ -337,7 +337,7 @@ impl Editor {
         view(&mut self.canvas, &mut self.inspector, &session);
         self.controls = Controls::open(Some(session.top()), &|| self.engine.channel());
         self.midi_map = MidiMap::open(Some(session.top()), &|| self.engine.channel());
-        self.learn.disarm();
+        self.learn.reset();
         self.start.opened(session.top());
         self.session = Some(session);
     }
@@ -365,7 +365,7 @@ impl Editor {
         self.inspector = Inspector::default();
         self.controls = Controls::open(None, &|| self.engine.channel());
         self.midi_map = MidiMap::open(None, &|| self.engine.channel());
-        self.learn.disarm();
+        self.learn.reset();
         self.start.show_again();
     }
 
@@ -402,7 +402,7 @@ impl Editor {
         let events = self.follow.drain();
         // Another instrument's inputs and map are not what was armed on.
         if (events.iter()).any(|e| matches!(e, Event::Opened { .. } | Event::Closed)) {
-            self.learn.disarm();
+            self.learn.reset();
         }
         if self.session.is_none() {
             return;
@@ -549,6 +549,7 @@ impl Editor {
             return self.side.strip(ui, session_open);
         };
         let sender = self.engine.live();
+        let learn = &self.learn;
         let (clicked, midi_ask) = egui::Panel::right("side_area")
             .resizable(true)
             .default_size(SIDE_AREA_WIDTH)
@@ -572,13 +573,16 @@ impl Editor {
                         }
                     }
                     Tab::Pattern => self.pattern.show(ui, sender.as_ref()),
-                    Tab::MidiMap => midi_ask = self.midi_map.show(ui),
+                    Tab::MidiMap => midi_ask = self.midi_map.show(ui, learn),
                 }
                 (clicked, midi_ask)
             })
             .inner;
-        if let Some(action) = midi_ask {
-            self.midi_map_write(ui.ctx(), &action);
+        match midi_ask {
+            Some(midi_map::Asked::Edit(action)) => self.midi_map_write(ui.ctx(), &action),
+            Some(midi_map::Asked::Learn { bind, origin }) => self.learn.arm(&bind, origin),
+            Some(midi_map::Asked::Disarm) => self.learn.disarm(),
+            Some(midi_map::Asked::Refuse(..)) | None => {}
         }
         clicked
     }
@@ -588,12 +592,17 @@ impl Editor {
     fn learn_frame(&mut self, ctx: &egui::Context, start_screen: bool) {
         let table_visible =
             !start_screen && self.side.shown(self.session.is_some()) == Some(Tab::MidiMap);
-        let (_seen, outcome) = self.learn.frame(
-            Instant::now(),
+        let now = Instant::now();
+        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        self.learn
+            .escape(escape, ctx.memory(|m| m.focused()).is_some());
+        let (seen, outcome) = self.learn.frame(
+            now,
             self.engine.channel(),
             self.midi_map.model(),
             table_visible,
         );
+        self.midi_map.hear_midi(&seen, now);
         if self.learn.armed().is_some() {
             // The window closes on time even with no input and no answer to wake the frame.
             ctx.request_repaint_after(midi_learn::EVERY);

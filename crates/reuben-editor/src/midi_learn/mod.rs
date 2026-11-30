@@ -11,7 +11,7 @@ use reuben_api::engine::{Channel, MidiSeen, NO_MIDI};
 use crate::midi_map::MidiMapModel;
 
 pub use self::model::{Learn, Origin, Outcome};
-// Read by tests; the table and the Controls panel read it once they time the prompt.
+// Read by tests.
 #[allow(unused_imports)]
 pub use self::model::WINDOW;
 use self::poll::ActivityPoll;
@@ -28,8 +28,22 @@ pub struct MidiLearn {
     inputs: Option<Vec<String>>,
     /// Why the newest ask failed, shown while armed.
     error: Option<String>,
-    /// Why learning ended without a write, shown until the next arm.
-    note: Option<String>,
+    /// Why learning ended without a write, and the target it belongs to; shown there until the
+    /// next arm or a session change.
+    note: Option<Note>,
+    /// Whether the last frame wanted answers, to see when a gap in polling ends.
+    was_wanted: bool,
+    /// A widget held keyboard focus on the last frame without Escape.
+    typing: bool,
+    /// The next answer follows a gap: the ring it returns is old news.
+    stale: bool,
+}
+
+#[derive(Debug)]
+struct Note {
+    bind: String,
+    origin: Origin,
+    text: String,
 }
 
 impl MidiLearn {
@@ -41,11 +55,12 @@ impl MidiLearn {
             inputs: None,
             error: None,
             note: None,
+            typing: false,
+            was_wanted: false,
+            stale: false,
         }
     }
 
-    // Until the table and the Controls panel arm it.
-    #[allow(dead_code)]
     pub fn arm(&mut self, bind: &str, origin: Origin) {
         self.error = None;
         self.note = None;
@@ -56,16 +71,37 @@ impl MidiLearn {
         self.learn.disarm();
     }
 
+    /// Take in one frame's Escape and keyboard focus. Escape disarms unless a widget had focus,
+    /// which Escape was for. egui drops focus before the frame runs, so the focus Escape found is
+    /// the one the last frame without it left.
+    pub fn escape(&mut self, pressed: bool, focused: bool) {
+        match pressed {
+            true => {
+                if !std::mem::take(&mut self.typing) {
+                    self.disarm();
+                }
+            }
+            false => self.typing = focused,
+        }
+    }
+
+    /// Disarm for a change of session: whatever was heard or said belongs to the one before.
+    pub fn reset(&mut self) {
+        self.learn.disarm();
+        self.note = None;
+        self.inputs = None;
+        self.error = None;
+    }
+
     pub fn armed(&self) -> Option<(&str, &Origin)> {
         self.learn.armed()
     }
 
     /// What the armed target shows: the note left by the last attempt, else the poll's error, else
     /// [`Learn::prompt`].
-    #[allow(dead_code)]
     pub fn prompt(&self) -> Option<String> {
         if let Some(note) = &self.note {
-            return Some(note.clone());
+            return Some(note.text.clone());
         }
         self.learn.armed()?;
         if let Some(error) = &self.error {
@@ -78,7 +114,14 @@ impl MidiLearn {
         }
     }
 
-    #[allow(dead_code)]
+    /// The input and origin the [`prompt`](Self::prompt) belongs to: the armed target, else the one
+    /// the last attempt left its note on.
+    pub fn prompt_target(&self) -> Option<(&str, &Origin)> {
+        self.learn
+            .armed()
+            .or_else(|| self.note.as_ref().map(|n| (n.bind.as_str(), &n.origin)))
+    }
+
     pub fn inputs(&self) -> Option<&[String]> {
         self.inputs.as_deref()
     }
@@ -93,6 +136,11 @@ impl MidiLearn {
         table_visible: bool,
     ) -> (Vec<MidiSeen>, Option<Outcome>) {
         let wanted = self.learn.armed().is_some() || table_visible;
+        if wanted && !self.was_wanted {
+            self.stale = true;
+        }
+        self.was_wanted = wanted;
+        let target = self.learn.armed().map(|(b, o)| (b.to_string(), o.clone()));
         let mut seen = Vec::new();
         let mut outcome = None;
         for answer in self.poll.poll(now, channel, wanted) {
@@ -100,7 +148,10 @@ impl MidiLearn {
                 Ok(activity) => {
                     self.error = None;
                     self.inputs = Some(activity.inputs.clone());
-                    seen.extend(activity.messages.iter().copied());
+                    // The first answer after a gap holds the whole ring since the old cursor.
+                    if !std::mem::take(&mut self.stale) {
+                        seen.extend(activity.messages.iter().copied());
+                    }
                     if outcome.is_none() {
                         outcome = self.learn.take(&activity, now, map);
                     }
@@ -116,11 +167,88 @@ impl MidiLearn {
         if outcome.is_none() {
             outcome = self.learn.tick(now, map);
         }
-        match &outcome {
-            Some(Outcome::AlreadyMapped) => self.note = Some("already mapped".to_string()),
-            Some(Outcome::Disarmed(why)) => self.note = Some(why.clone()),
-            _ => {}
+        let text = match &outcome {
+            Some(Outcome::AlreadyMapped) => Some("already mapped".to_string()),
+            Some(Outcome::Disarmed(why)) => Some(why.clone()),
+            _ => None,
+        };
+        if let (Some(text), Some((bind, origin))) = (text, target) {
+            self.note = Some(Note { bind, origin, text });
         }
         (seen, outcome)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::test_support::{config, library, HANG_SECS};
+    use reuben_api::engine::ControlArg;
+    use reuben_native::test_support::{start_headless, within};
+
+    fn send(channel: &Channel, controller: u8) {
+        channel
+            .send_midi(
+                format!("/midi/1/cc/{controller}"),
+                vec![ControlArg::F32(0.5)],
+            )
+            .expect("the message is sent");
+    }
+
+    /// Frames until `done` holds, and every message they handed back for highlighting.
+    fn frames_until(
+        learn: &mut MidiLearn,
+        channel: &dyn Fn() -> Channel,
+        done: impl Fn(&MidiLearn, &[MidiSeen]) -> bool,
+    ) -> Vec<MidiSeen> {
+        let map = MidiMapModel::default();
+        let deadline = Instant::now() + std::time::Duration::from_secs(5);
+        let mut heard = Vec::new();
+        while Instant::now() < deadline {
+            let now = Instant::now();
+            heard.extend(learn.frame(now, Some(channel()), &map, true).0);
+            if done(learn, &heard) {
+                return heard;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("no answer in time");
+    }
+
+    #[test]
+    fn a_note_stays_at_its_target_until_the_session_changes() {
+        let mut learn = MidiLearn::new(|| {});
+        learn.arm("gain", Origin::Row(2));
+        assert_eq!(learn.prompt_target(), Some(("gain", &Origin::Row(2))));
+        learn.disarm();
+        learn.note = Some(Note {
+            bind: "gain".to_string(),
+            origin: Origin::Row(2),
+            text: "already mapped".to_string(),
+        });
+        assert_eq!(learn.prompt_target(), Some(("gain", &Origin::Row(2))));
+        assert_eq!(learn.prompt().as_deref(), Some("already mapped"));
+        learn.arm("gain", Origin::Append);
+        assert_eq!(learn.prompt_target(), Some(("gain", &Origin::Append)));
+        assert_ne!(learn.prompt().as_deref(), Some("already mapped"));
+        learn.reset();
+        assert_eq!(learn.prompt_target(), None);
+        assert_eq!(learn.inputs(), None);
+    }
+
+    #[test]
+    fn the_first_answer_after_a_gap_highlights_nothing() {
+        within(HANG_SECS, || {
+            let engine =
+                start_headless(config(library("default.json"))).expect("the engine starts");
+            let channel = || engine.channel();
+            let mut learn = MidiLearn::new(|| {});
+            send(&channel(), 74);
+            let first = frames_until(&mut learn, &channel, |learn, _| learn.inputs().is_some());
+            assert!(first.is_empty(), "the ring before the table was shown");
+            send(&channel(), 75);
+            let next = frames_until(&mut learn, &channel, |_, heard| !heard.is_empty());
+            assert_eq!(next.len(), 1, "what follows is new");
+        });
     }
 }
