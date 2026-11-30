@@ -567,14 +567,18 @@ on its own.
 A pipe entry carries its **quantity contract** alongside the declared type — for numeric
 pipes the engine-enforced `default`/`min`/`max`/`curve` plus a display `unit` (the entry owns
 this metadata outright, and `unit`/`curve` describe the *quantity*, so every
-surface of the instrument inherits them). Presentation — `label`, `widget`, grouping, order —
-lives apart in a **surface doc** (`surfaces/<name>.json`, schema
-`surfaces/surface.schema.json`) that binds pipes by name. Edit one through the surface verbs
-(`describe_instrument_surface`, `set_instrument_surface_control`,
-`remove_instrument_surface_control`, `move_instrument_surface_control`), not by hand: the engine
-reads and writes the file, checks each control against the instrument's interface inputs, and
-commits without a Swap. The `control-surface` skill covers the workflow; the TouchOSC emitter and
-any host-side renderer read the file.
+surface of the instrument inherits them). Presentation — `label`, `widget`, and where each control
+sits on a grid — lives apart in a **surface doc** (`surfaces/<name>.json`, schema
+`surfaces/surface.schema.json`) that binds pipes by name. The grid is `cols` cells wide (default
+4) and grows downward; a control sits at `at: [col, row]` and covers `span: [w, h]` cells, by
+default 1x2 for a `fader`, the full width by 1 for a `keyboard`, and 1x1 otherwise. No two
+controls overlap and none runs past the grid's width; list order lays nothing out. Edit one
+through the surface verbs (`describe_instrument_surface`, `set_instrument_surface_control`,
+`remove_instrument_surface_control`), not by hand: the engine reads and writes the file, checks
+each control against the instrument's interface inputs, places an appended control in the first
+free cell, and commits without a Swap. A set never moves or resizes a control. The
+`control-surface` skill covers the workflow; the TouchOSC emitter and any host-side renderer read
+the file.
 
 A **MIDI map**, `surfaces/<stem>.midi.json`, is a surface doc of the same format whose controls
 carry a `midi` route (`{"kind": "cc", "channel": 1, "cc": 74}`; `channel` and `cc` also take a

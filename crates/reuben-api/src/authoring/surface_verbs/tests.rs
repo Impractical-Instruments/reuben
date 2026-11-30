@@ -8,7 +8,9 @@ use std::cell::RefCell;
 use serde_json::{json, Value};
 
 use crate::authoring::*;
-use crate::surface::{surface_hash, SurfaceDoc, SurfaceKind};
+use crate::surface::{
+    is_no_place_on_the_grid, render_surface, surface_hash, SurfaceDoc, SurfaceKind,
+};
 
 /// Sources are exact keys. An instrument `<stem>.json` keeps its surface docs at
 /// `surfaces/<stem><suffix>.json`, unless the store is built to keep none.
@@ -219,10 +221,6 @@ fn a_stale_expect_writes_nothing() {
             "remove_instrument_surface_control",
             json!({"source": "synth.json", "surface": "midi", "index": 0}),
         ),
-        (
-            "move_instrument_surface_control",
-            json!({"source": "synth.json", "surface": "midi", "from": 0, "to": 1}),
-        ),
     ] {
         args["expect"] = json!("0000000000000000");
         let result = edit(&store, tool, args);
@@ -292,10 +290,6 @@ fn a_map_that_does_not_parse_is_never_overwritten() {
                 "remove_instrument_surface_control",
                 json!({"source": "synth.json", "surface": "midi", "index": 0}),
             ),
-            (
-                "move_instrument_surface_control",
-                json!({"source": "synth.json", "surface": "midi", "from": 0, "to": 0}),
-            ),
         ] {
             let result = edit(&store, tool, args);
             assert!(!result.written, "{tool}");
@@ -318,54 +312,27 @@ fn a_map_that_does_not_parse_is_never_overwritten() {
 }
 
 #[test]
-fn remove_and_move_reorder_and_out_of_range_is_a_refusal() {
+fn remove_takes_one_control_out_and_out_of_range_is_a_refusal() {
     let store = with_map(json!([
-        {"bind": "cutoff", "midi": {"kind": "cc", "channel": 1, "cc": 74}},
         {"bind": "notes", "midi": {"kind": "note", "channel": 1}},
-        {"bind": "cutoff", "midi": {"kind": "cc", "channel": 1, "cc": 1}}
+        {"bind": "cutoff", "midi": {"kind": "cc", "channel": 1, "cc": 1}},
+        {"bind": "cutoff", "midi": {"kind": "cc", "channel": 1, "cc": 74}}
     ]));
-    let moved = edit(
-        &store,
-        "move_instrument_surface_control",
-        json!({"source": "synth.json", "surface": "midi", "from": 0, "to": 2}),
-    );
-    assert!(moved.written, "{moved:?}");
-    let written = map(&store);
-    assert_eq!(
-        written
-            .controls
-            .iter()
-            .map(|c| c.midi.as_ref().unwrap().to_string())
-            .collect::<Vec<_>>(),
-        [
-            "note on channel 1",
-            "cc 1 on channel 1",
-            "cc 74 on channel 1"
-        ]
-    );
-    assert_eq!(moved.hash, surface_hash(&written));
-
     let removed = edit(
         &store,
         "remove_instrument_surface_control",
         json!({"source": "synth.json", "surface": "midi", "index": 0}),
     );
     assert!(removed.written);
-    assert_eq!(binds(&map(&store)), ["cutoff", "cutoff"]);
+    let written = map(&store);
+    assert_eq!(binds(&written), ["cutoff", "cutoff"]);
+    assert_eq!(removed.hash, surface_hash(&written));
 
     let before = text(&store, MAP);
     for (tool, args) in [
         (
             "remove_instrument_surface_control",
             json!({"source": "synth.json", "surface": "midi", "index": 5}),
-        ),
-        (
-            "move_instrument_surface_control",
-            json!({"source": "synth.json", "surface": "midi", "from": 5, "to": 0}),
-        ),
-        (
-            "move_instrument_surface_control",
-            json!({"source": "synth.json", "surface": "midi", "from": 0, "to": 5}),
         ),
         (
             "set_instrument_surface_control",
@@ -391,7 +358,7 @@ fn remove_and_move_reorder_and_out_of_range_is_a_refusal() {
 }
 
 #[test]
-fn remove_and_move_on_a_missing_doc_are_refused() {
+fn remove_on_a_missing_doc_is_refused() {
     let store = store();
     for (tool, args, says) in [
         (
@@ -400,8 +367,8 @@ fn remove_and_move_on_a_missing_doc_are_refused() {
             "has no MIDI map",
         ),
         (
-            "move_instrument_surface_control",
-            json!({"source": "synth.json", "surface": "screen", "from": 0, "to": 0}),
+            "remove_instrument_surface_control",
+            json!({"source": "synth.json", "surface": "screen", "index": 0}),
             "has no surface doc",
         ),
     ] {
@@ -442,14 +409,17 @@ fn describe_reports_per_control_status_and_doc_warnings() {
     );
 
     // A written edit reports the same per-control findings, each on its bind.
-    let moved = edit(
+    let written = edit(
         &store,
-        "move_instrument_surface_control",
-        json!({"source": "synth.json", "surface": "midi", "from": 1, "to": 0}),
+        "set_instrument_surface_control",
+        set(
+            json!({"bind": "cutoff", "midi": {"kind": "cc", "channel": 1, "cc": 74}, "min": 10}),
+            Some(0),
+        ),
     );
-    assert!(moved.written);
+    assert!(written.written);
     let on = |port: Option<&str>| {
-        moved
+        written
             .report
             .warnings
             .iter()
@@ -459,7 +429,7 @@ fn describe_reports_per_control_status_and_doc_warnings() {
     assert_eq!(
         (on(Some("mode")), on(Some("cutoff")), on(None)),
         (1, 1, 1),
-        "{moved:?}"
+        "{written:?}"
     );
 }
 
@@ -556,10 +526,6 @@ fn a_store_that_keeps_no_surface_docs_refuses_every_verb() {
             "remove_instrument_surface_control",
             json!({"source": "synth.json", "surface": "midi", "index": 0}),
         ),
-        (
-            "move_instrument_surface_control",
-            json!({"source": "synth.json", "surface": "midi", "from": 0, "to": 0}),
-        ),
     ] {
         let why = refused(&store, tool, args);
         assert!(why.contains("keeps no surface docs"), "{tool}: {why}");
@@ -600,5 +566,275 @@ fn an_instrument_that_does_not_load_leaves_its_map_unchecked_and_unwritten() {
     assert!(
         view.warnings.iter().any(|w| w.contains("does not load")),
         "{view:?}"
+    );
+}
+
+fn screen(store: &DocumentHistory<MemoryStore>) -> SurfaceDoc {
+    SurfaceDoc::parse(&text(store, SCREEN).expect("a screen doc")).expect("a doc that parses")
+}
+
+fn put_screen(store: &DocumentHistory<MemoryStore>, controls: Value) {
+    let text = json!({"surface_version": 1, "instrument": "synth", "controls": controls});
+    store.inner().write_text(SCREEN, &text.to_string()).unwrap();
+}
+
+fn set_screen(control: Value, index: Option<usize>) -> Value {
+    let mut args = json!({"source": "synth.json", "surface": "screen", "control": control});
+    if let Some(index) = index {
+        args["index"] = json!(index);
+    }
+    args
+}
+
+fn ats(doc: &SurfaceDoc) -> Vec<Option<[usize; 2]>> {
+    doc.controls.iter().map(|c| c.at).collect()
+}
+
+#[test]
+fn screen_set_places_a_control_it_creates_in_the_first_free_cell() {
+    let store = store();
+    for control in [
+        json!({"bind": "cutoff"}),
+        json!({"bind": "mode"}),
+        json!({"bind": "notes", "widget": "keyboard"}),
+        json!({"bind": "cutoff", "widget": "radial"}),
+    ] {
+        let result = edit(
+            &store,
+            "set_instrument_surface_control",
+            set_screen(control, None),
+        );
+        assert!(result.written, "{result:?}");
+    }
+    let doc = screen(&store);
+    assert_eq!(
+        ats(&doc),
+        [Some([0, 0]), Some([1, 0]), Some([0, 2]), Some([2, 0])],
+        "a fader is 1x2, and a keyboard takes the first wholly empty row"
+    );
+    assert!(doc.controls.iter().all(|c| c.span.is_none()), "{doc:?}");
+    assert_eq!(
+        render_surface(&doc, SurfaceKind::Screen).lines().nth(2),
+        Some("2 notes keyboard Notes at 0,2")
+    );
+}
+
+#[test]
+fn screen_set_places_around_a_control_the_reader_placed_itself() {
+    let store = store();
+    put_screen(
+        &store,
+        json!([{"bind": "mode"}, {"bind": "cutoff", "at": [0, 0]}]),
+    );
+    let result = edit(
+        &store,
+        "set_instrument_surface_control",
+        set_screen(json!({"bind": "mode", "widget": "selector"}), None),
+    );
+    assert!(result.written, "{result:?}");
+    assert_eq!(ats(&screen(&store)), [None, Some([0, 0]), Some([2, 0])]);
+}
+
+#[test]
+fn set_refuses_a_change_of_at_or_span_and_accepts_them_unchanged() {
+    let store = store();
+    put_screen(
+        &store,
+        json!([{"bind": "cutoff", "at": [0, 0], "span": [1, 2]}, {"bind": "mode", "at": [1, 0]}]),
+    );
+    let before = text(&store, SCREEN);
+    for control in [
+        json!({"bind": "cutoff", "at": [2, 0]}),
+        json!({"bind": "cutoff", "span": [2, 2]}),
+        json!({"bind": "cutoff", "at": [0, 0], "span": [1, 1]}),
+    ] {
+        let result = edit(
+            &store,
+            "set_instrument_surface_control",
+            set_screen(control.clone(), Some(0)),
+        );
+        assert!(!result.written, "{control}: {result:?}");
+        let error = &result.report.errors[0];
+        assert!(is_layout_not_set(&error.message), "{control}: {error:?}");
+        assert_eq!(error.port.as_deref(), Some("cutoff"));
+        assert_eq!(text(&store, SCREEN), before, "{control}");
+    }
+    let result = edit(
+        &store,
+        "set_instrument_surface_control",
+        set_screen(json!({"bind": "mode"}), Some(1)),
+    );
+    let message = &result.report.errors.first().map(|e| e.message.clone());
+    assert!(result.written, "{message:?}");
+
+    let unchanged = json!({"bind": "cutoff", "label": "Cut", "at": [0, 0], "span": [1, 2]});
+    let result = edit(
+        &store,
+        "set_instrument_surface_control",
+        set_screen(unchanged, Some(0)),
+    );
+    assert!(result.written, "{result:?}");
+    let omitted = json!({"bind": "cutoff", "label": "Cutoff"});
+    let result = edit(
+        &store,
+        "set_instrument_surface_control",
+        set_screen(omitted, Some(0)),
+    );
+    assert!(result.written, "{result:?}");
+    let doc = screen(&store);
+    assert_eq!(doc.controls[0].label.as_deref(), Some("Cutoff"));
+    assert_eq!(
+        (doc.controls[0].at, doc.controls[0].span),
+        (Some([0, 0]), Some([1, 2])),
+        "an omitted `at` and `span` keep the control where it is"
+    );
+    assert_eq!(doc.controls[1].at, Some([1, 0]));
+}
+
+#[test]
+fn set_refuses_an_at_or_span_on_a_control_it_creates() {
+    let store = store();
+    for (surface, control) in [
+        ("screen", json!({"bind": "cutoff", "at": [0, 0]})),
+        ("screen", json!({"bind": "cutoff", "span": [1, 1]})),
+        (
+            "midi",
+            json!({"bind": "cutoff", "midi": {"kind": "cc", "channel": 1, "cc": 74}, "at": [0, 0]}),
+        ),
+    ] {
+        let args = json!({"source": "synth.json", "surface": surface, "control": control});
+        let result = edit(&store, "set_instrument_surface_control", args);
+        assert!(!result.written, "{control}");
+        assert!(
+            is_layout_not_set(&result.report.errors[0].message),
+            "{control}: {result:?}"
+        );
+    }
+    assert_eq!((text(&store, SCREEN), text(&store, MAP)), (None, None));
+}
+
+#[test]
+fn a_widget_change_whose_footprint_does_not_fit_is_refused() {
+    // The keyboard would overlap the radial whether the radial is listed before or after it.
+    for (controls, keys) in [
+        (
+            json!([
+                {"bind": "notes", "widget": "note-toggle", "note": 60, "at": [0, 0]},
+                {"bind": "cutoff", "widget": "radial", "at": [3, 0]}
+            ]),
+            0,
+        ),
+        (
+            json!([
+                {"bind": "cutoff", "widget": "radial", "at": [3, 0]},
+                {"bind": "notes", "widget": "note-toggle", "note": 60, "at": [0, 0]}
+            ]),
+            1,
+        ),
+    ] {
+        let store = store();
+        put_screen(&store, controls);
+        let before = text(&store, SCREEN);
+        let result = edit(
+            &store,
+            "set_instrument_surface_control",
+            set_screen(json!({"bind": "notes", "widget": "keyboard"}), Some(keys)),
+        );
+        assert!(!result.written, "{result:?}");
+        let message = &result.report.errors[0].message;
+        assert!(is_no_place_on_the_grid(message), "{message}");
+        assert!(message.contains("overlaps"), "{message}");
+        assert!(
+            !message.contains("skipped"),
+            "a refusal skips nothing: {message}"
+        );
+        assert_eq!(text(&store, SCREEN), before);
+
+        // With a span that fits, the same widget change is written.
+        put_screen(
+            &store,
+            json!([
+                {"bind": "notes", "widget": "note-toggle", "note": 60, "at": [0, 0], "span": [3, 1]},
+                {"bind": "cutoff", "widget": "radial", "at": [3, 0]}
+            ]),
+        );
+        let result = edit(
+            &store,
+            "set_instrument_surface_control",
+            set_screen(json!({"bind": "notes", "widget": "keyboard"}), Some(0)),
+        );
+        assert!(result.written, "{result:?}");
+    }
+}
+
+#[test]
+fn a_control_already_off_the_grid_does_not_block_an_edit_to_another() {
+    let store = store();
+    put_screen(
+        &store,
+        json!([{"bind": "cutoff", "at": [0, 0]}, {"bind": "mode", "at": [0, 1]}]),
+    );
+    let view = describe(&store, "screen");
+    let skipped = view.controls[1]
+        .skipped
+        .as_deref()
+        .expect("overlaps the fader");
+    assert!(is_no_place_on_the_grid(skipped), "{skipped}");
+    let result = edit(
+        &store,
+        "set_instrument_surface_control",
+        set_screen(json!({"bind": "cutoff", "label": "Cut"}), Some(0)),
+    );
+    assert!(result.written, "{result:?}");
+    assert!(
+        result
+            .report
+            .warnings
+            .iter()
+            .any(|w| w.port.as_deref() == Some("mode") && is_no_place_on_the_grid(&w.message)),
+        "{result:?}"
+    );
+    let result = edit(
+        &store,
+        "set_instrument_surface_control",
+        set_screen(json!({"bind": "mode", "label": "Mode"}), Some(1)),
+    );
+    assert!(!result.written, "the overlapping control itself is refused");
+}
+
+#[test]
+fn a_widget_change_to_a_control_with_no_at_keeps_it_in_its_cell() {
+    let store = store();
+    // The fader cannot fit down the column the radial blocks, so it is laid one column on.
+    put_screen(
+        &store,
+        json!([
+            {"bind": "mode"},
+            {"bind": "cutoff", "widget": "fader"},
+            {"bind": "cutoff", "widget": "radial", "at": [1, 1]}
+        ]),
+    );
+    let result = edit(
+        &store,
+        "set_instrument_surface_control",
+        set_screen(json!({"bind": "cutoff", "widget": "radial"}), Some(1)),
+    );
+    assert!(result.written, "{result:?}");
+    assert_eq!(
+        ats(&screen(&store)),
+        [None, Some([2, 0]), Some([1, 1])],
+        "a smaller widget would otherwise be laid at 1,0"
+    );
+
+    let result = edit(
+        &store,
+        "set_instrument_surface_control",
+        set_screen(json!({"bind": "mode", "label": "Mode"}), Some(0)),
+    );
+    assert!(result.written, "{result:?}");
+    assert_eq!(
+        screen(&store).controls[0].at,
+        None,
+        "a control a set does not move is not pinned"
     );
 }

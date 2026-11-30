@@ -3,9 +3,9 @@
   "instrument": "breath-harp",
   "cols": 4,
   "controls": [
-    { "bind": "breath", "label": "Breath", "widget": "radial" },
-    { "bind": "pitch", "label": "Pitch", "widget": "radial" },
-    { "bind": "brightness", "label": "Brightness", "widget": "radial" },
-    { "bind": "damping", "label": "Damping", "widget": "radial" }
+    { "bind": "breath", "label": "Breath", "widget": "radial", "at": [0, 0] },
+    { "bind": "pitch", "label": "Pitch", "widget": "radial", "at": [1, 0] },
+    { "bind": "brightness", "label": "Brightness", "widget": "radial", "at": [2, 0] },
+    { "bind": "damping", "label": "Damping", "widget": "radial", "at": [3, 0] }
   ]
 }

@@ -9,6 +9,9 @@ use super::Setting;
 use crate::{ink, theme};
 
 pub(super) const CELL_WIDTH: f32 = 72.0;
+/// One cell of the panel's grid: room for a knob with its label and readout, and a margin.
+const GRID_CELL: Vec2 = Vec2::new(CELL_WIDTH + 2.0 * CELL_MARGIN, 84.0);
+const CELL_MARGIN: f32 = 4.0;
 const SLIDER_LENGTH: f32 = 96.0;
 const KNOB_DIAMETER: f32 = 40.0;
 const BUTTON_SIZE: Vec2 = Vec2::new(40.0, 28.0);
@@ -67,7 +70,8 @@ pub fn warnings(ui: &mut egui::Ui, warnings: &[String]) {
     }
 }
 
-/// Draw every control and return what the player's gestures this frame send, in order.
+/// Draw every control in its cells of the panel's grid, in reading order, and return what the
+/// player's gestures this frame send, in order.
 pub fn panel(
     ui: &mut egui::Ui,
     panel: &Panel,
@@ -77,19 +81,29 @@ pub fn panel(
     if panel.controls.is_empty() {
         ui.weak("This panel has no controls.");
     }
+    let size = Vec2::new(
+        panel.cols as f32 * GRID_CELL.x,
+        panel.rows() as f32 * GRID_CELL.y,
+    );
+    let (grid, _) = ui.allocate_exact_size(size, Sense::hover());
     let mut messages = Vec::new();
-    for row in panel.rows() {
-        // Only a grouped run is ever longer than `cols`: a lane, which fits as upright faders.
-        let upright = row.len() > panel.cols;
-        ui.horizontal(|ui| {
-            for index in row {
-                let control = &panel.controls[index];
-                ui.push_id(index, |ui| {
-                    let gestures = draw(ui, control, &mut settings[index], upright, low_key);
-                    messages.extend(gestures.into_iter().filter_map(|g| control.message(g)));
-                });
-            }
-        });
+    for (index, control) in panel.controls.iter().enumerate() {
+        let cells = control.cells;
+        let rect = Rect::from_min_size(
+            grid.min + Vec2::new(cells.col as f32, cells.row as f32) * GRID_CELL,
+            Vec2::new(cells.w as f32, cells.h as f32) * GRID_CELL,
+        )
+        .shrink(CELL_MARGIN);
+        let mut cell = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(index)
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        // A fader taller than it is wide stands upright.
+        let upright = cells.h > cells.w;
+        let gestures = draw(&mut cell, control, &mut settings[index], upright, low_key);
+        messages.extend(gestures.into_iter().filter_map(|g| control.message(g)));
     }
     messages
 }
@@ -151,6 +165,7 @@ pub(super) fn draw(
             ui.vertical(|ui| {
                 ui.label(&control.label);
                 egui::ComboBox::from_id_salt("choice")
+                    .width(ui.available_width().min(CELL_WIDTH))
                     .selected_text(variants.get(*chosen).map_or("", String::as_str))
                     .show_ui(ui, |ui| {
                         for (index, variant) in variants.iter().enumerate() {
@@ -215,6 +230,8 @@ fn fader(ui: &mut egui::Ui, label: &str, kind: &Kind, value: &mut f64, vertical:
         return;
     };
     let (exponential, integer) = (*exponential, *integer);
+    // Room left in its cell for the label and readout around the track, or beside it.
+    const AROUND: f32 = 48.0;
     if vertical {
         ui.vertical(|ui| {
             ui.set_width(BUTTON_SIZE.x);
@@ -227,7 +244,7 @@ fn fader(ui: &mut egui::Ui, label: &str, kind: &Kind, value: &mut f64, vertical:
                 exponential,
                 integer,
                 true,
-                SLIDER_LENGTH,
+                (ui.available_height() - AROUND).clamp(AROUND / 2.0, SLIDER_LENGTH),
             );
             slid.labelled_by(ui.label(label).id);
             ui.weak(readout(*value, integer, unit));
@@ -245,7 +262,7 @@ fn fader(ui: &mut egui::Ui, label: &str, kind: &Kind, value: &mut f64, vertical:
                     exponential,
                     integer,
                     false,
-                    SLIDER_LENGTH * 1.5,
+                    (ui.available_width() - AROUND).clamp(AROUND / 2.0, SLIDER_LENGTH * 1.5),
                 );
                 slid.labelled_by(name);
                 ui.weak(readout(*value, integer, unit));
@@ -474,7 +491,15 @@ fn keyboard(
             ui.weak(format!("from C{}", i16::from(*low_key) / 12 - 1));
         });
         let layout = model::keys(*low_key, WHITE_KEYS);
-        let size = Vec2::new(WHITE_KEY.x * WHITE_KEYS as f32, WHITE_KEY.y);
+        // Each key shrinks from its full size to what its cells have room for.
+        let white = Vec2::new(
+            WHITE_KEY.x.min(ui.available_width() / WHITE_KEYS as f32),
+            WHITE_KEY
+                .y
+                .min(ui.available_height())
+                .max(WHITE_KEY.y / 4.0),
+        );
+        let size = Vec2::new(white.x * WHITE_KEYS as f32, white.y);
         let (rect, response) = ui.allocate_exact_size(size, Sense::drag());
 
         // Sliding across the keys while the button is down plays each one in turn.
@@ -484,7 +509,7 @@ fn keyboard(
             .flatten()
             .and_then(|pos| {
                 let at = pos - rect.min;
-                model::key_at(&layout, at.x / WHITE_KEY.x, at.y / WHITE_KEY.y)
+                model::key_at(&layout, at.x / white.x, at.y / white.y)
             });
         if under != *held {
             if let Some(midi) = *held {
@@ -505,8 +530,8 @@ fn keyboard(
             for key in layout.iter().filter(|k| k.black == black) {
                 let depth = if black { BLACK_DEPTH } else { 1.0 };
                 let key_rect = Rect::from_min_max(
-                    rect.min + Vec2::new(key.left * WHITE_KEY.x, 0.0),
-                    rect.min + Vec2::new(key.right * WHITE_KEY.x, depth * WHITE_KEY.y),
+                    rect.min + Vec2::new(key.left * white.x, 0.0),
+                    rect.min + Vec2::new(key.right * white.x, depth * white.y),
                 );
                 // The yellow alone is a hue change, too faint against a white key; the outline
                 // carries the held state in luminance.
@@ -529,6 +554,7 @@ mod tests {
     use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
 
     use super::*;
+    use reuben_api::surface::Cells;
 
     /// One control drawn at the top-left of a headless context, fed pointer events a frame at a
     /// time.
@@ -544,7 +570,7 @@ mod tests {
             let control = Control {
                 bind: "x".to_string(),
                 label: "X".to_string(),
-                group: None,
+                cells: Cells::new([0, 0], [1, 1]),
                 kind,
             };
             let mut stage = Self {
@@ -721,7 +747,7 @@ mod tests {
             let control = Control {
                 bind: "x".to_string(),
                 label: "X".to_string(),
-                group: None,
+                cells: Cells::new([0, 0], [1, 1]),
                 kind: value_kind(Shape::Radial, 0.0, 1.0, 1.0, false),
             };
             let mut setting = Setting::at_rest(&control);
@@ -842,7 +868,7 @@ mod tests {
             let control = Control {
                 bind: "x".to_string(),
                 label: "Cutoff".to_string(),
-                group: None,
+                cells: Cells::new([0, 0], [1, 1]),
                 kind: value_kind(Shape::Fader, 0.0, 1.0, 0.25, false),
             };
             let setting = Setting::at_rest(&control);
@@ -890,7 +916,7 @@ mod tests {
                 let control = Control {
                     bind: "x".to_string(),
                     label: "X".to_string(),
-                    group: None,
+                    cells: Cells::new([0, 0], [1, 1]),
                     kind: value_kind(Shape::Fader, 0.0, 1.0, 1.0, false),
                 };
                 let mut setting = Setting::at_rest(&control);

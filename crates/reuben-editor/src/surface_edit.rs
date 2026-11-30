@@ -1,17 +1,15 @@
-//! The edits a surface doc takes from the editor — a control written, removed or moved — and the
-//! verb that makes each one. The MIDI map table and the controls panel's edit mode both ask for
+//! The edits a surface doc takes from the editor — a control written or removed — and the verb
+//! that makes each one. The MIDI map table and the controls panel's edit mode both ask for
 //! them.
 
 use eframe::egui;
 use reuben_agent_tools::names;
-use reuben_api::authoring::{
-    MoveInstrumentSurfaceControl, RemoveInstrumentSurfaceControl, SetInstrumentSurfaceControl,
-};
+use reuben_api::authoring::{RemoveInstrumentSurfaceControl, SetInstrumentSurfaceControl};
 use reuben_api::surface::{SurfaceControl, SurfaceKind};
 
 use crate::edit::Verb;
 
-/// One edit of a surface doc: a control written, removed or moved.
+/// One edit of a surface doc: a control written or removed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     /// Write `control` at `index`, or append it.
@@ -21,10 +19,6 @@ pub enum Action {
         control: Box<SurfaceControl>,
     },
     Remove(usize),
-    Move {
-        from: usize,
-        to: usize,
-    },
 }
 
 impl Action {
@@ -32,21 +26,9 @@ impl Action {
     pub fn row(&self) -> Option<usize> {
         match self {
             Self::Set { index, .. } => *index,
-            Self::Remove(index) | Self::Move { from: index, .. } => Some(*index),
+            Self::Remove(index) => Some(*index),
         }
     }
-}
-
-/// Move the control at `index` up one; `None` for the first.
-pub fn up(index: usize) -> Option<Action> {
-    let to = index.checked_sub(1)?;
-    Some(Action::Move { from: index, to })
-}
-
-/// Move the control at `index` of `len` down one; `None` for the last.
-pub fn down(index: usize, len: usize) -> Option<Action> {
-    let to = index + 1;
-    (to < len).then_some(Action::Move { from: index, to })
 }
 
 /// The verb that makes `action` on the `surface` doc of the instrument the server names `top`,
@@ -78,21 +60,12 @@ pub fn verb(
                 expect,
             },
         ),
-        Action::Move { from, to } => Verb::of(
-            names::MOVE_INSTRUMENT_SURFACE_CONTROL,
-            &MoveInstrumentSurfaceControl {
-                source,
-                surface,
-                from,
-                to,
-                expect,
-            },
-        ),
     }
 }
 
-/// `controls` with `action` made on them, as the verb would make it on a doc holding them; `None`
-/// for an index the verb would refuse as out of range.
+/// `controls` with `action` made on them, as the verb would make it on a doc holding them, but for
+/// the `at` the verb gives a control it appends; `None` for an index the verb would refuse as out
+/// of range.
 pub fn applied(mut controls: Vec<SurfaceControl>, action: &Action) -> Option<Vec<SurfaceControl>> {
     let len = controls.len();
     match action {
@@ -107,11 +80,6 @@ pub fn applied(mut controls: Vec<SurfaceControl>, action: &Action) -> Option<Vec
         Action::Remove(index) => {
             (*index < len).then_some(())?;
             controls.remove(*index);
-        }
-        Action::Move { from, to } => {
-            (*from < len && *to < len).then_some(())?;
-            let control = controls.remove(*from);
-            controls.insert(*to, control);
         }
     }
     Some(controls)
@@ -158,14 +126,5 @@ mod tests {
         assert_eq!(after(set(Some(3))), None);
         assert_eq!(after(Action::Remove(0)).as_deref(), Some("bc"));
         assert_eq!(after(Action::Remove(3)), None);
-        assert_eq!(
-            after(Action::Move { from: 0, to: 2 }).as_deref(),
-            Some("bca")
-        );
-        assert_eq!(
-            after(Action::Move { from: 2, to: 0 }).as_deref(),
-            Some("cab")
-        );
-        assert_eq!(after(Action::Move { from: 0, to: 3 }), None);
     }
 }

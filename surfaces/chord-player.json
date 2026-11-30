@@ -2,56 +2,16 @@
   "surface_version": 1,
   "instrument": "chord-player",
   "controls": [
-    {
-      "bind": "chord",
-      "widget": "chord-button",
-      "degree": 0,
-      "label": "I"
-    },
-    {
-      "bind": "chord",
-      "widget": "chord-button",
-      "degree": 1,
-      "label": "ii"
-    },
-    {
-      "bind": "chord",
-      "widget": "chord-button",
-      "degree": 2,
-      "label": "iii"
-    },
-    {
-      "bind": "chord",
-      "widget": "chord-button",
-      "degree": 3,
-      "label": "IV"
-    },
-    {
-      "bind": "chord",
-      "widget": "chord-button",
-      "degree": 4,
-      "label": "V"
-    },
-    {
-      "bind": "chord",
-      "widget": "chord-button",
-      "degree": 5,
-      "label": "vi"
-    },
-    {
-      "bind": "chord",
-      "widget": "chord-button",
-      "degree": 6,
-      "label": "vii"
-    },
-    {
-      "bind": "key",
-      "label": "Key"
-    },
-    {
-      "bind": "brightness",
-      "label": "Brightness",
-      "widget": "fader"
-    }
+    { "bind": "chord", "widget": "chord-button", "degree": 0, "label": "I", "at": [0, 0] },
+    { "bind": "chord", "widget": "chord-button", "degree": 1, "label": "ii", "at": [1, 0] },
+    { "bind": "chord", "widget": "chord-button", "degree": 2, "label": "iii", "at": [2, 0] },
+    { "bind": "chord", "widget": "chord-button", "degree": 3, "label": "IV", "at": [3, 0] },
+
+    { "bind": "chord", "widget": "chord-button", "degree": 4, "label": "V", "at": [0, 1] },
+    { "bind": "chord", "widget": "chord-button", "degree": 5, "label": "vi", "at": [1, 1] },
+    { "bind": "chord", "widget": "chord-button", "degree": 6, "label": "vii", "at": [2, 1] },
+    { "bind": "key", "label": "Key", "at": [3, 1] },
+
+    { "bind": "brightness", "label": "Brightness", "widget": "fader", "at": [0, 3] }
   ]
 }

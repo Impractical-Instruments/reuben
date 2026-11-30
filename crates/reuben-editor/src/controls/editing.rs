@@ -1,5 +1,6 @@
-//! The panel's edit mode: the surface doc's controls laid out in order, each with its keys to
-//! change, and the edits those changes ask for.
+//! The panel's edit mode: the surface doc's controls listed in doc order, each with its keys to
+//! change, and the edits those changes ask for. Where a control sits on the grid is not edited
+//! here.
 //!
 //! With no surface doc the panel is generated, and the first edit writes the whole generated panel
 //! with the edit made on it ([`Write::Create`]), so the panel looks the same afterwards but for the
@@ -7,9 +8,9 @@
 
 use eframe::egui;
 use reuben_api::authoring::{Boundary, SurfaceView};
-use reuben_api::surface::{default_label, picks_a_variant, takes_a_value, SurfaceControl};
+use reuben_api::surface::{default_label, picks_a_variant, takes_a_value, Cells, SurfaceControl};
 
-use super::model::{self, Control, Kind, Panel, Shape};
+use super::model::{self, Control, Kind, Panel};
 use super::view;
 use super::Setting;
 use crate::surface_edit::{self, committed, Action};
@@ -31,11 +32,8 @@ const WIDGETS: [&str; 7] = [
 const PICKED_NOTE: i64 = 60;
 const PICKED_DEGREE: i64 = 0;
 
-/// The cell buttons' labels, glyphs the editor's fonts draw.
-const EARLIER: &str = "⬅";
-const LATER: &str = "➡";
+/// The cell's remove button's label, a glyph the editor's fonts draw.
 const REMOVE: &str = "×";
-const HANDLE: &str = "::";
 
 /// The surface doc the edits are made to.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,8 +49,8 @@ pub struct Doc {
 #[derive(Debug, Clone)]
 pub struct Cell {
     pub control: SurfaceControl,
-    /// The control as the panel draws it, or why the panel skips it.
-    pub resolved: Result<Control, String>,
+    /// What the panel draws the control as, or why the panel skips it.
+    pub resolved: Result<Kind, String>,
 }
 
 /// What edit mode edits: the doc's controls, or the generated panel's while there is no doc.
@@ -78,7 +76,7 @@ impl EditList {
         };
         let cells = (controls.into_iter())
             .map(|control| Cell {
-                resolved: model::resolve(&control, boundary).map(|(resolved, _)| resolved),
+                resolved: model::resolve(&control, boundary),
                 control,
             })
             .collect::<Vec<_>>();
@@ -163,7 +161,7 @@ impl EditList {
 fn written(control: &Control) -> SurfaceControl {
     SurfaceControl {
         bind: control.bind.clone(),
-        widget: Some(resolved_widget(control).to_string()),
+        widget: Some(model::widget_of(&control.kind).to_string()),
         ..SurfaceControl::default()
     }
 }
@@ -188,7 +186,6 @@ pub enum Write {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Draft {
     pub label: String,
-    pub group: String,
     pub min: String,
     pub max: String,
     pub note: String,
@@ -203,7 +200,6 @@ impl Draft {
         }
         Self {
             label: (control.label.clone()).unwrap_or_else(|| default_label(&control.bind)),
-            group: control.group.clone().unwrap_or_default(),
             min: text(control.min),
             max: text(control.max),
             note: text(control.note),
@@ -236,11 +232,8 @@ pub fn panel(
         );
     }
     ui.horizontal_wrapped(|ui| {
-        let len = list.cells.len();
         for (at, (cell, draft)) in list.cells.iter().zip(drafts.iter_mut()).enumerate() {
-            let cell_asked = ui.push_id(("edit", at), |ui| {
-                self::cell(ui, cell, draft, at, len, more)
-            });
+            let cell_asked = ui.push_id(("edit", at), |ui| self::cell(ui, cell, draft, at, more));
             asked = asked.take().or(cell_asked.inner);
         }
         if let Some(added) = add(ui, &list.unbound) {
@@ -255,29 +248,12 @@ fn cell(
     cell: &Cell,
     draft: &mut Draft,
     at: usize,
-    len: usize,
     more: &mut Option<usize>,
 ) -> Option<Asked> {
     let mut asked = None;
-    let framed = egui::Frame::group(ui.style()).show(ui, |ui| {
+    egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
-                ui.dnd_drag_source(ui.id().with("handle"), at, |ui| {
-                    ui.label(HANDLE).on_hover_text("Drag to move");
-                });
-                let moved = [
-                    (EARLIER, "Move earlier", surface_edit::up(at)),
-                    (LATER, "Move later", surface_edit::down(at, len)),
-                ];
-                for (glyph, hover, action) in moved {
-                    let clicked = ui
-                        .add_enabled(action.is_some(), egui::Button::new(glyph).small())
-                        .on_hover_text(hover)
-                        .clicked();
-                    if clicked {
-                        asked = asked.take().or(action.map(Asked::Edit));
-                    }
-                }
                 if ui.small_button(REMOVE).on_hover_text("Remove").clicked() {
                     asked = asked.take().or(Some(Asked::Edit(Action::Remove(at))));
                 }
@@ -300,7 +276,7 @@ fn cell(
                 }));
             }
             let showing = match &cell.resolved {
-                Ok(resolved) => resolved_widget(resolved),
+                Ok(kind) => model::widget_of(kind),
                 Err(_) => cell.control.widget.as_deref().unwrap_or("?"),
             };
             let mut picked = showing.to_string();
@@ -320,7 +296,7 @@ fn cell(
                     .or(set(cell, at, |control| pick(control, &picked)));
             }
             match &cell.resolved {
-                Ok(resolved) => preview(ui, resolved),
+                Ok(kind) => preview(ui, &cell.control, kind),
                 Err(why) => {
                     ui.colored_label(ui.visuals().warn_fg_color, format!("skipped: {why}"));
                 }
@@ -337,42 +313,21 @@ fn cell(
             }
         });
     });
-    if let Some(from) = framed.response.dnd_release_payload::<usize>() {
-        if *from != at {
-            asked = asked.take().or(Some(Asked::Edit(Action::Move {
-                from: *from,
-                to: at,
-            })));
-        }
-    }
     asked
 }
 
-/// The widget name the panel draws `control` as.
-fn resolved_widget(control: &Control) -> &'static str {
-    match &control.kind {
-        Kind::Value {
-            shape: Shape::Fader,
-            ..
-        } => model::FADER,
-        Kind::Value {
-            shape: Shape::Radial,
-            ..
-        } => model::RADIAL,
-        Kind::Toggle { .. } => model::PARAM_TOGGLE,
-        Kind::NoteToggle { .. } => model::NOTE_TOGGLE,
-        Kind::ChordButton { .. } => model::CHORD_BUTTON,
-        Kind::Choice { .. } => model::SELECTOR,
-        Kind::Keyboard => model::KEYBOARD,
-    }
-}
-
-/// `control` as the panel draws it, at rest, taking no gesture.
-fn preview(ui: &mut egui::Ui, control: &Control) {
-    let mut setting = Setting::at_rest(control);
+/// `control`, drawn as `kind`, as the panel draws it, at rest, taking no gesture.
+fn preview(ui: &mut egui::Ui, control: &SurfaceControl, kind: &Kind) {
+    let control = Control {
+        bind: control.bind.clone(),
+        label: (control.label.clone()).unwrap_or_else(|| default_label(&control.bind)),
+        cells: Cells::new([0, 0], [1, 1]),
+        kind: kind.clone(),
+    };
+    let mut setting = Setting::at_rest(&control);
     let mut low_key = super::DEFAULT_LOW_KEY;
     ui.add_enabled_ui(false, |ui| {
-        view::draw(ui, control, &mut setting, false, &mut low_key);
+        view::draw(ui, &control, &mut setting, false, &mut low_key);
     });
 }
 
@@ -405,7 +360,7 @@ type NumberField = (
     fn(&Draft) -> &str,
 );
 
-/// The group field, and the fields of the keys the control's widget takes.
+/// The fields of the keys the control's widget takes.
 fn keys(
     ui: &mut egui::Ui,
     cell: &Cell,
@@ -428,14 +383,8 @@ fn keys(
         })
         .inner
     };
-    if field(ui, "group", &mut draft.group, &shown.group) {
-        let typed = draft.group.trim().to_string();
-        asked = asked.take().or(set(cell, at, |control| {
-            control.group = (!typed.is_empty()).then_some(typed);
-        }));
-    }
     let widget = match &cell.resolved {
-        Ok(resolved) => resolved_widget(resolved),
+        Ok(kind) => model::widget_of(kind),
         Err(_) => cell.control.widget.as_deref().unwrap_or(""),
     };
     let numbers: &[NumberField] = match widget {
@@ -527,14 +476,12 @@ mod tests {
     use crate::theme;
 
     #[test]
-    fn the_cell_buttons_draw_with_the_editors_fonts() {
+    fn the_remove_button_draws_with_the_editors_fonts() {
         for style in [egui::TextStyle::Button, egui::TextStyle::Body] {
-            for glyph in [EARLIER, LATER, REMOVE, HANDLE] {
-                assert!(
-                    theme::draws(&style, glyph),
-                    "no font of {style:?} draws {glyph}"
-                );
-            }
+            assert!(
+                theme::draws(&style, REMOVE),
+                "no font of {style:?} draws {REMOVE}"
+            );
         }
     }
 
@@ -584,8 +531,15 @@ mod tests {
         );
         assert!(list.unbound.is_empty(), "{:?}", list.unbound);
 
-        let Ok(Write::Create { source, actions }) = list.write(Action::Move { from: 2, to: 0 })
-        else {
+        let relabelled = SurfaceControl {
+            label: Some("Keys".to_string()),
+            ..list.cells[2].control.clone()
+        };
+        let edit = Action::Set {
+            index: Some(2),
+            control: Box::new(relabelled),
+        };
+        let Ok(Write::Create { source, actions }) = list.write(edit) else {
             panic!("the doc is created");
         };
         assert_eq!(source, "/lib/surfaces/synth.json");
@@ -601,12 +555,17 @@ mod tests {
         assert_eq!(
             binds(&written),
             [
-                ("notes", Some("keyboard")),
                 ("cutoff", Some("fader")),
                 ("mode", Some("selector")),
+                ("notes", Some("keyboard")),
             ]
         );
-        assert!(written.iter().all(|c| c.label.is_none()), "{written:?}");
+        let labels: Vec<Option<&str>> = written.iter().map(|c| c.label.as_deref()).collect();
+        assert_eq!(labels, [None, None, Some("Keys")]);
+        assert!(
+            written.iter().all(|c| c.at.is_none()),
+            "the server places each"
+        );
     }
 
     #[test]

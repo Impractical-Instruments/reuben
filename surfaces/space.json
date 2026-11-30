@@ -2,7 +2,7 @@
   "surface_version": 1,
   "instrument": "space",
   "controls": [
-    { "bind": "space", "label": "Space", "widget": "fader" },
-    { "bind": "tone", "label": "Tone", "widget": "radial" }
+    { "bind": "space", "label": "Space", "widget": "fader", "at": [0, 0] },
+    { "bind": "tone", "label": "Tone", "widget": "radial", "at": [1, 0] }
   ]
 }

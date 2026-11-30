@@ -237,3 +237,32 @@ fn an_edit_with_nothing_open_is_told_to_open_one() {
         "no instrument document is open; open one with `open_instrument` to edit it"
     );
 }
+
+#[test]
+fn a_set_refused_for_moving_a_control_is_told_to_leave_its_place_out() {
+    use reuben_api::authoring::LAYOUT_IS_NOT_SET;
+    let told = guide_message(&format!(
+        "{LAYOUT_IS_NOT_SET}: control 0 has `at` [0, 0], not [1, 0]"
+    ));
+    assert_eq!(
+        told,
+        "a set does not move or resize a control: control 0 has `at` [0, 0], not [1, 0]. Leave \
+         `at` and `span` out to keep the control where it is."
+    );
+}
+
+#[test]
+fn a_control_with_no_place_on_the_grid_is_told_what_makes_room() {
+    use reuben_api::surface::NO_PLACE_ON_THE_GRID;
+    let told = guide_message(&format!(
+        "surface control `Keys` (input `notes`) {NO_PLACE_ON_THE_GRID}: at 0,0 spanning 4x1 it \
+         overlaps `Cut` (input `cutoff`) — skipped"
+    ));
+    assert!(
+        told.ends_with(
+            "— skipped. Pick a widget whose footprint fits, or remove the control in its way with \
+             `remove_instrument_surface_control`."
+        ),
+        "{told}"
+    );
+}

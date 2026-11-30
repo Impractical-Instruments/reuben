@@ -6,6 +6,7 @@
 //! defaults of its own beyond an optional narrowing. Checking a screen control against the
 //! instrument is [`screen::check_screen_control`].
 
+pub mod grid;
 pub mod midi;
 pub mod pattern;
 pub mod screen;
@@ -19,10 +20,12 @@ use reuben_document::text_hash;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub use grid::{Cells, DEFAULT_COLS};
 pub use midi::{check_midi_control, MidiKind, MidiRoute, MidiSource, Scale};
 pub use pattern::{NumberPattern, NumberSet, PatternError};
 pub use screen::{
-    check_screen_control, clamp, default_label, picks_a_variant, takes_a_value, ScreenControl,
+    check_screen_control, check_screen_doc, clamp, default_label, is_no_place_on_the_grid,
+    picks_a_variant, takes_a_value, Placed, ScreenControl, NO_PLACE_ON_THE_GRID,
 };
 
 /// The one `surface_version` this reader knows.
@@ -51,6 +54,7 @@ impl SurfaceKind {
 pub struct SurfaceDoc {
     /// The instrument the doc was written for.
     pub instrument: String,
+    /// A screen doc's grid width, in cells; 4 when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cols: Option<usize>,
     #[serde(default)]
@@ -72,9 +76,14 @@ pub struct SurfaceControl {
     /// an enum input's default selector.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub widget: Option<String>,
-    /// Adjacent controls sharing a group are drawn on one row.
+    /// The grid cell its top-left corner sits in, `[col, row]`, both from 0. A control with none
+    /// is placed in the first free cell its footprint fits, after every control that has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group: Option<String>,
+    pub at: Option<[usize; 2]>,
+    /// How many grid cells it covers, `[w, h]`. Omit for its widget's default: a `fader` is 1x2, a
+    /// `keyboard` the grid's full width by 1, and every other widget 1x1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<[usize; 2]>,
     /// A narrower minimum than the input's own, clamped into its range.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<f64>,
@@ -157,6 +166,12 @@ impl fmt::Display for SurfaceError {
 }
 
 impl SurfaceDoc {
+    /// The grid's width in cells: `cols`, else [`grid::DEFAULT_COLS`]. A grid is never narrower
+    /// than one cell.
+    pub fn grid_cols(&self) -> usize {
+        self.cols.unwrap_or(grid::DEFAULT_COLS).max(1)
+    }
+
     pub fn parse(text: &str) -> Result<Self, SurfaceError> {
         let value: serde_json::Value = serde_json::from_str(text).map_err(SurfaceError::Parse)?;
         // Checked before the shape: a newer version may have a shape this reader would misreport
@@ -203,8 +218,9 @@ pub fn surface_hash(doc: &SurfaceDoc) -> String {
 }
 
 /// The controls of `doc`, one per line, as every surface edit and restore answers with. A MIDI
-/// map shows what drives each input; a screen doc shows how each is drawn. A narrowed range is
-/// appended as `min..max`, with the unset end left blank.
+/// map shows what drives each input; a screen doc shows how each is drawn, and where: `at col,row`
+/// and `span wxh` when the control sets them. A narrowed range is appended as `min..max`, with the
+/// unset end left blank.
 pub fn render_surface(doc: &SurfaceDoc, surface: SurfaceKind) -> String {
     let mut lines = Vec::with_capacity(doc.controls.len());
     for (index, control) in doc.controls.iter().enumerate() {
@@ -223,6 +239,14 @@ pub fn render_surface(doc: &SurfaceDoc, surface: SurfaceKind) -> String {
                     .unwrap_or_else(|| default_label(&control.bind))
             ),
         };
+        if surface == SurfaceKind::Screen {
+            if let Some([col, row]) = control.at {
+                line.push_str(&format!(" at {col},{row}"));
+            }
+            if let Some([w, h]) = control.span {
+                line.push_str(&format!(" span {w}x{h}"));
+            }
+        }
         if control.min.is_some() || control.max.is_some() {
             let end = |v: Option<f64>| v.map(|v| v.to_string()).unwrap_or_default();
             line.push_str(&format!(" {}..{}", end(control.min), end(control.max)));
@@ -255,7 +279,7 @@ mod tests {
     fn a_doc_keeps_every_presentation_key() {
         let doc = SurfaceDoc::parse(
             r#"{"surface_version":1,"instrument":"toy","cols":7,"controls":[
-                {"bind":"n","label":"C","widget":"note-toggle","group":"keys","note":60,
+                {"bind":"n","label":"C","widget":"note-toggle","at":[2,3],"span":[2,1],"note":60,
                  "velocity":0.5,"min":0,"max":1,"degree":2}]}"#,
         )
         .expect("parses");
@@ -266,7 +290,8 @@ mod tests {
                 bind: "n".to_string(),
                 label: Some("C".to_string()),
                 widget: Some("note-toggle".to_string()),
-                group: Some("keys".to_string()),
+                at: Some([2, 3]),
+                span: Some([2, 1]),
                 min: Some(0.0),
                 max: Some(1.0),
                 note: Some(60),
@@ -275,6 +300,29 @@ mod tests {
                 midi: None,
             }
         );
+    }
+
+    #[test]
+    fn a_retired_group_key_is_ignored() {
+        let doc = SurfaceDoc::parse(
+            r#"{"surface_version":1,"instrument":"toy","controls":[
+                {"bind":"level","group":"mix"}]}"#,
+        )
+        .expect("parses");
+        assert_eq!(doc.controls[0].bind, "level");
+        assert!(!doc.to_json_pretty().contains("group"));
+    }
+
+    #[test]
+    fn the_grid_is_cols_wide_else_four_and_never_narrower_than_one() {
+        let doc = |cols| SurfaceDoc {
+            cols,
+            ..SurfaceDoc::default()
+        };
+        assert_eq!(doc(None).grid_cols(), grid::DEFAULT_COLS);
+        assert_eq!(grid::DEFAULT_COLS, 4);
+        assert_eq!(doc(Some(16)).grid_cols(), 16);
+        assert_eq!(doc(Some(0)).grid_cols(), 1);
     }
 
     #[test]
@@ -416,12 +464,14 @@ mod tests {
         );
         let screen = SurfaceDoc::parse(
             r#"{"surface_version":1,"instrument":"t","controls":[
-                {"bind":"cutoff","label":"Cut","widget":"fader","min":0.2}]}"#,
+                {"bind":"cutoff","label":"Cut","widget":"fader","min":0.2},
+                {"bind":"level","at":[1,0],"span":[2,1]}]}"#,
         )
         .unwrap();
         assert_eq!(
             render_surface(&screen, SurfaceKind::Screen),
-            "0 cutoff fader Cut 0.2.."
+            "0 cutoff fader Cut 0.2..\n\
+             1 level - Level at 1,0 span 2x1"
         );
         assert_eq!(SurfaceKind::Midi.suffix(), ".midi");
         assert_eq!(SurfaceKind::Screen.suffix(), "");

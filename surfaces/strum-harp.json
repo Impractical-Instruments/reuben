@@ -2,9 +2,9 @@
   "surface_version": 1,
   "instrument": "strum-harp",
   "controls": [
-    { "bind": "strum", "label": "Strum", "widget": "fader" },
-    { "bind": "octaves", "label": "Range" },
-    { "bind": "key", "label": "Key" },
-    { "bind": "brightness", "label": "Brightness", "widget": "fader" }
+    { "bind": "strum", "label": "Strum", "widget": "fader", "at": [0, 0] },
+    { "bind": "octaves", "label": "Range", "at": [1, 0] },
+    { "bind": "key", "label": "Key", "at": [2, 0] },
+    { "bind": "brightness", "label": "Brightness", "widget": "fader", "at": [3, 0] }
   ]
 }

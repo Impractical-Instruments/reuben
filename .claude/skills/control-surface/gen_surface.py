@@ -3,9 +3,9 @@
 
 The deterministic half of the `control-surface` skill: a *surface doc* (`surfaces/*.json`,
 per `surfaces/surface.schema.json`) binds interface input pipes by name and carries the
-presentation (label/widget/group/order + an optional narrower range); the instrument's
-`interface.inputs` pipes carry the quantity contract (type/min/max/default/unit/curve).
-This script resolves the two into a concrete widget list and projects it to the `.tosc`
+presentation (label/widget, its grid cell `at` and size `span` + an optional narrower range); the
+instrument's `interface.inputs` pipes carry the quantity contract
+(type/min/max/default/unit/curve). This script resolves the two into a concrete widget list and projects it to the `.tosc`
 XML TouchOSC reads. The resolver semantics are shared verbatim with the web player's JS
 twin, which now lives in the private `reuben-web` repo and reads this repo through its
 `engine/` submodule.
@@ -42,12 +42,12 @@ import uuid
 import zlib
 from pathlib import Path
 
-# Canvas + grid defaults (Q5: uniform grid, declaration order, tablet landscape).
+# Canvas + grid defaults (tablet landscape). The surface doc's grid, `cols` cells wide and as many
+# rows as its lowest control reaches, is stretched over the whole canvas.
 CANVAS_W, CANVAS_H = 1024, 768
 PAD = 12
 LABEL_H = 28
 DEFAULT_COLS = 4
-STEP_COLS = 16  # a gate-step lane lays out as a full-width row, wrapping past this many buttons
 
 # The widget vocabulary this target renders (the shipped kinds). Everything else in
 # the superset vocabulary — the reserved/web-only kinds ("xy-pad", "grid", "visualizer",
@@ -144,7 +144,7 @@ def resolve_surface(instrument: dict, surface: dict, instrument_name: str | None
       - min/max = control.min/max clamped INTO the pipe range (warn on an out-of-range
         override; absent -> the pipe's). default = the pipe default clamped into the effective
         [min, max]; a pipe without a default rests at min. unit/curve come from the PIPE only;
-        `group` from the control. Keys are omitted when absent.
+        `at`/`span` from the control. Keys are omitted when absent.
       - OSC address = `/<bind>/in`. note-toggle payload: `note` (required) + `velocity`
         (?? 1.0); chord-button payload: `degree` (required). Several controls may bind one pipe.
     """
@@ -217,8 +217,9 @@ def resolve_surface(instrument: dict, surface: dict, instrument_name: str | None
             span = int(round(hi)) - int(round(lo))
             if span > 0:
                 c["steps"] = span
-        if control.get("group") is not None:
-            c["group"] = control["group"]
+        for key in ("at", "span"):
+            if control.get(key) is not None:
+                c[key] = list(control[key])
         if lo is not None:
             c["min"] = lo
         if hi is not None:
@@ -518,50 +519,73 @@ def _node(cid: str, ctype: str, props: str, values: str = "", messages: str = ""
     return f"<node ID='{cid}' type='{ctype}'>{inner}</node>"
 
 
-def layout_rows(controls: list, cols: int) -> list:
-    """Pack controls into rows of varying width, preserving declaration order. Three cases:
-      - a run of consecutive `param-toggle` controls sharing one `group` (a sequencer lane —
-        each step is its own pipe now, so the lane is identified by the surface doc's shared
-        `group` hint) becomes its own row, wrapping at STEP_COLS;
-      - a run of consecutive non-toggle controls sharing a `group` hint becomes its own row
-        (e.g. a drum channel's knobs), wrapping at STEP_COLS — this is how a caller lays one
-        logical group per row regardless of the default column count;
-      - everything else flows into uniform rows of `cols`.
-    So a lane's 16 steps line up as one row, each `group` gets its own row, and the misc controls
-    (tempo, volumes, tone) grid up in between."""
-    rows, grid = [], []
+def default_span(widget: str, cols: int) -> list:
+    """The `[w, h]` cells a control with no `span` covers: a fader is 1x2, a keyboard the grid's
+    full width by 1, every other widget 1x1 — the defaults reuben's own resolver uses."""
+    if widget == "fader":
+        return [1, 2]
+    if widget == "keyboard":
+        return [cols, 1]
+    return [1, 1]
 
-    def flush_grid():
-        for k in range(0, len(grid), cols):
-            rows.append(grid[k:k + cols])
-        grid.clear()
 
-    def emit_run(run):
-        for k in range(0, len(run), STEP_COLS):
-            rows.append(run[k:k + STEP_COLS])
+def _overlaps(a: tuple, b: tuple) -> bool:
+    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
 
-    i, n = 0, len(controls)
-    while i < n:
-        c = controls[i]
-        if c["kind"] == "param-toggle":
-            flush_grid()
-            grp, j = c.get("group"), i
-            while j < n and controls[j]["kind"] == "param-toggle" and controls[j].get("group") == grp:
-                j += 1
-            emit_run(controls[i:j])
-            i = j
-        elif c.get("group") is not None:
-            flush_grid()
-            grp, j = c["group"], i
-            while j < n and controls[j].get("group") == grp and controls[j]["kind"] != "param-toggle":
-                j += 1
-            emit_run(controls[i:j])
-            i = j
+
+def _first_free(taken: list, w: int, h: int, cols: int):
+    """The first `(col, row)`, row by row, where a `w`x`h` rectangle overlaps nothing in `taken`
+    and stays inside `cols`; `None` when it is empty or wider than the grid."""
+    if w < 1 or h < 1 or w > cols:
+        return None
+    floor = max((t[1] + t[3] for t in taken), default=0)
+    for row in range(floor + 1):
+        for col in range(cols - w + 1):
+            if not any(_overlaps((col, row, w, h), t) for t in taken):
+                return col, row
+    return None
+
+
+def layout_grid(controls: list, cols: int) -> tuple:
+    """Place resolved controls on a grid `cols` wide, as reuben's resolver does. Returns
+    `(placed, warnings)`: `placed` is `(control, (col, row, w, h))` per control kept, in input order.
+
+    A control's footprint is its `span`, else its widget's default. Controls with an `at` go down
+    first, in order; one that runs past `cols`, spans no cell, or overlaps one placed before it is
+    skipped with a warning. Then each control with no `at` takes the first free cell its footprint
+    fits, scanning row by row."""
+    cols = max(1, cols)
+    cells, warnings, taken = [None] * len(controls), [], []
+    for i, c in enumerate(controls):
+        if c.get("at") is None:
+            continue
+        w, h = c.get("span") or default_span(c.get("widget"), cols)
+        rect = (c["at"][0], c["at"][1], w, h)
+        if w < 1 or h < 1:
+            warnings.append(f"surface control {c['label']!r} spans no cell — skipped")
+        elif rect[0] + w > cols:
+            warnings.append(f"surface control {c['label']!r} at {list(c['at'])} spanning {w}x{h} "
+                            f"runs past the grid's {cols} column(s) — skipped")
+        elif any(_overlaps(rect, t) for t in taken):
+            other = next(controls[j] for j, r in enumerate(cells) if r and _overlaps(rect, r))
+            warnings.append(f"surface control {c['label']!r} at {list(c['at'])} overlaps "
+                            f"{other['label']!r} — skipped")
         else:
-            grid.append(c)
-            i += 1
-    flush_grid()
-    return rows
+            cells[i] = rect
+            taken.append(rect)
+    for i, c in enumerate(controls):
+        if c.get("at") is not None:
+            continue
+        w, h = c.get("span") or default_span(c.get("widget"), cols)
+        at = _first_free(taken, w, h, cols)
+        if at is None:
+            warnings.append(f"surface control {c['label']!r} spanning {w}x{h} does not fit the "
+                            f"grid's {cols} column(s) — skipped")
+            continue
+        cells[i] = (at[0], at[1], w, h)
+        taken.append(cells[i])
+    placed = [(c, r) for c, r in zip(controls, cells) if r is not None]
+    return placed, warnings
 
 
 def _widget_node(name: str, c: dict, wframe) -> tuple:
@@ -606,34 +630,36 @@ def _widget_node(name: str, c: dict, wframe) -> tuple:
 
 
 def build_tosc(name: str, controls: list, cols: int) -> bytes:
+    """The `.tosc` for resolved `controls` on a grid `cols` wide, each control framed over the
+    cells `layout_grid` gives it. A control `layout_grid` skips is left out."""
     cols = max(1, cols)
-    rows = layout_rows(controls, cols)
-    nrows = max(1, len(rows))
+    placed, _ = layout_grid(controls, cols)
+    nrows = max([1] + [r[1] + r[3] for _, r in placed])
+    cell_w = (CANVAS_W - PAD * (cols + 1)) / cols
     cell_h = (CANVAS_H - PAD * (nrows + 1)) / nrows
 
     kids = []
-    for r, row in enumerate(rows):
-        ncol = max(1, len(row))
-        cell_w = (CANVAS_W - PAD * (ncol + 1)) / ncol
-        y = PAD + r * (cell_h + PAD)
-        for col, c in enumerate(row):
-            x = PAD + col * (cell_w + PAD)
-            lframe = (int(x), int(y), int(cell_w), LABEL_H)
-            wx, wy, ww, wh = x, y + LABEL_H, cell_w, cell_h - LABEL_H
-            if c.get("widget") == "radial":
-                # A RADIAL renders a circle sized to its frame's bounding box — give it the full
-                # (wide, short) fader cell and the knob overflows into the neighbouring rows. Box it
-                # into the largest centred square that fits the cell so each knob stays put.
-                side = min(ww, wh)
-                wx += (ww - side) / 2
-                wy += (wh - side) / 2
-                ww = wh = side
-            wframe = (int(wx), int(wy), int(ww), int(wh))
-            caption, widget = _widget_node(name, c, wframe)
-            # A label above the widget so the surface reads its name (text lives in <values>).
-            lvals = _value("text", caption, locked_default_current=1) + _value("touch", "false")
-            kids.append(_node(_id(name, c["address"], "label"), "LABEL", _label_props(c["label"], lframe), values=lvals))
-            kids.append(widget)
+    for c, (col, row, w, h) in placed:
+        x = PAD + col * (cell_w + PAD)
+        y = PAD + row * (cell_h + PAD)
+        width = w * cell_w + (w - 1) * PAD
+        height = h * cell_h + (h - 1) * PAD
+        lframe = (int(x), int(y), int(width), LABEL_H)
+        wx, wy, ww, wh = x, y + LABEL_H, width, height - LABEL_H
+        if c.get("widget") == "radial":
+            # A RADIAL renders a circle sized to its frame's bounding box — give it a non-square
+            # frame and the knob overflows into its neighbours. Box it into the largest centred
+            # square that fits its cells so each knob stays put.
+            side = min(ww, wh)
+            wx += (ww - side) / 2
+            wy += (wh - side) / 2
+            ww = wh = side
+        wframe = (int(wx), int(wy), int(ww), int(wh))
+        caption, widget = _widget_node(name, c, wframe)
+        # A label above the widget so the surface reads its name (text lives in <values>).
+        lvals = _value("text", caption, locked_default_current=1) + _value("touch", "false")
+        kids.append(_node(_id(name, c["address"], "label"), "LABEL", _label_props(c["label"], lframe), values=lvals))
+        kids.append(widget)
 
     root = (f"<node ID='{_id(name, 'root')}' type='GROUP'><includes/>"
             f"<properties>{_group_props(CANVAS_W, CANVAS_H)}</properties>"
@@ -673,7 +699,7 @@ def main(argv=None):
     pe.add_argument("--port", type=int, default=9000)
     pe.add_argument("--out", default=None)
     pe.add_argument("--cols", type=int, default=None,
-                    help=f"widgets per row (default: the surface doc's `cols`, else {DEFAULT_COLS})")
+                    help=f"grid width in cells (default: the surface doc's `cols`, else {DEFAULT_COLS})")
 
     pb = sub.add_parser("boundary",
                         help="emit a .tosc from an instrument's `interface` input pipes")
@@ -732,12 +758,13 @@ def main(argv=None):
         surface, warnings = derive_surface(instrument, name)
         source = "the derived default surface (no surface doc found)"
     controls, resolve_warnings = resolve_surface(instrument, surface, name)
-    for w in warnings + resolve_warnings:
+    cols = args.cols if args.cols is not None else surface.get("cols", DEFAULT_COLS)
+    _, layout_warnings = layout_grid(controls, cols)
+    for w in warnings + resolve_warnings + layout_warnings:
         print(f"warning: {w}", file=sys.stderr)
     if not controls:
         sys.exit(f"{inst_path}: no resolvable surface controls — the surface doc (or the derived "
                  f"default) surfaced nothing this target can render.")
-    cols = args.cols if args.cols is not None else surface.get("cols", DEFAULT_COLS)
     out = _surface_out(script, inst_path, args.out)
     out.write_bytes(build_tosc(name, controls, cols))
     print(f"wrote {out} — {len(controls)} control(s) from {source}, send to {args.host}:{args.port}")
