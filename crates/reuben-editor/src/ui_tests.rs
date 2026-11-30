@@ -3325,3 +3325,36 @@ fn unlearn_one_removes_only_that_route() {
     );
     harness.state_mut().engine.shutdown();
 }
+
+#[test]
+fn stop_learning_on_the_armed_control_disarms() {
+    let scratch = Scratch::new("ui_control_stop_learning");
+    let config = TempConfig::new();
+    let top = filter(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    learn_from_control(&mut harness, "Cutoff", "cutoff");
+
+    right_click(&mut harness, "Cutoff");
+    assert!(harness.query_by_label("Learn MIDI…").is_none());
+    harness.get_by_label("Stop learning").click();
+    harness.run_steps(2);
+    assert!(harness.state().learn.armed().is_none());
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn edit_mode_offers_no_midi_menu() {
+    let scratch = Scratch::new("ui_control_edit_no_midi_menu");
+    let config = TempConfig::new();
+    let top = filter(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    map_cc(&mut harness, &top, "cutoff", 1, 74);
+    harness.run_steps(2);
+    edit_mode(&mut harness);
+
+    open_popup(&mut harness, "cutoff");
+    for label in ["Learn MIDI…", "Unlearn CC74 ch1", "Unlearn all"] {
+        assert!(harness.query_by_label(label).is_none(), "{label} offered");
+    }
+    harness.state_mut().engine.shutdown();
+}

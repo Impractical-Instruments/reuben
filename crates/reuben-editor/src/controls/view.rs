@@ -10,8 +10,11 @@ use super::{Learning, MidiAsk, MidiTags, Setting};
 use crate::{ink, theme};
 
 pub(super) const CELL_WIDTH: f32 = 72.0;
-/// One cell of the panel's grid: room for a knob with its label and readout, and a margin.
-pub(super) const GRID_CELL: Vec2 = Vec2::new(CELL_WIDTH + 2.0 * CELL_MARGIN, 84.0);
+/// One cell of the panel's grid: room for a knob with its label and readout, the tag line under
+/// it, and a margin.
+pub(super) const GRID_CELL: Vec2 = Vec2::new(CELL_WIDTH + 2.0 * CELL_MARGIN, 84.0 + TAG_LINE);
+/// One line of small text and the spacing above it, as the theme sets them, with a little spare.
+const TAG_LINE: f32 = 16.0;
 const CELL_MARGIN: f32 = 4.0;
 const SLIDER_LENGTH: f32 = 96.0;
 const KNOB_DIAMETER: f32 = 40.0;
@@ -106,23 +109,24 @@ pub fn panel(
     (messages, asked)
 }
 
-/// Under a control: the prompt while its input is armed; otherwise the note the last learn left on
-/// it, if any, over its routes' tags. Tags that do not fit on one line show as the first and a
-/// count of the rest, all of them on hover.
+/// One line under a control, which its cell has room for: the prompt while its input is armed, the
+/// note the last learn left on it, or else its routes' tags. Tags that do not fit show as the first
+/// and a count of the rest. Hovering shows every tag.
 fn tag_area(ui: &mut egui::Ui, tags: &[(usize, String)], learning: Option<&Learning>) {
     let small = |text: &str| egui::RichText::new(text).small().weak();
+    let all = (tags.iter().map(|(_, tag)| tag.as_str()))
+        .collect::<Vec<_>>()
+        .join(" · ");
     if let Some(learning) = learning {
-        ui.add(egui::Label::new(small(&learning.text)).truncate());
-        if learning.armed {
-            return;
+        let shown = ui.add(egui::Label::new(small(&learning.text)).truncate());
+        if !all.is_empty() {
+            shown.on_hover_text(all);
         }
+        return;
     }
     let Some((_, first)) = tags.first() else {
         return;
     };
-    let all = (tags.iter().map(|(_, tag)| tag.as_str()))
-        .collect::<Vec<_>>()
-        .join(" · ");
     let font = egui::TextStyle::Small.resolve(ui.style());
     let width = (ui.painter())
         .layout_no_wrap(all.clone(), font, egui::Color32::PLACEHOLDER)
@@ -837,6 +841,59 @@ mod tests {
             flatten(&clipped.shape, &mut out);
         }
         out
+    }
+
+    /// The lowest point `shape` drawn in a one-cell control reaches, with its tag area under it, in
+    /// the editor's own fonts and style.
+    fn bottom_with_tags(shape: Shape, learning: Option<&Learning>) -> f32 {
+        let control = Control {
+            bind: "x".to_string(),
+            label: "X".to_string(),
+            cells: Cells::new([0, 0], [1, 1]),
+            kind: value_kind(shape, 0.0, 1.0, 0.5, false),
+        };
+        let tags = [(0, "CC74 ch1".to_string()), (1, "CC20 ch2".to_string())];
+        let mut setting = Setting::at_rest(&control);
+        let mut low_key = 48;
+        let ctx = egui::Context::default();
+        theme::install(&ctx, egui::ThemePreference::Light);
+        let mut bottom = 0.0;
+        // The fonts land on the first frame; the second lays out in them.
+        for _ in 0..2 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 400.0))),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                let origin = ui.min_rect().min;
+                drawn_in(ui, origin, 0, &control, &mut setting, &mut low_key, |ui| {
+                    tag_area(ui, &tags, learning);
+                    bottom = ui.min_rect().max.y - origin.y;
+                });
+            });
+            output.drop_without_applying_deltas();
+        }
+        bottom
+    }
+
+    #[test]
+    fn the_tag_area_fits_inside_its_cell() {
+        let cell = cell_rect(Pos2::ZERO, Cells::new([0, 0], [1, 1]));
+        let note = Learning {
+            bind: "x",
+            text: "already mapped".to_string(),
+            armed: false,
+        };
+        for shape in [Shape::Radial, Shape::Fader] {
+            for learning in [None, Some(&note)] {
+                let bottom = bottom_with_tags(shape, learning);
+                assert!(
+                    bottom <= cell.max.y,
+                    "{shape:?} with {learning:?} reaches {bottom}, past {}",
+                    cell.max.y
+                );
+            }
+        }
     }
 
     #[test]

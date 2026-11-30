@@ -628,8 +628,8 @@ impl Editor {
     fn unlearn_all(&mut self, ctx: &egui::Context, mut indices: Vec<usize>) {
         indices.sort_unstable_by(|a, b| b.cmp(a));
         indices.dedup();
-        let (Some(&highest), Some(session), Some(map)) =
-            (indices.first(), &mut self.session, self.midi_map.view())
+        let (false, Some(session), Some(map)) =
+            (indices.is_empty(), &mut self.session, self.midi_map.view())
         else {
             return;
         };
@@ -643,8 +643,8 @@ impl Editor {
             })
             .collect();
         let result = edit::write_chain_to(session, &channel, &source, expect, verbs);
-        self.midi_map
-            .answered(&midi_map::Action::Remove(highest), &result);
+        // The map's, not a row's: the result does not say which remove the chain stopped at.
+        self.midi_map.answered_at(None, &result);
         // Whatever came of it: a chain stopped part-way still wrote the removes before it.
         self.midi_map.reload(Some(&top), &channel);
         ctx.request_repaint();
