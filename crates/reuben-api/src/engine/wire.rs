@@ -796,6 +796,8 @@ pub struct DiagnosticsReport {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MidiActivity {
     /// The newest sequence number the engine has issued; pass it as the next request's `since`.
+    /// A `latest` below the `since` sent means the engine restarted and its sequence started over:
+    /// reset the cursor to `0`.
     pub latest: u64,
     /// The names of the MIDI input ports currently open.
     pub inputs: Vec<String>,

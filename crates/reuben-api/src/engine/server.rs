@@ -15,6 +15,8 @@
 //!   not touch the Coordinator: control is not structure.
 //! - [`Request::SendMidi`] → one translated MIDI message, through the host's MIDI router, which
 //!   sends what the open instrument's MIDI map makes of it as control traffic. Nor does it.
+//! - [`Request::GetMidiActivity`] → the messages the host's MIDI router translated after a cursor,
+//!   and the inputs it has open; refused with `NO_MIDI` by a host with no router.
 //! - [`Request::Call`] → one non-engine roster verb against the engine's store. A read answers
 //!   directly. An edit waits in memory while the whole open instrument loads and plans with it;
 //!   only then is it written and the new Plan swapped in, and otherwise nothing is written and the

@@ -13,6 +13,7 @@ use super::translate::Translated;
 /// asks misses the oldest.
 pub const ACTIVITY_CAPACITY: usize = 128;
 
+/// The ring of recent translated messages plus the open input names a `MidiActivity` answers from.
 pub struct Activity {
     ring: VecDeque<MidiSeen>,
     latest: u64,
@@ -67,6 +68,7 @@ impl Activity {
         }
     }
 
+    /// Replaces the open input names reported by [`since`](Self::since).
     pub fn set_inputs(&mut self, names: Vec<String>) {
         self.inputs = names;
     }

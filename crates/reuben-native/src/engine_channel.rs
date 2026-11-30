@@ -1703,11 +1703,13 @@ mod tests {
         assert_eq!(seen.messages[0].kind, MidiKind::Cc);
         assert_eq!(seen.messages[0].channel, 1);
         assert_eq!(seen.messages[0].controller, Some(74));
-        assert!(
-            NativeHost::new(Diagnostics::new(), ring_pair(Diagnostics::new()).0)
-                .midi_activity(0)
-                .is_none()
-        );
+    }
+
+    #[test]
+    fn a_host_without_a_router_has_no_midi_activity() {
+        let (tx, _rx) = ring_pair(Diagnostics::new());
+        let host = NativeHost::new(Diagnostics::new(), tx);
+        assert!(host.midi_activity(0).is_none());
     }
 
     #[test]

@@ -456,6 +456,14 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_device_leaves_the_other_inputs_listed() {
+        let mut rig = Rig::new(vec![]);
+        rig.router.set_inputs(vec!["A".into(), "B".into()]);
+        rig.router.device_lost("A");
+        assert_eq!(rig.router.activity(0).inputs, vec!["B".to_string()]);
+    }
+
+    #[test]
     fn a_lost_device_is_counted() {
         let mut rig = Rig::new(vec![]);
         rig.router.device_lost("");
