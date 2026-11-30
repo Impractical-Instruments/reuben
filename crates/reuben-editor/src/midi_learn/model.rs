@@ -16,6 +16,8 @@ use crate::midi_map::{Action, MidiMapModel};
 pub const WINDOW: Duration = Duration::from_millis(250);
 
 /// Where a learned route goes.
+// `Row` and `Control` are armed from the table and the Controls panel, which land after this.
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
     /// Re-learns the route of this row, keeping its range.
@@ -80,6 +82,8 @@ impl Learn {
         (self.armed.as_ref()).map(|armed| (armed.bind.as_str(), &armed.origin))
     }
 
+    // Read by tests until the table shows it.
+    #[allow(dead_code)]
     pub fn cursor(&self) -> Option<u64> {
         self.armed.as_ref()?.cursor
     }

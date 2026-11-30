@@ -130,7 +130,6 @@ impl MidiMap {
         self.model.view.as_ref()
     }
 
-    #[cfg(test)]
     pub(crate) fn model(&self) -> &MidiMapModel {
         &self.model
     }
