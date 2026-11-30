@@ -590,9 +590,10 @@ fn report_lines(ui: &mut egui::Ui, engine: &Engine, bounded: bool) {
             ui.colored_label(color, line.to_string());
         }
     };
-    match bounded {
-        true => session::bounded(ui, engine.report().len(), draw),
-        false => draw(ui),
+    if bounded {
+        session::bounded(ui, engine.report().len(), draw);
+    } else {
+        draw(ui);
     }
 }
 

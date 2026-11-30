@@ -290,6 +290,11 @@ fn the_edit_banner_leaves_the_inspector_uncovered() {
             rect.bottom() <= inspector,
             "the banner's {part:?} at {rect:?} reaches the inspector at y = {inspector}"
         );
+        let window = harness.ctx.content_rect();
+        assert!(
+            rect.right() <= window.right(),
+            "the banner's {part:?} at {rect:?} leaves the window {window:?}"
+        );
     }
 }
 
@@ -1792,6 +1797,36 @@ fn the_start_screen_button_and_the_session_feedback_are_in_the_top_bar() {
     assert!(
         banner.bottom() <= canvas,
         "the banner at {banner:?} is below y = {canvas}"
+    );
+}
+
+#[test]
+fn many_rejection_details_do_not_grow_the_top_bar_without_bound() {
+    let scratch = Scratch::new("ui_feedback_bounded");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut editor = editor(&top, &config);
+    let errors = (0..200)
+        .map(|n| reuben_api::authoring::Diag {
+            node: None,
+            port: None,
+            message: format!("fault {n}"),
+        })
+        .collect();
+    let session = editor.session.as_mut().expect("a session");
+    *session.feedback_mut() = Some(Feedback::Rejected {
+        source: top.display().to_string(),
+        hash: String::new(),
+        errors,
+        pre_existing: 0,
+        notes: Vec::new(),
+    });
+    let harness = harness(editor);
+    harness.get_by_label("Dismiss");
+    let canvas = harness.get_by_label("Add node").rect().top();
+    assert!(
+        canvas < 500.0,
+        "200 errors pushed the canvas to y = {canvas}"
     );
 }
 

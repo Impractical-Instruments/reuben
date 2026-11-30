@@ -14,8 +14,9 @@ const REDO: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
 const REDO_ALT: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Y);
 
-/// The most of the top bar the reasons an instrument is held may take, about six lines of them;
-/// the rest scroll.
+/// The most of the top bar any row of unbounded length may take, the reasons an instrument is held,
+/// the engine's report lines and an edit's feedback details, about six lines of them; the rest
+/// scroll.
 const HELD_HEIGHT: f32 = 110.0;
 
 /// The undo or redo the keyboard asked for this frame, unless a text field has the keyboard and
