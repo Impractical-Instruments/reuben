@@ -162,19 +162,24 @@ pub const LEAST_BOLT: f32 = 0.6;
 /// strip's own peak hold, so a short hit neither flickers nor vanishes before it is seen.
 pub const RELEASE_PER_SEC: f32 = 1.0;
 
+/// How loud a box reads to its bolts: `0.0` silent, up to `1.0` on a clip.
+#[derive(Debug, Clone, Copy, Default, PartialEq, PartialOrd)]
+pub struct Drive(pub f32);
+
 /// How loud the loudest of `slots` is, from `0.0` at or under [`SOUNDING_DBFS`] RMS to `1.0` when
 /// its peak reaches [`CLIP_DBFS`]: its RMS, on a straight line in dB between the two, so a clip,
 /// which the peak catches however short it is, is the only way to `1.0`. A box with no Signal
 /// output, or none read yet, is at `0.0`.
-pub fn drive(slots: &[Slot]) -> f32 {
-    (slots.iter())
+pub fn drive(slots: &[Slot]) -> Drive {
+    let loudest = (slots.iter())
         .filter_map(|slot| slot.level)
         .map(|port| match port.level.peak_dbfs >= CLIP_DBFS {
             true => 1.0,
             false => ((port.level.rms_dbfs - SOUNDING_DBFS) / (CLIP_DBFS - SOUNDING_DBFS))
                 .clamp(0.0, 1.0),
         })
-        .fold(0.0, f32::max)
+        .fold(0.0, f32::max);
+    Drive(loudest)
 }
 
 /// The bolts a box throws off.
@@ -188,7 +193,7 @@ pub struct Bolts {
 
 /// The bolts of a box at `drive`: none at `0.0`, then one, two and three over equal steps of it,
 /// each growing with it from [`LEAST_BOLT`] of the largest size to all of it at `1.0`.
-pub fn bolts(drive: f32) -> Bolts {
+pub fn bolts(Drive(drive): Drive) -> Bolts {
     let drive = drive.clamp(0.0, 1.0);
     Bolts {
         count: ((drive * MAX_BOLTS as f32).ceil() as usize).min(MAX_BOLTS),
@@ -200,16 +205,17 @@ pub fn bolts(drive: f32) -> Bolts {
 /// [`RELEASE_PER_SEC`].
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Release {
-    drive: f32,
+    drive: Drive,
     /// When `drive` was last taken, in seconds on the caller's clock.
     at: f64,
 }
 
 impl Release {
     /// Take `target`, the drive read at `now`, and return the drive to show.
-    pub fn follow(&mut self, target: f32, now: f64) -> f32 {
+    pub fn follow(&mut self, Drive(target): Drive, now: f64) -> Drive {
         let since = (now - self.at).max(0.0) as f32;
-        self.drive = target.max(self.drive - RELEASE_PER_SEC * since).max(0.0);
+        let fallen = self.drive.0 - RELEASE_PER_SEC * since;
+        self.drive = Drive(target.max(fallen).max(0.0));
         self.at = now;
         self.drive
     }
@@ -339,7 +345,7 @@ mod tests {
         let (quiet, loud) = (level(-80.0), level(-24.0));
         let slots = [slot(&quiet), slot(&loud)];
         assert_eq!(drive(&slots), drive(&[slot(&loud)]));
-        assert!(drive(&slots) > 0.0);
+        assert!(drive(&slots) > Drive(0.0));
     }
 
     #[test]
@@ -348,21 +354,24 @@ mod tests {
             output: "a",
             level: None,
         };
-        assert_eq!(drive(&[unread, unread]), 0.0);
-        assert_eq!(drive(&[]), 0.0);
+        assert_eq!(drive(&[unread, unread]), Drive(0.0));
+        assert_eq!(drive(&[]), Drive(0.0));
         let floor = level(SOUNDING_DBFS);
-        assert_eq!(drive(&[slot(&floor)]), 0.0);
-        assert_eq!(bolts(0.0).count, 0);
+        assert_eq!(drive(&[slot(&floor)]), Drive(0.0));
+        assert_eq!(bolts(Drive(0.0)).count, 0);
     }
 
     #[test]
     fn a_peak_at_full_scale_is_a_clip_however_quiet_the_rms() {
         let clip = at(-40.0, CLIP_DBFS);
-        assert_eq!(drive(&[slot(&clip)]), 1.0);
+        assert_eq!(drive(&[slot(&clip)]), Drive(1.0));
         let over = at(-40.0, 3.0);
-        assert_eq!(drive(&[slot(&over)]), 1.0);
+        assert_eq!(drive(&[slot(&over)]), Drive(1.0));
         let under = at(-1.0, -0.5);
-        assert!(drive(&[slot(&under)]) < 1.0, "only a clip reaches the top");
+        assert!(
+            drive(&[slot(&under)]) < Drive(1.0),
+            "only a clip reaches the top"
+        );
     }
 
     #[test]
@@ -394,14 +403,27 @@ mod tests {
     #[test]
     fn a_drive_rises_at_once_and_falls_back_at_the_release_rate() {
         let mut release = Release::default();
-        assert_eq!(release.follow(1.0, 10.0), 1.0, "up at once");
-        let held = release.follow(0.0, 10.25);
-        assert!((held - 0.75).abs() < 1e-6, "{held}");
+        assert_eq!(release.follow(Drive(1.0), 10.0), Drive(1.0), "up at once");
+        let held = release.follow(Drive(0.0), 10.25);
+        assert!((held.0 - 0.75).abs() < 1e-6, "{held:?}");
         assert_eq!(bolts(held).count, MAX_BOLTS, "a clip holds a moment");
-        assert_eq!(release.follow(0.5, 10.25), 0.75, "a lower level waits");
-        assert_eq!(release.follow(0.9, 10.25), 0.9, "a higher one does not");
-        assert_eq!(release.follow(0.0, 12.0), 0.0, "and dies away");
-        assert_eq!(release.follow(0.0, 11.0), 0.0, "a clock that went back");
+        let follow = |release: &mut Release, target, now| release.follow(Drive(target), now).0;
+        assert_eq!(
+            follow(&mut release, 0.5, 10.25),
+            0.75,
+            "a lower level waits"
+        );
+        assert_eq!(
+            follow(&mut release, 0.9, 10.25),
+            0.9,
+            "a higher one does not"
+        );
+        assert_eq!(follow(&mut release, 0.0, 12.0), 0.0, "and dies away");
+        assert_eq!(
+            follow(&mut release, 0.0, 11.0),
+            0.0,
+            "a clock that went back"
+        );
     }
 
     fn path(segments: &[&str]) -> Vec<String> {

@@ -85,7 +85,7 @@ pub struct Scene<'a> {
     pub meters: &'a [Vec<PortLevel>],
     /// Each box's drive as its bolts show it, indexed as `graph.boxes`; a box past its end throws
     /// off none.
-    pub drives: &'a [f32],
+    pub drives: &'a [meters::Drive],
 }
 
 /// A wire being drawn from an output to the pointer.
@@ -135,13 +135,15 @@ impl Scene<'_> {
     fn sparks(&self, painter: &Painter, rect: Rect, bolts: meters::Bolts, scheme: &theme::Scheme) {
         let size = spark_size(self.camera.zoom) * bolts.scale;
         let corner = self.at(rect.right_top());
-        let fan: &[f32] = match bolts.count {
-            0 => &[],
-            1 => &[0.0],
-            2 => &[-30.0, 30.0],
-            _ => &[-30.0, 0.0, 30.0],
-        };
-        for &degrees in fan {
+        // One bolt stands straight up, two take the outer places, three all of them.
+        let fan = [-30.0_f32, 0.0, 30.0].into_iter().filter(|&degrees| {
+            if degrees == 0.0 {
+                bolts.count % 2 == 1
+            } else {
+                bolts.count >= 2
+            }
+        });
+        for degrees in fan {
             let angle = degrees.to_radians();
             let out = Vec2::new(angle.sin(), -angle.cos());
             let at = corner + out * (size * SPARK_OUT);
@@ -319,7 +321,7 @@ impl Scene<'_> {
                 meters::paint(painter, bars, &slots, visuals);
                 let named = slots.len() > 1;
                 meters::describe(painter.ctx(), bars, address, &slots, named);
-                let drive = self.drives.get(i).copied().unwrap_or(0.0);
+                let drive = self.drives.get(i).copied().unwrap_or_default();
                 if ink.pen.detail == Detail::Full {
                     self.sparks(painter, rect, meters::bolts(drive), scheme);
                 }
@@ -675,7 +677,7 @@ mod tests {
 
     /// The shapes `graph` paints at `rects`, at `zoom`, nothing selected, in the light scheme.
     fn painted(graph: &Graph, rects: &[Rect], levels: &[Vec<PortLevel>], zoom: f32) -> Vec<Shape> {
-        let drives: Vec<f32> = (graph.boxes.iter().zip(levels))
+        let drives: Vec<meters::Drive> = (graph.boxes.iter().zip(levels))
             .map(|(b, levels)| meters::drive(&meters::slots(&b.outputs, levels)))
             .collect();
         let scene = Scene {
@@ -800,17 +802,23 @@ mod tests {
 
     #[test]
     fn the_bolts_stand_clear_of_one_another() {
-        let fans: [(f32, &[f32]); 3] = [
-            (-40.0, &[0.0]),
-            (-30.0, &[-30.0, 30.0]),
-            (-12.0, &[-30.0, 0.0, 30.0]),
+        // Each level's bolts, by the degrees they are fanned at.
+        let fans: [(f32, [Option<f32>; 3]); 3] = [
+            (-40.0, [None, Some(0.0), None]),
+            (-30.0, [Some(-30.0), None, Some(30.0)]),
+            (-12.0, [Some(-30.0), Some(0.0), Some(30.0)]),
         ];
         for (zoom, (dbfs, fan)) in [0.42, 0.5, 1.0]
             .into_iter()
             .flat_map(|zoom| fans.map(|fan| (zoom, fan)))
         {
             let fills = bolts(PortKind::Signal, &at_level(dbfs), zoom);
-            assert_eq!(fills.len(), fan.len(), "at zoom {zoom}, {dbfs} dBFS");
+            let fan = fan.into_iter().flatten();
+            assert_eq!(
+                fills.len(),
+                fan.clone().count(),
+                "at zoom {zoom}, {dbfs} dBFS"
+            );
             let outlines: Vec<Vec<Pos2>> = (fills.iter())
                 .map(|m| m.vertices.iter().map(|v| v.pos).collect())
                 .collect();

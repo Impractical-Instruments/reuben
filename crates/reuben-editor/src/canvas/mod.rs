@@ -942,7 +942,7 @@ impl Canvas {
     /// What each drawn box's bolts show at `now`, `read` being its levels, indexed as the drawn
     /// document's boxes; and whether any is still falling back. A falling box needs frames of its
     /// own: the meter poll that wakes the window slows once the engine stops.
-    fn bolt_drives(&mut self, read: &[Vec<PortLevel>], now: f64) -> (Vec<f32>, bool) {
+    fn bolt_drives(&mut self, read: &[Vec<PortLevel>], now: f64) -> (Vec<meters::Drive>, bool) {
         let Some(Ok(doc)) = &self.loaded else {
             self.released.clear();
             return (Vec::new(), false);
@@ -950,10 +950,10 @@ impl Canvas {
         // Rebuilt each frame, so a box gone from the document takes its entry with it.
         let mut last = std::mem::take(&mut self.released);
         let mut falling = false;
-        let drives: Vec<f32> = (doc.graph.boxes.iter().enumerate())
+        let drives: Vec<meters::Drive> = (doc.graph.boxes.iter().enumerate())
             .map(|(i, b)| {
                 let Item::Node(address) = &b.item else {
-                    return 0.0;
+                    return meters::Drive::default();
                 };
                 let levels = read.get(i).map_or(&[][..], Vec::as_slice);
                 let target = meters::drive(&meters::slots(&b.outputs, levels));
@@ -1062,14 +1062,14 @@ mod tests {
             read
         };
         let (drives, falling) = canvas.bolt_drives(&at(0.0), 1.0);
-        assert_eq!((drives[i], falling), (1.0, false), "a clip, at once");
+        assert_eq!((drives[i].0, falling), (1.0, false), "a clip, at once");
         let (drives, falling) = canvas.bolt_drives(&[], 1.5);
         assert!(falling, "still falling back");
-        assert!((drives[i] - 0.5).abs() < 1e-6, "{}", drives[i]);
-        assert!(drives.iter().enumerate().all(|(j, d)| j == i || *d == 0.0));
+        assert!((drives[i].0 - 0.5).abs() < 1e-6, "{:?}", drives[i]);
+        assert!(drives.iter().enumerate().all(|(j, d)| j == i || d.0 == 0.0));
         let (drives, falling) = canvas.bolt_drives(&[], 2.5);
         assert_eq!(
-            (drives[i], falling),
+            (drives[i].0, falling),
             (0.0, false),
             "gone out, so no more frames"
         );
@@ -1078,12 +1078,12 @@ mod tests {
         canvas.bolt_drives(&at(0.0), 3.0);
         canvas.reload(&path.display().to_string(), &read(&path));
         let (drives, falling) = canvas.bolt_drives(&[], 3.25);
-        assert!(falling && drives[i] > 0.7, "{}", drives[i]);
+        assert!(falling && drives[i].0 > 0.7, "{:?}", drives[i]);
 
         // Another document's box at the same address starts dark.
         canvas.reload("another", &read(&path));
         let (drives, falling) = canvas.bolt_drives(&[], 3.3);
-        assert_eq!((drives[i], falling), (0.0, false), "{}", drives[i]);
+        assert_eq!((drives[i].0, falling), (0.0, false), "{:?}", drives[i]);
     }
 
     /// The server a canvas asks while no engine is running.
