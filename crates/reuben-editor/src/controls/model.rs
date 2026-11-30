@@ -29,7 +29,6 @@ pub(super) const SELECTOR: &str = "selector";
 pub struct Panel {
     /// In reading order: row by row, then left to right.
     pub controls: Vec<Control>,
-    /// The grid's width in cells.
     pub cols: usize,
     /// Everything resolving the panel skipped or adjusted, in the order it happened.
     pub warnings: Vec<String>,
@@ -41,7 +40,6 @@ pub struct Control {
     /// The interface input's name. Several controls may share one.
     pub bind: String,
     pub label: String,
-    /// Where on the panel's grid it is drawn.
     pub cells: Cells,
     pub kind: Kind,
 }

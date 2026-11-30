@@ -25,8 +25,9 @@ pub use midi::{check_midi_control, MidiKind, MidiRoute, MidiSource, Scale};
 pub use pattern::{NumberPattern, NumberSet, PatternError};
 pub use screen::{
     check_screen_control, check_screen_doc, clamp, default_label, is_covers_no_cell,
-    is_no_place_on_the_grid, is_past_the_right_edge, picks_a_variant, place, takes_a_value, Moved,
-    Placed, Placement, ScreenControl, COVERS_NO_CELL, NO_PLACE_ON_THE_GRID, PAST_THE_RIGHT_EDGE,
+    is_no_place_on_the_grid, is_past_the_right_edge, is_skipped_takes_a_cell, picks_a_variant,
+    place, takes_a_value, Moved, Placed, Placement, ScreenControl, COVERS_NO_CELL,
+    NO_PLACE_ON_THE_GRID, PAST_THE_RIGHT_EDGE, SKIPPED_TAKES_A_CELL,
 };
 
 /// The one `surface_version` this reader knows.
