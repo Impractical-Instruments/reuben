@@ -186,9 +186,14 @@ impl MidiMap {
 
     /// Take in what the server answered `action`.
     pub fn answered(&mut self, action: &Action, result: &Result<EditResult, Refusal>) {
+        self.answered_at(action.row(), result);
+    }
+
+    /// Take in what the server answered an edit of `row`, or of the map as a whole for `None`.
+    pub fn answered_at(&mut self, row: Option<usize>, result: &Result<EditResult, Refusal>) {
         let missing = self.view().is_some_and(|view| !view.exists);
         self.created = missing && matches!(result, Ok(edit) if edit.written);
-        self.refuse(not_written(result).map(|why| (action.row(), why)));
+        self.refuse(not_written(result).map(|why| (row, why)));
     }
 
     /// Hold `refused` in place of the last refusal. A row whose refusal goes shows the map again:

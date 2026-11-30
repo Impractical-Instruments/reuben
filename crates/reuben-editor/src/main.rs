@@ -54,13 +54,13 @@ use crate::appearance::Appearance;
 use crate::audio::AudioSettings;
 use crate::canvas::Canvas;
 use crate::config::ConfigDir;
-use crate::controls::Controls;
+use crate::controls::{Controls, Learning, MidiAsk, MidiTags};
 use crate::engine::{Engine, Level};
 use crate::follow::Follow;
 use crate::held_swap::HeldSwaps;
 use crate::inspector::Inspector;
 use crate::meter_strip::MeterStrip;
-use crate::midi_learn::{MidiLearn, Outcome};
+use crate::midi_learn::{MidiLearn, Origin, Outcome};
 use crate::midi_map::MidiMap;
 use crate::pattern::PatternPanel;
 use crate::session::{Session, Status, TrailAsk};
@@ -612,6 +612,44 @@ impl Editor {
         }
     }
 
+    /// Make what a control's menu on the Controls panel asked of MIDI learn.
+    fn midi_ask(&mut self, ctx: &egui::Context, ask: MidiAsk) {
+        match ask {
+            MidiAsk::Learn(bind) => self.learn.arm(&bind, Origin::Control),
+            MidiAsk::Disarm => self.learn.disarm(),
+            MidiAsk::Unlearn(index) => self.midi_map_write(ctx, &midi_map::Action::Remove(index)),
+            MidiAsk::UnlearnAll(indices) => self.unlearn_all(ctx, indices),
+        }
+    }
+
+    /// Remove the MIDI map's rows at `indices` as one undo step: highest first, so each index
+    /// still names the row it did when asked, and the first guarded by the hash the map was read
+    /// at.
+    fn unlearn_all(&mut self, ctx: &egui::Context, mut indices: Vec<usize>) {
+        indices.sort_unstable_by(|a, b| b.cmp(a));
+        indices.dedup();
+        let (false, Some(session), Some(map)) =
+            (indices.is_empty(), &mut self.session, self.midi_map.view())
+        else {
+            return;
+        };
+        let (source, expect) = (map.source.clone(), map.hash.clone());
+        let top = session.top().to_string();
+        let channel = || self.engine.channel();
+        let verbs = (indices.iter())
+            .map(|&index| {
+                let verb = midi_map::verb(&top, &midi_map::Action::Remove(index));
+                Box::new(verb) as Box<dyn FnOnce(Option<String>) -> edit::Verb>
+            })
+            .collect();
+        let result = edit::write_chain_to(session, &channel, &source, expect, verbs);
+        // The map's, not a row's: the result does not say which remove the chain stopped at.
+        self.midi_map.answered_at(None, &result);
+        // Whatever came of it: a chain stopped part-way still wrote the removes before it.
+        self.midi_map.reload(Some(&top), &channel);
+        ctx.request_repaint();
+    }
+
     /// Write the edit asked of the MIDI map table to the map of the open instrument.
     fn midi_map_write(&mut self, ctx: &egui::Context, action: &midi_map::Action) {
         let (Some(session), Some(map)) = (&mut self.session, self.midi_map.view()) else {
@@ -631,6 +669,30 @@ impl Editor {
         self.midi_map.reload(Some(&top), &channel);
         ctx.request_repaint();
     }
+}
+
+/// The routes of `map`, as tags per interface input they drive.
+fn midi_tags(map: &midi_map::MidiMapModel) -> MidiTags {
+    let mut tags = MidiTags::new();
+    for row in &map.rows {
+        if let Some(midi) = &row.midi {
+            let entry = tags.entry(row.bind.clone()).or_default();
+            entry.push((row.index, controls::tag(midi)));
+        }
+    }
+    tags
+}
+
+/// What learn shows on the Controls panel: the prompt of whatever input is armed, wherever it was
+/// armed from, and a learn's note only where it was armed from that control.
+fn learning(learn: &MidiLearn) -> Option<Learning<'_>> {
+    let (bind, origin) = learn.prompt_target()?;
+    let armed = learn.armed().is_some();
+    if !armed && *origin != Origin::Control {
+        return None;
+    }
+    let text = learn.prompt()?;
+    Some(Learning { bind, text, armed })
 }
 
 /// Draw the engine's report lines, each in the color of its level; `bounded` scrolls them past a
@@ -720,13 +782,17 @@ impl eframe::App for Editor {
         // loaded.
         if !start_screen {
             let meters = &mut self.meters;
-            if !self
-                .controls
-                .show(ui, &self.engine, |ui| meter_strip::show(ui, meters))
-            {
+            let tags = midi_tags(self.midi_map.model());
+            let learning = learning(&self.learn);
+            if !self.controls.show(ui, &self.engine, &tags, learning, |ui| {
+                meter_strip::show(ui, meters)
+            }) {
                 egui::Panel::bottom("meters").show(ui, |ui| meter_strip::show(ui, meters));
             }
             self.surface_edit(ui);
+            if let Some(ask) = self.controls.take_midi_ask() {
+                self.midi_ask(ui.ctx(), ask);
+            }
         }
         // Whether or not it is shown: a save's sends land, and the file follows the instrument.
         (self.pattern).instrument(self.session.as_ref().map(Session::top));

@@ -236,7 +236,15 @@ pub fn grid(
             ui.visuals_mut().disabled_alpha = if ghost { GHOST_ALPHA } else { 1.0 };
             ui.disable();
             let mut low_key = low_key;
-            view::drawn_in(ui, grid.min, index, control, &mut setting, &mut low_key);
+            view::drawn_in(
+                ui,
+                grid.min,
+                index,
+                control,
+                &mut setting,
+                &mut low_key,
+                |_| {},
+            );
         });
 
         let rect = view::cell_rect(grid.min, control.cells);

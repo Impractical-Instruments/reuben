@@ -6,12 +6,15 @@ use reuben_api::engine::ControlSendMessage;
 use reuben_api::surface::Cells;
 
 use super::model::{self, Control, Gesture, Kind, Panel, Shape, BLACK_DEPTH};
-use super::Setting;
+use super::{Learning, MidiAsk, MidiTags, Setting};
 use crate::{ink, theme};
 
 pub(super) const CELL_WIDTH: f32 = 72.0;
-/// One cell of the panel's grid: room for a knob with its label and readout, and a margin.
-pub(super) const GRID_CELL: Vec2 = Vec2::new(CELL_WIDTH + 2.0 * CELL_MARGIN, 84.0);
+/// One cell of the panel's grid: room for a knob with its label and readout, the tag line under
+/// it, and a margin.
+pub(super) const GRID_CELL: Vec2 = Vec2::new(CELL_WIDTH + 2.0 * CELL_MARGIN, 84.0 + TAG_LINE);
+/// One line of small text and the spacing above it, as the theme sets them, with a little spare.
+const TAG_LINE: f32 = 16.0;
 const CELL_MARGIN: f32 = 4.0;
 const SLIDER_LENGTH: f32 = 96.0;
 const KNOB_DIAMETER: f32 = 40.0;
@@ -71,14 +74,17 @@ pub fn warnings(ui: &mut egui::Ui, warnings: &[String]) {
     }
 }
 
-/// Draw every control in its cells of the panel's grid, in reading order, and return what the
-/// player's gestures this frame send, in order.
+/// Draw every control in its cells of the panel's grid, in reading order, each with its tags from
+/// `midi` and its menu; return what the player's gestures this frame send, in order, and what was
+/// asked of MIDI learn.
 pub fn panel(
     ui: &mut egui::Ui,
     panel: &Panel,
     settings: &mut [Setting],
     low_key: &mut u8,
-) -> Vec<ControlSendMessage> {
+    midi: &MidiTags,
+    learning: Option<&Learning>,
+) -> (Vec<ControlSendMessage>, Option<MidiAsk>) {
     if panel.controls.is_empty() {
         ui.weak("This panel has no controls.");
     }
@@ -88,11 +94,102 @@ pub fn panel(
     );
     let (grid, _) = ui.allocate_exact_size(size, Sense::hover());
     let mut messages = Vec::new();
+    let mut asked = None;
     for (index, control) in panel.controls.iter().enumerate() {
-        let gestures = drawn_in(ui, grid.min, index, control, &mut settings[index], low_key);
+        let tags = midi.get(&control.bind).map_or(&[][..], Vec::as_slice);
+        let learning = learning.filter(|learning| learning.bind == control.bind);
+        let setting = &mut settings[index];
+        let gestures = drawn_in(ui, grid.min, index, control, setting, low_key, |ui| {
+            tag_area(ui, tags, learning)
+        });
         messages.extend(gestures.into_iter().filter_map(|g| control.message(g)));
+        let rect = cell_rect(grid.min, control.cells);
+        asked = asked.or(menu(ui, index, rect, &control.bind, tags, learning));
     }
-    messages
+    (messages, asked)
+}
+
+/// One line under a control, which its cell has room for: the prompt while its input is armed, the
+/// note the last learn left on it, or else its routes' tags. Tags that do not fit show as the first
+/// and a count of the rest. Hovering shows every tag.
+fn tag_area(ui: &mut egui::Ui, tags: &[(usize, String)], learning: Option<&Learning>) {
+    let small = |text: &str| egui::RichText::new(text).small().weak();
+    let all = (tags.iter().map(|(_, tag)| tag.as_str()))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if let Some(learning) = learning {
+        let shown = ui.add(egui::Label::new(small(&learning.text)).truncate());
+        if !all.is_empty() {
+            shown.on_hover_text(all);
+        }
+        return;
+    }
+    let Some((_, first)) = tags.first() else {
+        return;
+    };
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let width = (ui.painter())
+        .layout_no_wrap(all.clone(), font, egui::Color32::PLACEHOLDER)
+        .size()
+        .x;
+    let text = match tags.len() > 1 && width > ui.available_width() {
+        true => format!("{first} +{}", tags.len() - 1),
+        false => all.clone(),
+    };
+    let shown = ui.add(egui::Label::new(small(&text)).truncate());
+    if text != all {
+        shown.on_hover_text(all);
+    }
+}
+
+/// The play-mode menu of the control driving `bind`, whose cells are `rect`: opened by a
+/// right-click anywhere in them, and closed while `ui` is disabled, as the controls are with no
+/// engine to send to. A control's own widgets take the click, so the menu reads the pointer rather
+/// than a response of its own.
+fn menu(
+    ui: &egui::Ui,
+    salt: usize,
+    rect: Rect,
+    bind: &str,
+    tags: &[(usize, String)],
+    learning: Option<&Learning>,
+) -> Option<MidiAsk> {
+    let clicked = ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.secondary_clicked());
+    let command = match (ui.is_enabled(), clicked) {
+        (false, _) => Some(egui::SetOpenCommand::Bool(false)),
+        (true, true) => Some(egui::SetOpenCommand::Bool(true)),
+        (true, false) => None,
+    };
+    let id = ui.id().with(("midi_menu", salt));
+    let anchor = egui::PopupAnchor::PointerFixed;
+    let mut asked = None;
+    egui::Popup::new(id, ui.ctx().clone(), anchor, ui.layer_id())
+        .kind(egui::PopupKind::Menu)
+        .layout(egui::Layout::top_down_justified(egui::Align::Min))
+        .style(egui::containers::menu::menu_style)
+        .open_memory(command)
+        .show(|ui| {
+            if learning.is_some_and(|learning| learning.armed) {
+                if ui.button("Stop learning").clicked() {
+                    asked = Some(MidiAsk::Disarm);
+                }
+            } else if ui.button("Learn MIDI…").clicked() {
+                asked = Some(MidiAsk::Learn(bind.to_string()));
+            }
+            if tags.is_empty() {
+                return;
+            }
+            ui.separator();
+            for (index, tag) in tags {
+                if ui.button(format!("Unlearn {tag}")).clicked() {
+                    asked = Some(MidiAsk::Unlearn(*index));
+                }
+            }
+            if ui.button("Unlearn all").clicked() {
+                asked = Some(MidiAsk::UnlearnAll(tags.iter().map(|(i, _)| *i).collect()));
+            }
+        });
+    asked
 }
 
 /// Where `cells` of a grid whose top-left corner is at `origin` are drawn, inside their margin.
@@ -104,8 +201,22 @@ pub(super) fn cell_rect(origin: egui::Pos2, cells: Cells) -> Rect {
     .shrink(CELL_MARGIN)
 }
 
-/// `control` drawn in its cells of a grid whose top-left corner is at `origin`, in a child of `ui`
-/// salted with `salt`; the gestures made on it.
+/// `cells` of a grid whose top-left corner is at `origin`, inside their margin, split into the
+/// control's body and the tag strip along its bottom.
+pub(super) fn body_and_strip(origin: egui::Pos2, cells: Cells) -> (Rect, Rect) {
+    let rect = cell_rect(origin, cells);
+    let split = rect.max.y - TAG_LINE;
+    let body = Rect::from_min_max(rect.min, egui::pos2(rect.max.x, split));
+    let strip = Rect::from_min_max(egui::pos2(rect.min.x, split), rect.max);
+    (body, strip)
+}
+
+/// `control` drawn in the body of its cells of a grid whose top-left corner is at `origin`, in a
+/// child of `ui` salted with `salt`, with `under` drawn in the tag strip below it; the gestures
+/// made on it.
+///
+/// The strip is kept in edit mode too, where nothing draws in it, so the arranged grid is laid out
+/// as it plays.
 pub(super) fn drawn_in(
     ui: &mut egui::Ui,
     origin: egui::Pos2,
@@ -113,17 +224,21 @@ pub(super) fn drawn_in(
     control: &Control,
     setting: &mut Setting,
     low_key: &mut u8,
+    under: impl FnOnce(&mut egui::Ui),
 ) -> Vec<Gesture> {
     let cells = control.cells;
-    let mut cell = ui.new_child(
+    let (body, strip) = body_and_strip(origin, cells);
+    let child = |rect: Rect| {
         egui::UiBuilder::new()
-            .id_salt(salt)
-            .max_rect(cell_rect(origin, cells))
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-    );
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min))
+    };
     // A fader taller than it is wide stands upright.
     let upright = cells.h > cells.w;
-    draw(&mut cell, control, setting, upright, low_key)
+    let mut cell = ui.new_child(child(body).id_salt(salt));
+    let gestures = draw(&mut cell, control, setting, upright, low_key);
+    under(&mut ui.new_child(child(strip).id_salt(("tags", salt))));
+    gestures
 }
 
 pub(super) fn draw(
@@ -747,6 +862,192 @@ mod tests {
             flatten(&clipped.shape, &mut out);
         }
         out
+    }
+
+    /// Every control kind, in the cells it is given by default or commonly, with a name for it.
+    fn every_kind() -> Vec<(&'static str, Kind, Cells)> {
+        let one = Cells::new([0, 0], [1, 1]);
+        vec![
+            ("knob", value_kind(Shape::Radial, 0.0, 1.0, 0.5, false), one),
+            ("fader", value_kind(Shape::Fader, 0.0, 1.0, 0.5, false), one),
+            (
+                "upright fader",
+                value_kind(Shape::Fader, 0.0, 1.0, 0.5, false),
+                Cells::new([0, 0], [1, 2]),
+            ),
+            ("toggle", Kind::Toggle { rest: false }, one),
+            (
+                "note toggle",
+                Kind::NoteToggle {
+                    note: 60.0,
+                    velocity: 1.0,
+                },
+                one,
+            ),
+            ("chord button", Kind::ChordButton { degree: 0 }, one),
+            (
+                "choice",
+                Kind::Choice {
+                    variants: vec!["Lp".to_string(), "Hp".to_string()],
+                    rest: 0,
+                },
+                one,
+            ),
+            ("keyboard", Kind::Keyboard, Cells::new([0, 0], [8, 1])),
+        ]
+    }
+
+    /// The bounds of every shape one frame painted.
+    fn painted(shapes: &[egui::epaint::ClippedShape]) -> Vec<Rect> {
+        shapes
+            .iter()
+            .map(|clipped| clipped.shape.visual_bounding_rect())
+            .filter(|bounds| bounds.is_positive())
+            .collect()
+    }
+
+    /// `kind` drawn in `cells` through [`drawn_in`], in the editor's own fonts and style, with
+    /// `under` in its tag strip; what the last frame painted.
+    fn drawn_with(kind: &Kind, cells: Cells, under: impl Fn(&mut egui::Ui)) -> Vec<Rect> {
+        let control = Control {
+            bind: "x".to_string(),
+            label: "X".to_string(),
+            cells,
+            kind: kind.clone(),
+        };
+        let mut setting = Setting::at_rest(&control);
+        let mut low_key = 48;
+        let ctx = egui::Context::default();
+        theme::install(&ctx, egui::ThemePreference::Light);
+        let mut shapes = Vec::new();
+        // The fonts land on the first frame; the second lays out in them.
+        for _ in 0..2 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 600.0))),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                drawn_in(
+                    ui,
+                    Pos2::ZERO,
+                    0,
+                    &control,
+                    &mut setting,
+                    &mut low_key,
+                    &under,
+                );
+            });
+            shapes = painted(&output.shapes);
+            output.drop_without_applying_deltas();
+        }
+        shapes
+    }
+
+    #[test]
+    fn the_tag_area_fits_inside_its_cell() {
+        // Half a point of give for strokes and text that round outward.
+        const GIVE: f32 = 0.5;
+        let note = Learning {
+            bind: "x",
+            text: "already mapped".to_string(),
+            armed: false,
+        };
+        let two = [(0, "CC74 ch1".to_string()), (1, "CC20 ch2".to_string())];
+        // Too wide for one line in any one-column cell: collapses to the first and `+2`.
+        let collapsed = [
+            (0, "CC70-79 ch1-16".to_string()),
+            (1, "CC100-119 ch*".to_string()),
+            (2, "Pressure ch16".to_string()),
+        ];
+        for (name, kind, cells) in every_kind() {
+            let (body, strip) = body_and_strip(Pos2::ZERO, cells);
+            let bare = drawn_with(&kind, cells, |_| {});
+            for &bounds in &bare {
+                assert!(
+                    body.expand(GIVE).contains_rect(bounds),
+                    "the {name} paints {bounds:?}, outside its body {body:?}"
+                );
+            }
+            let areas = [
+                ("two tags", &two[..], None),
+                ("collapsed tags", &collapsed[..], None),
+                ("a note", &two[..], Some(&note)),
+            ];
+            for (what, tags, learning) in areas {
+                let mut area = Rect::NOTHING;
+                let under = |ui: &mut egui::Ui| {
+                    tag_area(ui, tags, learning);
+                };
+                // What the tag area added to what the control paints on its own.
+                for bounds in drawn_with(&kind, cells, under) {
+                    if !bare.contains(&bounds) {
+                        area = area.union(bounds);
+                    }
+                }
+                assert!(
+                    area.is_positive(),
+                    "the {name} with {what} drew no tag line"
+                );
+                assert!(
+                    strip.expand(GIVE).contains_rect(area),
+                    "the {name}'s tag line with {what} paints {area:?}, outside {strip:?}"
+                );
+            }
+        }
+    }
+
+    /// Right-click the middle of a one-knob panel, drawn enabled or not; whether a menu opened.
+    fn right_click_opens_a_menu(enabled: bool) -> bool {
+        let control = Control {
+            bind: "x".to_string(),
+            label: "X".to_string(),
+            cells: Cells::new([0, 0], [1, 1]),
+            kind: value_kind(Shape::Radial, 0.0, 1.0, 0.5, false),
+        };
+        let panel = Panel {
+            controls: vec![control.clone()],
+            cols: 1,
+            warnings: Vec::new(),
+        };
+        let mut settings = vec![Setting::at_rest(&control)];
+        let mut low_key = 48;
+        let ctx = egui::Context::default();
+        let at = cell_rect(Pos2::ZERO, control.cells).center();
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::default(),
+        };
+        let frames = [
+            vec![Event::PointerMoved(at)],
+            vec![press(true), press(false)],
+            Vec::new(),
+        ];
+        for events in frames {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 400.0))),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                ui.add_enabled_ui(enabled, |ui| {
+                    let tags = MidiTags::new();
+                    super::panel(ui, &panel, &mut settings, &mut low_key, &tags, None)
+                });
+            });
+            output.drop_without_applying_deltas();
+        }
+        egui::Popup::is_any_open(&ctx)
+    }
+
+    #[test]
+    fn a_disabled_panel_opens_no_midi_menu() {
+        assert!(
+            right_click_opens_a_menu(true),
+            "the enabled panel's menu opens"
+        );
+        assert!(!right_click_opens_a_menu(false));
     }
 
     #[test]

@@ -32,14 +32,14 @@ mod editing;
 mod model;
 mod view;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use eframe::egui;
 use reuben_agent_tools::names;
 use reuben_api::authoring::{Boundary, DescribeBoundary, DescribeInstrumentSurface, SurfaceView};
 use reuben_api::engine::{call_tool, Channel, Event};
-use reuben_api::surface::{SurfaceDoc, SurfaceKind};
+use reuben_api::surface::{MidiKind, MidiSource, SurfaceDoc, SurfaceKind};
 
 use self::arrange::Arranging;
 pub use self::editing::Write;
@@ -51,6 +51,46 @@ use crate::surface_edit::Action;
 
 /// The lowest key the on-screen keyboard starts on: C3.
 const DEFAULT_LOW_KEY: u8 = 48;
+
+/// The MIDI map's routes per bound interface input, as tags: (row index, tag text), in map order.
+pub type MidiTags = BTreeMap<String, Vec<(usize, String)>>;
+
+/// `source` as a controller's own panel would print it; a pattern is shown as written.
+pub fn tag(source: &MidiSource) -> String {
+    let channel = &source.channel;
+    match source.kind {
+        MidiKind::Cc => {
+            let cc = source.cc.as_ref().map(ToString::to_string);
+            format!("CC{} ch{channel}", cc.unwrap_or_default())
+        }
+        MidiKind::Note => format!("Notes ch{channel}"),
+        MidiKind::Bend => format!("Bend ch{channel}"),
+        MidiKind::Pressure => format!("Pressure ch{channel}"),
+        MidiKind::Program => format!("Prog ch{channel}"),
+    }
+}
+
+/// What the player asked of MIDI learn from a control's menu, for the editor to make.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MidiAsk {
+    /// Arm this interface input, to append the route learned.
+    Learn(String),
+    Disarm,
+    /// Remove the MIDI map's row at this index.
+    Unlearn(usize),
+    /// Remove each of these rows, as one undo step.
+    UnlearnAll(Vec<usize>),
+}
+
+/// What MIDI learn shows on a control: the interface input it is for, the text its tag area shows
+/// in place of the tags, and whether that input is armed now rather than left a note by the last
+/// learn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Learning<'a> {
+    pub bind: &'a str,
+    pub text: String,
+    pub armed: bool,
+}
 
 /// A panel and where it came from.
 #[derive(Debug)]
@@ -223,6 +263,7 @@ pub struct Controls {
     created: bool,
     /// The write edit mode asked for this frame, for the editor to make.
     asked: Option<Write>,
+    midi_ask: Option<MidiAsk>,
 }
 
 /// The live values the engine replaced with the document's since the panel was built, as its
@@ -283,6 +324,7 @@ impl Controls {
             refused: None,
             created: false,
             asked: None,
+            midi_ask: None,
         }
         .drafted()
     }
@@ -411,12 +453,15 @@ impl Controls {
     }
 
     /// Draw the panel along the bottom of `ui`, with `beside` down its right edge, and send what
-    /// the player did to `engine`. Draws nothing when no instrument is open, and returns whether it
-    /// drew.
+    /// the player did to `engine`. In play mode each control shows its tags from `midi`, or what
+    /// `learning` says in their place. Draws nothing when no instrument is open, and returns
+    /// whether it drew.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         engine: &Engine,
+        midi: &MidiTags,
+        learning: Option<Learning>,
         beside: impl FnOnce(&mut egui::Ui),
     ) -> bool {
         self.heard();
@@ -545,16 +590,19 @@ impl Controls {
                 if let Some(e) = &self.send_error {
                     ui.colored_label(ui.visuals().error_fg_color, format!("send failed: {e}"));
                 }
-                let messages = egui::ScrollArea::both()
+                let (messages, midi_ask) = egui::ScrollArea::both()
                     .auto_shrink(false)
                     .show(ui, |ui| {
                         view::warnings(ui, &loaded.panel.warnings);
                         ui.add_enabled_ui(live.is_some(), |ui| {
-                            view::panel(ui, &loaded.panel, &mut self.settings, &mut self.low_key)
+                            let (settings, low_key) = (&mut self.settings, &mut self.low_key);
+                            let learning = learning.as_ref();
+                            view::panel(ui, &loaded.panel, settings, low_key, midi, learning)
                         })
                         .inner
                     })
                     .inner;
+                self.midi_ask = midi_ask;
                 if let Some(live) = &live {
                     let mut messages = messages;
                     for at in std::mem::take(&mut self.resend) {
@@ -577,6 +625,11 @@ impl Controls {
     /// The write edit mode asked for since the last call, for the editor to make.
     pub fn take_asked(&mut self) -> Option<Write> {
         self.asked.take()
+    }
+
+    /// What a control's menu asked of MIDI learn since the last call, for the editor to make.
+    pub fn take_midi_ask(&mut self) -> Option<MidiAsk> {
+        self.midi_ask.take()
     }
 
     /// Whether the surface doc of the open instrument the server names `top` exists now, read
@@ -657,6 +710,23 @@ mod tests {
     }
 
     const HANG_SECS: u64 = 20;
+
+    #[test]
+    fn tags_read_like_hardware() {
+        use reuben_api::surface::{MidiKind, MidiSource, NumberPattern};
+        let source = |kind, channel, cc: Option<NumberPattern>| MidiSource { kind, channel, cc };
+        let n = NumberPattern::Number;
+        assert_eq!(tag(&source(MidiKind::Cc, n(1), Some(n(74)))), "CC74 ch1");
+        assert_eq!(tag(&source(MidiKind::Note, n(1), None)), "Notes ch1");
+        assert_eq!(tag(&source(MidiKind::Bend, n(2), None)), "Bend ch2");
+        assert_eq!(tag(&source(MidiKind::Pressure, n(1), None)), "Pressure ch1");
+        assert_eq!(tag(&source(MidiKind::Program, n(1), None)), "Prog ch1");
+        let pattern = |text: &str| NumberPattern::Pattern(text.to_string());
+        assert_eq!(
+            tag(&source(MidiKind::Cc, pattern("*"), Some(pattern("70-79")))),
+            "CC70-79 ch*"
+        );
+    }
 
     fn repo() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -1147,6 +1217,7 @@ mod reload_tests {
             refused: None,
             created: false,
             asked: None,
+            midi_ask: None,
         }
     }
 
