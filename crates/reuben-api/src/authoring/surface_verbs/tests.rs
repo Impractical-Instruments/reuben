@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 
 use crate::authoring::*;
 use crate::surface::{
-    is_no_place_on_the_grid, render_surface, surface_hash, SurfaceDoc, SurfaceKind,
+    is_no_place_on_the_grid, is_skipped_takes_a_cell, render_surface, surface_hash, SurfaceDoc,
+    SurfaceKind,
 };
 
 /// Sources are exact keys. An instrument `<stem>.json` keeps its surface docs at
@@ -743,6 +744,7 @@ fn a_widget_change_whose_footprint_does_not_fit_is_refused() {
         assert!(!result.written, "{result:?}");
         let message = &result.report.errors[0].message;
         assert!(is_no_place_on_the_grid(message), "{message}");
+        assert!(!is_skipped_takes_a_cell(message), "{message}");
         assert!(message.contains("overlaps"), "{message}");
         assert!(
             !message.contains("skipped"),
@@ -800,6 +802,320 @@ fn a_control_already_off_the_grid_does_not_block_an_edit_to_another() {
         set_screen(json!({"bind": "mode", "label": "Mode"}), Some(1)),
     );
     assert!(!result.written, "the overlapping control itself is refused");
+}
+
+fn place(index: usize, at: Value, span: Option<Value>) -> Value {
+    let mut args = json!({"source": "synth.json", "surface": "screen", "index": index, "at": at});
+    if let Some(span) = span {
+        args["span"] = span;
+    }
+    args
+}
+
+const PLACE: &str = "place_instrument_surface_control";
+
+#[test]
+fn place_on_free_cells_moves_only_the_placed_control() {
+    let store = store();
+    put_screen(
+        &store,
+        json!([
+            {"bind": "cutoff", "at": [0, 0]},
+            {"bind": "mode", "at": [1, 0]},
+            {"bind": "cutoff", "widget": "radial", "at": [2, 0]}
+        ]),
+    );
+    let called = call(PLACE, place(1, json!([3, 1]), None), &store).expect("an edit");
+    assert_eq!(
+        called.kind,
+        CallKind::Edit {
+            source: SCREEN.to_string()
+        }
+    );
+    let result: EditResult = serde_json::from_value(called.output).unwrap();
+    assert!(result.written, "{result:?}");
+    let doc = screen(&store);
+    assert_eq!(ats(&doc), [Some([0, 0]), Some([3, 1]), Some([2, 0])]);
+    assert_eq!(result.hash, surface_hash(&doc));
+    assert_eq!(result.notes, ["control 1 moved from 1,0 to 3,1"]);
+    assert_eq!(result.zoom, render_surface(&doc, SurfaceKind::Screen));
+}
+
+#[test]
+fn place_on_an_occupied_cell_reflows_and_reports_every_move() {
+    let store = store();
+    put_screen(
+        &store,
+        json!([
+            {"bind": "mode", "at": [0, 0]},
+            {"bind": "cutoff", "at": [1, 0]},
+            {"bind": "cutoff", "widget": "radial", "at": [1, 2]},
+            {"bind": "cutoff", "widget": "radial", "at": [3, 3]}
+        ]),
+    );
+    let result = edit(&store, PLACE, place(0, json!([1, 0]), None));
+    assert!(result.written, "{result:?}");
+    assert_eq!(
+        ats(&screen(&store)),
+        [Some([1, 0]), Some([1, 1]), Some([1, 3]), Some([3, 3])],
+        "the fader moves just clear of it, and the radial below it clears the fader"
+    );
+    assert_eq!(
+        result.notes,
+        [
+            "control 0 moved from 0,0 to 1,0",
+            "control 1 moved from 1,0 to 1,1",
+            "control 2 moved from 1,2 to 1,3",
+        ]
+    );
+}
+
+#[test]
+fn a_span_given_becomes_the_override_and_one_left_out_keeps_the_footprint() {
+    let store = store();
+    put_screen(
+        &store,
+        json!([{"bind": "cutoff", "at": [0, 0]}, {"bind": "mode", "at": [1, 0]}]),
+    );
+    let result = edit(&store, PLACE, place(0, json!([2, 0]), None));
+    assert!(result.written, "{result:?}");
+    let doc = screen(&store);
+    assert_eq!(
+        doc.controls[0].span, None,
+        "the fader keeps its default 1x2"
+    );
+    assert_eq!(ats(&doc), [Some([2, 0]), Some([1, 0])]);
+
+    let result = edit(&store, PLACE, place(0, json!([0, 0]), Some(json!([2, 1]))));
+    assert!(result.written, "{result:?}");
+    let doc = screen(&store);
+    assert_eq!(doc.controls[0].span, Some([2, 1]));
+    assert_eq!(ats(&doc), [Some([0, 0]), Some([1, 1])]);
+
+    let result = edit(&store, PLACE, place(0, json!([2, 2]), None));
+    assert!(result.written, "{result:?}");
+    let doc = screen(&store);
+    assert_eq!(doc.controls[0].span, Some([2, 1]), "the override is kept");
+    assert_eq!(ats(&doc), [Some([2, 2]), Some([1, 1])]);
+}
+
+#[test]
+fn place_writes_an_at_only_where_it_keeps_a_control_on_its_cell() {
+    let store = store();
+    put_screen(
+        &store,
+        json!([
+            {"bind": "mode", "at": [0, 0]},
+            {"bind": "mode"},
+            {"bind": "mode"},
+            {"bind": "mode", "at": [3, 3]}
+        ]),
+    );
+    let view = describe(&store, "screen");
+    assert!(
+        view.controls.iter().all(|c| c.skipped.is_none()),
+        "{view:?}"
+    );
+    let result = edit(&store, PLACE, place(3, json!([2, 0]), None));
+    assert!(result.written, "{result:?}");
+    // Control 1 sat at 1,0 by the first free cell; with control 0's cell kept, it stays at-less.
+    // Control 2, at 2,0, is moved down, so it is written where it lands.
+    assert_eq!(
+        ats(&screen(&store)),
+        [Some([0, 0]), None, Some([2, 1]), Some([2, 0])]
+    );
+    assert_eq!(
+        result.notes,
+        [
+            "control 2 moved from 2,0 to 2,1",
+            "control 3 moved from 3,3 to 2,0"
+        ]
+    );
+
+    // Moving control 0 off 0,0 would let control 1, placed by the first free cell, fall into it,
+    // so it is written where it sits.
+    let result = edit(&store, PLACE, place(0, json!([3, 0]), None));
+    assert!(result.written, "{result:?}");
+    assert_eq!(
+        ats(&screen(&store)),
+        [Some([3, 0]), Some([1, 0]), Some([2, 1]), Some([2, 0])]
+    );
+    assert_eq!(result.notes, ["control 0 moved from 0,0 to 3,0"]);
+    let view = describe(&store, "screen");
+    assert!(
+        view.controls.iter().all(|c| c.skipped.is_none()),
+        "{view:?}"
+    );
+}
+
+#[test]
+fn a_skipped_control_is_not_in_the_way_and_placing_it_gives_it_a_place() {
+    let store = store();
+    put_screen(
+        &store,
+        json!([
+            {"bind": "cutoff", "at": [0, 0]},
+            {"bind": "mode", "at": [0, 1]},
+            {"bind": "cutoff", "widget": "radial", "at": [1, 0]}
+        ]),
+    );
+    let result = edit(&store, PLACE, place(2, json!([0, 3]), None));
+    assert!(result.written, "{result:?}");
+    assert_eq!(
+        ats(&screen(&store)),
+        [Some([0, 0]), Some([0, 1]), Some([0, 3])],
+        "the skipped selector at 0,1 neither moves nor pushes the radial"
+    );
+    let result = edit(&store, PLACE, place(1, json!([1, 0]), None));
+    assert!(result.written, "{result:?}");
+    assert_eq!(result.notes, ["control 1 moved from 0,1 to 1,0"]);
+    let view = describe(&store, "screen");
+    assert!(
+        view.controls.iter().all(|c| c.skipped.is_none()),
+        "{view:?}"
+    );
+}
+
+#[test]
+fn place_that_would_let_a_skipped_control_take_a_cell_first_is_refused() {
+    let store = store();
+    put_screen(
+        &store,
+        json!([
+            {"bind": "mode", "at": [0, 0]},
+            {"bind": "mode", "label": "Skipped", "at": [0, 0]},
+            {"bind": "cutoff", "widget": "radial", "at": [1, 0]}
+        ]),
+    );
+    let before = text(&store, SCREEN);
+    // Control 0 moves down out of 0,0, and control 1, listed before control 2, takes it again.
+    let result = edit(&store, PLACE, place(2, json!([0, 0]), None));
+    assert!(!result.written, "{result:?}");
+    let message = &result.report.errors[0].message;
+    assert!(is_skipped_takes_a_cell(message), "{message}");
+    assert!(is_no_place_on_the_grid(message), "{message}");
+    assert!(
+        !message.contains("— skipped"),
+        "a refusal skips nothing: {message}"
+    );
+    assert_eq!(text(&store, SCREEN), before);
+}
+
+#[test]
+fn place_is_one_write_and_one_restore_undoes_every_move() {
+    let store = store();
+    put_screen(
+        &store,
+        json!([
+            {"bind": "mode", "at": [0, 0]},
+            {"bind": "cutoff", "at": [1, 0]},
+            {"bind": "cutoff", "widget": "radial", "at": [1, 2]}
+        ]),
+    );
+    let before = text(&store, SCREEN).unwrap();
+    let hash_before = surface_hash(&screen(&store));
+    let result = edit(&store, PLACE, place(0, json!([1, 0]), None));
+    assert!(result.written && result.notes.len() == 3, "{result:?}");
+    let undone = edit(
+        &store,
+        "restore_instrument",
+        json!({"source": SCREEN, "to": hash_before, "expect": result.hash}),
+    );
+    assert!(undone.written, "{undone:?}");
+    assert_eq!(
+        SurfaceDoc::parse(&text(&store, SCREEN).unwrap()).unwrap(),
+        SurfaceDoc::parse(&before).unwrap()
+    );
+}
+
+#[test]
+fn place_refuses_what_has_no_place_and_writes_nothing() {
+    let store = store();
+    put_screen(
+        &store,
+        json!([{"bind": "cutoff", "at": [0, 0]}, {"bind": "mode", "at": [1, 0]}]),
+    );
+    let before = text(&store, SCREEN);
+    let hash = surface_hash(&screen(&store));
+    for (args, says) in [
+        (place(1, json!([3, 0]), Some(json!([2, 1]))), "runs past"),
+        (place(1, json!([4, 0]), None), "runs past"),
+        (
+            place(0, json!([0, 0]), Some(json!([0, 1]))),
+            "covers no cell",
+        ),
+        (
+            place(0, json!([0, 0]), Some(json!([1, 0]))),
+            "covers no cell",
+        ),
+    ] {
+        let result = edit(&store, PLACE, args.clone());
+        assert!(!result.written, "{args}");
+        assert_eq!(result.hash, hash, "{args}");
+        let message = &result.report.errors[0].message;
+        assert!(message.contains(says), "{args}: {message}");
+        assert_eq!(text(&store, SCREEN), before, "{args}");
+    }
+    let mut stale = place(1, json!([3, 0]), None);
+    stale["expect"] = json!("0000000000000000");
+    let result = edit(&store, PLACE, stale);
+    assert!(!result.written);
+    assert!(result.report.errors[0].message.contains("expect guard"));
+    assert_eq!(text(&store, SCREEN), before);
+
+    let mut fresh = place(1, json!([3, 0]), None);
+    fresh["expect"] = json!(hash);
+    assert!(edit(&store, PLACE, fresh).written);
+}
+
+#[test]
+fn place_refuses_an_index_a_negative_cell_a_midi_map_and_an_unusable_control() {
+    let store = store();
+    put_screen(
+        &store,
+        json!([{"bind": "cutoff", "at": [0, 0]}, {"bind": "gone", "at": [1, 0]}]),
+    );
+    put_map(
+        &store,
+        "synth",
+        json!([{"bind": "cutoff", "midi": {"kind": "cc", "channel": 1, "cc": 74}}]),
+    );
+    let (screen_before, map_before) = (text(&store, SCREEN), text(&store, MAP));
+
+    let why = refused(&store, PLACE, place(5, json!([0, 0]), None));
+    assert!(is_names_no_control(&why), "{why}");
+    assert!(why.contains('5') && why.contains('2'), "{why}");
+
+    for args in [
+        place(0, json!([-1, 0]), None),
+        place(0, json!([0, -1]), None),
+        place(0, json!([0, 0]), Some(json!([-1, 1]))),
+    ] {
+        let why = refused(&store, PLACE, args.clone());
+        assert!(why.contains("-1"), "{args}: {why}");
+    }
+
+    let mut midi = place(0, json!([0, 0]), None);
+    midi["surface"] = json!("midi");
+    let why = refused(&store, PLACE, midi);
+    assert!(is_no_grid(&why), "{why}");
+
+    let result = edit(&store, PLACE, place(1, json!([2, 0]), None));
+    assert!(!result.written, "{result:?}");
+    let message = &result.report.errors[0].message;
+    assert!(
+        message.contains("`gone`") && !message.contains("skipped"),
+        "{message}"
+    );
+
+    assert_eq!(
+        (text(&store, SCREEN), text(&store, MAP)),
+        (screen_before, map_before)
+    );
+
+    let empty = self::store();
+    let why = refused(&empty, PLACE, place(0, json!([0, 0]), None));
+    assert!(why.contains("has no surface doc"), "{why}");
 }
 
 #[test]

@@ -6,8 +6,8 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::authoring::{Boundary, PortInfo};
-use crate::surface::grid::{footprint, lay_out, Cells, Item, Misplaced};
+use crate::authoring::{Boundary, PortInfo, NAMES_NO_CONTROL};
+use crate::surface::grid::{footprint, lay_out, reflow, Cells, Item, Misplaced, Unplaceable};
 use crate::surface::{SurfaceControl, SurfaceDoc};
 
 /// How a reader's message for a control it skips for having no place on the grid ends.
@@ -19,6 +19,17 @@ pub const NO_PLACE_ON_THE_GRID: &str = "has no place on the grid";
 /// Whether `message` is a control refused for having no place on the grid.
 pub fn is_no_place_on_the_grid(message: &str) -> bool {
     message.contains(NO_PLACE_ON_THE_GRID)
+}
+
+/// What every refusal says of an edit that moves nothing onto another control, but would let a
+/// control a reader skips now take a cell first and so leave a control with no place.
+pub const SKIPPED_TAKES_A_CELL: &str = "a control that is skipped now would take a cell first";
+
+/// Whether `message` refuses an edit for letting a skipped control take a cell first. Such a
+/// refusal also quotes the [`NO_PLACE_ON_THE_GRID`] reason of the control it leaves with no place,
+/// so test this first.
+pub fn is_skipped_takes_a_cell(message: &str) -> bool {
+    message.contains(SKIPPED_TAKES_A_CELL)
 }
 
 /// Every widget kind the surface schema names, drawn or reserved.
@@ -288,6 +299,156 @@ fn no_place(
         "surface control `{}` (input `{}`) {NO_PLACE_ON_THE_GRID}: {reason}{SKIPPED}",
         control.label, control.bind
     )
+}
+
+/// What every refusal of a place whose footprint would run past the grid's width says.
+pub const PAST_THE_RIGHT_EDGE: &str = "runs past the grid's right edge";
+
+/// Whether `message` refuses a place for running past the grid's width.
+pub fn is_past_the_right_edge(message: &str) -> bool {
+    message.contains(PAST_THE_RIGHT_EDGE)
+}
+
+/// What every refusal of a place whose `span` has a side of zero says.
+pub const COVERS_NO_CELL: &str = "covers no cell";
+
+/// Whether `message` refuses a place for a `span` that covers no cell.
+pub fn is_covers_no_cell(message: &str) -> bool {
+    message.contains(COVERS_NO_CELL)
+}
+
+/// One control a place moved: its index, the cell its top-left corner was on (`None` for a control
+/// that had no place and no `at`), and the cell it is on now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moved {
+    pub index: usize,
+    pub from: Option<[usize; 2]>,
+    pub to: [usize; 2],
+}
+
+/// A screen doc with one control placed on its grid, and every control whose cell that changed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placement {
+    pub doc: SurfaceDoc,
+    pub moved: Vec<Moved>,
+}
+
+/// `doc` with the control at `index` placed at `at`, reflowing what it lands on, as
+/// [`grid::reflow`](crate::surface::grid::reflow) moves it. `span`, when given, becomes the
+/// control's span; left out, the control keeps its footprint. `Err` says why it cannot be placed.
+///
+/// The controls are laid out as a reader places them, against `boundary`, and only a control the
+/// reflow moves is written with a new `at`, or one with no `at` that would otherwise fall into a
+/// cell the place frees: every other control is written as it was. A place that would let a skipped
+/// control take a cell first, leaving another control with no place, is refused.
+pub fn place(
+    doc: &SurfaceDoc,
+    boundary: &Boundary,
+    index: usize,
+    at: [usize; 2],
+    span: Option<[usize; 2]>,
+) -> Result<Placement, String> {
+    let cols = doc.grid_cols();
+    let len = doc.controls.len();
+    let Some(control) = doc.controls.get(index) else {
+        return Err(format!(
+            "index {index} {NAMES_NO_CONTROL}: the surface doc has {len} control(s)"
+        ));
+    };
+    let (screen, _) = check_screen_control(control, boundary)
+        .map_err(|why| format!("control {index} cannot be placed: {}", unskipped(&why)))?;
+    let given = span;
+    let span = given.unwrap_or_else(|| footprint(control.span, &screen.widget, cols));
+    let before = check_screen_doc(doc, boundary);
+    let cells: Vec<Option<Cells>> = (before.iter())
+        .map(|placed| placed.as_ref().ok().map(|placed| placed.cells))
+        .collect();
+    let [w, h] = span;
+    let laid = reflow(&cells, cols, index, at, span).map_err(|why| match why {
+        Unplaceable::NoControl => unreachable!("the index names a control"),
+        Unplaceable::Empty => {
+            format!("span {w}x{h} {COVERS_NO_CELL}: a span is at least one cell each way")
+        }
+        Unplaceable::OffGrid => format!(
+            "control {index} at {},{} spanning {w}x{h} {PAST_THE_RIGHT_EDGE}: the grid is {cols} \
+             column(s) wide",
+            at[0], at[1]
+        ),
+    })?;
+
+    let mut placed = doc.clone();
+    placed.controls[index].at = Some(at);
+    // A span left out stays left out, so a default footprint keeps following the widget.
+    if given.is_some() {
+        placed.controls[index].span = given;
+    }
+    let mut moved = Vec::new();
+    for (other, (was, now)) in cells.iter().zip(&laid).enumerate() {
+        let Some(now) = now else { continue };
+        let to = [now.col, now.row];
+        let from = was.map(|was| [was.col, was.row]).or(doc.controls[other].at);
+        if from == Some(to) {
+            continue;
+        }
+        placed.controls[other].at = Some(to);
+        moved.push(Moved {
+            index: other,
+            from,
+            to,
+        });
+    }
+    // A control with no `at` takes the first free cell after every placed one, so one the reflow
+    // left alone can still fall into a cell the place freed. Each pass writes the `at` of at least
+    // one such control, and a control with an `at` is laid where it says, so this ends.
+    loop {
+        let relaid = check_screen_doc(&placed, boundary);
+        let mut pinned = false;
+        for (other, (want, got)) in laid.iter().zip(&relaid).enumerate() {
+            let Some(want) = want else { continue };
+            let control = &mut placed.controls[other];
+            if control.at.is_none() && got.as_ref().ok().map(|got| got.cells) != Some(*want) {
+                control.at = Some([want.col, want.row]);
+                pinned = true;
+            }
+        }
+        if !pinned {
+            break;
+        }
+    }
+    // The reflow moves every placed control clear, so only a skipped one can take a cell first.
+    match displaced(&placed, &before, index, boundary) {
+        Some(why) => Err(format!("{SKIPPED_TAKES_A_CELL}, so {why}")),
+        None => Ok(Placement { doc: placed, moved }),
+    }
+}
+
+/// `why` a reader skips a control, as a refusal says it: a refusal writes nothing, so it skips
+/// nothing, and the reader's ending is dropped.
+fn unskipped(why: &str) -> String {
+    why.strip_suffix(SKIPPED).unwrap_or(why).to_string()
+}
+
+/// Why the control at `index` of `doc`, just written, cannot stay: it has no place on the grid,
+/// or it leaves a control placed in `before` with none. `None` when it can.
+pub(crate) fn displaced(
+    doc: &SurfaceDoc,
+    before: &[Result<Placed, String>],
+    index: usize,
+    boundary: &Boundary,
+) -> Option<String> {
+    let after = check_screen_doc(doc, boundary);
+    if let Err(why) = &after[index] {
+        return Some(unskipped(why));
+    }
+    (after.iter().enumerate())
+        .filter(|(other, _)| *other != index)
+        .find_map(|(other, placed)| match (before.get(other), placed) {
+            (Some(Ok(_)), Err(why)) => Some(format!(
+                "it would leave another control with no place: {}",
+                unskipped(why)
+            )),
+            _ => None,
+        })
 }
 
 #[cfg(test)]

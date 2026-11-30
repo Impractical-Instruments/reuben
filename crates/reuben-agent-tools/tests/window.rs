@@ -247,7 +247,8 @@ fn a_set_refused_for_moving_a_control_is_told_to_leave_its_place_out() {
     assert_eq!(
         told,
         "a set does not move or resize a control: control 0 has `at` [0, 0], not [1, 0]. Leave \
-         `at` and `span` out to keep the control where it is."
+         `at` and `span` out to keep the control where it is, or move or resize it with \
+         `place_instrument_surface_control`."
     );
 }
 
@@ -260,9 +261,65 @@ fn a_control_with_no_place_on_the_grid_is_told_what_makes_room() {
     ));
     assert!(
         told.ends_with(
-            "— skipped. Pick a widget whose footprint fits, or remove the control in its way with \
-             `remove_instrument_surface_control`."
+            "— skipped. Place the control first with a `span` that fits, using \
+             `place_instrument_surface_control`, which moves what it lands on out of the way."
         ),
         "{told}"
     );
+}
+
+#[test]
+fn an_edit_that_lets_a_skipped_control_take_a_cell_is_told_to_fix_that_control() {
+    use reuben_api::surface::{NO_PLACE_ON_THE_GRID, SKIPPED_TAKES_A_CELL};
+    let told = guide_message(&format!(
+        "{SKIPPED_TAKES_A_CELL}, so surface control `Cutoff` (input `cutoff`) \
+         {NO_PLACE_ON_THE_GRID}: at 0,0 spanning 1x1, it overlaps `Skipped` (input `mode`)"
+    ));
+    assert!(
+        told.ends_with(
+            "it overlaps `Skipped` (input `mode`). Find the skipped control with \
+             `describe_instrument_surface` (its `skipped` says where it is), move it onto free \
+             cells with `place_instrument_surface_control` or remove it with \
+             `remove_instrument_surface_control`, and retry."
+        ),
+        "{told}"
+    );
+    assert!(!told.contains("Place the control first"), "{told}");
+
+    // A set whose own new footprint lands on another control is still told to place it.
+    let told = guide_message(&format!(
+        "it would leave another control with no place: surface control `Cutoff` (input `cutoff`) \
+         {NO_PLACE_ON_THE_GRID}: at 3,0 spanning 1x1, it overlaps `Notes` (input `notes`)"
+    ));
+    assert!(told.contains("Place the control first"), "{told}");
+}
+
+#[test]
+fn each_place_refusal_is_told_its_next_step() {
+    use reuben_api::authoring::{NAMES_NO_CONTROL, NO_GRID};
+    use reuben_api::surface::{COVERS_NO_CELL, PAST_THE_RIGHT_EDGE};
+    for (message, advice) in [
+        (
+            format!("index 5 {NAMES_NO_CONTROL}: the surface doc has 2 control(s)"),
+            "Read the doc with `describe_instrument_surface`",
+        ),
+        (
+            format!(
+                "control 1 at 3,0 spanning 2x1 {PAST_THE_RIGHT_EDGE}: the grid is 4 column(s) wide"
+            ),
+            "Pick an `at` further left or a narrower `span`",
+        ),
+        (
+            format!("span 0x1 {COVERS_NO_CELL}: a span is at least one cell each way"),
+            "Give each side of `span` at least 1",
+        ),
+        (
+            format!("{NO_GRID}: its controls have no place to change"),
+            "Only the on-screen surface doc",
+        ),
+    ] {
+        let told = guide_message(&message);
+        assert!(told.starts_with(&message), "{told}");
+        assert!(told.contains(advice), "{told}");
+    }
 }

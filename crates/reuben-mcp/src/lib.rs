@@ -910,6 +910,21 @@ impl ReubenServer {
             self.engine.channel(),
         ))
     }
+
+    #[tool(
+        name = "place_instrument_surface_control",
+        output_schema = edit_result_schema()
+    )]
+    async fn place_instrument_surface_control(
+        &self,
+        Parameters(p): Parameters<authoring::PlaceInstrumentSurfaceControl>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::PLACE_INSTRUMENT_SURFACE_CONTROL,
+            &p,
+            self.engine.channel(),
+        ))
+    }
 }
 
 /// Write the roster's sentence onto every tool the router carries.
@@ -2541,8 +2556,8 @@ mod tests {
         assert_eq!(first_text(&result), "renamed to warm pad");
     }
 
-    /// The three surface verbs relay like any document verb; `set_instrument_surface_control`
-    /// stands for the two edits, and `describe_instrument_surface` for the read.
+    /// The four surface verbs relay like any document verb; `set_instrument_surface_control`
+    /// stands for the three edits, and `describe_instrument_surface` for the read.
     #[test]
     fn surface_verbs_are_one_call_to_the_server() {
         let args = authoring::SetInstrumentSurfaceControl {

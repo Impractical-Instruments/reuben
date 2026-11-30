@@ -168,7 +168,8 @@ pub const SET_INSTRUMENT_SURFACE_CONTROL: &str =
      control could not be used: its `bind` names no interface input, or its `midi` route or widget \
      cannot drive that input; and while the instrument does not load, since there is nothing to \
      check it against. A set never moves or resizes a control: leave `at` and `span` out to keep \
-     them, or send the control's own; any other is refused. An appended screen control is placed \
+     them, or send the control's own; any other is refused, and \
+     `place_instrument_surface_control` makes that change. An appended screen control is placed \
      in the first free cell its footprint fits. A widget change whose new footprint would overlap \
      another control or run past the grid's width is refused. Echoes every control, one per \
      line, by index.";
@@ -176,6 +177,14 @@ pub const SET_INSTRUMENT_SURFACE_CONTROL: &str =
 pub const REMOVE_INSTRUMENT_SURFACE_CONTROL: &str =
     "Remove the control at `index` from an instrument's MIDI map or on-screen surface doc. \
      Removing the last control leaves an empty doc.";
+
+pub const PLACE_INSTRUMENT_SURFACE_CONTROL: &str =
+    "Move or resize one control of an instrument's on-screen surface doc: its top-left corner goes \
+     on grid cell `at` `[col, row]`, covering `span` `[w, h]` if given, else its footprint as it \
+     is. Every control it lands on moves straight down just clear of it, cascading; columns are \
+     kept, the grid grows at the bottom, and nothing moves up into holes. One write and one undo \
+     step. `notes` lists every control whose cell changed, from and to. Refused when `at` plus \
+     the footprint runs past the grid's width or `span` has a side of 0; a MIDI map has no grid.";
 
 pub const READ_INSTRUMENT: &str = "Read an instrument document back as a projection.";
 
