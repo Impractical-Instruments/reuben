@@ -25,7 +25,7 @@ const HIGHEST_LOW_KEY: u8 = 96;
 const KNOB_TRAVEL: f32 = 160.0;
 
 /// The panel's title row, with the toggle for edit mode: off, and saying why, when the surface doc
-/// cannot be edited.
+/// cannot be edited. A generated panel says so in the toggle's hover text.
 pub fn header(
     ui: &mut egui::Ui,
     from_surface: bool,
@@ -39,15 +39,19 @@ pub fn header(
             editable.is_ok(),
             egui::Button::new("Edit").selected(*editing),
         );
-        if let Err(why) = editable {
-            toggle.on_disabled_hover_text(why);
-        } else if toggle.clicked() {
-            *editing = !*editing;
+        match editable {
+            Err(why) => {
+                toggle.on_disabled_hover_text(why);
+            }
+            Ok(()) => {
+                if toggle.clicked() {
+                    *editing = !*editing;
+                }
+                if !from_surface {
+                    toggle.on_hover_text("generated from the instrument's interface");
+                }
+            }
         }
-        ui.weak(match from_surface {
-            true => "from the instrument's surface doc",
-            false => "generated from the instrument's interface",
-        });
         if !running {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
