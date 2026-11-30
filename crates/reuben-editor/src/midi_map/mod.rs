@@ -176,7 +176,6 @@ impl MidiMap {
         }
     }
 
-    /// The rows lit now.
     pub fn lit(&self) -> BTreeSet<usize> {
         let now = Instant::now();
         (self.lit.iter())

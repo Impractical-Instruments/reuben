@@ -62,7 +62,6 @@ pub enum Asked {
 
 /// What the table shows of MIDI learn.
 pub struct Learning<'a> {
-    /// What is armed, if anything.
     pub armed: Option<&'a Origin>,
     /// The input and origin the prompt is shown at: the armed target, or the one a note was left
     /// on after learning ended without a write.
@@ -196,7 +195,7 @@ pub fn table(
                 }
             });
         });
-        if let Some((_, Origin::Append)) = learning.shown {
+        if beside_append(model, learning.shown) {
             if let Some(prompt) = &learning.prompt {
                 ui.colored_label(ui.visuals().warn_fg_color, prompt);
             }
@@ -206,6 +205,16 @@ pub fn table(
         ui.colored_label(ui.visuals().error_fg_color, why);
     }
     asked
+}
+
+/// Whether the prompt belongs beside `+ learn`: an append's, or a row's whose row no longer binds
+/// that input, so no row shows it.
+fn beside_append(model: &MidiMapModel, shown: Option<(&str, &Origin)>) -> bool {
+    match shown {
+        Some((_, Origin::Append)) => true,
+        Some((bind, Origin::Row(of))) => model.rows.get(*of).is_none_or(|row| row.bind != bind),
+        _ => false,
+    }
 }
 
 fn row(
@@ -411,6 +420,31 @@ fn status(ui: &mut egui::Ui, status: &Status) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn model_with_row(bind: &str) -> MidiMapModel {
+        MidiMapModel {
+            rows: vec![Row {
+                index: 0,
+                bind: bind.to_string(),
+                midi: None,
+                min: None,
+                max: None,
+                status: Status::Ok,
+            }],
+            ..MidiMapModel::default()
+        }
+    }
+
+    #[test]
+    fn a_row_note_with_no_row_to_show_it_goes_beside_the_append() {
+        let model = model_with_row("cutoff");
+        let (row, gone, rebound) = (Origin::Row(0), Origin::Row(3), Origin::Row(0));
+        assert!(!beside_append(&model, Some(("cutoff", &row))));
+        assert!(beside_append(&model, Some(("cutoff", &gone)),));
+        assert!(beside_append(&model, Some(("wave", &rebound))));
+        assert!(beside_append(&model, Some(("cutoff", &Origin::Append))));
+        assert!(!beside_append(&model, None));
+    }
 
     #[test]
     fn the_remove_button_draws_with_the_editors_fonts() {

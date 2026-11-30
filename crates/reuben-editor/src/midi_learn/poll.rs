@@ -15,14 +15,14 @@ pub const EVERY: Duration = Duration::from_millis(33);
 struct Ask {
     channel: Channel,
     since: u64,
-    /// The moment to ask at.
+    /// The engine is read no earlier than this, so the answer holds nothing older.
     at: Instant,
 }
 
 /// The poll's state, and the thread that asks the engine.
 pub struct ActivityPoll {
     asks: Sender<Ask>,
-    replies: Receiver<Result<MidiActivity, String>>,
+    replies: Receiver<(Instant, Result<MidiActivity, String>)>,
     in_flight: bool,
     asked: Option<Instant>,
     /// The newest `latest` seen, which the next ask passes as its `since`.
@@ -39,7 +39,7 @@ impl ActivityPoll {
             for Ask { channel, since, at } in asked {
                 std::thread::sleep(at.saturating_duration_since(Instant::now()));
                 let reply = channel.get_midi_activity(since).map_err(|e| e.to_string());
-                if replied.send(reply).is_err() {
+                if replied.send((at, reply)).is_err() {
                     return;
                 }
                 wake();
@@ -55,15 +55,16 @@ impl ActivityPoll {
     }
 
     /// Take in each answer that has arrived, and queue the next ask when `wanted` and none is in
-    /// flight. Never waits.
+    /// flight. Never waits. Each answer comes with the instant it was asked at, before which the
+    /// engine was not read.
     pub fn poll(
         &mut self,
         now: Instant,
         channel: Option<Channel>,
         wanted: bool,
-    ) -> Vec<Result<MidiActivity, String>> {
+    ) -> Vec<(Instant, Result<MidiActivity, String>)> {
         let answers: Vec<_> = self.replies.try_iter().collect();
-        for answer in &answers {
+        for (_, answer) in &answers {
             self.in_flight = false;
             if let Ok(activity) = answer {
                 // A `latest` below the `since` asked with is a restarted engine, whose sequence
@@ -130,7 +131,7 @@ mod tests {
                 let answers = poll.poll(Instant::now(), Some(engine.channel()), true);
                 let now_heard: usize = answers
                     .iter()
-                    .map(|a| a.as_ref().expect("an answer").messages.len())
+                    .map(|(_, a)| a.as_ref().expect("an answer").messages.len())
                     .sum();
                 heard += now_heard;
                 // Only answers after the message was heard count toward quiet.

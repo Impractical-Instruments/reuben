@@ -82,8 +82,7 @@ impl Learn {
         (self.armed.as_ref()).map(|armed| (armed.bind.as_str(), &armed.origin))
     }
 
-    // Read by tests until the table shows it.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn cursor(&self) -> Option<u64> {
         self.armed.as_ref()?.cursor
     }
@@ -182,7 +181,10 @@ impl Learn {
         let has_input = (map.boundary.iter())
             .flat_map(|boundary| &boundary.inputs)
             .any(|input| input.name == armed.bind);
-        let why = if map.boundary.is_some() && !has_input {
+        // Without the interface the rows are unread too, so neither check can say anything.
+        let why = if map.boundary.is_none() {
+            return None;
+        } else if !has_input {
             "the input is gone"
         } else if matches!(&armed.origin, Origin::Row(index)
             if map.rows.get(*index).is_none_or(|row| row.bind != armed.bind))
@@ -317,6 +319,22 @@ mod tests {
             channel: NumberPattern::Number(1),
             cc: cc.map(NumberPattern::Number),
         })
+    }
+
+    #[test]
+    fn an_unread_map_keeps_a_row_learn_armed_like_an_append() {
+        let (read, t0) = (empty(), Instant::now());
+        let unread = MidiMapModel::default();
+        for origin in [Origin::Row(0), Origin::Append] {
+            let mut learn = Learn::default();
+            learn.arm("cutoff", origin);
+            assert_eq!(learn.take(&answer(1, vec![]), t0, &unread), None);
+            assert_eq!(learn.tick(t0 + 2 * WINDOW, &unread), None);
+            assert!(learn.armed().is_some());
+        }
+        let mut learn = Learn::default();
+        learn.arm("cutoff", Origin::Row(0));
+        assert!(matches!(learn.tick(t0, &read), Some(Outcome::Disarmed(_))));
     }
 
     #[test]

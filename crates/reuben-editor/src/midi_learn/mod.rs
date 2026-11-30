@@ -10,10 +10,9 @@ use reuben_api::engine::{Channel, MidiSeen, NO_MIDI};
 
 use crate::midi_map::MidiMapModel;
 
-pub use self::model::{Learn, Origin, Outcome};
-// Read by tests.
-#[allow(unused_imports)]
+#[cfg(test)]
 pub use self::model::WINDOW;
+pub use self::model::{Learn, Origin, Outcome};
 use self::poll::ActivityPoll;
 pub use self::poll::EVERY;
 
@@ -37,6 +36,8 @@ pub struct MidiLearn {
     typing: bool,
     /// The next answer follows a gap: the ring it returns is old news.
     stale: bool,
+    /// When the armed target was armed: an answer asked before it may hold a message from before.
+    armed_at: Instant,
 }
 
 #[derive(Debug)]
@@ -58,10 +59,16 @@ impl MidiLearn {
             typing: false,
             was_wanted: false,
             stale: false,
+            armed_at: Instant::now(),
         }
     }
 
     pub fn arm(&mut self, bind: &str, origin: Origin) {
+        self.arm_at(bind, origin, Instant::now());
+    }
+
+    fn arm_at(&mut self, bind: &str, origin: Origin, at: Instant) {
+        self.armed_at = at;
         self.error = None;
         self.note = None;
         self.learn.arm(bind, origin);
@@ -143,7 +150,7 @@ impl MidiLearn {
         let target = self.learn.armed().map(|(b, o)| (b.to_string(), o.clone()));
         let mut seen = Vec::new();
         let mut outcome = None;
-        for answer in self.poll.poll(now, channel, wanted) {
+        for (asked, answer) in self.poll.poll(now, channel, wanted) {
             match answer {
                 Ok(activity) => {
                     self.error = None;
@@ -152,7 +159,7 @@ impl MidiLearn {
                     if !std::mem::take(&mut self.stale) {
                         seen.extend(activity.messages.iter().copied());
                     }
-                    if outcome.is_none() {
+                    if outcome.is_none() && asked >= self.armed_at {
                         outcome = self.learn.take(&activity, now, map);
                     }
                 }
@@ -234,6 +241,42 @@ mod tests {
         learn.reset();
         assert_eq!(learn.prompt_target(), None);
         assert_eq!(learn.inputs(), None);
+    }
+
+    #[test]
+    fn a_message_before_arming_is_not_learned_by_an_earlier_ask() {
+        within(HANG_SECS, || {
+            let engine =
+                start_headless(config(library("default.json"))).expect("the engine starts");
+            let boundary: reuben_api::authoring::Boundary = serde_json::from_value(
+                serde_json::json!({"instrument": "synth", "outputs": [], "inputs": [
+                    {"name": "cutoff", "kind": "value", "min": 20.0, "max": 20000.0}]}),
+            )
+            .expect("a boundary");
+            let view = serde_json::from_value(serde_json::json!({
+                "source": "/lib/surfaces/synth.midi.json", "exists": true, "hash": "h1",
+                "instrument": "synth", "controls": []
+            }))
+            .expect("a surface view");
+            let map = MidiMapModel::from_view(view, &boundary);
+            let mut learn = MidiLearn::new(|| {});
+            // Armed a moment ahead, so the asks made meanwhile are the ones asked before the arm.
+            let armed = Instant::now() + std::time::Duration::from_millis(300);
+            learn.arm_at("cutoff", Origin::Append, armed);
+            let deadline = Instant::now() + std::time::Duration::from_millis(900);
+            let mut sent = false;
+            while Instant::now() < deadline {
+                let (_, outcome) = learn.frame(Instant::now(), Some(engine.channel()), &map, true);
+                assert_eq!(outcome, None, "a message sent before the arm was learned");
+                if !sent && learn.inputs().is_some() {
+                    send(&engine.channel(), 74);
+                    sent = true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(sent);
+            assert!(learn.armed().is_some());
+        });
     }
 
     #[test]
