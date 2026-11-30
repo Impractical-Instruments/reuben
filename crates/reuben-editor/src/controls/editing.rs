@@ -331,14 +331,7 @@ pub fn content(
         Err(_) => cell.control.widget.as_deref().unwrap_or("?"),
     };
     ui.weak("widget");
-    let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        for offered in WIDGETS {
-            if ui.selectable_label(offered == showing, offered).clicked() && offered != showing {
-                picked = Some(offered);
-            }
-        }
-    });
+    let picked = widget_chips(ui, showing);
     if let Some(why) = refused {
         ui.colored_label(ui.visuals().error_fg_color, why);
     }
@@ -358,6 +351,27 @@ pub fn content(
         asked = asked.take().or(Some(Asked::Edit(Action::Remove(at))));
     }
     (asked, typing)
+}
+
+/// The widget picker's chips, `showing` selected; the one clicked, unless it is `showing`.
+fn widget_chips(ui: &mut egui::Ui, showing: &str) -> Option<&'static str> {
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        // egui draws an idle unselected chip with no frame, and the frame it gains on hover adds
+        // its stroke to the chip's size, so a chip at the wrap edge flips rows under the pointer.
+        // Every chip keeps its frame instead, invisible while idle, so its size never changes.
+        let idle = &mut ui.visuals_mut().widgets.inactive;
+        idle.weak_bg_fill = egui::Color32::TRANSPARENT;
+        idle.bg_stroke.color = egui::Color32::TRANSPARENT;
+        for offered in WIDGETS {
+            let chip =
+                egui::Button::selectable(offered == showing, offered).frame_when_inactive(true);
+            if ui.add(chip).clicked() && offered != showing {
+                picked = Some(offered);
+            }
+        }
+    });
+    picked
 }
 
 /// `control` given `widget`, keeping the keys `widget` takes and dropping the rest, with a `note`
@@ -541,6 +555,27 @@ mod tests {
 
     use super::*;
     use crate::theme;
+
+    #[test]
+    fn a_widget_chip_keeps_its_size_under_the_pointer() {
+        use egui_kittest::kittest::Queryable;
+        use egui_kittest::Harness;
+
+        let mut harness = Harness::builder()
+            .with_size(egui::Vec2::new(190.0, 200.0))
+            .build_ui(|ui| {
+                widget_chips(ui, "radial");
+            });
+        theme::install(&harness.ctx, egui::ThemePreference::Dark);
+        harness.run();
+        let rects = |harness: &Harness| WIDGETS.map(|chip| harness.get_by_label(chip).rect());
+        let idle = rects(&harness);
+        for chip in WIDGETS {
+            harness.get_by_label(chip).hover();
+            harness.run();
+            assert_eq!(rects(&harness), idle, "hovering {chip}");
+        }
+    }
 
     #[test]
     fn the_remove_button_draws_with_the_editors_fonts() {
