@@ -14,8 +14,9 @@ const REDO: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
 const REDO_ALT: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Y);
 
-/// The most of the top bar the reasons an instrument is held may take, about six lines of them;
-/// the rest scroll.
+/// The most of the top bar any row of unbounded length may take, the reasons an instrument is held,
+/// the engine's report lines and an edit's feedback details, about six lines of them; the rest
+/// scroll.
 const HELD_HEIGHT: f32 = 110.0;
 
 /// The undo or redo the keyboard asked for this frame, unless a text field has the keyboard and
@@ -160,22 +161,31 @@ fn status(ui: &mut egui::Ui, status: &Status, name: &str) {
                 ui.visuals().error_fg_color,
                 format!("{name} does not play as it is:"),
             );
-            // One line per fault in every file of the instrument: unbounded, in a bar that takes
-            // its height from the canvas below.
-            // Salted with the reasons, so a new set opens at its first line rather than where the
-            // last was scrolled to. The minimum is set too: a row of the top bar offers one line
-            // of height, and the area would otherwise fall back to egui's smaller default.
-            egui::ScrollArea::vertical()
-                .id_salt(("held", why))
-                .max_height(HELD_HEIGHT)
-                .min_scrolled_height(HELD_HEIGHT)
-                .show(ui, |ui| {
-                    for line in why {
-                        ui.colored_label(ui.visuals().error_fg_color, line);
-                    }
-                });
+            // One line per fault in every file of the instrument: unbounded.
+            bounded(ui, why, |ui| {
+                for line in why {
+                    ui.colored_label(ui.visuals().error_fg_color, line);
+                }
+            });
         }
     }
+}
+
+/// Draw `add_contents` in a vertical scroll area of at most `HELD_HEIGHT`, for rows whose count is
+/// not bounded, in a bar that takes its height from the canvas below.
+/// Salted with `salt`, so a new set opens at its first line rather than where the last was
+/// scrolled to. The minimum is set too: a row of the top bar offers one line of height, and the
+/// area would otherwise fall back to egui's smaller default.
+pub fn bounded(
+    ui: &mut egui::Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    egui::ScrollArea::vertical()
+        .id_salt(("bounded", salt))
+        .max_height(HELD_HEIGHT)
+        .min_scrolled_height(HELD_HEIGHT)
+        .show(ui, add_contents);
 }
 
 #[cfg(test)]

@@ -577,15 +577,23 @@ impl Editor {
     }
 }
 
-/// Draw the engine's report lines, each in the color of its level.
-fn report_lines(ui: &mut egui::Ui, engine: &Engine) {
-    for line in engine.report() {
-        let color = match line.level {
-            Level::Info => ui.visuals().text_color(),
-            Level::Warning => ui.visuals().warn_fg_color,
-            Level::Error => ui.visuals().error_fg_color,
-        };
-        ui.colored_label(color, line.to_string());
+/// Draw the engine's report lines, each in the color of its level; `bounded` scrolls them past a
+/// fixed height, for the top bar.
+fn report_lines(ui: &mut egui::Ui, engine: &Engine, bounded: bool) {
+    let draw = |ui: &mut egui::Ui| {
+        for line in engine.report() {
+            let color = match line.level {
+                Level::Info => ui.visuals().text_color(),
+                Level::Warning => ui.visuals().warn_fg_color,
+                Level::Error => ui.visuals().error_fg_color,
+            };
+            ui.colored_label(color, line.to_string());
+        }
+    };
+    if bounded {
+        session::bounded(ui, engine.report().len(), draw);
+    } else {
+        draw(ui);
     }
 }
 
@@ -604,6 +612,7 @@ impl eframe::App for Editor {
         // The start screen takes over the window: only the top bar's device row stays beside it.
         let start_screen = self.session.is_none() || self.start.shown();
         let mut clicked = None;
+        let mut leave = false;
         egui::Panel::top("audio").show(ui, |ui| {
             ui.horizontal(|ui| {
                 theme::logo(ui, 22.0);
@@ -618,12 +627,23 @@ impl eframe::App for Editor {
                     if let Some(notice) = self.appearance.notice() {
                         ui.colored_label(ui.visuals().warn_fg_color, notice);
                     }
-                    if let (Some(session), false) = (&self.session, start_screen) {
+                    if let (Some(session), false) = (&mut self.session, start_screen) {
                         clicked = session::bar(ui, session);
+                        if ui.button("Start screen").clicked() {
+                            leave = true;
+                        }
+                        feedback::show(ui, session.feedback_mut());
+                        // The start screen draws these itself, in its own panel.
+                        report_lines(ui, &self.engine, true);
                     }
                 });
             });
         });
+        if leave {
+            self.close();
+            ui.ctx().request_repaint();
+            return;
+        }
         let probes = match self.metered() && !start_screen {
             true => self.canvas.probe_paths(),
             false => &[],
@@ -662,7 +682,7 @@ impl eframe::App for Editor {
         // frame paints the theme's fill instead.
         let gestures = egui::Frame::central_panel(ui.style()).show(ui, |ui| {
             if start_screen {
-                report_lines(ui, &self.engine);
+                report_lines(ui, &self.engine, false);
                 let engine = &self.engine;
                 let embedded = engine.link().is_none();
                 let chosen = (self.start).show(ui, embedded, &|| engine.channel());
@@ -676,10 +696,6 @@ impl eframe::App for Editor {
                 }
                 return Vec::new();
             }
-            if ui.button("Start screen").clicked() {
-                self.close();
-                return Vec::new();
-            }
             if let Some(session) = &mut self.session {
                 if let Some(asked) = session::trail(ui, session, &|| self.engine.channel()) {
                     match asked {
@@ -690,9 +706,7 @@ impl eframe::App for Editor {
                     }
                     view(&mut self.canvas, &mut self.inspector, session);
                 }
-                feedback::show(ui, session.feedback_mut());
             }
-            report_lines(ui, &self.engine);
             let metered = self.metered();
             let rejected = (self.session.as_ref())
                 .and_then(|session| {
@@ -734,7 +748,7 @@ impl eframe::App for Editor {
             ui.ctx().request_repaint();
         }
         if !start_screen {
-            // Over the canvas's lower corner: the feedback banner sits at the top of the same
+            // Over the canvas's lower corner: the canvas's own head sits at the top of the same
             // panel, and the controls and inspector panels stay uncovered.
             if let Some(name) = held_swap::show(ui.ctx(), &self.held, gestures.response.rect) {
                 self.open(&name, ui.ctx());

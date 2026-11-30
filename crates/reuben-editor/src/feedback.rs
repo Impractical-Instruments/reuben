@@ -195,9 +195,12 @@ pub fn show(ui: &mut egui::Ui, feedback: &mut Option<Feedback>) {
             // Not beside the headline: a horizontal row does not wrap, and the headline would push
             // the central panel over the inspector.
             ui.colored_label(color, shown.headline());
-            for line in shown.details() {
-                ui.colored_label(color, line);
-            }
+            let details = shown.details();
+            crate::session::bounded(ui, &details, |ui| {
+                for line in &details {
+                    ui.colored_label(color, line);
+                }
+            });
             dismissed = ui.small_button("Dismiss").clicked();
         });
     if dismissed {
