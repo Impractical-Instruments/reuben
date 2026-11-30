@@ -459,6 +459,19 @@ fn fonts() -> FontDefinitions {
     fonts
 }
 
+const SECTION_SIZE: f32 = 16.0;
+
+/// The face a side-area tab is set in: the section-title face and size, or the button face where
+/// the display family is not installed.
+pub fn tab_font(ui: &egui::Ui) -> FontId {
+    let font = display(SECTION_SIZE);
+    if ui.fonts(|f| f.families().contains(&font.family)) {
+        font
+    } else {
+        TextStyle::Button.resolve(ui.style())
+    }
+}
+
 fn display(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(DISPLAY.into()))
 }
@@ -599,7 +612,7 @@ impl Scheme {
 /// On a context [`install`] has not set up, egui would panic on the unbound display family, so the
 /// title falls back to the body face.
 pub fn section(ui: &mut egui::Ui, title: &str) -> egui::Response {
-    let font = display(16.0);
+    let font = display(SECTION_SIZE);
     let bound = ui.fonts(|f| f.families().contains(&font.family));
     let text = RichText::new(title.to_uppercase()).color(ui.visuals().strong_text_color());
     ui.label(if bound {
@@ -702,6 +715,19 @@ pub fn draws(text_style: &egui::TextStyle, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tab_is_set_in_the_display_face_at_the_section_size() {
+        let ctx = egui::Context::default();
+        install(&ctx, egui::ThemePreference::Light);
+        let mut font = None;
+        // The fonts take effect on the frame after they are set.
+        for _ in 0..2 {
+            ctx.run_ui(egui::RawInput::default(), |ui| font = Some(tab_font(ui)))
+                .drop_without_applying_deltas();
+        }
+        assert_eq!(font, Some(display(SECTION_SIZE)));
+    }
 
     const SCHEMES: [(&str, &Scheme); 2] = [("light", &LIGHT), ("dark", &DARK)];
 
