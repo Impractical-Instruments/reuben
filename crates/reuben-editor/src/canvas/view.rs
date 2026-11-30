@@ -55,7 +55,8 @@ const HALO: f32 = 10.0;
 /// A bolt's width, in lines.
 const SPARK: f32 = 1.2;
 
-/// The least width of a bolt on screen, in points, so the three stay bolts and not a crown.
+/// The least width of the smallest bolt on screen, in points, so it stays a bolt and the three
+/// not a crown.
 const MIN_SPARK: f32 = 14.0;
 
 /// How far along its ray from the corner a bolt's centre sits, in bolt widths: half a width so
@@ -82,6 +83,9 @@ pub struct Scene<'a> {
     /// The levels read for each box's Signal outputs, indexed as `graph.boxes`; a box past its end
     /// has none read.
     pub meters: &'a [Vec<PortLevel>],
+    /// Each box's drive as its bolts show it, indexed as `graph.boxes`; a box past its end throws
+    /// off none.
+    pub drives: &'a [f32],
 }
 
 /// A wire being drawn from an output to the pointer.
@@ -127,11 +131,17 @@ impl Scene<'_> {
         ctx.data_mut(|d| d.insert_temp(paths_id(), cache));
     }
 
-    /// Three bolts fanned off the top-right corner of the box at `rect`.
-    fn sparks(&self, painter: &Painter, rect: Rect, scheme: &theme::Scheme) {
-        let size = spark_size(self.camera.zoom);
+    /// `bolts` fanned off the top-right corner of the box at `rect`.
+    fn sparks(&self, painter: &Painter, rect: Rect, bolts: meters::Bolts, scheme: &theme::Scheme) {
+        let size = spark_size(self.camera.zoom) * bolts.scale;
         let corner = self.at(rect.right_top());
-        for degrees in [-30.0_f32, 0.0, 30.0] {
+        let fan: &[f32] = match bolts.count {
+            0 => &[],
+            1 => &[0.0],
+            2 => &[-30.0, 30.0],
+            _ => &[-30.0, 0.0, 30.0],
+        };
+        for &degrees in fan {
             let angle = degrees.to_radians();
             let out = Vec2::new(angle.sin(), -angle.cos());
             let at = corner + out * (size * SPARK_OUT);
@@ -309,8 +319,9 @@ impl Scene<'_> {
                 meters::paint(painter, bars, &slots, visuals);
                 let named = slots.len() > 1;
                 meters::describe(painter.ctx(), bars, address, &slots, named);
-                if ink.pen.detail == Detail::Full && meters::sounding(&slots) {
-                    self.sparks(painter, rect, scheme);
+                let drive = self.drives.get(i).copied().unwrap_or(0.0);
+                if ink.pen.detail == Detail::Full {
+                    self.sparks(painter, rect, meters::bolts(drive), scheme);
                 }
             }
             painter.line_segment(
@@ -385,9 +396,9 @@ impl Scene<'_> {
     }
 }
 
-/// A bolt's width on screen at `zoom`.
+/// The largest bolt's width on screen at `zoom`.
 fn spark_size(zoom: f32) -> f32 {
-    (SPARK * LINE * zoom).max(MIN_SPARK)
+    (SPARK * LINE * zoom).max(MIN_SPARK / meters::LEAST_BOLT)
 }
 
 /// A card's outline: in the colour of the worst problem on it, if any, else in `strong` ink; a
@@ -664,6 +675,9 @@ mod tests {
 
     /// The shapes `graph` paints at `rects`, at `zoom`, nothing selected, in the light scheme.
     fn painted(graph: &Graph, rects: &[Rect], levels: &[Vec<PortLevel>], zoom: f32) -> Vec<Shape> {
+        let drives: Vec<f32> = (graph.boxes.iter().zip(levels))
+            .map(|(b, levels)| meters::drive(&meters::slots(&b.outputs, levels)))
+            .collect();
         let scene = Scene {
             graph,
             rects,
@@ -677,6 +691,7 @@ mod tests {
             wiring: None,
             extra: &[],
             meters: levels,
+            drives: &drives,
         };
         let ctx = egui::Context::default();
         let visuals = theme::visuals(&theme::LIGHT);
@@ -738,6 +753,34 @@ mod tests {
         assert_eq!(bolt_fills(&[], 1.0), 0);
     }
 
+    /// The widest a mesh reaches across, in points.
+    fn extent(mesh: &egui::Mesh) -> f32 {
+        let (lo, hi) = (mesh.vertices.iter()).fold(
+            (Pos2::new(f32::MAX, f32::MAX), Pos2::ZERO),
+            |(lo, hi), v| (lo.min(v.pos), hi.max(v.pos)),
+        );
+        (hi - lo).length()
+    }
+
+    #[test]
+    fn a_quiet_box_throws_off_fewer_smaller_bolts_and_a_clipping_one_the_largest_three() {
+        let quiet = bolts(PortKind::Signal, &at_level(-40.0), 1.0);
+        let loud = bolts(PortKind::Signal, &at_level(-6.0), 1.0);
+        let mut clipping = at_level(-6.0);
+        clipping[0][0].level.peak_dbfs = 0.0;
+        let clipping = bolts(PortKind::Signal, &clipping, 1.0);
+        assert_eq!([quiet.len(), loud.len(), clipping.len()], [1, 3, 3]);
+        // The lone quiet bolt and the middle of a fan both point straight up.
+        let quiet_scale = meters::bolts(meters::drive(&[meters::Slot {
+            output: "out",
+            level: Some(&at_level(-40.0)[0][0]),
+        }]))
+        .scale;
+        let ratio = extent(&clipping[1]) / extent(&quiet[0]);
+        assert!((ratio - 1.0 / quiet_scale).abs() < 1e-3, "{ratio}");
+        assert!(extent(&loud[1]) < extent(&clipping[1]));
+    }
+
     #[test]
     fn a_box_with_only_a_value_output_throws_off_no_bolts_however_loud() {
         assert!(bolts(PortKind::Value, &at_level(-6.0), 1.0).is_empty());
@@ -757,9 +800,17 @@ mod tests {
 
     #[test]
     fn the_bolts_stand_clear_of_one_another() {
-        for zoom in [0.42, 0.5, 1.0] {
-            let fills = bolts(PortKind::Signal, &at_level(-12.0), zoom);
-            assert_eq!(fills.len(), 3, "at zoom {zoom}");
+        let fans: [(f32, &[f32]); 3] = [
+            (-40.0, &[0.0]),
+            (-30.0, &[-30.0, 30.0]),
+            (-12.0, &[-30.0, 0.0, 30.0]),
+        ];
+        for (zoom, (dbfs, fan)) in [0.42, 0.5, 1.0]
+            .into_iter()
+            .flat_map(|zoom| fans.map(|fan| (zoom, fan)))
+        {
+            let fills = bolts(PortKind::Signal, &at_level(dbfs), zoom);
+            assert_eq!(fills.len(), fan.len(), "at zoom {zoom}, {dbfs} dBFS");
             let outlines: Vec<Vec<Pos2>> = (fills.iter())
                 .map(|m| m.vertices.iter().map(|v| v.pos).collect())
                 .collect();
@@ -774,8 +825,8 @@ mod tests {
                     }
                 }
             }
-            // Painted fanned at -30, 0 and 30 degrees clockwise of straight up.
-            for (outline, degrees) in outlines.iter().zip([-30.0_f32, 0.0, 30.0]) {
+            // Painted fanned at these degrees clockwise of straight up; the quietest still a bolt.
+            for (outline, degrees) in outlines.iter().zip(fan) {
                 let across = Vec2::new(degrees.to_radians().cos(), degrees.to_radians().sin());
                 let (lo, hi) = (outline.iter())
                     .map(|p| p.to_vec2().dot(across))

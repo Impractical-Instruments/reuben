@@ -30,7 +30,7 @@ pub(crate) mod palette;
 mod place;
 mod view;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use eframe::egui::{self, Pos2, Rect, Sense, Vec2};
@@ -38,7 +38,7 @@ use reuben_agent_tools::names;
 use reuben_api::authoring::{
     Diag, EditResult, InstrumentStructure, LayoutPosition, Refusal, WireCompatibility, WireVerdicts,
 };
-use reuben_api::engine::{call_tool, Channel, ProbeLevels};
+use reuben_api::engine::{call_tool, Channel, PortLevel, ProbeLevels};
 
 use self::camera::Camera;
 pub use self::gesture::Gesture;
@@ -165,6 +165,9 @@ pub struct Canvas {
     taps: Vec<Vec<Tap>>,
     /// The paths `taps` read, each once, as [`probe_paths`](Self::probe_paths) answers them.
     probes: Vec<Vec<String>>,
+    /// Each node box's drive as its bolts last showed it, by address, so a box's bolts fall back
+    /// across a reload rather than going out with it.
+    released: HashMap<String, meters::Release>,
 }
 
 impl Canvas {
@@ -186,6 +189,7 @@ impl Canvas {
             picked: false,
             taps: Vec::new(),
             probes: Vec::new(),
+            released: HashMap::new(),
         }
     }
 
@@ -724,7 +728,8 @@ impl Canvas {
             .collect();
         // Painted before a released drag is let go, so the frame it ends on still shows where the
         // boxes were dropped rather than where they were.
-        self.paint(&painter, ui.visuals(), area, &extra, levels);
+        let now = ui.input(|i| i.time);
+        self.paint(&painter, ui.visuals(), area, &extra, levels, now);
         if response.drag_stopped() {
             let at = (response.interact_pointer_pos())
                 .or(pointer)
@@ -874,21 +879,27 @@ impl Canvas {
         }
     }
 
+    /// `now` is the frame's time in seconds, which the bolts fall back by.
     fn paint(
-        &self,
+        &mut self,
         painter: &egui::Painter,
         visuals: &egui::Visuals,
         area: Rect,
         extra: &[(usize, Problem)],
         levels: &[ProbeLevels],
+        now: f64,
     ) {
-        let (Some(doc), Some(camera)) = (self.doc(), self.camera) else {
-            return;
-        };
         let reported = meters::Reported::new(levels);
         let meters: Vec<_> = (self.taps.iter())
             .map(|taps| meters::read(taps, &reported))
             .collect();
+        let (drives, falling) = self.bolt_drives(&meters, now);
+        if falling {
+            painter.ctx().request_repaint();
+        }
+        let (Some(doc), Some(camera)) = (self.doc(), self.camera) else {
+            return;
+        };
         let mut rects = doc.rects.clone();
         if let Some(Drag::Move { boxes, by }) = &self.drag {
             for &i in boxes {
@@ -916,8 +927,37 @@ impl Canvas {
             wiring,
             extra,
             meters: &meters,
+            drives: &drives,
         }
         .paint(painter, visuals);
+    }
+
+    /// What each drawn box's bolts show at `now`, `read` being its levels, indexed as the drawn
+    /// document's boxes; and whether any is still falling back. A falling box needs frames of its
+    /// own: the meter poll that wakes the window slows once the engine stops.
+    fn bolt_drives(&mut self, read: &[Vec<PortLevel>], now: f64) -> (Vec<f32>, bool) {
+        let Some(Ok(doc)) = &self.loaded else {
+            self.released.clear();
+            return (Vec::new(), false);
+        };
+        // Rebuilt each frame, so a box gone from the document takes its entry with it.
+        let mut last = std::mem::take(&mut self.released);
+        let mut falling = false;
+        let drives: Vec<f32> = (doc.graph.boxes.iter().enumerate())
+            .map(|(i, b)| {
+                let Item::Node(address) = &b.item else {
+                    return 0.0;
+                };
+                let levels = read.get(i).map_or(&[][..], Vec::as_slice);
+                let target = meters::drive(&meters::slots(&b.outputs, levels));
+                let mut release = last.remove(address).unwrap_or_default();
+                let shown = release.follow(target, now);
+                self.released.insert(address.clone(), release);
+                falling |= shown > target;
+                shown
+            })
+            .collect();
+        (drives, falling)
     }
 }
 
@@ -989,6 +1029,49 @@ mod tests {
         let mut canvas = Canvas::empty();
         canvas.reload(&instrument.display().to_string(), &read(instrument));
         canvas
+    }
+
+    #[test]
+    fn a_box_gone_quiet_keeps_drawing_while_its_bolts_fall_back() {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../instruments/acid-techno.json");
+        let mut canvas = opened(&path);
+        let graph = &doc(&canvas).graph;
+        let (i, output) = (graph.boxes.iter().enumerate())
+            .find_map(|(i, b)| {
+                let signal = b.outputs.iter().find(|p| p.kind == PortKind::Signal)?;
+                matches!(b.item, Item::Node(_)).then(|| (i, signal.name.clone()))
+            })
+            .expect("a node with a Signal output");
+        let at = |peak_dbfs: f32| {
+            let mut read = vec![Vec::new(); i + 1];
+            read[i].push(PortLevel {
+                port: output.clone(),
+                level: reuben_api::engine::ChannelLevel {
+                    peak_dbfs,
+                    rms_dbfs: peak_dbfs.min(-6.0),
+                },
+            });
+            read
+        };
+        let (drives, falling) = canvas.bolt_drives(&at(0.0), 1.0);
+        assert_eq!((drives[i], falling), (1.0, false), "a clip, at once");
+        let (drives, falling) = canvas.bolt_drives(&[], 1.5);
+        assert!(falling, "still falling back");
+        assert!((drives[i] - 0.5).abs() < 1e-6, "{}", drives[i]);
+        assert!(drives.iter().enumerate().all(|(j, d)| j == i || *d == 0.0));
+        let (drives, falling) = canvas.bolt_drives(&[], 2.5);
+        assert_eq!(
+            (drives[i], falling),
+            (0.0, false),
+            "gone out, so no more frames"
+        );
+
+        // A reload keeps a box's fall where the box is still drawn.
+        canvas.bolt_drives(&at(0.0), 3.0);
+        canvas.reload(&path.display().to_string(), &read(&path));
+        let (drives, falling) = canvas.bolt_drives(&[], 3.25);
+        assert!(falling && drives[i] > 0.7, "{}", drives[i]);
     }
 
     /// The server a canvas asks while no engine is running.
