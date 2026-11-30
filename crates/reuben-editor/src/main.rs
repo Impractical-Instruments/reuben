@@ -31,6 +31,8 @@ mod session;
 mod side;
 mod start;
 mod surface_edit;
+#[cfg(target_os = "linux")]
+mod system_theme;
 mod theme;
 #[cfg(test)]
 mod ui_tests;
@@ -126,6 +128,8 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             let appearance = Appearance::load(ConfigDir::user());
             theme::install(&cc.egui_ctx, appearance.choice().into());
+            #[cfg(target_os = "linux")]
+            system_theme::follow(cc.egui_ctx.clone());
             let wake = {
                 let ctx = cc.egui_ctx.clone();
                 move || ctx.request_repaint()

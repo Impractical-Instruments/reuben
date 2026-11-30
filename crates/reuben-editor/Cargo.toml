@@ -27,6 +27,10 @@ rfd.workspace = true
 # crate: nothing of the engine is reached through it.
 reuben-pattern = { path = "../reuben-pattern" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The desktop's light/dark preference, read from the XDG Settings portal.
+zbus.workspace = true
+
 [dev-dependencies]
 # The tests reach the embedded engine the way the sidecar does: reuben-mcp's own link over the
 # loopback socket.
