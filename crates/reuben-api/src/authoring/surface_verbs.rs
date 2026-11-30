@@ -22,6 +22,7 @@ use super::verbs::{
 };
 use crate::resources::{ResolveError, Resources, Undecoded};
 use crate::surface::grid::{first_free, footprint, Cells};
+use crate::surface::screen::SKIPPED;
 use crate::surface::{
     check_midi_control, check_screen_control, check_screen_doc, render_surface, surface_hash,
     Placed, SurfaceControl, SurfaceDoc, SurfaceKind,
@@ -235,16 +236,19 @@ fn displaced(
     index: usize,
     boundary: &Boundary,
 ) -> Option<String> {
+    // A refusal writes nothing, so it skips nothing: the reader's ending is dropped.
+    let unskipped = |why: &str| why.strip_suffix(SKIPPED).unwrap_or(why).to_string();
     let after = check_screen_doc(doc, boundary);
     if let Err(why) = &after[index] {
-        return Some(why.clone());
+        return Some(unskipped(why));
     }
     (after.iter().enumerate())
         .filter(|(other, _)| *other != index)
         .find_map(|(other, placed)| match (before.get(other), placed) {
-            (Some(Ok(_)), Err(why)) => {
-                Some(format!("it would leave another control skipped: {why}"))
-            }
+            (Some(Ok(_)), Err(why)) => Some(format!(
+                "it would leave another control with no place: {}",
+                unskipped(why)
+            )),
             _ => None,
         })
 }

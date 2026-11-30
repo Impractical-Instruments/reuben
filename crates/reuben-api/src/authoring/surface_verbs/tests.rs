@@ -744,6 +744,10 @@ fn a_widget_change_whose_footprint_does_not_fit_is_refused() {
         let message = &result.report.errors[0].message;
         assert!(is_no_place_on_the_grid(message), "{message}");
         assert!(message.contains("overlaps"), "{message}");
+        assert!(
+            !message.contains("skipped"),
+            "a refusal skips nothing: {message}"
+        );
         assert_eq!(text(&store, SCREEN), before);
 
         // With a span that fits, the same widget change is written.

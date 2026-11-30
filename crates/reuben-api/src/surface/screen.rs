@@ -10,6 +10,9 @@ use crate::authoring::{Boundary, PortInfo};
 use crate::surface::grid::{footprint, lay_out, Cells, Item, Misplaced};
 use crate::surface::{SurfaceControl, SurfaceDoc};
 
+/// How a reader's message for a control it skips for having no place on the grid ends.
+pub const SKIPPED: &str = " — skipped";
+
 /// What every refusal of a control with no place on the grid says.
 pub const NO_PLACE_ON_THE_GRID: &str = "has no place on the grid";
 
@@ -253,7 +256,8 @@ pub fn check_screen_doc(doc: &SurfaceDoc, boundary: &Boundary) -> Vec<Result<Pla
         .collect()
 }
 
-/// Why `control`, the layout's `item`, has no place on a grid `cols` wide.
+/// Why `control`, the layout's `item`, has no place on a grid `cols` wide, as a reader skipping it
+/// says it. A refusal that skips nothing drops the [`SKIPPED`] ending.
 fn no_place(
     control: &ScreenControl,
     item: Item,
@@ -269,19 +273,19 @@ fn no_place(
     let reason = match why {
         Misplaced::Empty => "it spans no cell".to_string(),
         Misplaced::OffGrid if item.at.is_some() => {
-            format!("{placed} it runs past the grid's {cols} column(s)")
+            format!("{placed}, it runs past the grid's {cols} column(s)")
         }
-        Misplaced::OffGrid => format!("{placed} it is wider than the grid's {cols} column(s)"),
+        Misplaced::OffGrid => format!("{placed}, it is wider than the grid's {cols} column(s)"),
         Misplaced::Overlaps(index) => {
             let other = screens[index].expect("only a placed control is overlapped");
             format!(
-                "{placed} it overlaps `{}` (input `{}`)",
+                "{placed}, it overlaps `{}` (input `{}`)",
                 other.label, other.bind
             )
         }
     };
     format!(
-        "surface control `{}` (input `{}`) {NO_PLACE_ON_THE_GRID}: {reason} — skipped",
+        "surface control `{}` (input `{}`) {NO_PLACE_ON_THE_GRID}: {reason}{SKIPPED}",
         control.label, control.bind
     )
 }
@@ -500,11 +504,11 @@ mod tests {
         assert_eq!(
             overlap,
             "surface control `Second` (input `mode`) has no place on the grid: at 0,1 spanning \
-             1x1 it overlaps `First` (input `level`) — skipped"
+             1x1, it overlaps `First` (input `level`) — skipped"
         );
         let off = found[2].as_ref().expect_err("off the grid");
         assert!(
-            off.contains("at 3,0 spanning 2x1 it runs past the grid's 4 column(s)"),
+            off.contains("at 3,0 spanning 2x1, it runs past the grid's 4 column(s)"),
             "{off}"
         );
         let empty = found[3].as_ref().expect_err("spans nothing");
@@ -512,6 +516,27 @@ mod tests {
         for why in [overlap, off, empty] {
             assert!(is_no_place_on_the_grid(why), "{why}");
         }
+    }
+
+    #[test]
+    fn a_hand_edited_control_at_or_spanning_the_largest_index_is_skipped_with_a_warning() {
+        let found = check_screen_doc(
+            &doc(
+                None,
+                serde_json::json!([
+                    {"bind": "mode", "label": "Far", "at": [usize::MAX, 0]},
+                    {"bind": "mode", "label": "Wide", "at": [0, 0], "span": [usize::MAX, 1]},
+                    {"bind": "mode", "at": [0, 0]}
+                ]),
+            ),
+            &boundary(),
+        );
+        for (index, label) in [(0, "Far"), (1, "Wide")] {
+            let why = found[index].as_ref().expect_err(label);
+            assert!(why.contains(&format!("`{label}`")), "{why}");
+            assert!(why.contains("runs past the grid"), "{why}");
+        }
+        assert!(found[2].is_ok());
     }
 
     #[test]
@@ -544,7 +569,7 @@ mod tests {
         );
         let wide = found[4].as_ref().expect_err("wider than the grid");
         assert!(
-            wide.contains("spanning 3x1 it is wider than the grid's 2 column(s)"),
+            wide.contains("spanning 3x1, it is wider than the grid's 2 column(s)"),
             "{wide}"
         );
     }

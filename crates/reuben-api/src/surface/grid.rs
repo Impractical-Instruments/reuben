@@ -1,6 +1,9 @@
 //! A screen doc's grid: `cols` cells wide and as tall as its lowest control. Each control covers a
 //! rectangle of cells, its footprint, from its `at` cell; no two footprints share a cell and none
 //! runs past the grid's width.
+//!
+//! `at` and `span` come straight from a hand-editable doc with no upper bound, so every sum here
+//! is checked or saturating: a control near `usize::MAX` is off the grid, never an overflow.
 
 use alloc::vec::Vec;
 
@@ -24,20 +27,20 @@ impl Cells {
 
     /// Whether the two share a cell.
     pub fn overlaps(&self, other: &Cells) -> bool {
-        self.col < other.col + other.w
-            && other.col < self.col + self.w
+        self.col < other.col.saturating_add(other.w)
+            && other.col < self.col.saturating_add(self.w)
             && self.row < other.bottom()
             && other.row < self.bottom()
     }
 
     /// Whether it covers a cell and lies inside a grid `cols` wide.
     pub fn fits(&self, cols: usize) -> bool {
-        self.w > 0 && self.h > 0 && self.col + self.w <= cols
+        self.w > 0 && self.h > 0 && self.col.checked_add(self.w).is_some_and(|end| end <= cols)
     }
 
-    /// The first row below it.
+    /// The first row below it, or `usize::MAX` for one that reaches the last row.
     pub fn bottom(&self) -> usize {
-        self.row + self.h
+        self.row.saturating_add(self.h)
     }
 }
 
@@ -63,9 +66,15 @@ pub fn first_free(taken: &[Cells], span: [usize; 2], cols: usize) -> Option<[usi
     if !Cells::new([0, 0], span).fits(cols) {
         return None;
     }
-    // The row below every taken cell is empty, so the scan ends there at the latest.
-    let floor = taken.iter().map(Cells::bottom).max().unwrap_or(0);
-    (0..=floor)
+    // The first free row is the top one or the first below some taken rectangle, so only those
+    // rows are scanned. A rectangle that would run past the last row has no place.
+    let mut rows: Vec<usize> = core::iter::once(0)
+        .chain(taken.iter().map(Cells::bottom))
+        .filter(|row| row.checked_add(span[1]).is_some())
+        .collect();
+    rows.sort_unstable();
+    rows.dedup();
+    rows.into_iter()
         .flat_map(|row| (0..=cols - span[0]).map(move |col| [col, row]))
         .find(|&at| {
             let cells = Cells::new(at, span);
@@ -291,6 +300,49 @@ mod tests {
                 Some(Ok(Cells::new([1, 0], [1, 2]))),
                 Some(Ok(Cells::new([0, 2], [4, 1]))),
                 Some(Ok(Cells::new([3, 0], [1, 1]))),
+            ]
+        );
+    }
+
+    #[test]
+    fn cells_at_or_spanning_the_largest_index_neither_overflow_nor_fit() {
+        let far = Cells::new([usize::MAX, 0], [1, 1]);
+        let tall = Cells::new([0, 1], [1, usize::MAX]);
+        let wide = Cells::new([1, 0], [usize::MAX, 1]);
+        for cells in [far, tall, wide] {
+            assert!(!cells.fits(4) || cells == tall, "{cells:?}");
+            assert_eq!(cells.bottom(), cells.row.saturating_add(cells.h));
+        }
+        assert!(tall.fits(4), "a tall span stays inside the grid's width");
+        assert!(tall.overlaps(&Cells::new([0, 5], [1, 1])));
+        assert!(!far.overlaps(&Cells::new([0, 0], [4, 1])));
+        assert!(wide.overlaps(&Cells::new([3, 0], [1, 1])));
+        assert_eq!(first_free(&[tall], [1, 1], 4), Some([0, 0]));
+        assert_eq!(first_free(&[tall], [4, 1], 4), Some([0, 0]));
+        assert_eq!(
+            first_free(&[Cells::new([0, 0], [4, usize::MAX])], [1, 1], 4),
+            None
+        );
+    }
+
+    #[test]
+    fn a_control_at_or_spanning_the_largest_index_is_misplaced_and_nothing_panics() {
+        let laid = lay_out(
+            &[
+                placed([usize::MAX, 0], [1, 1]),
+                placed([0, 0], [usize::MAX, 1]),
+                placed([0, usize::MAX], [1, usize::MAX]),
+                unplaced([1, 1]),
+            ],
+            4,
+        );
+        assert_eq!(
+            laid,
+            vec![
+                Some(Err(Misplaced::OffGrid)),
+                Some(Err(Misplaced::OffGrid)),
+                Some(Ok(Cells::new([0, usize::MAX], [1, usize::MAX]))),
+                Some(Ok(Cells::new([0, 0], [1, 1]))),
             ]
         );
     }
