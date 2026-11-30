@@ -1,10 +1,11 @@
-//! The surface-doc verbs: a read and three one-control edits over an instrument's MIDI map or
+//! The surface-doc verbs: a read and two one-control edits over an instrument's MIDI map or
 //! on-screen surface doc, each control checked against the instrument's interface inputs with the
-//! same checks `reuben play`'s MIDI router and the editor's panel use.
+//! same checks `reuben play`'s MIDI router and the editor's panel use, and each screen control
+//! placed on the doc's grid as the editor places it.
 //!
 //! An edit answers the [`EditResult`] the instrument verbs answer. It is refused, with nothing
-//! written, when the control it sets would be skipped; a control that was already skipped never
-//! blocks an edit to another one.
+//! written, when the control it sets would be skipped, or would make another control skipped; a
+//! control that was already skipped never blocks an edit to another one.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -12,18 +13,27 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::args::{
-    DescribeBoundary, DescribeInstrumentSurface, MoveInstrumentSurfaceControl,
-    RemoveInstrumentSurfaceControl, SetInstrumentSurfaceControl,
+    DescribeBoundary, DescribeInstrumentSurface, RemoveInstrumentSurfaceControl,
+    SetInstrumentSurfaceControl,
 };
 use super::result::{Boundary, ControlView, Diag, EditResult, Report, SurfaceView};
 use super::verbs::{
     describe_boundary, edit_summary, expect_miss, expect_miss_because, Answer, Refusal,
 };
 use crate::resources::{ResolveError, Resources, Undecoded};
+use crate::surface::grid::{first_free, footprint, Cells};
 use crate::surface::{
-    check_midi_control, check_screen_control, render_surface, surface_hash, SurfaceControl,
-    SurfaceDoc, SurfaceKind,
+    check_midi_control, check_screen_control, check_screen_doc, render_surface, surface_hash,
+    Placed, SurfaceControl, SurfaceDoc, SurfaceKind,
 };
+
+/// What every refusal of a set that would move or resize a control says.
+pub const LAYOUT_IS_NOT_SET: &str = "a set does not move or resize a control";
+
+/// Whether `message` refuses a set for changing a control's `at` or `span`.
+pub fn is_layout_not_set(message: &str) -> bool {
+    message.contains(LAYOUT_IS_NOT_SET)
+}
 
 /// Read an instrument's surface doc of one kind, each control checked against the instrument.
 ///
@@ -64,18 +74,16 @@ pub fn describe_instrument_surface(
                     .warnings
                     .push(unloadable(&args.source, args.surface, why)),
             }
-            view.controls = doc
-                .controls
-                .into_iter()
-                .map(|control| {
-                    let found = checked
-                        .as_ref()
-                        .map(|boundary| check(&control, boundary, args.surface));
+            let found = match &checked {
+                Ok(boundary) => checks(&doc, boundary, args.surface),
+                // Nothing to check against: the doc-level warning says so.
+                Err(_) => vec![Ok(Vec::new()); doc.controls.len()],
+            };
+            view.controls = (doc.controls.iter().cloned().zip(found))
+                .map(|(control, found)| {
                     let (skipped, warnings) = match found {
-                        Ok(Ok(warnings)) => (None, warnings),
-                        Ok(Err(why)) => (Some(why), Vec::new()),
-                        // Nothing to check against: the doc-level warning says so.
-                        Err(_) => (None, Vec::new()),
+                        Ok(warnings) => (None, warnings),
+                        Err(why) => (Some(why), Vec::new()),
                     };
                     ControlView {
                         control,
@@ -104,6 +112,11 @@ pub fn describe_instrument_surface(
 
 /// Replace the control at `index`, or append it. The first set on a missing doc creates it for
 /// the instrument as it is named now.
+///
+/// A set writes a control's content, never its place: an `at` or `span` that differs from the
+/// control's own is refused, and one left out keeps the control's own. A control appended to a
+/// screen doc is written at the first free cell its footprint fits. On a screen doc, a set whose
+/// control would have no place on the grid, or would leave another control none, is refused.
 pub fn set_instrument_surface_control(
     args: &SetInstrumentSurfaceControl,
     resources: &dyn Resources,
@@ -122,16 +135,118 @@ pub fn set_instrument_surface_control(
             if let Some(index) = args.index {
                 in_range(index, doc.controls.len(), args.surface)?;
             }
-            if let Err(why) = check(&args.control, boundary, args.surface) {
-                return Ok(Err(diag(Some(&args.control.bind), why)));
+            let bind = Some(args.control.bind.as_str());
+            let current = args.index.map(|index| &doc.controls[index]);
+            if let Some(why) = layout_change(&args.control, current, args.index) {
+                return Ok(Err(diag(bind, why)));
             }
-            match args.index {
-                Some(index) => doc.controls[index] = args.control.clone(),
-                None => doc.controls.push(args.control.clone()),
+            if let Err(why) = check(&args.control, boundary, args.surface) {
+                return Ok(Err(diag(bind, why)));
+            }
+            let mut control = args.control.clone();
+            if let Some(current) = current {
+                control.at = control.at.or(current.at);
+                control.span = control.span.or(current.span);
+            }
+            let before =
+                (args.surface == SurfaceKind::Screen).then(|| check_screen_doc(&doc, boundary));
+            let index = match args.index {
+                Some(index) => {
+                    doc.controls[index] = control;
+                    index
+                }
+                None => {
+                    if let Some(before) = &before {
+                        control.at = Some(free_cell(&doc, &control, before, boundary));
+                    }
+                    doc.controls.push(control);
+                    doc.controls.len() - 1
+                }
+            };
+            if let Some(before) = before {
+                if let Some(why) = displaced(&doc, &before, index, boundary) {
+                    return Ok(Err(diag(bind, why)));
+                }
             }
             Ok(Ok(doc))
         },
     )
+}
+
+/// Why writing `control` over `current`, the control at `index`, would move or resize it; `None`
+/// when its `at` and `span` are left out or are the ones it has. A control that is appended has
+/// none to keep.
+fn layout_change(
+    control: &SurfaceControl,
+    current: Option<&SurfaceControl>,
+    index: Option<usize>,
+) -> Option<String> {
+    let (Some(current), Some(index)) = (current, index) else {
+        return (control.at.is_some() || control.span.is_some()).then(|| {
+            format!(
+                "{LAYOUT_IS_NOT_SET}: an appended control is placed in the first free cell, so it \
+                 takes no `at` or `span`"
+            )
+        });
+    };
+    let shown = |cells: Option<[usize; 2]>| match cells {
+        Some([a, b]) => format!("[{a}, {b}]"),
+        None => "none".to_string(),
+    };
+    [
+        ("at", control.at, current.at),
+        ("span", control.span, current.span),
+    ]
+    .into_iter()
+    .find(|(_, given, had)| given.is_some() && given != had)
+    .map(|(key, given, had)| {
+        format!(
+            "{LAYOUT_IS_NOT_SET}: control {index} has `{key}` {}, not {}",
+            shown(had),
+            shown(given)
+        )
+    })
+}
+
+/// The first free cell on `doc`'s grid for `control`, an appended one with no `span` that passed
+/// its own check, given `before`, the doc's controls as they are placed now. Every control a reader places takes its
+/// cells, including one placed with no `at`.
+fn free_cell(
+    doc: &SurfaceDoc,
+    control: &SurfaceControl,
+    before: &[Result<Placed, String>],
+    boundary: &Boundary,
+) -> [usize; 2] {
+    let cols = doc.grid_cols();
+    let (screen, _) = check_screen_control(control, boundary).expect("the control was checked");
+    let taken: Vec<Cells> = before
+        .iter()
+        .filter_map(|placed| placed.as_ref().ok().map(|placed| placed.cells))
+        .collect();
+    first_free(&taken, footprint(None, &screen.widget, cols), cols)
+        .expect("a widget's default span is never wider than the grid, which grows downward")
+}
+
+/// Why the control at `index` of `doc`, just written, cannot stay: it has no place on the grid,
+/// or it leaves a control placed in `before` with none. `None` when it can.
+fn displaced(
+    doc: &SurfaceDoc,
+    before: &[Result<Placed, String>],
+    index: usize,
+    boundary: &Boundary,
+) -> Option<String> {
+    let after = check_screen_doc(doc, boundary);
+    if let Err(why) = &after[index] {
+        return Some(why.clone());
+    }
+    (after.iter().enumerate())
+        .filter(|(other, _)| *other != index)
+        .find_map(|(other, placed)| match (before.get(other), placed) {
+            (Some(Ok(_)), Err(why)) => {
+                Some(format!("it would leave another control skipped: {why}"))
+            }
+            _ => None,
+        })
 }
 
 /// Remove the control at `index`. The last one removed leaves an empty doc, not a missing one.
@@ -148,28 +263,6 @@ pub fn remove_instrument_surface_control(
             let mut doc = existing(doc, &args.source, args.surface)?;
             in_range(args.index, doc.controls.len(), args.surface)?;
             doc.controls.remove(args.index);
-            Ok(Ok(doc))
-        },
-    )
-}
-
-/// Move the control at `from` so it ends up at `to`.
-pub fn move_instrument_surface_control(
-    args: &MoveInstrumentSurfaceControl,
-    resources: &dyn Resources,
-) -> Result<Answer<EditResult>, Refusal> {
-    edit_surface(
-        &args.source,
-        args.surface,
-        &args.expect,
-        resources,
-        |doc, _| {
-            let mut doc = existing(doc, &args.source, args.surface)?;
-            for index in [args.from, args.to] {
-                in_range(index, doc.controls.len(), args.surface)?;
-            }
-            let control = doc.controls.remove(args.from);
-            doc.controls.insert(args.to, control);
             Ok(Ok(doc))
         },
     )
@@ -244,8 +337,8 @@ fn edit_surface(
         .map(|message| diag(None, message))
         .into_iter()
         .collect();
-    for control in &doc.controls {
-        let found = match check(control, &boundary, surface) {
+    for (control, found) in doc.controls.iter().zip(checks(&doc, &boundary, surface)) {
+        let found = match found {
             Ok(adjusted) => adjusted,
             Err(why) => vec![why],
         };
@@ -324,6 +417,23 @@ fn check(
         SurfaceKind::Screen => {
             check_screen_control(control, boundary).map(|(_, warnings)| warnings)
         }
+    }
+}
+
+/// [`check`] for every control of `doc`, in order; on a screen doc, with each control placed on the
+/// grid.
+fn checks(
+    doc: &SurfaceDoc,
+    boundary: &Boundary,
+    surface: SurfaceKind,
+) -> Vec<Result<Vec<String>, String>> {
+    match surface {
+        SurfaceKind::Midi => (doc.controls.iter())
+            .map(|control| check(control, boundary, surface))
+            .collect(),
+        SurfaceKind::Screen => (check_screen_doc(doc, boundary).into_iter())
+            .map(|placed| placed.map(|placed| placed.adjusted))
+            .collect(),
     }
 }
 

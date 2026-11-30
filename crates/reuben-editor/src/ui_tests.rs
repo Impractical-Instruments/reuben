@@ -2069,7 +2069,7 @@ fn the_first_edit_writes_the_generated_panel_and_records_no_undo_step() {
 }
 
 #[test]
-fn relabelling_moving_and_removing_are_each_an_undo_step() {
+fn relabelling_and_removing_are_each_an_undo_step() {
     let scratch = Scratch::new("ui_surface_steps");
     let config = TempConfig::new();
     let top = three_inputs(&scratch);
@@ -2091,26 +2091,18 @@ fn relabelling_moving_and_removing_are_each_an_undo_step() {
         Some("Louder")
     );
 
-    // The first control's "later" button.
-    click_nth(&mut harness, "➡", 0);
     let binds = |scratch: &Scratch| -> Vec<String> {
         (screen_doc(scratch).expect("the doc").into_iter())
             .map(|c| c.0)
             .collect()
     };
-    assert_eq!(binds(&scratch), ["mode", "gain", "notes"]);
+    click_nth(&mut harness, "×", 2);
+    assert_eq!(binds(&scratch), ["gain", "mode"]);
     undo(&mut harness, "Undo");
     assert_eq!(binds(&scratch), ["gain", "mode", "notes"]);
     undo(&mut harness, "Redo");
-    assert_eq!(binds(&scratch), ["mode", "gain", "notes"]);
-
-    click_nth(&mut harness, "×", 2);
-    assert_eq!(binds(&scratch), ["mode", "gain"]);
-    undo(&mut harness, "Undo");
-    assert_eq!(binds(&scratch), ["mode", "gain", "notes"]);
-    undo(&mut harness, "Redo");
-    assert_eq!(binds(&scratch), ["mode", "gain"]);
-    assert_eq!(harness.state().controls.binds(), ["mode", "gain"]);
+    assert_eq!(binds(&scratch), ["gain", "mode"]);
+    assert_eq!(harness.state().controls.binds(), ["gain", "mode"]);
 }
 
 #[test]
@@ -2281,44 +2273,6 @@ fn a_creation_holding_a_refused_widget_writes_nothing() {
     );
     assert_eq!(crate::edit::test_support::writes(), written);
     assert!(harness.query_by_label_contains("cannot drive").is_some());
-}
-
-#[test]
-fn dragging_a_control_onto_another_moves_it_there() {
-    use egui::accesskit::Role;
-
-    let scratch = Scratch::new("ui_surface_drag");
-    let config = TempConfig::new();
-    let top = three_inputs(&scratch);
-    let mut harness = harness(editor(&top, &config));
-    edit_mode(&mut harness);
-    relabel(&mut harness, "gain", "Level");
-
-    let from = harness
-        .get_all_by_label("::")
-        .next()
-        .expect("a handle")
-        .rect()
-        .center();
-    let onto = (harness
-        .get_by_role_and_label(Role::TextInput, "notes")
-        .rect())
-    .center();
-    harness.hover_at(from);
-    harness.run_steps(1);
-    harness.drag_at(from);
-    harness.run_steps(1);
-    for step in 1..=10 {
-        harness.hover_at(from + (onto - from) * (step as f32 / 10.0));
-        harness.run_steps(1);
-    }
-    harness.drop_at(onto);
-    harness.run_steps(4);
-
-    let binds: Vec<String> = (screen_doc(&scratch).expect("the doc").into_iter())
-        .map(|c| c.0)
-        .collect();
-    assert_eq!(binds, ["mode", "notes", "gain"]);
 }
 
 #[test]

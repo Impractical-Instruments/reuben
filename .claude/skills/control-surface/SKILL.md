@@ -1,6 +1,6 @@
 ---
 name: control-surface
-description: Author and edit a reuben surface doc (`surfaces/<name>.json`) — the durable presentation layer binding an instrument's interface pipes to widgets — and project it to a Hexler TouchOSC layout (.tosc) played over OSC. Use when the user says "make a control surface", "generate a TouchOSC layout", "make a UI for this instrument", "relabel/reorder/regroup the controls", "edit the surface", wants to play an instrument from a phone or tablet, or wants to "map a MIDI controller/keyboard" to an instrument (its MIDI map, `surfaces/<stem>.midi.json`).
+description: Author and edit a reuben surface doc (`surfaces/<name>.json`) — the durable presentation layer binding an instrument's interface pipes to widgets — and project it to a Hexler TouchOSC layout (.tosc) played over OSC. Use when the user says "make a control surface", "generate a TouchOSC layout", "make a UI for this instrument", "relabel/rearrange/resize the controls", "edit the surface", wants to play an instrument from a phone or tablet, or wants to "map a MIDI controller/keyboard" to an instrument (its MIDI map, `surfaces/<stem>.midi.json`).
 ---
 
 # control-surface
@@ -10,7 +10,7 @@ A playable surface is three layers owned by three files:
 | Layer | File | Carries | Lifecycle |
 |---|---|---|---|
 | **Contract** | the instrument's `interface.inputs` pipes | the *quantity*: `type` / `default` / `min` / `max` / `curve` / `unit` — engine-enforced against every consumer wire | edited by the **`patcher`** skill, never this one |
-| **Presentation** | `surfaces/<name>.json` (schema: `surfaces/surface.schema.json`) | `bind` / `label` / `widget` / `group`, selection + order, optional **narrower** `min`/`max` | **durable, editable** — edited through the surface verbs |
+| **Presentation** | `surfaces/<name>.json` (schema: `surfaces/surface.schema.json`) | `bind` / `label` / `widget`, selection, grid placement `at` / `span`, optional **narrower** `min`/`max` | **durable, editable** — edited through the surface verbs |
 | **Projection** | `control-surfaces/<name>.tosc` | the TouchOSC rendering | **disposable** (one-shot framing, now scoped to the `.tosc` only) — regenerate, never hand-edit |
 
 Interface input pipes are the **one boundary**: a control bound to pipe `name`
@@ -58,18 +58,27 @@ Reach for a per-target file only when the control *set* genuinely diverges, not 
   "surface_version": 1,
   "instrument": "strum-harp",
   "controls": [
-    { "bind": "strum", "label": "Strum", "widget": "fader" },
-    { "bind": "octaves", "label": "Range" },
-    { "bind": "key", "label": "Key" },
-    { "bind": "brightness", "label": "Brightness", "widget": "fader" }
+    { "bind": "strum", "label": "Strum", "widget": "fader", "at": [0, 0] },
+    { "bind": "octaves", "label": "Range", "at": [1, 0] },
+    { "bind": "key", "label": "Key", "at": [2, 0] },
+    { "bind": "brightness", "label": "Brightness", "widget": "fader", "at": [3, 0] }
   ]
 }
 ```
 
 Semantics (full schema in `surfaces/surface.schema.json`):
 
-- `controls` order is render order; several controls may bind one pipe (chord-player puts 7
-  `chord-button`s on its one note pipe, degrees 0–6).
+- The doc is a grid `cols` cells wide (default 4) with no fixed height: it is as tall as its
+  lowest control. Each control sits at `at: [col, row]` (its top-left cell, from 0) and covers
+  `span: [w, h]` cells. With no `span` a control takes its widget's default: a `fader` is 1x2, a
+  `keyboard` the full grid width by 1, every other widget 1x1.
+- No two controls may share a cell, and none may run past `cols`: a resolver skips the later of
+  two overlapping controls, loudly. A control with no `at` is placed in the first free cell its
+  footprint fits, after every control that has one.
+- List order does not lay anything out: reading and tab order go row by row, top to bottom, then
+  left to right. The list index only addresses a control for the verbs.
+- Several controls may bind one pipe (chord-player puts 7 `chord-button`s on its one note pipe,
+  degrees 0–6).
 - `label` defaults to the pipe name, underscores as spaces, each word's first letter uppercased
   (`kick_step1` → "Kick Step1") — pinned so both resolvers agree byte-for-byte.
 - `widget` defaults to the type inference (`f32` or ranged `f32_buffer` → fader; an enum pipe with
@@ -78,16 +87,14 @@ Semantics (full schema in `surfaces/surface.schema.json`):
 - `min`/`max` may only *narrow* the pipe range. The widget rests at the pipe `default` clamped
   into the effective range; a pipe with no default rests at the floor.
 - `unit`/`curve` come from the **pipe only** — they describe the quantity, not one rendering.
-- `group` packs adjacent same-group controls into one row; `cols` (default 4) is widgets per row
-  for ungrouped controls.
 
 ## The MIDI map
 
 `surfaces/<stem>.midi.json` is the instrument's **MIDI map**: the same surface-doc format and
 `surface_version: 1`, found where `<stem>.json` would be, read by `reuben play` (not by
 `gen_surface.py`) to route a MIDI controller to interface inputs. Each control carries `bind` and
-`midi`, and optionally a narrower `min`/`max`; `label`, `widget`, `group` and `cols` are allowed
-and ignored. The ports `play` reads are named in the device profile's `midi.inputs`
+`midi`, and optionally a narrower `min`/`max`; `label`, `widget`, `at`, `span` and `cols` are
+allowed and ignored. The ports `play` reads are named in the device profile's `midi.inputs`
 (`docs/device-profile.md`). An instrument whose own stem is `foo.midi` would collide with
 `foo`'s MIDI map; `play` always reads `surfaces/<stem>.midi.json` as the MIDI map of `<stem>`.
 
@@ -224,20 +231,24 @@ The warnings are your curation worklist: each skipped message pipe is a candidat
 ### 3. Edit — the round-trip
 
 The doc is the durable source. Read it with `describe_instrument_surface` and change it with
-`set_instrument_surface_control` (replace the control at `index`, or append),
-`remove_instrument_surface_control` and `move_instrument_surface_control`, passing
+`set_instrument_surface_control` (replace the control at `index`, or append) and
+`remove_instrument_surface_control`, passing
 `surface: "screen"` for `surfaces/<stem>.json` and `surface: "midi"` for the MIDI map
 `surfaces/<stem>.midi.json`. Never hand-edit either file: the engine writes it, refuses a control
 that cannot drive its input, and commits without a Swap. Re-emit the `.tosc` afterwards; it reads
 the file. The moves:
 
 - **relabel** — set `label`;
-- **reorder / curate** — reorder or delete `controls` entries (order is render order);
-- **group** — tag runs of controls with the same `group` string to give each logical unit its
-  own row (see *Layout notes*);
+- **curate** — add or delete `controls` entries. An appended control lands in the first free cell
+  its footprint fits, scanning row by row (a default-span keyboard takes the first wholly empty
+  row);
+- **placement** — a set never moves or resizes a control: leave `at` and `span` out (or send the
+  control's own) and they stay as they are; any other `at` or `span` is refused;
 - **narrow a range** — set `min`/`max` inside the pipe range (outside clamps, loudly);
 - **switch widgets** — e.g. `"widget": "radial"` for knobs (ask the user fader vs knob for the
-  continuous controls; the choice is per control now, not global);
+  continuous controls; the choice is per control now, not global). A widget change also changes
+  the control's default footprint (a 1x1 radial becoming a 1x2 fader); one whose new footprint
+  would overlap another control or run past the grid is refused;
 - **per-target variant** — the verbs edit only `<stem>.json` and the MIDI map; copy the doc to `surfaces/<stem>.touchosc.json` and diverge; `emit`
   prefers it for the TouchOSC target while the web target keeps reading `<stem>.json`
   (its own variant is `<stem>.web.json`).
@@ -252,8 +263,8 @@ python3 <skilldir>/gen_surface.py emit instruments/<name>.json
 ```
 
 Writes `control-surfaces/<stem>.tosc` (the repo's versioned, shareable surface dir; `--out`
-overrides). Other flags: `--surface FILE` to bypass the resolution order, `--cols N` (defaults
-to the doc's `cols`, else 4), `--host`/`--port` for the printed reminder. Output is
+overrides). Other flags: `--surface FILE` to bypass the resolution order, `--cols N` (the grid
+width; defaults to the doc's `cols`, else 4), `--host`/`--port` for the printed reminder. Output is
 **deterministic** — the same instrument + doc emits identical bytes, so regenerating a committed
 `.tosc` is always safe (an unchanged doc leaves `git status` clean). Read the stderr warnings
 against the skip table above: each names a control and why it was dropped; the emit still
@@ -310,21 +321,18 @@ key **order** must match the fixture — the test compares ordered lists).
 
 ## Layout notes (widget sizing)
 
-The grid is sized for **faders**: each control fills its full cell. A **RADIAL renders a circle
-sized to its frame's bounding box**, so the emitter boxes every radial into the largest centred
-square that fits its cell (`RadialTest` locks `w == h`); keep that rule for any future
-circular/2-D control. Because the square is capped by cell *height*, a radial-heavy surface with
-many rows yields small knobs — **more columns = fewer rows = bigger knobs**: set the doc's `cols`
-(or pass `--cols`) to trade width for knob size (25 knobs at 4 cols are 68px; at 7 they grow to
-~130px).
+The emitter stretches the doc's grid over the whole canvas: `cols` columns and as many rows as
+the lowest control reaches, every cell the same size, and each control framed over the cells its
+footprint covers (`layout_grid` places them by the rules above and warns on any it skips). A
+**RADIAL renders a circle sized to its frame's bounding box**, so the emitter boxes every radial
+into the largest centred square that fits its cells (`RadialTest` locks `w == h`); keep that rule
+for any future circular/2-D control. Because the square is capped by cell *height*, a
+radial-heavy surface with many rows yields small knobs — **more columns = fewer rows = bigger
+knobs**.
 
-**Grouping onto rows.** Consecutive controls sharing a `group` string become one full row
-(wrapping past 16), and ungrouped controls flow into the `cols` grid between them. Two uses in
-the committed docs: `surfaces/euclidean-drums.json` rows its radials one drum channel per
-`group` (kick/snare/tom/hat) with ungrouped tempo on its own row; `surfaces/groovebox.json` tags
-each 16-step `param-toggle` lane with its channel's `group`, so every lane lines up as one row —
-a lane is *identified* by its shared group, since steps are ordinary pipes now.
-Group rows size to their own width, so a 6-knob row and a 1-knob row share the same knob size.
+The committed docs show the two common shapes: `surfaces/euclidean-drums.json` (`cols: 6`) puts
+each drum channel's six radials on a row of their own, and `surfaces/groovebox.json`
+(`cols: 16`) lays each 16-step `param-toggle` lane along one row, so every lane lines up.
 
 ## Run the tests
 

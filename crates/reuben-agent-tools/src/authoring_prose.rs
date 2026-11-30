@@ -153,8 +153,13 @@ pub const DESCRIBE_INSTRUMENT_SURFACE: &str =
      `bind` (an interface input), `midi` (`{kind, channel, cc}`: `kind` one of `note`, `cc`, \
      `bend`, `pressure`, `program`; `channel` 1-16 and `cc`, for kind `cc` only, 0-127, each an \
      integer or a pattern string of `*`, ranges and lists such as `\"1-4,10\"`), and an optional \
-     `min`/`max` narrowing; a screen control reads `bind`, `label`, `widget`, `group`, `min`, \
-     `max`, `note`, `velocity` and `degree`.";
+     `min`/`max` narrowing; a screen control reads `bind`, `label`, `widget`, `at`, `span`, \
+     `min`, `max`, `note`, `velocity` and `degree`. A screen doc is a grid `cols` cells wide \
+     (default 4) that grows downward: `at` is a control's top-left cell `[col, row]` and `span` \
+     the cells it covers `[w, h]`, by default 1x2 for a `fader`, the full width by 1 for a \
+     `keyboard`, and 1x1 otherwise. Reading order is row by row; list order is only the index \
+     each control is addressed by. A control that overlaps one listed before it, or runs past \
+     the grid's width, is skipped.";
 
 pub const SET_INSTRUMENT_SURFACE_CONTROL: &str =
     "Replace the control at `index` in an instrument's MIDI map or on-screen surface doc, or \
@@ -162,15 +167,15 @@ pub const SET_INSTRUMENT_SURFACE_CONTROL: &str =
      `describe_instrument_surface` lists for that doc. Refused, with nothing written, when the \
      control could not be used: its `bind` names no interface input, or its `midi` route or widget \
      cannot drive that input; and while the instrument does not load, since there is nothing to \
-     check it against. Echoes every control, one per line, by index.";
+     check it against. A set never moves or resizes a control: leave `at` and `span` out to keep \
+     them, or send the control's own; any other is refused. An appended screen control is placed \
+     in the first free cell its footprint fits. A widget change whose new footprint would overlap \
+     another control or run past the grid's width is refused. Echoes every control, one per \
+     line, by index.";
 
 pub const REMOVE_INSTRUMENT_SURFACE_CONTROL: &str =
     "Remove the control at `index` from an instrument's MIDI map or on-screen surface doc. \
      Removing the last control leaves an empty doc.";
-
-pub const MOVE_INSTRUMENT_SURFACE_CONTROL: &str =
-    "Move one control of an instrument's MIDI map or on-screen surface doc from index `from` to \
-     index `to`. Order is draw order on screen and does not change MIDI routing.";
 
 pub const READ_INSTRUMENT: &str = "Read an instrument document back as a projection.";
 

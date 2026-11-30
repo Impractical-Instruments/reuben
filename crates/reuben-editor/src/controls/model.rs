@@ -8,14 +8,11 @@ use reuben_api::authoring::{Boundary, PortInfo};
 use reuben_api::engine::ControlSendMessage;
 use serde_json::json;
 
-use reuben_api::surface::{check_screen_control, picks_a_variant, SurfaceControl, SurfaceDoc};
-
-/// Widgets per row for controls with no `group`, when the surface doc gives no `cols`.
-pub const DEFAULT_COLS: usize = 4;
-
-/// Where a run of controls sharing one `group` wraps: a sequencer lane is 16 steps, and a lane
-/// reads as a lane only on one row.
-pub const GROUP_COLS: usize = 16;
+use reuben_api::surface::grid::{default_span, first_free};
+use reuben_api::surface::{
+    check_screen_control, check_screen_doc, picks_a_variant, Cells, ScreenControl, SurfaceControl,
+    SurfaceDoc, DEFAULT_COLS,
+};
 
 /// The widget kinds this panel draws. A surface doc may name others (`xy-pad`, `grid`,
 /// `visualizer`); those are skipped with a warning.
@@ -30,7 +27,9 @@ pub(super) const SELECTOR: &str = "selector";
 /// The resolved panel for one instrument.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Panel {
+    /// In reading order: row by row, then left to right.
     pub controls: Vec<Control>,
+    /// The grid's width in cells.
     pub cols: usize,
     /// Everything resolving the panel skipped or adjusted, in the order it happened.
     pub warnings: Vec<String>,
@@ -42,7 +41,8 @@ pub struct Control {
     /// The interface input's name. Several controls may share one.
     pub bind: String,
     pub label: String,
-    pub group: Option<String>,
+    /// Where on the panel's grid it is drawn.
+    pub cells: Cells,
     pub kind: Kind,
 }
 
@@ -191,9 +191,9 @@ fn value_kind(port: &PortInfo, shape: Shape, min: Option<f64>, max: Option<f64>)
 impl Panel {
     /// The panel an instrument gets with no surface doc: one control per interface input, in the
     /// order the boundary lists them — a fader for a value, a selector for an enum, a keyboard for
-    /// a note input.
+    /// a note input — each in the first free cell its widget's default span fits.
     pub fn generated(boundary: &Boundary) -> Self {
-        let mut controls = Vec::new();
+        let mut controls: Vec<Control> = Vec::new();
         let mut warnings = Vec::new();
         for port in &boundary.inputs {
             let name = &port.name;
@@ -215,13 +215,18 @@ impl Panel {
                 ));
                 continue;
             };
+            let taken: Vec<Cells> = controls.iter().map(|c| c.cells).collect();
+            let span = default_span(widget_of(&kind), DEFAULT_COLS);
+            let at = first_free(&taken, span, DEFAULT_COLS)
+                .expect("a default span is never wider than the grid");
             controls.push(Control {
                 bind: name.clone(),
                 label: default_label(name),
-                group: None,
+                cells: Cells::new(at, span),
                 kind,
             });
         }
+        reading_order(&mut controls);
         Self {
             controls,
             cols: DEFAULT_COLS,
@@ -232,8 +237,8 @@ impl Panel {
     /// The panel a surface doc describes, resolved against the instrument's boundary.
     ///
     /// The doc carries presentation only; every range, default, unit and curve comes from the
-    /// bound input. A control the panel cannot resolve is skipped with a warning and the rest of
-    /// the doc still stands.
+    /// bound input. A control the panel cannot resolve or place is skipped with a warning and the
+    /// rest of the doc still stands.
     pub fn from_surface(doc: &SurfaceDoc, boundary: &Boundary) -> Self {
         let mut warnings = Vec::new();
         if doc.instrument != boundary.instrument {
@@ -242,48 +247,61 @@ impl Panel {
                 doc.instrument, boundary.instrument
             ));
         }
-        let controls = doc
-            .controls
-            .iter()
-            .filter_map(|control| match resolve(control, boundary) {
-                Ok((resolved, adjusted)) => {
-                    warnings.extend(adjusted);
-                    Some(resolved)
-                }
-                Err(skipped) => {
-                    warnings.push(skipped);
-                    None
-                }
+        let mut controls: Vec<Control> = check_screen_doc(doc, boundary)
+            .into_iter()
+            .filter_map(|placed| {
+                let drawn = placed.and_then(|placed| {
+                    let kind = kind_of(&placed.control, boundary)?;
+                    warnings.extend(placed.adjusted);
+                    Ok(Control {
+                        bind: placed.control.bind,
+                        label: placed.control.label,
+                        cells: placed.cells,
+                        kind,
+                    })
+                });
+                drawn.map_err(|skipped| warnings.push(skipped)).ok()
             })
             .collect();
+        reading_order(&mut controls);
         Self {
             controls,
-            cols: doc.cols.unwrap_or(DEFAULT_COLS),
+            cols: doc.grid_cols(),
             warnings,
         }
     }
 
-    /// The controls as rows of indices into [`controls`](Self::controls), in order. A run of
-    /// consecutive controls sharing a `group` gets rows of its own, wrapping at [`GROUP_COLS`];
-    /// controls with no group flow [`cols`](Self::cols) to a row between them.
-    pub fn rows(&self) -> Vec<Vec<usize>> {
-        let mut rows = Vec::new();
-        let mut start = 0;
-        while start < self.controls.len() {
-            let group = &self.controls[start].group;
-            let len = self.controls[start..]
-                .iter()
-                .take_while(|c| &c.group == group)
-                .count();
-            let width = match group {
-                Some(_) => GROUP_COLS,
-                None => self.cols.max(1),
-            };
-            let run: Vec<usize> = (start..start + len).collect();
-            rows.extend(run.chunks(width).map(<[usize]>::to_vec));
-            start += len;
-        }
-        rows
+    /// How many rows the grid has: as many as reach its lowest control.
+    pub fn rows(&self) -> usize {
+        self.controls
+            .iter()
+            .map(|c| c.cells.bottom())
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+/// `controls` sorted row by row, then left to right: the order they read and take focus in.
+fn reading_order(controls: &mut [Control]) {
+    controls.sort_by_key(|c| (c.cells.row, c.cells.col));
+}
+
+/// The widget name a control of `kind` is drawn as.
+pub(super) fn widget_of(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Value {
+            shape: Shape::Fader,
+            ..
+        } => FADER,
+        Kind::Value {
+            shape: Shape::Radial,
+            ..
+        } => RADIAL,
+        Kind::Toggle { .. } => PARAM_TOGGLE,
+        Kind::NoteToggle { .. } => NOTE_TOGGLE,
+        Kind::ChordButton { .. } => CHORD_BUTTON,
+        Kind::Choice { .. } => SELECTOR,
+        Kind::Keyboard => KEYBOARD,
     }
 }
 
@@ -302,19 +320,21 @@ fn choice_kind(port: &PortInfo) -> Kind {
     }
 }
 
-/// One surface-doc control resolved against the boundary, with any adjustment made to it — or why
-/// it was skipped.
-pub(super) fn resolve(
-    control: &SurfaceControl,
-    boundary: &Boundary,
-) -> Result<(Control, Vec<String>), String> {
-    let (checked, adjusted) = check_screen_control(control, boundary)?;
+/// One surface-doc control resolved against the boundary on its own, with no place on the grid:
+/// its kind, or why it was skipped.
+pub(super) fn resolve(control: &SurfaceControl, boundary: &Boundary) -> Result<Kind, String> {
+    let (checked, _) = check_screen_control(control, boundary)?;
+    kind_of(&checked, boundary)
+}
+
+/// What the panel draws a checked control as, or why it does not draw it.
+fn kind_of(checked: &ScreenControl, boundary: &Boundary) -> Result<Kind, String> {
     let port = boundary
         .inputs
         .iter()
         .find(|p| p.name == checked.bind)
         .expect("the check found the input");
-    let (bind, label) = (checked.bind, checked.label);
+    let label = &checked.label;
     let kind = match checked.widget.as_str() {
         widget @ (FADER | RADIAL) => {
             let shape = if widget == RADIAL {
@@ -343,15 +363,7 @@ pub(super) fn resolve(
             ))
         }
     };
-    Ok((
-        Control {
-            bind,
-            label,
-            group: checked.group,
-            kind,
-        },
-        adjusted,
-    ))
+    Ok(kind)
 }
 
 /// One key of the on-screen keyboard, in units of one white key's width from the left edge.
@@ -561,7 +573,7 @@ mod tests {
     fn a_surface_control_takes_its_presentation_from_the_doc_and_its_range_from_the_input() {
         let panel = Panel::from_surface(
             &doc(
-                r#"[{"bind":"spray","label":"Scatter","widget":"radial","group":"grain","max":500},
+                r#"[{"bind":"spray","label":"Scatter","widget":"radial","max":500},
                     {"bind":"spray"}]"#,
             ),
             &boundary(vec![PortInfo {
@@ -576,7 +588,7 @@ mod tests {
                 Control {
                     bind: "spray".to_string(),
                     label: "Scatter".to_string(),
-                    group: Some("grain".to_string()),
+                    cells: Cells::new([0, 0], [1, 1]),
                     kind: Kind::Value {
                         shape: Shape::Radial,
                         min: Some(0.0),
@@ -590,7 +602,7 @@ mod tests {
                 Control {
                     bind: "spray".to_string(),
                     label: "Spray".to_string(),
-                    group: None,
+                    cells: Cells::new([1, 0], [1, 2]),
                     kind: Kind::Value {
                         shape: Shape::Fader,
                         min: Some(0.0),
@@ -744,27 +756,70 @@ mod tests {
         );
     }
 
+    fn placed(panel: &Panel) -> Vec<(&str, Cells)> {
+        (panel.controls.iter())
+            .map(|c| (c.label.as_str(), c.cells))
+            .collect()
+    }
+
     #[test]
-    fn groups_take_rows_of_their_own_and_the_rest_flow_by_cols() {
-        let grouped = |group: Option<&str>| Control {
-            bind: "x".to_string(),
-            label: "X".to_string(),
-            group: group.map(str::to_string),
-            kind: Kind::Keyboard,
-        };
-        let mut controls = vec![grouped(None); 3];
-        controls.extend(vec![grouped(Some("kick")); 18]);
-        controls.extend(vec![grouped(Some("snare")); 2]);
-        controls.push(grouped(None));
-        let panel = Panel {
-            controls,
-            cols: 2,
-            warnings: Vec::new(),
-        };
-        let widths: Vec<usize> = panel.rows().iter().map(Vec::len).collect();
-        assert_eq!(widths, vec![2, 1, 16, 2, 2, 1]);
-        let flat: Vec<usize> = panel.rows().into_iter().flatten().collect();
-        assert_eq!(flat, (0..24).collect::<Vec<usize>>());
+    fn a_generated_panel_places_each_control_in_the_first_free_cell() {
+        let panel = Panel::generated(&boundary(vec![
+            ranged("cutoff", "value", 800.0, 20.0, 20000.0),
+            port("notes", "message"),
+            PortInfo {
+                variants: vec!["Hann".to_string()],
+                ..port("window", "enum")
+            },
+        ]));
+        assert_eq!(
+            placed(&panel),
+            [
+                ("Cutoff", Cells::new([0, 0], [1, 2])),
+                ("Window", Cells::new([1, 0], [1, 1])),
+                ("Notes", Cells::new([0, 2], [4, 1])),
+            ]
+        );
+        assert_eq!(panel.rows(), 3);
+    }
+
+    #[test]
+    fn a_surface_panel_reads_row_by_row_whatever_the_list_order() {
+        let panel = Panel::from_surface(
+            &doc(r#"[{"bind":"level","label":"Low","at":[0,1]},
+                    {"bind":"level","label":"Right","widget":"radial","at":[3,0]},
+                    {"bind":"level","label":"Left","widget":"radial","at":[0,0]},
+                    {"bind":"level","label":"Wide","widget":"radial","at":[1,1],"span":[2,2]}]"#),
+            &boundary(vec![ranged("level", "value", 0.5, 0.0, 1.0)]),
+        );
+        assert_eq!(panel.warnings, Vec::<String>::new());
+        assert_eq!(
+            placed(&panel),
+            [
+                ("Left", Cells::new([0, 0], [1, 1])),
+                ("Right", Cells::new([3, 0], [1, 1])),
+                ("Low", Cells::new([0, 1], [1, 2])),
+                ("Wide", Cells::new([1, 1], [2, 2])),
+            ]
+        );
+        assert_eq!(panel.rows(), 3);
+        assert_eq!(panel.cols, 4);
+    }
+
+    #[test]
+    fn a_control_overlapping_one_before_it_is_skipped_with_a_warning() {
+        let panel = Panel::from_surface(
+            &doc(r#"[{"bind":"level","at":[0,0]},
+                    {"bind":"level","label":"Under","widget":"radial","at":[0,1]}]"#),
+            &boundary(vec![ranged("level", "value", 0.5, 0.0, 1.0)]),
+        );
+        assert_eq!(panel.controls.len(), 1);
+        assert_eq!(panel.warnings.len(), 1, "{:?}", panel.warnings);
+        assert!(
+            panel.warnings[0].contains("`Under`") && panel.warnings[0].contains("overlaps"),
+            "{:?}",
+            panel.warnings
+        );
     }
 
     #[test]
@@ -772,7 +827,7 @@ mod tests {
         let control = Control {
             bind: "cutoff".to_string(),
             label: "Cutoff".to_string(),
-            group: None,
+            cells: Cells::new([0, 0], [1, 1]),
             kind: Kind::Keyboard,
         };
         assert_eq!(control.address(), "/cutoff/in");
@@ -783,7 +838,7 @@ mod tests {
         let value = |integer| Control {
             bind: "v".to_string(),
             label: "V".to_string(),
-            group: None,
+            cells: Cells::new([0, 0], [1, 1]),
             kind: Kind::Value {
                 shape: Shape::Fader,
                 min: Some(1.0),
@@ -812,7 +867,7 @@ mod tests {
         let control = |kind| Control {
             bind: "b".to_string(),
             label: "B".to_string(),
-            group: None,
+            cells: Cells::new([0, 0], [1, 1]),
             kind,
         };
         let toggle = control(Kind::Toggle { rest: false });
@@ -832,7 +887,7 @@ mod tests {
         let control = |kind| Control {
             bind: "notes".to_string(),
             label: "Notes".to_string(),
-            group: None,
+            cells: Cells::new([0, 0], [1, 1]),
             kind,
         };
         let keyboard = control(Kind::Keyboard);

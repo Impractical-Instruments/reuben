@@ -121,11 +121,12 @@ class SurfaceResolveTest(unittest.TestCase):
 
     def test_param_toggle_resolves_with_pipe_range_and_default(self):
         widgets, warnings = resolve(
-            {"bind": "kick_step1", "label": "K1", "widget": "param-toggle", "group": "kick"})
+            {"bind": "kick_step1", "label": "K1", "widget": "param-toggle", "at": [3, 1],
+             "span": [1, 2]})
         self.assertEqual(warnings, [])
         self.assertEqual(widgets, [{
             "kind": "param-toggle", "widget": "param-toggle", "bind": "kick_step1",
-            "address": "/kick_step1/in", "label": "K1", "group": "kick",
+            "address": "/kick_step1/in", "label": "K1", "at": [3, 1], "span": [1, 2],
             "min": 0.0, "max": 1.0, "default": 1.0,
         }])
 
@@ -325,12 +326,12 @@ LANE_INSTRUMENT = {
 }
 
 
-def lane_surface(steps=16, group="kick", trailing_tempo=True):
-    controls = [{"bind": f"kick_step{i}", "label": f"K{i}", "widget": "param-toggle", "group": group}
+def lane_surface(steps=16, trailing_tempo=True):
+    controls = [{"bind": f"kick_step{i}", "label": f"K{i}", "widget": "param-toggle", "at": [i - 1, 0]}
                 for i in range(1, steps + 1)]
     if trailing_tempo:
-        controls.append({"bind": "tempo", "label": "Tempo"})
-    return {"surface_version": 1, "instrument": "gb", "controls": controls}
+        controls.append({"bind": "tempo", "label": "Tempo", "at": [0, 1]})
+    return {"surface_version": 1, "instrument": "gb", "cols": 16, "controls": controls}
 
 
 class ParamToggleTest(unittest.TestCase):
@@ -351,50 +352,61 @@ class ParamToggleTest(unittest.TestCase):
         self.assertEqual(args[0].find("type").text, "VALUE")
         self.assertEqual(args[0].find("value").text, "x")
 
-    def test_lane_packs_into_one_full_width_row(self):
-        # 16 steps + a trailing fader: the steps share one row of 16; the fader drops below.
+    def test_lane_lies_on_one_row_of_its_grid(self):
+        # 16 steps on row 0 of a 16-wide grid, and a fader (1x2 by default) below them.
         widgets, _ = g.resolve_surface(LANE_INSTRUMENT, lane_surface(16), "gb")
-        rows = g.layout_rows(widgets, cols=4)
-        self.assertEqual(len(rows[0]), 16, "all 16 lane steps share one row")
-        self.assertTrue(all(c["kind"] == "param-toggle" for c in rows[0]))
-        self.assertEqual([c["label"] for c in rows[-1]], ["Tempo"], "non-toggle controls grid below")
-
-    def test_adjacent_lanes_with_different_groups_get_their_own_rows(self):
-        # Steps are ordinary pipes now, so a lane is identified by its shared
-        # `group` hint — two back-to-back lanes must not merge into one run.
-        inst = {"instrument": "gb2", "interface": {"inputs": {
-            **{f"kick_step{i}": {"type": "f32", "default": 0.0, "min": 0.0, "max": 1.0} for i in (1, 2, 3)},
-            **{f"snare_step{i}": {"type": "f32", "default": 0.0, "min": 0.0, "max": 1.0} for i in (1, 2)},
-        }}}
-        controls = ([{"bind": f"kick_step{i}", "widget": "param-toggle", "group": "kick"} for i in (1, 2, 3)]
-                    + [{"bind": f"snare_step{i}", "widget": "param-toggle", "group": "snare"} for i in (1, 2)])
-        widgets, _ = g.resolve_surface(
-            inst, {"surface_version": 1, "instrument": "gb2", "controls": controls}, "gb2")
-        rows = g.layout_rows(widgets, cols=4)
-        self.assertEqual([[c["bind"] for c in row] for row in rows],
-                         [["kick_step1", "kick_step2", "kick_step3"],
-                          ["snare_step1", "snare_step2"]])
-
-
-class GroupLayoutTest(unittest.TestCase):
-    """A `group` hint packs consecutive controls onto one row regardless of `cols` — e.g. one
-    drum channel per row, with an ungrouped control (tempo) flowing into the grid on its own."""
-
-    def test_groups_become_their_own_rows(self):
-        controls = [
-            {"bind": "tempo", "label": "Tempo"},
-            {"bind": "brightness", "label": "A", "group": "kick"},
-            {"bind": "brightness", "label": "B", "group": "kick"},
-            {"bind": "brightness", "label": "C", "group": "kick"},
-            {"bind": "tone", "label": "D", "group": "snare"},
-            {"bind": "tone", "label": "E", "group": "snare"},
-        ]
-        widgets, warnings = resolve(*controls)
+        placed, warnings = g.layout_grid(widgets, 16)
         self.assertEqual(warnings, [])
-        rows = g.layout_rows(widgets, cols=4)
-        labels = [[c["label"] for c in row] for row in rows]
-        # Ungrouped tempo grids on its own row; each group is one full row, in declaration order.
-        self.assertEqual(labels, [["Tempo"], ["A", "B", "C"], ["D", "E"]])
+        self.assertEqual([r for c, r in placed if c["kind"] == "param-toggle"],
+                         [(i, 0, 1, 1) for i in range(16)])
+        self.assertEqual([r for c, r in placed if c["label"] == "Tempo"], [(0, 1, 1, 2)])
+
+
+class GridLayoutTest(unittest.TestCase):
+    """Placement on the surface doc's grid: `at` + `span` (else the widget's default span), with
+    reuben's rules for a control that overlaps, runs off the grid, or has no `at`."""
+
+    def test_each_widget_has_its_default_span(self):
+        self.assertEqual(g.default_span("fader", 4), [1, 2])
+        self.assertEqual(g.default_span("keyboard", 6), [6, 1])
+        self.assertEqual(g.default_span("radial", 4), [1, 1])
+
+    def test_a_later_overlapping_or_off_grid_control_is_skipped_with_a_warning(self):
+        widgets, _ = resolve(
+            {"bind": "tempo", "label": "A", "at": [0, 0]},
+            {"bind": "tone", "label": "B", "widget": "radial", "at": [0, 1]},
+            {"bind": "tone", "label": "C", "widget": "radial", "at": [3, 0], "span": [2, 1]},
+            {"bind": "tone", "label": "D", "widget": "radial", "at": [1, 0], "span": [2, 2]})
+        placed, warnings = g.layout_grid(widgets, 4)
+        self.assertEqual([(c["label"], r) for c, r in placed],
+                         [("A", (0, 0, 1, 2)), ("D", (1, 0, 2, 2))])
+        self.assertEqual(len(warnings), 2, warnings)
+        self.assertIn("'B' at [0, 1] overlaps 'A'", warnings[0])
+        self.assertIn("'C' at [3, 0] spanning 2x1 runs past the grid's 4 column(s)", warnings[1])
+
+    def test_a_control_with_no_at_takes_the_first_free_cell_after_every_placed_one(self):
+        widgets, _ = resolve(
+            {"bind": "tone", "label": "Free", "widget": "radial"},
+            {"bind": "tempo", "label": "Placed", "at": [0, 0]},
+            {"bind": "tone", "label": "Wide", "widget": "radial", "span": [4, 1]})
+        placed, warnings = g.layout_grid(widgets, 4)
+        self.assertEqual(warnings, [])
+        self.assertEqual([(c["label"], r) for c, r in placed],
+                         [("Free", (1, 0, 1, 1)), ("Placed", (0, 0, 1, 2)), ("Wide", (0, 2, 4, 1))])
+
+    def test_a_control_spans_its_cells_on_the_canvas(self):
+        widgets, _ = resolve(
+            {"bind": "tempo", "label": "Tall", "at": [0, 0]},
+            {"bind": "tone", "label": "Wide", "at": [1, 0], "span": [3, 1]})
+        doc = ET.fromstring(zlib.decompress(g.build_tosc("t", widgets, 4)))
+        frames = []
+        for fader in doc.findall(".//node[@type='FADER']"):
+            f = [p for p in fader.findall("./properties/property") if p.find("key").text == "frame"][0]
+            frames.append(tuple(int(f.find(f"value/{k}").text) for k in "xywh"))
+        tall, wide = frames
+        self.assertGreater(tall[3], wide[3], "a 1x2 fader is taller than a 3x1 one")
+        self.assertGreater(wide[2], 2 * tall[2], "a 3-wide fader is wider than two cells")
+        self.assertEqual(tall[1], wide[1], "both start on row 0")
 
 
 class ChordButtonTest(unittest.TestCase):
@@ -594,9 +606,13 @@ class CommittedSurfaceDocTest(unittest.TestCase):
             errs += [f"{at} unknown key {k!r}" for k in c if k not in ctrl_keys]
             if "bind" in c and not (isinstance(c["bind"], str) and c["bind"]):
                 errs.append(f"{at} bind must be a non-empty string")
-            for strk in ("label", "group"):
-                if strk in c and not isinstance(c[strk], str):
-                    errs.append(f"{at} {strk} must be a string")
+            if "label" in c and not isinstance(c["label"], str):
+                errs.append(f"{at} label must be a string")
+            for cellk, least in (("at", 0), ("span", 1)):
+                v = c.get(cellk)
+                if cellk in c and not (isinstance(v, list) and len(v) == 2
+                                       and all(isinstance(n, int) and n >= least for n in v)):
+                    errs.append(f"{at} {cellk} must be two integers >= {least}")
             if "widget" in c and c["widget"] not in widgets:
                 errs.append(f"{at} widget {c['widget']!r} not one of {widgets}")
             for numk in ("min", "max", "velocity"):
@@ -636,6 +652,9 @@ class CommittedSurfaceDocTest(unittest.TestCase):
             ({**base, "controls": [{"bind": "x", "widget": "slider"}]}, "not one of"),
             ({**base, "controls": [{"bind": "x", "widget": "note-toggle"}]}, "requires 'note'"),
             ({**base, "controls": [{"bind": "x", "widget": "chord-button"}]}, "requires 'degree'"),
+            ({**base, "controls": [{"bind": "x", "at": [0]}]}, "at must be two integers"),
+            ({**base, "controls": [{"bind": "x", "span": [0, 1]}]}, "span must be two integers"),
+            ({**base, "controls": [{"bind": "x", "group": "g"}]}, "unknown key 'group'"),
         ]
         for doc, needle in cases:
             with self.subTest(expect=needle):
@@ -651,7 +670,8 @@ class CommittedSurfaceDocTest(unittest.TestCase):
                 self.assertEqual(len(found), 1,
                                  f"expected one instrument named {doc['instrument']!r}, got {found}")
                 widgets, warnings = g.resolve_surface(json.loads(found[0].read_text()), doc, p.stem)
-                self.assertEqual(warnings, [], f"{p.name} must resolve without warnings")
+                _, laid = g.layout_grid(widgets, doc.get("cols", g.DEFAULT_COLS))
+                self.assertEqual(warnings + laid, [], f"{p.name} must resolve without warnings")
                 self.assertTrue(widgets, f"{p.name} produced no widgets")
 
 

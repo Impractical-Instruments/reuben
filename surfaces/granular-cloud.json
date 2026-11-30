@@ -3,15 +3,15 @@
   "instrument": "granular-cloud",
   "cols": 4,
   "controls": [
-    { "bind": "position", "label": "Position", "widget": "fader", "group": "scrub" },
+    { "bind": "position", "label": "Position", "widget": "fader", "at": [0, 0] },
 
-    { "bind": "grain_size", "label": "Grain Size", "widget": "radial", "group": "grain" },
-    { "bind": "density", "label": "Density", "widget": "radial", "group": "grain" },
-    { "bind": "spray", "label": "Spray", "widget": "radial", "group": "grain", "max": 500 },
-    { "bind": "pitch", "label": "Pitch", "widget": "radial", "group": "grain" },
+    { "bind": "grain_size", "label": "Grain Size", "widget": "radial", "at": [0, 2] },
+    { "bind": "density", "label": "Density", "widget": "radial", "at": [1, 2] },
+    { "bind": "spray", "label": "Spray", "widget": "radial", "at": [2, 2], "max": 500 },
+    { "bind": "pitch", "label": "Pitch", "widget": "radial", "at": [3, 2] },
 
-    { "bind": "tone", "label": "Tone", "widget": "radial", "group": "out" },
-    { "bind": "space", "label": "Space", "widget": "radial", "group": "out" },
-    { "bind": "gain", "label": "Level", "widget": "radial", "group": "out" }
+    { "bind": "tone", "label": "Tone", "widget": "radial", "at": [0, 3] },
+    { "bind": "space", "label": "Space", "widget": "radial", "at": [1, 3] },
+    { "bind": "gain", "label": "Level", "widget": "radial", "at": [2, 3] }
   ]
 }

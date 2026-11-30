@@ -472,7 +472,7 @@ impl Controls {
                             editing::panel(ui, list, &mut self.drafts, &mut self.more)
                         })
                         .inner;
-                    if let Some(Asked::Edit(Action::Remove(_) | Action::Move { .. })) = &asked {
+                    if let Some(Asked::Edit(Action::Remove(_))) = &asked {
                         // The cells shift under it, so it would open on another control.
                         self.more = None;
                     }
@@ -826,8 +826,20 @@ mod tests {
                     control.bind
                 );
             }
-            let rows: Vec<usize> = loaded.panel.rows().into_iter().flatten().collect();
-            assert_eq!(rows, (0..loaded.panel.controls.len()).collect::<Vec<_>>());
+            let controls = &loaded.panel.controls;
+            for (index, control) in controls.iter().enumerate() {
+                assert!(
+                    control.cells.fits(loaded.panel.cols),
+                    "{name}: `{}` lies on the grid",
+                    control.label
+                );
+                if let Some(other) = controls[..index]
+                    .iter()
+                    .find(|other| other.cells.overlaps(&control.cells))
+                {
+                    panic!("{name}: `{}` overlaps `{}`", control.label, other.label);
+                }
+            }
         }
     }
 
@@ -863,7 +875,18 @@ mod tests {
             .filter(|c| matches!(c.kind, Kind::Toggle { .. }))
             .count();
         assert_eq!(steps, 48);
-        assert!(groovebox.panel.rows().iter().any(|row| row.len() == 16));
+        let lanes = (0..groovebox.panel.rows()).filter(|&row| {
+            let on_row = groovebox
+                .panel
+                .controls
+                .iter()
+                .filter(|c| c.cells.row == row);
+            on_row
+                .filter(|c| matches!(c.kind, Kind::Toggle { .. }))
+                .count()
+                == 16
+        });
+        assert_eq!(lanes.count(), 3, "each lane reads as one row");
 
         let generated = library_panel("mic-space");
         assert!(!generated.from_surface);
@@ -1011,12 +1034,13 @@ mod tests {
 mod reload_tests {
     use super::model::{Control, Kind, Panel, Shape};
     use super::*;
+    use reuben_api::surface::Cells;
 
     fn value(bind: &str, rest: f64, max: f64) -> Control {
         Control {
             bind: bind.to_string(),
             label: bind.to_string(),
-            group: None,
+            cells: Cells::new([0, 0], [1, 1]),
             kind: Kind::Value {
                 shape: Shape::Fader,
                 min: Some(0.0),
@@ -1147,7 +1171,7 @@ mod reload_tests {
         let toggle = Control {
             bind: "mode".to_string(),
             label: "Mode".to_string(),
-            group: None,
+            cells: Cells::new([0, 0], [1, 1]),
             kind: Kind::Toggle { rest: false },
         };
         controls.replace_keeping_settings(panel(vec![toggle.clone()]));

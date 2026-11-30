@@ -198,7 +198,7 @@ impl MidiMapModel {
     }
 }
 
-pub use crate::surface_edit::{down, up, Action};
+pub use crate::surface_edit::Action;
 
 /// The verb that makes `action` on the MIDI map of the instrument the server names `top`, guarded
 /// by the `expect` it is handed.
@@ -585,13 +585,5 @@ mod tests {
             set(1, json!({"kind": "cc", "channel": 2, "cc": 1}))
         );
         assert_eq!(model.rekinded(2, MidiKind::Cc), None);
-    }
-
-    #[test]
-    fn move_up_from_zero_is_no_action() {
-        assert_eq!(up(0), None);
-        assert_eq!(up(2), Some(Action::Move { from: 2, to: 1 }));
-        assert_eq!(down(2, 3), None);
-        assert_eq!(down(1, 3), Some(Action::Move { from: 1, to: 2 }));
     }
 }

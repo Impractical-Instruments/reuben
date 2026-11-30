@@ -6,7 +6,7 @@ use std::path::Path;
 use eframe::egui;
 use reuben_api::surface::{MidiKind, MidiSource, NumberPattern, SurfaceControl};
 
-use super::model::{self, Action, MidiMapModel, Row, Status};
+use super::model::{Action, MidiMapModel, Row, Status};
 use crate::surface_edit::committed;
 use crate::theme;
 
@@ -17,10 +17,8 @@ const NUMBERS_WIDTH: f32 = 72.0;
 const BOUND_WIDTH: f32 = 56.0;
 const STATUS_WIDTH: f32 = 240.0;
 
-/// The row buttons' labels. Courier Prime draws none of the plain arrows and egui's Proportional
-/// fallbacks draw neither them nor `✕`, so these are glyphs the editor's fonts do draw.
-const UP: &str = "⬆";
-const DOWN: &str = "⬇";
+/// The row's remove button's label. egui's Proportional fallbacks do not draw `✕`, so this is a
+/// glyph the editor's fonts do draw.
 const REMOVE: &str = "×";
 
 /// What a row's fields hold while they are typed in.
@@ -269,20 +267,6 @@ fn row(
     });
 
     ui.horizontal(|ui| {
-        let len = model.rows.len();
-        let moved = [
-            (UP, "Move up", model::up(at)),
-            (DOWN, "Move down", model::down(at, len)),
-        ];
-        for (glyph, hover, action) in moved {
-            let clicked = ui
-                .add_enabled(action.is_some(), egui::Button::new(glyph).small())
-                .on_hover_text(hover)
-                .clicked();
-            if clicked {
-                asked = asked.take().or(action.map(Asked::Edit));
-            }
-        }
         if ui.small_button(REMOVE).on_hover_text("Remove").clicked() {
             asked = asked.take().or(Some(Asked::Edit(Action::Remove(at))));
         }
@@ -339,14 +323,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_row_buttons_draw_with_the_editors_fonts() {
+    fn the_remove_button_draws_with_the_editors_fonts() {
         for style in [egui::TextStyle::Button, egui::TextStyle::Body] {
-            for glyph in [UP, DOWN, REMOVE] {
-                assert!(
-                    theme::draws(&style, glyph),
-                    "no font of {style:?} draws {glyph}"
-                );
-            }
+            assert!(
+                theme::draws(&style, REMOVE),
+                "no font of {style:?} draws {REMOVE}"
+            );
         }
     }
 }

@@ -782,11 +782,13 @@ pub struct SetInstrumentSurfaceControl {
     pub source: String,
     /// `midi` for the instrument's MIDI map, `screen` for its on-screen surface doc.
     pub surface: SurfaceKind,
-    /// The position in `controls` to replace; omit to append.
+    /// The position in `controls` to replace; omit to append. An appended control on a screen doc
+    /// is placed in the first free grid cell its footprint fits.
     #[serde(default)]
     pub index: Option<usize>,
     /// The control to write. A MIDI map reads `bind`, `midi`, `min` and `max`; a screen doc reads
-    /// `bind`, `label`, `widget`, `group`, `min`, `max`, `note`, `velocity` and `degree`.
+    /// `bind`, `label`, `widget`, `min`, `max`, `note`, `velocity` and `degree`. A set never moves
+    /// or resizes a control: omit `at` and `span`, or send the ones the control has.
     #[serde(deserialize_with = "closed_control")]
     #[schemars(with = "ClosedControl")]
     pub control: SurfaceControl,
@@ -852,25 +854,6 @@ pub struct RemoveInstrumentSurfaceControl {
     pub surface: SurfaceKind,
     /// The position in `controls` to remove.
     pub index: usize,
-    /// Optional content-hash write guard: the doc's `hash` as last read. A mismatch rejects the
-    /// write. A doc that does not exist yet has the empty hash `""`.
-    #[serde(default)]
-    pub expect: Option<String>,
-}
-
-/// Arguments for `move_instrument_surface_control`.
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MoveInstrumentSurfaceControl {
-    /// The instrument whose surface doc to edit: the open instrument, named as `open_instrument`
-    /// named it (a path for this door).
-    pub source: String,
-    /// `midi` for the instrument's MIDI map, `screen` for its on-screen surface doc.
-    pub surface: SurfaceKind,
-    /// The position in `controls` of the control to move.
-    pub from: usize,
-    /// The position in `controls` it ends up at.
-    pub to: usize,
     /// Optional content-hash write guard: the doc's `hash` as last read. A mismatch rejects the
     /// write. A doc that does not exist yet has the empty hash `""`.
     #[serde(default)]
@@ -985,7 +968,7 @@ mod tests {
         .expect_err("a misspelled control key");
         assert!(err.to_string().contains("`widgte`"), "{err}");
         let every_key = json!({ "source": "i.json", "surface": "midi", "control": {
-            "bind": "cutoff", "label": "Cut", "widget": "fader", "group": "g", "min": 0.0,
+            "bind": "cutoff", "label": "Cut", "widget": "fader", "at": [0, 0], "span": [1, 2], "min": 0.0,
             "max": 1.0, "note": 60, "velocity": 1.0, "degree": 1, "midi": {"kind": "cc", "channel": 1, "cc": 74}
         }});
         assert!(serde_json::from_value::<SetInstrumentSurfaceControl>(every_key).is_ok());

@@ -5,11 +5,13 @@
 //! wrong on a command line. An agent-facing consumer routes what it gets back through these
 //! functions, which recognise each refusal by the stem the window exports and write the advice.
 
-use reuben_api::authoring::{Answer, Refusal};
+use reuben_api::authoring::{is_layout_not_set, Answer, Refusal};
 use reuben_api::engine::{
     is_engine_unanswered, is_engine_unreachable, is_no_document_open, is_not_offered, EngineStatus,
     SwapResult, ENGINE_UNREACHABLE, NOT_OFFERED, NO_DOCUMENT_OPEN,
 };
+
+use reuben_api::surface::is_no_place_on_the_grid;
 
 use crate::names;
 
@@ -61,6 +63,17 @@ fn reconcile() -> String {
     )
 }
 
+/// The advice for a set that would move or resize a control.
+const KEEP_THE_PLACE: &str = "Leave `at` and `span` out to keep the control where it is.";
+
+/// The advice for a control that would have no place on the grid.
+fn make_room() -> String {
+    format!(
+        "Pick a widget whose footprint fits, or remove the control in its way with `{}`.",
+        names::REMOVE_INSTRUMENT_SURFACE_CONTROL
+    )
+}
+
 /// `message` with the advice it calls for, or unchanged when it is nothing the window gives advice
 /// for.
 pub fn guide_message(message: &str) -> String {
@@ -80,6 +93,10 @@ pub fn guide_message(message: &str) -> String {
             &format!("{NOT_OFFERED}; {}", where_the_names_are()),
             1,
         )
+    } else if is_layout_not_set(message) {
+        format!("{message}. {KEEP_THE_PLACE}")
+    } else if is_no_place_on_the_grid(message) {
+        format!("{message}. {}", make_room())
     } else {
         message.to_string()
     }

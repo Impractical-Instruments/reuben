@@ -1,12 +1,22 @@
-//! Checking a screen-surface control against the instrument's interface inputs: the half of
-//! reading a screen doc that does not depend on how a client draws.
+//! Checking a screen-surface control against the instrument's interface inputs, and placing a
+//! screen doc's controls on its grid: the half of reading a screen doc that does not depend on how
+//! a client draws.
 
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::authoring::{Boundary, PortInfo};
-use crate::surface::SurfaceControl;
+use crate::surface::grid::{footprint, lay_out, Cells, Item, Misplaced};
+use crate::surface::{SurfaceControl, SurfaceDoc};
+
+/// What every refusal of a control with no place on the grid says.
+pub const NO_PLACE_ON_THE_GRID: &str = "has no place on the grid";
+
+/// Whether `message` is a control refused for having no place on the grid.
+pub fn is_no_place_on_the_grid(message: &str) -> bool {
+    message.contains(NO_PLACE_ON_THE_GRID)
+}
 
 /// Every widget kind the surface schema names, drawn or reserved.
 const WIDGETS: [&str; 10] = [
@@ -36,7 +46,15 @@ pub struct ScreenControl {
     pub note: Option<i64>,
     pub velocity: f64,
     pub degree: Option<i32>,
-    pub group: Option<String>,
+}
+
+/// One control of a screen doc checked against its interface input and placed on the grid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    pub control: ScreenControl,
+    pub cells: Cells,
+    /// A warning for each adjustment made to the control.
+    pub adjusted: Vec<String>,
 }
 
 /// The default label for an input: underscores become spaces and each word's first letter is
@@ -190,10 +208,82 @@ pub fn check_screen_control(
             note,
             velocity: control.velocity.unwrap_or(1.0),
             degree,
-            group: control.group.clone(),
         },
         adjusted,
     ))
+}
+
+/// Checks every control of a screen doc against `boundary` and places it on the doc's grid, in doc
+/// order. `Err` is why a control is skipped.
+///
+/// A control that fails its own check takes no cells. Of the rest, those with an `at` are placed
+/// first, in doc order, and one that runs off the grid or overlaps one placed before it is
+/// skipped; then each with no `at` takes the first free cell its footprint fits.
+pub fn check_screen_doc(doc: &SurfaceDoc, boundary: &Boundary) -> Vec<Result<Placed, String>> {
+    let cols = doc.grid_cols();
+    let checked: Vec<Result<(ScreenControl, Vec<String>), String>> = (doc.controls.iter())
+        .map(|control| check_screen_control(control, boundary))
+        .collect();
+    let items: Vec<Option<Item>> = (doc.controls.iter().zip(&checked))
+        .map(|(control, checked)| {
+            let (screen, _) = checked.as_ref().ok()?;
+            Some(Item {
+                at: control.at,
+                span: footprint(control.span, &screen.widget, cols),
+            })
+        })
+        .collect();
+    let laid = lay_out(&items, cols);
+    let screens: Vec<Option<&ScreenControl>> = (checked.iter())
+        .map(|checked| checked.as_ref().ok().map(|(screen, _)| screen))
+        .collect();
+    (checked.iter().zip(&items).zip(laid))
+        .map(|((checked, item), laid)| {
+            let (control, adjusted) = checked.clone()?;
+            let item = item.expect("a checked control has an item");
+            match laid.expect("a checked control is laid out") {
+                Ok(cells) => Ok(Placed {
+                    control,
+                    cells,
+                    adjusted,
+                }),
+                Err(why) => Err(no_place(&control, item, why, &screens, cols)),
+            }
+        })
+        .collect()
+}
+
+/// Why `control`, the layout's `item`, has no place on a grid `cols` wide.
+fn no_place(
+    control: &ScreenControl,
+    item: Item,
+    why: Misplaced,
+    screens: &[Option<&ScreenControl>],
+    cols: usize,
+) -> String {
+    let [w, h] = item.span;
+    let placed = match item.at {
+        Some([col, row]) => format!("at {col},{row} spanning {w}x{h}"),
+        None => format!("spanning {w}x{h}"),
+    };
+    let reason = match why {
+        Misplaced::Empty => "it spans no cell".to_string(),
+        Misplaced::OffGrid if item.at.is_some() => {
+            format!("{placed} it runs past the grid's {cols} column(s)")
+        }
+        Misplaced::OffGrid => format!("{placed} it is wider than the grid's {cols} column(s)"),
+        Misplaced::Overlaps(index) => {
+            let other = screens[index].expect("only a placed control is overlapped");
+            format!(
+                "{placed} it overlaps `{}` (input `{}`)",
+                other.label, other.bind
+            )
+        }
+    };
+    format!(
+        "surface control `{}` (input `{}`) {NO_PLACE_ON_THE_GRID}: {reason} — skipped",
+        control.label, control.bind
+    )
 }
 
 #[cfg(test)]
@@ -348,6 +438,115 @@ mod tests {
                 "{json}: {error}"
             );
         }
+    }
+
+    fn doc(cols: Option<usize>, controls: serde_json::Value) -> SurfaceDoc {
+        serde_json::from_value(serde_json::json!({
+            "instrument": "toy", "cols": cols, "controls": controls
+        }))
+        .expect("a doc")
+    }
+
+    fn cells(found: &[Result<Placed, String>]) -> Vec<Result<Cells, &str>> {
+        (found.iter())
+            .map(|f| f.as_ref().map(|p| p.cells).map_err(String::as_str))
+            .collect()
+    }
+
+    #[test]
+    fn a_doc_places_each_control_at_its_footprint() {
+        let found = check_screen_doc(
+            &doc(
+                None,
+                serde_json::json!([
+                    {"bind": "level", "at": [0, 0]},
+                    {"bind": "level", "widget": "radial", "at": [1, 0], "span": [2, 2]},
+                    {"bind": "notes", "widget": "keyboard", "at": [0, 2]},
+                    {"bind": "mode", "at": [3, 0]}
+                ]),
+            ),
+            &boundary(),
+        );
+        assert_eq!(
+            cells(&found),
+            [
+                Ok(Cells::new([0, 0], [1, 2])),
+                Ok(Cells::new([1, 0], [2, 2])),
+                Ok(Cells::new([0, 2], [4, 1])),
+                Ok(Cells::new([3, 0], [1, 1])),
+            ]
+        );
+        let placed = found[0].as_ref().expect("placed");
+        assert_eq!(placed.control.widget, "fader");
+        assert!(placed.adjusted.is_empty());
+    }
+
+    #[test]
+    fn a_later_control_overlapping_an_earlier_one_is_skipped_with_a_warning() {
+        let found = check_screen_doc(
+            &doc(
+                None,
+                serde_json::json!([
+                    {"bind": "level", "label": "First", "at": [0, 0]},
+                    {"bind": "mode", "label": "Second", "at": [0, 1]},
+                    {"bind": "mode", "at": [3, 0], "span": [2, 1]},
+                    {"bind": "level", "widget": "radial", "at": [1, 0], "span": [0, 1]}
+                ]),
+            ),
+            &boundary(),
+        );
+        assert!(found[0].is_ok());
+        let overlap = found[1].as_ref().expect_err("overlaps the fader");
+        assert_eq!(
+            overlap,
+            "surface control `Second` (input `mode`) has no place on the grid: at 0,1 spanning \
+             1x1 it overlaps `First` (input `level`) — skipped"
+        );
+        let off = found[2].as_ref().expect_err("off the grid");
+        assert!(
+            off.contains("at 3,0 spanning 2x1 it runs past the grid's 4 column(s)"),
+            "{off}"
+        );
+        let empty = found[3].as_ref().expect_err("spans nothing");
+        assert!(empty.contains("it spans no cell"), "{empty}");
+        for why in [overlap, off, empty] {
+            assert!(is_no_place_on_the_grid(why), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_control_with_no_at_is_placed_after_every_placed_one() {
+        let found = check_screen_doc(
+            &doc(
+                Some(2),
+                serde_json::json!([
+                    {"bind": "mode"},
+                    {"bind": "nope", "at": [0, 0]},
+                    {"bind": "level", "at": [0, 0]},
+                    {"bind": "notes", "widget": "keyboard"},
+                    {"bind": "mode", "span": [3, 1]}
+                ]),
+            ),
+            &boundary(),
+        );
+        assert_eq!(
+            found[0].as_ref().map(|p| p.cells),
+            Ok(Cells::new([1, 0], [1, 1]))
+        );
+        assert!(found[1].as_ref().is_err_and(|why| why.contains("nope")));
+        assert_eq!(
+            found[2].as_ref().map(|p| p.cells),
+            Ok(Cells::new([0, 0], [1, 2]))
+        );
+        assert_eq!(
+            found[3].as_ref().map(|p| p.cells),
+            Ok(Cells::new([0, 2], [2, 1]))
+        );
+        let wide = found[4].as_ref().expect_err("wider than the grid");
+        assert!(
+            wide.contains("spanning 3x1 it is wider than the grid's 2 column(s)"),
+            "{wide}"
+        );
     }
 
     #[test]

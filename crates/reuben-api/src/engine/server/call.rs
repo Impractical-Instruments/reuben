@@ -268,7 +268,6 @@ fn reaches_surfaces(tool: &str) -> bool {
         "describe_instrument_surface"
             | "set_instrument_surface_control"
             | "remove_instrument_surface_control"
-            | "move_instrument_surface_control"
             | "restore_instrument"
     )
 }
@@ -278,9 +277,7 @@ fn reaches_surfaces(tool: &str) -> bool {
 /// doc: a path alone cannot say, since a store may name an instrument where it keeps surface docs.
 fn writes_a_surface(state: &ChannelState, tool: &str, args: &Value) -> bool {
     match tool {
-        "set_instrument_surface_control"
-        | "remove_instrument_surface_control"
-        | "move_instrument_surface_control" => true,
+        "set_instrument_surface_control" | "remove_instrument_surface_control" => true,
         "restore_instrument" => {
             let field = |key: &str| args.get(key).and_then(Value::as_str);
             field("source")
@@ -338,8 +335,7 @@ fn another_instruments_surface(
     let refused = match tool {
         "describe_instrument_surface"
         | "set_instrument_surface_control"
-        | "remove_instrument_surface_control"
-        | "move_instrument_surface_control" => open.is_none_or(|open| open.top != *target),
+        | "remove_instrument_surface_control" => open.is_none_or(|open| open.top != *target),
         // The surface doc's own content is all that says it is one: its name follows no rule a
         // store must keep.
         "restore_instrument" => {
