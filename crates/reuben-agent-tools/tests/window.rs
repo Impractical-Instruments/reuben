@@ -275,7 +275,7 @@ fn each_place_refusal_is_told_its_next_step() {
     for (message, advice) in [
         (
             format!(
-                "a grid 3 column(s) wide {TOO_NARROW}: `mode` (needs 4) would run off its edge"
+                "a grid 3 column(s) wide {TOO_NARROW}: `mode` (needs 4) would run off its right edge"
             ),
             "Place the named controls further left or narrower first, using \
              `place_instrument_surface_control`, then set the width again.",

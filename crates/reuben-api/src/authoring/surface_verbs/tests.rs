@@ -1252,7 +1252,8 @@ fn a_cols_on_a_midi_map_is_refused() {
 #[test]
 fn a_control_with_no_at_keeps_its_cell_across_a_width_change() {
     let store = store();
-    // Four 1x2 faders-by-default fill row-pairs: at 4 columns the fifth wraps to row 2.
+    // On two columns the fader fills column 0 and the three 1x1 controls stack in column 1 and
+    // then row 2; five columns would lay the two last ones along row 0.
     put_screen_cols(
         &store,
         2,
@@ -1323,5 +1324,26 @@ fn a_stale_expect_on_a_cols_writes_nothing() {
     let result = edit(&store, COLS, stale);
     assert!(!result.written);
     assert!(result.report.errors[0].message.contains("expect guard"));
+    assert_eq!(text(&store, SCREEN), before);
+}
+
+#[test]
+fn a_grow_that_would_leave_a_placed_control_without_a_place_is_refused() {
+    let store = store();
+    // `notes` spans 3 cells from column 0, so it is skipped on two columns; on four it is placed
+    // first and takes the cell `mode` sits on.
+    put_screen_cols(
+        &store,
+        2,
+        json!([
+            {"bind": "notes", "widget": "keyboard", "at": [0, 0], "span": [3, 1]},
+            {"bind": "mode", "at": [1, 0]}
+        ]),
+    );
+    let before = text(&store, SCREEN);
+    let result = edit(&store, COLS, cols(4));
+    assert!(!result.written, "{result:?}");
+    let message = &result.report.errors[0].message;
+    assert!(is_no_place_on_the_grid(message), "{message}");
     assert_eq!(text(&store, SCREEN), before);
 }

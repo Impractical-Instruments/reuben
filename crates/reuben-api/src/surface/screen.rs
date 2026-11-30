@@ -386,27 +386,47 @@ pub fn place(
             to,
         });
     }
-    // A control with no `at` takes the first free cell after every placed one, so one the reflow
-    // left alone can still fall into a cell the place freed. Each pass writes the `at` of at least
-    // one such control, and a control with an `at` is laid where it says, so this ends.
-    loop {
-        let relaid = check_screen_doc(&placed, boundary);
-        let mut pinned = false;
-        for (other, (want, got)) in laid.iter().zip(&relaid).enumerate() {
-            let Some(want) = want else { continue };
-            let control = &mut placed.controls[other];
-            if control.at.is_none() && got.as_ref().ok().map(|got| got.cells) != Some(*want) {
-                control.at = Some([want.col, want.row]);
-                pinned = true;
-            }
-        }
-        if !pinned {
-            break;
-        }
-    }
+    let wanted: Vec<Option<[usize; 2]>> = (laid.iter())
+        .map(|cells| cells.map(|cells| [cells.col, cells.row]))
+        .collect();
+    // The reflow can leave a control with no `at` to fall into a cell the place freed.
+    pin_unplaced(&mut placed, boundary, &wanted);
     match displaced(&placed, &before, index, boundary) {
         Some(why) => Err(why),
         None => Ok(Placement { doc: placed, moved }),
+    }
+}
+
+/// Write the cell it is wanted on as the `at` of each control of `doc` that has none and that a
+/// reader would lay elsewhere (`wanted[i]` is control `i`'s cell, `None` for one with no wish), and
+/// return the indexes written.
+///
+/// A control with no `at` takes the first free cell after every placed one, so writing one `at` can
+/// move another. Each pass writes the `at` of at least one such control, and a control with an `at`
+/// is laid where it says, so this ends.
+fn pin_unplaced(
+    doc: &mut SurfaceDoc,
+    boundary: &Boundary,
+    wanted: &[Option<[usize; 2]>],
+) -> Vec<usize> {
+    let mut pinned = Vec::new();
+    loop {
+        let relaid = check_screen_doc(doc, boundary);
+        let before = pinned.len();
+        for (index, (want, got)) in wanted.iter().zip(&relaid).enumerate() {
+            let Some(want) = want else { continue };
+            let control = &mut doc.controls[index];
+            let stays = got
+                .as_ref()
+                .is_ok_and(|got| [got.cells.col, got.cells.row] == *want);
+            if control.at.is_none() && !stays {
+                control.at = Some(*want);
+                pinned.push(index);
+            }
+        }
+        if pinned.len() == before {
+            return pinned;
+        }
     }
 }
 
@@ -439,8 +459,7 @@ pub fn set_cols(doc: &SurfaceDoc, boundary: &Boundary, cols: usize) -> Result<Re
             let span = footprint(control.span, &placed.control.widget, cols);
             let cells = Cells::new([placed.cells.col, placed.cells.row], span);
             let needs = cells.col.saturating_add(cells.w);
-            (!cells.fits(cols) && cells.w > 0)
-                .then(|| format!("`{}` (needs {needs})", control.bind))
+            (!cells.fits(cols)).then(|| format!("`{}` (needs {needs})", control.bind))
         })
         .collect();
     if !sticking_out.is_empty() {
@@ -451,41 +470,18 @@ pub fn set_cols(doc: &SurfaceDoc, boundary: &Boundary, cols: usize) -> Result<Re
     }
     let mut resized = doc.clone();
     resized.cols = Some(cols);
-    let mut pinned: Vec<Moved> = Vec::new();
-    // Each pass writes the `at` of at least one control, and a control with an `at` is laid where
-    // it says, so this ends.
-    loop {
-        let relaid = check_screen_doc(&resized, boundary);
-        let mut again = false;
-        for (index, (was, now)) in before.iter().zip(&relaid).enumerate() {
-            let Ok(was) = was else { continue };
-            let there = [was.cells.col, was.cells.row];
-            let control = &mut resized.controls[index];
-            let stays = now
-                .as_ref()
-                .is_ok_and(|now| [now.cells.col, now.cells.row] == there);
-            if control.at.is_none() && !stays {
-                control.at = Some(there);
-                pinned.push(Moved {
-                    index,
-                    from: None,
-                    to: there,
-                });
-                again = true;
-            }
-        }
-        if !again {
-            break;
-        }
-    }
-    let after = check_screen_doc(&resized, boundary);
-    for (was, now) in before.iter().zip(&after) {
-        if let (Ok(_), Err(why)) = (was, now) {
-            return Err(format!(
-                "it would leave a control with no place: {}",
-                unskipped(why)
-            ));
-        }
+    let wanted: Vec<Option<[usize; 2]>> = (before.iter())
+        .map(|placed| placed.as_ref().ok().map(|p| [p.cells.col, p.cells.row]))
+        .collect();
+    let pinned = (pin_unplaced(&mut resized, boundary, &wanted).into_iter())
+        .map(|index| Moved {
+            index,
+            from: None,
+            to: wanted[index].expect("a pinned control is wanted"),
+        })
+        .collect();
+    if let Some(why) = left_without_place(&check_screen_doc(&resized, boundary), &before, None) {
+        return Err(why);
     }
     Ok(Resized {
         doc: resized,
@@ -511,8 +507,18 @@ pub(crate) fn displaced(
     if let Err(why) = &after[index] {
         return Some(unskipped(why));
     }
+    left_without_place(&after, before, Some(index))
+}
+
+/// Why a control placed in `before` has no place in `after`, the same doc read again; `except`, a
+/// control the edit wrote itself, is not looked at. `None` when every one kept a place.
+fn left_without_place(
+    after: &[Result<Placed, String>],
+    before: &[Result<Placed, String>],
+    except: Option<usize>,
+) -> Option<String> {
     (after.iter().enumerate())
-        .filter(|(other, _)| *other != index)
+        .filter(|(other, _)| Some(*other) != except)
         .find_map(|(other, placed)| match (before.get(other), placed) {
             (Some(Ok(_)), Err(why)) => Some(format!(
                 "it would leave another control with no place: {}",
