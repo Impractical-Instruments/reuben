@@ -576,8 +576,9 @@ controls overlap and none runs past the grid's width; list order lays nothing ou
 through the surface verbs (`describe_instrument_surface`, `set_instrument_surface_control`,
 `remove_instrument_surface_control`), not by hand: the engine reads and writes the file, checks
 each control against the instrument's interface inputs, places an appended control in the first
-free cell, and commits without a Swap. A set never moves or resizes a control. The `control-surface` skill covers the workflow; the TouchOSC emitter and
-any host-side renderer read the file.
+free cell, and commits without a Swap. A set never moves or resizes a control. The
+`control-surface` skill covers the workflow; the TouchOSC emitter and any host-side renderer read
+the file.
 
 A **MIDI map**, `surfaces/<stem>.midi.json`, is a surface doc of the same format whose controls
 carry a `midi` route (`{"kind": "cc", "channel": 1, "cc": 74}`; `channel` and `cc` also take a

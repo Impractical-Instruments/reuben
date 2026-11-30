@@ -95,8 +95,8 @@ Semantics (full schema in `surfaces/surface.schema.json`):
 `gen_surface.py`) to route a MIDI controller to interface inputs. Each control carries `bind` and
 `midi`, and optionally a narrower `min`/`max`; `label`, `widget` and `cols` are allowed and
 ignored. A MIDI map has no grid: `set_instrument_surface_control` refuses an `at` or `span` on a
-control it appends, and never changes one a control already has. The ports `play` reads are named in the device profile's `midi.inputs`
-(`docs/device-profile.md`). An instrument whose own stem is `foo.midi` would collide with
+control it appends, and never changes one a control already has. The ports `play` reads are
+named in the device profile's `midi.inputs` (`docs/device-profile.md`). An instrument whose own stem is `foo.midi` would collide with
 `foo`'s MIDI map; `play` always reads `surfaces/<stem>.midi.json` as the MIDI map of `<stem>`.
 
 ```json
