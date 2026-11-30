@@ -8,7 +8,7 @@ use reuben_api::authoring::WireSource;
 use reuben_api::engine::{PortLevel, ProbeLevels, MAX_PROBES};
 
 use super::graph::{Graph, Item, Port, PortKind};
-use crate::meter_strip::{self, fraction, SCALE_FLOOR_DBFS};
+use crate::meter_strip::{self, fraction, CLIP_DBFS, SCALE_FLOOR_DBFS};
 use crate::session::{Session, Tree};
 use crate::theme;
 
@@ -147,13 +147,78 @@ pub fn slots<'a>(outputs: &'a [Port], levels: &'a [PortLevel]) -> Vec<Slot<'a>> 
         .collect()
 }
 
-/// The RMS level above which a bar counts as sounding.
+/// The RMS level a box's bolts start above: under it the box reads as silent.
 pub const SOUNDING_DBFS: f32 = -48.0;
 
-/// Whether any of `slots` has a reading above [`SOUNDING_DBFS`]. A box with no Signal output, or
-/// none read yet, does not sound.
-pub fn sounding(slots: &[Slot]) -> bool {
-    (slots.iter()).any(|slot| slot.level.is_some_and(|l| l.level.rms_dbfs > SOUNDING_DBFS))
+/// The most bolts a box throws off.
+pub const MAX_BOLTS: usize = 3;
+
+/// The size of the quietest bolt, as a share of the largest: small enough to read as quieter than
+/// a full fan, large enough to still read as a bolt.
+pub const LEAST_BOLT: f32 = 0.6;
+
+/// How fast a box's drive falls back once its level drops, in drive per second: a full fan dies
+/// away in a second, and a clip's three largest bolts hold for a third of one, about the meter
+/// strip's own peak hold, so a short hit neither flickers nor vanishes before it is seen.
+pub const RELEASE_PER_SEC: f32 = 1.0;
+
+/// How loud a box reads to its bolts: `0.0` silent, up to `1.0` on a clip.
+#[derive(Debug, Clone, Copy, Default, PartialEq, PartialOrd)]
+pub struct Drive(pub f32);
+
+/// How loud the loudest of `slots` is, from `0.0` at or under [`SOUNDING_DBFS`] RMS to `1.0` when
+/// its peak reaches [`CLIP_DBFS`]: its RMS, on a straight line in dB between the two, so a clip,
+/// which the peak catches however short it is, is the only way to `1.0`. A box with no Signal
+/// output, or none read yet, is at `0.0`.
+pub fn drive(slots: &[Slot]) -> Drive {
+    let loudest = (slots.iter())
+        .filter_map(|slot| slot.level)
+        .map(|port| match port.level.peak_dbfs >= CLIP_DBFS {
+            true => 1.0,
+            false => ((port.level.rms_dbfs - SOUNDING_DBFS) / (CLIP_DBFS - SOUNDING_DBFS))
+                .clamp(0.0, 1.0),
+        })
+        .fold(0.0, f32::max);
+    Drive(loudest)
+}
+
+/// The bolts a box throws off.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bolts {
+    /// How many, up to [`MAX_BOLTS`].
+    pub count: usize,
+    /// Each one's size, as a share of the largest.
+    pub scale: f32,
+}
+
+/// The bolts of a box at `drive`: none at `0.0`, then one, two and three over equal steps of it,
+/// each growing with it from [`LEAST_BOLT`] of the largest size to all of it at `1.0`.
+pub fn bolts(Drive(drive): Drive) -> Bolts {
+    let drive = drive.clamp(0.0, 1.0);
+    Bolts {
+        count: ((drive * MAX_BOLTS as f32).ceil() as usize).min(MAX_BOLTS),
+        scale: LEAST_BOLT + (1.0 - LEAST_BOLT) * drive,
+    }
+}
+
+/// A box's drive as its bolts show it: up at once with the level, and back down no faster than
+/// [`RELEASE_PER_SEC`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Release {
+    drive: Drive,
+    /// When `drive` was last taken, in seconds on the caller's clock.
+    at: f64,
+}
+
+impl Release {
+    /// Take `target`, the drive read at `now`, and return the drive to show.
+    pub fn follow(&mut self, Drive(target): Drive, now: f64) -> Drive {
+        let since = (now - self.at).max(0.0) as f32;
+        let fallen = self.drive.0 - RELEASE_PER_SEC * since;
+        self.drive = Drive(target.max(fallen).max(0.0));
+        self.at = now;
+        self.drive
+    }
 }
 
 /// Where the bars of `ports` sit within a node box at `rect`, in its own units: in the header's
@@ -258,45 +323,107 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_box_sounds_when_any_bar_reads_above_the_threshold() {
-        let (quiet, loud) = (level(-80.0), level(-20.0));
-        let slots = [
-            Slot {
-                output: "a",
-                level: Some(&quiet),
+    fn slot(level: &PortLevel) -> Slot<'_> {
+        Slot {
+            output: "out",
+            level: Some(level),
+        }
+    }
+
+    fn at(rms_dbfs: f32, peak_dbfs: f32) -> PortLevel {
+        PortLevel {
+            port: "out".into(),
+            level: ChannelLevel {
+                rms_dbfs,
+                peak_dbfs,
             },
-            Slot {
-                output: "b",
-                level: Some(&loud),
-            },
-        ];
-        assert!(sounding(&slots));
+        }
     }
 
     #[test]
-    fn a_box_with_no_reading_does_not_sound() {
-        let slots = [
-            Slot {
-                output: "a",
-                level: None,
-            },
-            Slot {
-                output: "b",
-                level: None,
-            },
-        ];
-        assert!(!sounding(&slots));
-        assert!(!sounding(&[]));
+    fn a_box_is_driven_by_its_loudest_bar() {
+        let (quiet, loud) = (level(-80.0), level(-24.0));
+        let slots = [slot(&quiet), slot(&loud)];
+        assert_eq!(drive(&slots), drive(&[slot(&loud)]));
+        assert!(drive(&slots) > Drive(0.0));
     }
 
     #[test]
-    fn a_box_at_the_threshold_does_not_sound() {
-        let at = level(SOUNDING_DBFS);
-        assert!(!sounding(&[Slot {
+    fn a_box_with_no_reading_or_at_the_floor_is_silent() {
+        let unread = Slot {
             output: "a",
-            level: Some(&at)
-        }]));
+            level: None,
+        };
+        assert_eq!(drive(&[unread, unread]), Drive(0.0));
+        assert_eq!(drive(&[]), Drive(0.0));
+        let floor = level(SOUNDING_DBFS);
+        assert_eq!(drive(&[slot(&floor)]), Drive(0.0));
+        assert_eq!(bolts(Drive(0.0)).count, 0);
+    }
+
+    #[test]
+    fn a_peak_at_full_scale_is_a_clip_however_quiet_the_rms() {
+        let clip = at(-40.0, CLIP_DBFS);
+        assert_eq!(drive(&[slot(&clip)]), Drive(1.0));
+        let over = at(-40.0, 3.0);
+        assert_eq!(drive(&[slot(&over)]), Drive(1.0));
+        let under = at(-1.0, -0.5);
+        assert!(
+            drive(&[slot(&under)]) < Drive(1.0),
+            "only a clip reaches the top"
+        );
+    }
+
+    #[test]
+    fn quieter_is_fewer_and_smaller_bolts_up_to_three_at_the_largest_on_a_clip() {
+        let just_sounding = level(SOUNDING_DBFS + 1.0);
+        assert_eq!(bolts(drive(&[slot(&just_sounding)])).count, 1);
+        let shown: Vec<Bolts> = [-40.0, -30.0, -20.0, -10.0, -1.0]
+            .map(|dbfs| bolts(drive(&[slot(&level(dbfs))])))
+            .to_vec();
+        for pair in shown.windows(2) {
+            assert!(pair[0].count <= pair[1].count, "{shown:?}");
+            assert!(pair[0].scale < pair[1].scale, "{shown:?}");
+        }
+        assert_eq!(
+            shown.iter().map(|b| b.count).collect::<Vec<_>>(),
+            [1, 2, 2, 3, 3]
+        );
+        let clip = at(-12.0, CLIP_DBFS);
+        assert_eq!(
+            bolts(drive(&[slot(&clip)])),
+            Bolts {
+                count: MAX_BOLTS,
+                scale: 1.0
+            }
+        );
+        assert!(shown[4].scale < 1.0, "the largest bolts are a clip's");
+    }
+
+    #[test]
+    fn a_drive_rises_at_once_and_falls_back_at_the_release_rate() {
+        let mut release = Release::default();
+        assert_eq!(release.follow(Drive(1.0), 10.0), Drive(1.0), "up at once");
+        let held = release.follow(Drive(0.0), 10.25);
+        assert!((held.0 - 0.75).abs() < 1e-6, "{held:?}");
+        assert_eq!(bolts(held).count, MAX_BOLTS, "a clip holds a moment");
+        let follow = |release: &mut Release, target, now| release.follow(Drive(target), now).0;
+        assert_eq!(
+            follow(&mut release, 0.5, 10.25),
+            0.75,
+            "a lower level waits"
+        );
+        assert_eq!(
+            follow(&mut release, 0.9, 10.25),
+            0.9,
+            "a higher one does not"
+        );
+        assert_eq!(follow(&mut release, 0.0, 12.0), 0.0, "and dies away");
+        assert_eq!(
+            follow(&mut release, 0.0, 11.0),
+            0.0,
+            "a clock that went back"
+        );
     }
 
     fn path(segments: &[&str]) -> Vec<String> {

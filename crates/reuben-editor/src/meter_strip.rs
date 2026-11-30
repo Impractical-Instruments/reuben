@@ -34,13 +34,13 @@ use crate::{ink, theme};
 /// The bottom of the drawn scale. The engine reports down to its own floor, far below anything a
 /// bar this size can show apart from silence.
 pub const SCALE_FLOOR_DBFS: f32 = -60.0;
-/// A peak at or above full scale lights the clip lamp.
-const CLIP_DBFS: f32 = 0.0;
+/// A peak at or above full scale lights the clip lamp, and throws off a node's largest bolts.
+pub const CLIP_DBFS: f32 = 0.0;
 /// How long the peak marker stays at a peak before it follows the level down.
 const HOLD: Duration = Duration::from_millis(1500);
 /// How often the engine is asked while its output is running: about the rate a level reads as
 /// moving smoothly. An attached engine's exchange dials afresh each time, which can stretch it.
-const EVERY: Duration = Duration::from_millis(33);
+pub const EVERY: Duration = Duration::from_millis(33);
 /// How often it is asked while no output frames move, as on an engine with no audio device:
 /// nothing changes until they do, so this only bounds how late the strip notices them start.
 const IDLE_EVERY: Duration = Duration::from_millis(500);
