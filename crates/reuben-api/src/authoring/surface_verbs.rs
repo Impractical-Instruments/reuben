@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 use super::args::{
     DescribeBoundary, DescribeInstrumentSurface, PlaceInstrumentSurfaceControl,
-    RemoveInstrumentSurfaceControl, SetInstrumentSurfaceControl,
+    RemoveInstrumentSurfaceControl, SetInstrumentSurfaceCols, SetInstrumentSurfaceControl,
 };
 use super::result::{Boundary, ControlView, Diag, EditResult, Report, SurfaceView};
 use super::verbs::{
@@ -22,9 +22,9 @@ use super::verbs::{
 };
 use crate::resources::{ResolveError, Resources, Undecoded};
 use crate::surface::grid::{first_free, footprint, Cells};
-use crate::surface::screen::displaced;
+use crate::surface::screen::{displaced, pin_unplaced};
 use crate::surface::{
-    check_midi_control, check_screen_control, check_screen_doc, place, render_surface,
+    check_midi_control, check_screen_control, check_screen_doc, place, render_surface, set_cols,
     surface_hash, Moved, Placed, SurfaceControl, SurfaceDoc, SurfaceKind,
 };
 
@@ -50,6 +50,30 @@ pub const NO_GRID: &str = "a MIDI map has no grid";
 /// Whether `message` refuses a place on a MIDI map.
 pub fn is_no_grid(message: &str) -> bool {
     message.contains(NO_GRID)
+}
+
+/// What every refusal of an edit to a surface doc that does not exist says.
+pub const NO_DOC_TO_EDIT: &str = "there is no doc to edit";
+
+/// Whether `message` refuses an edit to a surface doc that does not exist.
+pub fn is_no_doc_to_edit(message: &str) -> bool {
+    message.contains(NO_DOC_TO_EDIT)
+}
+
+/// What every refusal of a grid width below one column says.
+pub const COLS_AT_LEAST_ONE: &str = "`cols` must be at least 1";
+
+/// Whether `message` refuses a grid width below one column.
+pub fn is_cols_at_least_one(message: &str) -> bool {
+    message.contains(COLS_AT_LEAST_ONE)
+}
+
+/// What every refusal of a grid width that would leave a control past its right edge says.
+pub const TOO_NARROW: &str = "is narrower than the controls on it";
+
+/// Whether `message` refuses a grid width narrower than a control on it.
+pub fn is_too_narrow(message: &str) -> bool {
+    message.contains(TOO_NARROW)
 }
 
 /// Read an instrument's surface doc of one kind, each control checked against the instrument.
@@ -132,9 +156,10 @@ pub fn describe_instrument_surface(
 ///
 /// A set writes a control's content, never its place: an `at` or `span` that differs from the
 /// control's own is refused, and one left out keeps the control's own; a control with no `at`
-/// that its new widget would lay elsewhere is written the cell it is on. A control appended to a
-/// screen doc is written at the first free cell its footprint fits. On a screen doc, a set whose
-/// control would have no place on the grid, or would leave another control none, is refused.
+/// that the new widget would lay elsewhere, this one or another, is written the cell it is on. A
+/// control appended to a screen doc is written at the first free cell its footprint fits. On a
+/// screen doc, a set whose control would have no place on the grid, or would leave another
+/// control none, is refused.
 pub fn set_instrument_surface_control(
     args: &SetInstrumentSurfaceControl,
     resources: &dyn Resources,
@@ -172,7 +197,12 @@ pub fn set_instrument_surface_control(
                 Some(index) => {
                     doc.controls[index] = control;
                     if let Some(before) = &before {
-                        keep_in_place(&mut doc, before, index, boundary);
+                        // A reader lays a control with no `at` by the footprints before it, so a
+                        // widget change could move it or any after it.
+                        let wanted: Vec<Option<[usize; 2]>> = (before.iter())
+                            .map(|placed| placed.as_ref().ok().map(|p| [p.cells.col, p.cells.row]))
+                            .collect();
+                        pin_unplaced(&mut doc, boundary, &wanted);
                     }
                     index
                 }
@@ -227,27 +257,6 @@ fn layout_change(
             shown(given)
         )
     })
-}
-
-/// Write the `at` of the control at `index` of `doc`, just written with none, as the cell it is
-/// laid in `before` when a reader would now lay it elsewhere: a control with no `at` is laid by
-/// its footprint, so a widget change would otherwise move it.
-fn keep_in_place(
-    doc: &mut SurfaceDoc,
-    before: &[Result<Placed, String>],
-    index: usize,
-    boundary: &Boundary,
-) {
-    let Ok(was) = &before[index] else { return };
-    if doc.controls[index].at.is_some() {
-        return;
-    }
-    let stays = check_screen_doc(doc, boundary)[index]
-        .as_ref()
-        .is_ok_and(|now| now.cells.col == was.cells.col && now.cells.row == was.cells.row);
-    if !stays {
-        doc.controls[index].at = Some([was.cells.col, was.cells.row]);
-    }
 }
 
 /// The first free cell on `doc`'s grid for `control`, an appended one with no `span` that passed
@@ -318,6 +327,42 @@ pub fn place_instrument_surface_control(
                     Ok(Ok((placed.doc, notes)))
                 }
                 Err(why) => Ok(Err(diag(bind, why))),
+            }
+        },
+    )
+}
+
+/// Set a screen doc's grid width to `cols`, growing it or shrinking it; no control moves, and a
+/// control the new width would leave past its right edge refuses the shrink, as
+/// [`set_cols`](crate::surface::set_cols) checks it. One write, so one step to undo.
+///
+/// The result's `notes` say each control written with an `at` it did not have, so it stays where
+/// it is. A MIDI map has no grid, so it has no width to set.
+pub fn set_instrument_surface_cols(
+    args: &SetInstrumentSurfaceCols,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    if args.surface == SurfaceKind::Midi {
+        return Err(Refusal::new(format!("{NO_GRID}: it has no width to set")));
+    }
+    edit_surface(
+        &args.source,
+        args.surface,
+        &args.expect,
+        resources,
+        |doc, boundary| {
+            let doc = existing(doc, &args.source, args.surface)?;
+            match set_cols(&doc, boundary, args.cols) {
+                Ok(set) => {
+                    let notes = (set.pinned.iter())
+                        .map(|moved| {
+                            let [col, row] = moved.to;
+                            format!("control {} kept at {col},{row}", moved.index)
+                        })
+                        .collect();
+                    Ok(Ok((set.doc, notes)))
+                }
+                Err(why) => Ok(Err(diag(None, why))),
             }
         },
     )
@@ -530,7 +575,12 @@ fn existing(
     source: &str,
     surface: SurfaceKind,
 ) -> Result<SurfaceDoc, Refusal> {
-    doc.ok_or_else(|| Refusal::new(format!("`{source}` has no {}", doc_name(surface))))
+    doc.ok_or_else(|| {
+        Refusal::new(format!(
+            "`{source}` has no {}: {NO_DOC_TO_EDIT}",
+            doc_name(surface)
+        ))
+    })
 }
 
 fn in_range(index: usize, len: usize, surface: SurfaceKind) -> Result<(), Refusal> {

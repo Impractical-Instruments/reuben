@@ -2680,6 +2680,30 @@ fn a_popup_commit_and_a_click_in_the_same_frame_keep_the_commit() {
 }
 
 #[test]
+fn a_popup_commit_and_a_width_step_in_the_same_frame_keep_the_commit() {
+    let scratch = Scratch::new("ui_surface_popup_stepper");
+    let config = TempConfig::new();
+    let (mut harness, _) = typing_after_a_skipped_control(&scratch, &config);
+    let wider = harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "+")
+        .rect()
+        .center();
+
+    harness.drag_at(wider);
+    harness.run_steps(1);
+    harness.drop_at(wider);
+    harness.run_steps(4);
+
+    let text = std::fs::read_to_string(scratch.path("lib/surfaces/ui.json")).expect("the doc");
+    let doc = reuben_api::surface::SurfaceDoc::parse(&text).expect("the surface doc parses");
+    assert_eq!(doc.controls[1].label.as_deref(), Some("Typed"), "{doc:?}");
+    assert_eq!(
+        doc.cols, None,
+        "the step that took the field's focus is not made"
+    );
+}
+
+#[test]
 fn an_edit_while_the_instrument_does_not_load_keeps_the_panel_still_playing() {
     use reuben_native::test_support::within;
 

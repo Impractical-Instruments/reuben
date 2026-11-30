@@ -1118,6 +1118,244 @@ fn place_refuses_an_index_a_negative_cell_a_midi_map_and_an_unusable_control() {
     assert!(why.contains("has no surface doc"), "{why}");
 }
 
+const COLS: &str = "set_instrument_surface_cols";
+
+fn cols(cols: i64) -> Value {
+    json!({"source": "synth.json", "surface": "screen", "cols": cols})
+}
+
+fn put_screen_cols(store: &DocumentHistory<MemoryStore>, cols: usize, controls: Value) {
+    let text = json!({
+        "surface_version": 1, "instrument": "synth", "cols": cols, "controls": controls
+    });
+    store.inner().write_text(SCREEN, &text.to_string()).unwrap();
+}
+
+#[test]
+fn growing_the_grid_moves_nothing_and_a_default_span_keyboard_widens() {
+    let store = store();
+    put_screen_cols(
+        &store,
+        4,
+        json!([{"bind": "notes", "widget": "keyboard", "at": [0, 0]}, {"bind": "mode", "at": [0, 1]}]),
+    );
+    let before = describe(&store, "screen");
+    let called = call(COLS, cols(6), &store).expect("an edit");
+    assert_eq!(
+        called.kind,
+        CallKind::Edit {
+            source: SCREEN.to_string()
+        }
+    );
+    let result: EditResult = serde_json::from_value(called.output).unwrap();
+    assert!(result.written, "{result:?}");
+    let doc = screen(&store);
+    assert_eq!(doc.cols, Some(6));
+    assert_eq!(ats(&doc), [Some([0, 0]), Some([0, 1])]);
+    assert_eq!(result.hash, surface_hash(&doc));
+    assert!(doc.controls[0].span.is_none());
+    let after = describe(&store, "screen");
+    assert_eq!(before.controls.len(), after.controls.len());
+    assert!(
+        after.controls.iter().all(|c| c.skipped.is_none()),
+        "{after:?}"
+    );
+    let boundary = super::boundary("synth.json", store.inner()).expect("a boundary");
+    let keyboard = crate::surface::check_screen_doc(&doc, &boundary).remove(0);
+    assert_eq!(keyboard.expect("placed").cells.w, 6);
+}
+
+#[test]
+fn a_shrink_that_would_leave_a_control_past_the_edge_names_it_and_writes_nothing() {
+    let store = store();
+    put_screen_cols(
+        &store,
+        4,
+        json!([
+            {"bind": "cutoff", "at": [0, 0]},
+            {"bind": "mode", "at": [3, 0]},
+            {"bind": "cutoff", "widget": "radial", "at": [1, 1], "span": [3, 1]},
+            {"bind": "gone", "at": [3, 3]}
+        ]),
+    );
+    let before = text(&store, SCREEN);
+    let hash = surface_hash(&screen(&store));
+    let result = edit(&store, COLS, cols(3));
+    assert!(!result.written, "{result:?}");
+    assert_eq!(result.hash, hash);
+    let message = &result.report.errors[0].message;
+    assert!(is_too_narrow(message), "{message}");
+    assert!(
+        message.contains("`mode`") && message.contains("`cutoff`"),
+        "{message}"
+    );
+    assert!(
+        !message.contains("`gone`"),
+        "a skipped control is not named: {message}"
+    );
+    assert_eq!(text(&store, SCREEN), before);
+}
+
+#[test]
+fn a_shrink_that_fits_writes_and_a_default_span_keyboard_narrows() {
+    let store = store();
+    put_screen_cols(
+        &store,
+        4,
+        json!([
+            {"bind": "notes", "widget": "keyboard", "at": [0, 0]},
+            {"bind": "cutoff", "at": [2, 1]},
+            {"bind": "gone", "at": [3, 3]}
+        ]),
+    );
+    let result = edit(&store, COLS, cols(3));
+    assert!(result.written, "{result:?}");
+    let doc = screen(&store);
+    assert_eq!(doc.cols, Some(3));
+    assert_eq!(ats(&doc), [Some([0, 0]), Some([2, 1]), Some([3, 3])]);
+}
+
+#[test]
+fn the_grid_is_at_least_one_column_wide() {
+    let store = store();
+    put_screen(&store, json!([{"bind": "cutoff", "at": [0, 0]}]));
+    let before = text(&store, SCREEN);
+    let result = edit(&store, COLS, cols(0));
+    assert!(!result.written, "{result:?}");
+    let why = &result.report.errors[0].message;
+    assert!(is_cols_at_least_one(why), "{why}");
+    let why = refused(&store, COLS, cols(-1));
+    assert!(why.contains("-1"), "{why}");
+    assert_eq!(text(&store, SCREEN), before);
+    assert!(edit(&store, COLS, cols(1)).written);
+    assert_eq!(screen(&store).cols, Some(1));
+}
+
+#[test]
+fn a_cols_with_no_surface_doc_is_refused_and_creates_none() {
+    let store = store();
+    let why = refused(&store, COLS, cols(6));
+    assert!(why.contains("no surface doc"), "{why}");
+    assert_eq!(text(&store, SCREEN), None);
+}
+
+#[test]
+fn a_cols_on_a_midi_map_is_refused() {
+    let store = store();
+    put_map(
+        &store,
+        "synth",
+        json!([{"bind": "cutoff", "midi": {"kind": "cc", "channel": 1, "cc": 74}}]),
+    );
+    let before = text(&store, MAP);
+    let mut args = cols(6);
+    args["surface"] = json!("midi");
+    let why = refused(&store, COLS, args);
+    assert!(is_no_grid(&why), "{why}");
+    assert_eq!(text(&store, MAP), before);
+}
+
+#[test]
+fn a_control_with_no_at_keeps_its_cell_across_a_width_change() {
+    let store = store();
+    // On two columns the fader fills column 0 and the three 1x1 controls stack in column 1 and
+    // then row 2; five columns would lay the two last ones along row 0.
+    put_screen_cols(
+        &store,
+        2,
+        json!([
+            {"bind": "cutoff", "at": [0, 0]},
+            {"bind": "mode"},
+            {"bind": "cutoff", "widget": "radial"},
+            {"bind": "mode", "widget": "selector"}
+        ]),
+    );
+    let laid = |store: &DocumentHistory<MemoryStore>| {
+        let doc = screen(store);
+        let boundary = super::boundary("synth.json", store.inner()).expect("a boundary");
+        crate::surface::check_screen_doc(&doc, &boundary)
+            .into_iter()
+            .map(|placed| placed.map(|p| (p.cells.col, p.cells.row)))
+            .collect::<Vec<_>>()
+    };
+    let was = laid(&store);
+    let result = edit(&store, COLS, cols(5));
+    assert!(result.written, "{result:?}");
+    assert_eq!(laid(&store), was, "no control moved");
+    let doc = screen(&store);
+    assert_eq!(doc.cols, Some(5));
+    assert_eq!(ats(&doc), [Some([0, 0]), None, Some([1, 1]), Some([0, 2])]);
+    assert_eq!(
+        result.notes,
+        ["control 2 kept at 1,1", "control 3 kept at 0,2"]
+    );
+}
+
+#[test]
+fn a_cols_is_one_write_and_one_restore_undoes_it() {
+    let store = store();
+    put_screen_cols(&store, 4, json!([{"bind": "cutoff"}, {"bind": "mode"}]));
+    let before = text(&store, SCREEN).unwrap();
+    let hash_before = surface_hash(&screen(&store));
+    let result = edit(&store, COLS, cols(2));
+    assert!(result.written, "{result:?}");
+    let undone = edit(
+        &store,
+        "restore_instrument",
+        json!({"source": SCREEN, "to": hash_before, "expect": result.hash}),
+    );
+    assert!(undone.written, "{undone:?}");
+    assert_eq!(
+        SurfaceDoc::parse(&text(&store, SCREEN).unwrap()).unwrap(),
+        SurfaceDoc::parse(&before).unwrap()
+    );
+}
+
+#[test]
+fn a_cols_equal_to_the_current_one_is_written_as_a_set_of_the_same_control_is() {
+    let store = store();
+    put_screen_cols(&store, 4, json!([{"bind": "cutoff", "at": [0, 0]}]));
+    let hash = surface_hash(&screen(&store));
+    let result = edit(&store, COLS, cols(4));
+    assert!(result.written, "{result:?}");
+    assert_eq!(result.hash, hash);
+}
+
+#[test]
+fn a_stale_expect_on_a_cols_writes_nothing() {
+    let store = store();
+    put_screen(&store, json!([{"bind": "cutoff", "at": [0, 0]}]));
+    let before = text(&store, SCREEN);
+    let mut stale = cols(6);
+    stale["expect"] = json!("0000000000000000");
+    let result = edit(&store, COLS, stale);
+    assert!(!result.written);
+    assert!(result.report.errors[0].message.contains("expect guard"));
+    assert_eq!(text(&store, SCREEN), before);
+}
+
+#[test]
+fn a_grow_that_would_leave_a_placed_control_without_a_place_is_refused() {
+    let store = store();
+    // `notes` spans 3 cells from column 0, so it is skipped on two columns; on four it is placed
+    // first and takes the cell `mode` sits on.
+    put_screen_cols(
+        &store,
+        2,
+        json!([
+            {"bind": "notes", "widget": "keyboard", "at": [0, 0], "span": [3, 1]},
+            {"bind": "mode", "at": [1, 0]}
+        ]),
+    );
+    let before = text(&store, SCREEN);
+    let result = edit(&store, COLS, cols(4));
+    assert!(!result.written, "{result:?}");
+    let message = &result.report.errors[0].message;
+    assert!(is_skipped_takes_a_cell(message), "{message}");
+    assert!(is_no_place_on_the_grid(message), "{message}");
+    assert_eq!(text(&store, SCREEN), before);
+}
+
 #[test]
 fn a_widget_change_to_a_control_with_no_at_keeps_it_in_its_cell() {
     let store = store();
@@ -1152,5 +1390,33 @@ fn a_widget_change_to_a_control_with_no_at_keeps_it_in_its_cell() {
         screen(&store).controls[0].at,
         None,
         "a control a set does not move is not pinned"
+    );
+}
+
+#[test]
+fn a_widget_change_moves_no_later_control_with_no_at() {
+    let store = store();
+    // The fader covers 0,0 and 0,1; the fourth `mode` is laid at 1,1 and `notes` at 2,1.
+    put_screen(
+        &store,
+        json!([
+            {"bind": "cutoff"},
+            {"bind": "mode"},
+            {"bind": "mode"},
+            {"bind": "mode"},
+            {"bind": "mode"},
+            {"bind": "notes", "widget": "note-toggle", "note": 60}
+        ]),
+    );
+    let result = edit(
+        &store,
+        "set_instrument_surface_control",
+        set_screen(json!({"bind": "cutoff", "widget": "radial"}), Some(0)),
+    );
+    assert!(result.written, "{result:?}");
+    assert_eq!(
+        ats(&screen(&store)),
+        [None, None, None, None, Some([1, 1]), Some([2, 1])],
+        "the knob frees 0,1, which the last two would otherwise each shift one cell back into"
     );
 }

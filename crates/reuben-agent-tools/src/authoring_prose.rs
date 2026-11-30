@@ -186,6 +186,16 @@ pub const PLACE_INSTRUMENT_SURFACE_CONTROL: &str =
      step. `notes` lists every control whose cell changed, from and to. Refused when `at` plus \
      the footprint runs past the grid's width or `span` has a side of 0; a MIDI map has no grid.";
 
+pub const SET_INSTRUMENT_SURFACE_COLS: &str =
+    "Set the grid width of an instrument's on-screen surface doc to `cols` cells, at least 1. No \
+     control moves: a keyboard with no `span` is as wide as the grid, so it follows the width, and a \
+     control with no `at` stays on the cell it is on, and is written that `at`. Shrinking is \
+     refused, with nothing written, when a control's footprint at the new width would run past it; \
+     the refusal names those controls by `bind`. Either way it is refused when a control that is \
+     skipped now would take a cell first at the new width, leaving another with no place. One \
+     write and one undo step. Refused when the doc does not exist, and for a MIDI map, which has \
+     no grid.";
+
 pub const READ_INSTRUMENT: &str = "Read an instrument document back as a projection.";
 
 pub const READ_INSTRUMENT_TREE: &str =

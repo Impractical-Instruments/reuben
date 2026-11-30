@@ -9,7 +9,7 @@
 use eframe::egui;
 use reuben_api::authoring::{Boundary, SurfaceView};
 use reuben_api::surface::{
-    check_screen_doc, default_label, picks_a_variant, place, takes_a_value, Placement,
+    check_screen_doc, default_label, picks_a_variant, place, set_cols, takes_a_value, Placement,
     SurfaceControl, SurfaceDoc,
 };
 
@@ -175,6 +175,16 @@ impl EditList {
             index: None,
             control: Box::new(control),
         };
+        if let Action::SetCols(cols) = action {
+            // The generated panel is written as it is, then the grid's width set.
+            set_cols(&self.surface, &self.boundary, cols)?;
+            let mut actions: Vec<Action> = before.into_iter().map(append).collect();
+            actions.push(action);
+            return Ok(Write::Create {
+                source: self.doc.source.clone(),
+                actions,
+            });
+        }
         if let Action::Place { index, at, span } = action {
             // The generated panel is written as it is, then the control placed on it.
             self.preview(index, at, span)?;
@@ -505,6 +515,22 @@ pub fn add(ui: &mut egui::Ui, unbound: &[SurfaceControl]) -> Option<Action> {
     added
 }
 
+/// The grid-width stepper: `cols` and a button each way. A grid is at least one cell wide, so
+/// narrowing stops there; a narrowing the doc's controls do not fit in is the write's to refuse.
+pub fn width(ui: &mut egui::Ui, cols: usize) -> Option<Action> {
+    let mut asked = None;
+    ui.weak("cols");
+    let narrower = ui.add_enabled(cols > 1, egui::Button::new("−").small());
+    if narrower.on_hover_text("Narrower").clicked() {
+        asked = Some(Action::SetCols(cols - 1));
+    }
+    ui.label(cols.to_string());
+    if ui.small_button("+").on_hover_text("Wider").clicked() {
+        asked = Some(Action::SetCols(cols.saturating_add(1)));
+    }
+    asked
+}
+
 /// The controls the panel skips of those `arranged` from the doc, each with why and a button
 /// removing it: they have no cell to drag or right-click.
 pub fn skipped(ui: &mut egui::Ui, arranged: &[Arranged]) -> Option<Asked> {
@@ -630,6 +656,70 @@ mod tests {
         };
         let why = generated.write(off_grid).expect_err("nothing is written");
         assert!(why.contains("right edge"), "{why}");
+    }
+
+    #[test]
+    fn a_width_is_one_write_on_a_doc_and_follows_the_creation_before_there_is_one() {
+        let list = EditList::new(
+            &view(true, json!([{"control": {"bind": "cutoff"}}])),
+            &boundary(),
+        );
+        assert_eq!(
+            list.write(Action::SetCols(6)),
+            Ok(Write::One {
+                source: "/lib/surfaces/synth.json".to_string(),
+                expect: Some("h1".to_string()),
+                action: Action::SetCols(6),
+            })
+        );
+        let generated = EditList::new(&view(false, json!([])), &boundary());
+        let Ok(Write::Create { actions, .. }) = generated.write(Action::SetCols(6)) else {
+            panic!("the doc is created");
+        };
+        assert_eq!(actions.last(), Some(&Action::SetCols(6)));
+        assert_eq!(actions.len(), 4);
+    }
+
+    #[test]
+    fn a_narrowing_the_generated_panel_does_not_fit_is_refused_naming_the_controls() {
+        let boundary: Boundary = serde_json::from_value(json!({
+            "instrument": "synth",
+            "inputs": [
+                {"name": "a", "kind": "value", "min": 0.0, "max": 1.0},
+                {"name": "b", "kind": "value", "min": 0.0, "max": 1.0},
+                {"name": "c", "kind": "value", "min": 0.0, "max": 1.0},
+                {"name": "d", "kind": "value", "min": 0.0, "max": 1.0}
+            ],
+            "outputs": []
+        }))
+        .expect("a boundary");
+        let list = EditList::new(&view(false, json!([])), &boundary);
+        let why = list
+            .write(Action::SetCols(3))
+            .expect_err("nothing is written");
+        assert!(why.contains("`d`") && !why.contains("`c`"), "{why}");
+        assert!(list.write(Action::SetCols(4)).is_ok());
+    }
+
+    #[test]
+    fn the_stepper_asks_for_one_column_more_or_fewer_and_stops_at_one() {
+        use egui_kittest::kittest::Queryable;
+        use egui_kittest::Harness;
+        let step = |cols: usize, label: &str| {
+            let mut harness = Harness::new_ui_state(
+                move |ui, asked: &mut Option<Action>| {
+                    ui.horizontal(|ui| *asked = width(ui, cols).or(asked.take()));
+                },
+                None,
+            );
+            harness.run();
+            harness.get_by_label(label).click();
+            harness.run();
+            harness.state().clone()
+        };
+        assert_eq!(step(4, "+"), Some(Action::SetCols(5)));
+        assert_eq!(step(4, "−"), Some(Action::SetCols(3)));
+        assert_eq!(step(1, "−"), None);
     }
 
     #[test]

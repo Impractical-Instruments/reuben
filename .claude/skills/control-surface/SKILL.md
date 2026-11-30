@@ -235,8 +235,8 @@ The warnings are your curation worklist: each skipped message pipe is a candidat
 
 The doc is the durable source. Read it with `describe_instrument_surface` and change it with
 `set_instrument_surface_control` (replace the control at `index`, or append),
-`remove_instrument_surface_control` and `place_instrument_surface_control` (move or resize one
-control on the grid, screen doc only), passing
+`remove_instrument_surface_control`, `place_instrument_surface_control` (move or resize one
+control on the grid, screen doc only) and `set_instrument_surface_cols` (the grid's width), passing
 `surface: "screen"` for `surfaces/<stem>.json` and `surface: "midi"` for the MIDI map
 `surfaces/<stem>.midi.json`. Never hand-edit either file: the engine writes it, refuses a control
 that cannot drive its input, and commits without a Swap. Re-emit the `.tosc` afterwards; it reads
@@ -253,6 +253,13 @@ the file. The moves:
   just clear of it, cascading; columns are kept, the grid grows at the bottom, and holes stay.
   One write, one undo step; `notes` lists each control whose cell changed, from and to. Refused
   when `at` plus the footprint runs past `cols` or `span` has a side of 0;
+- **grid width** — `set_instrument_surface_cols` (`cols`, at least 1) on a doc that exists. No
+  control moves: a control with no `at` is written the `at` of the cell it is on, so a wider or
+  narrower grid does not re-lay it out, and a keyboard with no `span` follows the width. A shrink
+  is refused, with nothing written, naming by `bind` each control whose footprint would run past
+  the new edge: place those first, then shrink. A grow or a shrink that would let a control
+  skipped now take a cell first, leaving another with no place, is refused too: fix or remove the
+  skipped control. One write, one undo step;
 - **narrow a range** — set `min`/`max` inside the pipe range (outside clamps, loudly);
 - **switch widgets** — e.g. `"widget": "radial"` for knobs (ask the user fader vs knob for the
   continuous controls; the choice is per control now, not global). A widget change also changes

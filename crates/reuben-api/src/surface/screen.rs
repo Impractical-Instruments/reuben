@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::authoring::{Boundary, PortInfo, NAMES_NO_CONTROL};
+use crate::authoring::{Boundary, PortInfo, COLS_AT_LEAST_ONE, NAMES_NO_CONTROL, TOO_NARROW};
 use crate::surface::grid::{footprint, lay_out, reflow, Cells, Item, Misplaced, Unplaceable};
 use crate::surface::{SurfaceControl, SurfaceDoc};
 
@@ -397,29 +397,109 @@ pub fn place(
             to,
         });
     }
-    // A control with no `at` takes the first free cell after every placed one, so one the reflow
-    // left alone can still fall into a cell the place freed. Each pass writes the `at` of at least
-    // one such control, and a control with an `at` is laid where it says, so this ends.
-    loop {
-        let relaid = check_screen_doc(&placed, boundary);
-        let mut pinned = false;
-        for (other, (want, got)) in laid.iter().zip(&relaid).enumerate() {
-            let Some(want) = want else { continue };
-            let control = &mut placed.controls[other];
-            if control.at.is_none() && got.as_ref().ok().map(|got| got.cells) != Some(*want) {
-                control.at = Some([want.col, want.row]);
-                pinned = true;
-            }
-        }
-        if !pinned {
-            break;
-        }
-    }
+    let wanted: Vec<Option<[usize; 2]>> = (laid.iter())
+        .map(|cells| cells.map(|cells| [cells.col, cells.row]))
+        .collect();
+    // The reflow can leave a control with no `at` to fall into a cell the place freed.
+    pin_unplaced(&mut placed, boundary, &wanted);
     // The reflow moves every placed control clear, so only a skipped one can take a cell first.
     match displaced(&placed, &before, index, boundary) {
         Some(why) => Err(format!("{SKIPPED_TAKES_A_CELL}, so {why}")),
         None => Ok(Placement { doc: placed, moved }),
     }
+}
+
+/// Write the cell it is wanted on as the `at` of each control of `doc` that has none and that a
+/// reader would lay elsewhere (`wanted[i]` is control `i`'s cell, `None` for one with no wish), and
+/// return the indexes written.
+///
+/// A control with no `at` takes the first free cell after every placed one, so writing one `at` can
+/// move another. Each pass writes the `at` of at least one such control, and a control with an `at`
+/// is laid where it says, so this ends.
+pub(crate) fn pin_unplaced(
+    doc: &mut SurfaceDoc,
+    boundary: &Boundary,
+    wanted: &[Option<[usize; 2]>],
+) -> Vec<usize> {
+    let mut pinned = Vec::new();
+    loop {
+        let relaid = check_screen_doc(doc, boundary);
+        let before = pinned.len();
+        for (index, (want, got)) in wanted.iter().zip(&relaid).enumerate() {
+            let Some(want) = want else { continue };
+            let control = &mut doc.controls[index];
+            let stays = got
+                .as_ref()
+                .is_ok_and(|got| [got.cells.col, got.cells.row] == *want);
+            if control.at.is_none() && !stays {
+                control.at = Some(*want);
+                pinned.push(index);
+            }
+        }
+        if pinned.len() == before {
+            return pinned;
+        }
+    }
+}
+
+/// A screen doc with its grid width set, and each control that was written an `at` to stay put.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Resized {
+    pub doc: SurfaceDoc,
+    /// Each control with no `at` that the new width would have laid out elsewhere, with the cell it
+    /// stays on; `from` is `None`, since the doc never named one.
+    pub pinned: Vec<Moved>,
+}
+
+/// `doc` with its grid `cols` wide. `Err` says why it cannot be.
+///
+/// No control moves. A control that has no `at` is laid out by the grid's width, so one that the
+/// new width would put elsewhere is written the `at` of the cell it is on. A default-span
+/// keyboard is as wide as the grid and follows it. A control placed now whose footprint at the new
+/// width runs past it refuses the change, naming each by its `bind`; a control a reader already
+/// skips is not named and blocks nothing.
+pub fn set_cols(doc: &SurfaceDoc, boundary: &Boundary, cols: usize) -> Result<Resized, String> {
+    if cols < 1 {
+        return Err(format!(
+            "{COLS_AT_LEAST_ONE}: a grid is at least one cell wide"
+        ));
+    }
+    let before = check_screen_doc(doc, boundary);
+    let sticking_out: Vec<String> = (before.iter().zip(&doc.controls))
+        .filter_map(|(placed, control)| {
+            let placed = placed.as_ref().ok()?;
+            let span = footprint(control.span, &placed.control.widget, cols);
+            let cells = Cells::new([placed.cells.col, placed.cells.row], span);
+            let needs = cells.col.saturating_add(cells.w);
+            (!cells.fits(cols)).then(|| format!("`{}` (needs {needs})", control.bind))
+        })
+        .collect();
+    if !sticking_out.is_empty() {
+        return Err(format!(
+            "a grid {cols} column(s) wide {TOO_NARROW}: {} would run off its right edge",
+            sticking_out.join(", ")
+        ));
+    }
+    let mut resized = doc.clone();
+    resized.cols = Some(cols);
+    let wanted: Vec<Option<[usize; 2]>> = (before.iter())
+        .map(|placed| placed.as_ref().ok().map(|p| [p.cells.col, p.cells.row]))
+        .collect();
+    let pinned = (pin_unplaced(&mut resized, boundary, &wanted).into_iter())
+        .map(|index| Moved {
+            index,
+            from: None,
+            to: wanted[index].expect("a pinned control is wanted"),
+        })
+        .collect();
+    // Nothing placed moves, so only a skipped control the new width fits can take a cell first.
+    if let Some(why) = left_without_place(&check_screen_doc(&resized, boundary), &before, None) {
+        return Err(format!("{SKIPPED_TAKES_A_CELL}, so {why}"));
+    }
+    Ok(Resized {
+        doc: resized,
+        pinned,
+    })
 }
 
 /// `why` a reader skips a control, as a refusal says it: a refusal writes nothing, so it skips
@@ -440,8 +520,18 @@ pub(crate) fn displaced(
     if let Err(why) = &after[index] {
         return Some(unskipped(why));
     }
+    left_without_place(&after, before, Some(index))
+}
+
+/// Why a control placed in `before` has no place in `after`, the same doc read again; `except`, a
+/// control the edit wrote itself, is not looked at. `None` when every one kept a place.
+fn left_without_place(
+    after: &[Result<Placed, String>],
+    before: &[Result<Placed, String>],
+    except: Option<usize>,
+) -> Option<String> {
     (after.iter().enumerate())
-        .filter(|(other, _)| *other != index)
+        .filter(|(other, _)| Some(*other) != except)
         .find_map(|(other, placed)| match (before.get(other), placed) {
             (Some(Ok(_)), Err(why)) => Some(format!(
                 "it would leave another control with no place: {}",

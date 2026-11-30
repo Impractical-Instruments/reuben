@@ -468,6 +468,8 @@ impl Controls {
                     let mut asked = None;
                     ui.horizontal(|ui| {
                         asked = editing::add(ui, &list.unbound).map(Asked::Edit);
+                        let stepped = editing::width(ui, list.surface().grid_cols());
+                        asked = asked.take().or(stepped.map(Asked::Edit));
                         ui.weak(
                             "Drag a control to place it, its corner to resize it; right-click it \
                              for its options.",
