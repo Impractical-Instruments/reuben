@@ -24,8 +24,8 @@ use std::time::Duration;
 use super::messages::{ENGINE_UNANSWERED, ENGINE_UNREACHABLE};
 use super::wire::{
     over_long_probe_set_refusal, Conflict, ControlArg, ControlMessage, DiagnosticsReport,
-    DocumentSnapshot, Event, HeldSwap, Library, ListWhat, MetersReport, Request, Response,
-    SendRefusal, SwapReport, MAX_PROBES,
+    DocumentSnapshot, Event, HeldSwap, Library, ListWhat, MetersReport, MidiActivity, Request,
+    Response, SendRefusal, SwapReport, MAX_PROBES,
 };
 
 /// How long to wait for the one response line before giving up on a *wedged* server (connected but
@@ -378,6 +378,16 @@ impl Channel {
             Response::Meters(report) => Ok(report),
             Response::Error { message } => Err(ChannelError::Channel(message)),
             other => Err(unexpected("get_meters", "meters", &other)),
+        }
+    }
+
+    /// Read the MIDI messages the engine translated after `since`; pass the previous answer's
+    /// `latest`.
+    pub fn get_midi_activity(&self, since: u64) -> Result<MidiActivity, ChannelError> {
+        match self.exchange(&Request::GetMidiActivity { since })? {
+            Response::MidiActivity(activity) => Ok(activity),
+            Response::Error { message } => Err(ChannelError::Channel(message)),
+            other => Err(unexpected("get_midi_activity", "midi_activity", &other)),
         }
     }
 
