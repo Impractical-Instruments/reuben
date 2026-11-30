@@ -116,6 +116,10 @@ notify = "8"
 # (zenity when no portal answers), waited on with pollster: nothing to build against, and no async
 # runtime, so the tokio fence is untouched.
 rfd = "0.18"
+# The editor's System theme on Linux, where winit reports none: the XDG Settings portal read over
+# the session bus. Pure Rust, nothing to build against. The `async-io` executor and its thread are
+# already in the editor's tree through eframe's AccessKit, so this adds no crate and no tokio.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 # Unix SIGINT/SIGTERM handler for `reuben play`'s clean shutdown:
 # std has no signal API. Already in the tree transitively (via cpal); not an async dependency,
 # so it does not touch the tokio fence. reuben-native takes it only on `cfg(unix)`.
