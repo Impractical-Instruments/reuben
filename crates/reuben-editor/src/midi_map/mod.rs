@@ -17,8 +17,9 @@ use reuben_api::authoring::{
 use reuben_api::engine::{call_tool, Channel, Event};
 use reuben_api::surface::SurfaceKind;
 
+pub use self::model::MidiMapModel;
+use self::model::Row;
 pub use self::model::{verb, Action};
-use self::model::{MidiMapModel, Row};
 use self::view::{Asked, Draft};
 use crate::surface_edit::not_written;
 

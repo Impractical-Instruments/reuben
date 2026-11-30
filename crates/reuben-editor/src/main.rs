@@ -20,6 +20,9 @@ mod ink;
 mod inspector;
 mod link;
 mod meter_strip;
+// Until the poller calls it, nothing does.
+#[allow(dead_code, unused_imports)]
+mod midi_learn;
 mod midi_map;
 mod names;
 mod pattern;
