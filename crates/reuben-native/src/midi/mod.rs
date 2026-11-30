@@ -3,6 +3,7 @@
 //! interface inputs. Nothing here runs on the render thread; what reaches the engine
 //! is an ordinary `/<name>/in` send.
 
+pub mod activity;
 pub mod devices;
 pub mod router;
 pub mod routes;
