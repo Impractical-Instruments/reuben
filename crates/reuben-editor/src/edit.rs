@@ -130,7 +130,10 @@ pub fn write_to(
 /// and lets a chain stopped part-way undo to where it started. The session holds the [`Feedback`]
 /// for the last verb called, reads the tree again as after [`write_to`], and the result is the
 /// last verb's.
-#[expect(dead_code, reason = "first called by the Controls panel's Unlearn all")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "first called by the Controls panel's Unlearn all")
+)]
 pub fn write_chain_to(
     session: &mut Session,
     channel: &dyn Fn() -> Option<Channel>,
