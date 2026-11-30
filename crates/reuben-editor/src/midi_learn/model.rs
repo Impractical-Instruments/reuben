@@ -178,13 +178,10 @@ impl Learn {
     /// The outcome that ends learning because the armed input or row no longer stands.
     fn guard(&mut self, map: &MidiMapModel) -> Option<Outcome> {
         let armed = self.armed.as_ref()?;
-        let has_input = (map.boundary.iter())
-            .flat_map(|boundary| &boundary.inputs)
-            .any(|input| input.name == armed.bind);
         // Without the interface the rows are unread too, so neither check can say anything.
-        let why = if map.boundary.is_none() {
-            return None;
-        } else if !has_input {
+        let boundary = map.boundary.as_ref()?;
+        let has_input = boundary.inputs.iter().any(|input| input.name == armed.bind);
+        let why = if !has_input {
             "the input is gone"
         } else if matches!(&armed.origin, Origin::Row(index)
             if map.rows.get(*index).is_none_or(|row| row.bind != armed.bind))

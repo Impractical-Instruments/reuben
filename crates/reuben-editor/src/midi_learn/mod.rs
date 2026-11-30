@@ -260,21 +260,33 @@ mod tests {
             .expect("a surface view");
             let map = MidiMapModel::from_view(view, &boundary);
             let mut learn = MidiLearn::new(|| {});
-            // Armed a moment ahead, so the asks made meanwhile are the ones asked before the arm.
-            let armed = Instant::now() + std::time::Duration::from_millis(300);
+            // Armed an hour ahead, so every ask in this test was made before the arm.
+            let armed = Instant::now() + std::time::Duration::from_secs(3600);
             learn.arm_at("cutoff", Origin::Append, armed);
-            let deadline = Instant::now() + std::time::Duration::from_millis(900);
-            let mut sent = false;
-            while Instant::now() < deadline {
-                let (_, outcome) = learn.frame(Instant::now(), Some(engine.channel()), &map, true);
+            let channel = || engine.channel();
+            let frame = |learn: &mut MidiLearn| {
+                let (seen, outcome) = learn.frame(Instant::now(), Some(channel()), &map, true);
                 assert_eq!(outcome, None, "a message sent before the arm was learned");
-                if !sent && learn.inputs().is_some() {
-                    send(&engine.channel(), 74);
-                    sent = true;
-                }
                 std::thread::sleep(std::time::Duration::from_millis(5));
+                seen
+            };
+            let hang = Instant::now() + std::time::Duration::from_secs(5);
+            while learn.inputs().is_none() {
+                assert!(Instant::now() < hang, "no answer in time");
+                frame(&mut learn);
             }
-            assert!(sent);
+            send(&channel(), 74);
+            // An answer asked before the arm carried the message.
+            loop {
+                assert!(Instant::now() < hang, "the message was not heard");
+                if frame(&mut learn).iter().any(|m| m.controller == Some(74)) {
+                    break;
+                }
+            }
+            let settled = Instant::now() + 2 * super::model::WINDOW;
+            while Instant::now() < settled {
+                frame(&mut learn);
+            }
             assert!(learn.armed().is_some());
         });
     }
