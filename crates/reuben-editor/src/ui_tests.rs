@@ -18,6 +18,7 @@ use crate::audio::tests::two_devices;
 use crate::canvas::Item;
 use crate::config::test_support::TempConfig;
 use crate::feedback::Feedback;
+use crate::midi_learn::{Origin, WINDOW};
 use crate::session::test_support::Scratch;
 
 /// An instrument at `lib/ui.json` with one `f32` interface input, `gain`, at 0.5 in 0..1.
@@ -86,6 +87,7 @@ fn editor(top: &Path, config: &TempConfig) -> Editor {
         session: Some(session),
         start,
         held: HeldSwaps::new(|| {}),
+        learn: MidiLearn::new(|| {}),
         meters: MeterStrip::new(|| {}),
         follow,
         latest,
@@ -426,6 +428,7 @@ fn attached_with(
         session,
         start: Start::new(config.dir()),
         held: HeldSwaps::new(|| {}),
+        learn: MidiLearn::new(|| {}),
         meters: MeterStrip::new(|| {}),
         follow,
         latest,
@@ -1405,6 +1408,204 @@ fn routes(harness: &Harness<'_, Editor>) -> Vec<String> {
                 .unwrap_or_default()
         })
         .collect()
+}
+
+/// Run frames for `span`, stepping the harness the way `step_until` does.
+fn step_for(harness: &mut Harness<'_, Editor>, span: std::time::Duration) {
+    let until = std::time::Instant::now() + span;
+    while std::time::Instant::now() < until {
+        harness.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn send_cc(harness: &Harness<'_, Editor>, controller: u8) {
+    let channel = harness.state().engine.channel().expect("the engine runs");
+    channel
+        .send_midi(
+            format!("/midi/1/cc/{controller}"),
+            vec![reuben_api::engine::ControlArg::F32(0.5)],
+        )
+        .expect("the message is sent");
+}
+
+#[test]
+fn an_armed_input_learns_the_next_cc() {
+    let scratch = Scratch::new("ui_learn_arms");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    step_until(&mut harness, "read the map's interface", |editor| {
+        editor.midi_map.model().boundary.is_some()
+    });
+
+    harness.state_mut().learn.arm("gain", Origin::Append);
+    // The first answer only fixes the cursor, so the message goes after it.
+    step_for(&mut harness, std::time::Duration::from_millis(300));
+    send_cc(&harness, 74);
+    step_until(&mut harness, "write the learned route", |editor| {
+        editor.midi_map.model().rows.len() == 1
+    });
+    assert_eq!(routes(&harness), ["cc 74 on channel 1"]);
+    assert!(harness.state().learn.armed().is_none());
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn opening_another_instrument_disarms() {
+    let scratch = Scratch::new("ui_learn_open");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let other = top.with_file_name("other.json");
+    std::fs::copy(&top, &other).expect("copy the instrument");
+    let mut harness = harness(editor(&top, &config));
+    step_until(&mut harness, "read the map's interface", |editor| {
+        editor.midi_map.model().boundary.is_some()
+    });
+
+    harness.state_mut().learn.arm("gain", Origin::Append);
+    step_for(&mut harness, std::time::Duration::from_millis(100));
+    let ctx = harness.ctx.clone();
+    harness.state_mut().open(&other.display().to_string(), &ctx);
+    assert!(harness.state().learn.armed().is_none());
+    send_cc(&harness, 74);
+    step_for(&mut harness, WINDOW * 4);
+
+    let editor = harness.state();
+    assert!(editor.learn.armed().is_none());
+    assert!(editor.midi_map.model().rows.is_empty());
+    assert!(!scratch.path("lib/surfaces/ui.midi.json").exists());
+    assert!(!scratch.path("lib/surfaces/other.midi.json").exists());
+    harness.state_mut().engine.shutdown();
+}
+
+/// The MIDI map tab open with one row, `gain` on `cc 1 on channel 1`, and the poll's first answer
+/// in, so a message sent now is new.
+fn table_with_one_row(harness: &mut Harness<'_, Editor>) {
+    harness.get_by_label("MIDI map").click();
+    harness.run_steps(2);
+    harness.get_by_label("+ add").click();
+    harness.run_steps(4);
+    assert_eq!(routes(harness), ["cc 1 on channel 1"]);
+    step_until(harness, "hear the engine's inputs", |editor| {
+        editor.learn.inputs().is_some()
+    });
+}
+
+fn send_midi_on(harness: &Harness<'_, Editor>, channel: u8, controller: u8) {
+    let engine = harness.state().engine.channel().expect("the engine runs");
+    engine
+        .send_midi(
+            format!("/midi/{channel}/cc/{controller}"),
+            vec![reuben_api::engine::ControlArg::F32(0.5)],
+        )
+        .expect("the message is sent");
+}
+
+#[test]
+fn learning_a_row_replaces_its_route() {
+    let scratch = Scratch::new("ui_learn_row");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    table_with_one_row(&mut harness);
+
+    harness.get_by_label("learn").click();
+    harness.run_steps(2);
+    assert!(matches!(
+        harness.state().learn.armed(),
+        Some((_, Origin::Row(0)))
+    ));
+    step_for(&mut harness, std::time::Duration::from_millis(300));
+    send_midi_on(&harness, 1, 74);
+    step_until(&mut harness, "replace the route", |editor| {
+        editor.learn.armed().is_none()
+    });
+    step_for(&mut harness, WINDOW);
+    assert_eq!(routes(&harness), ["cc 74 on channel 1"]);
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn plus_learn_appends_a_route() {
+    let scratch = Scratch::new("ui_learn_append");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    table_with_one_row(&mut harness);
+
+    harness.get_by_label("+ learn").click();
+    harness.run_steps(2);
+    harness
+        .get_all_by_label("gain")
+        .last()
+        .expect("an item")
+        .click();
+    harness.run_steps(2);
+    assert!(matches!(
+        harness.state().learn.armed(),
+        Some((_, Origin::Append))
+    ));
+    step_for(&mut harness, std::time::Duration::from_millis(300));
+    send_midi_on(&harness, 2, 20);
+    step_until(&mut harness, "append the route", |editor| {
+        editor.midi_map.model().rows.len() == 2
+    });
+    assert_eq!(
+        routes(&harness),
+        ["cc 1 on channel 1", "cc 20 on channel 2"]
+    );
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_matching_row_lights_up() {
+    let scratch = Scratch::new("ui_learn_lit");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    table_with_one_row(&mut harness);
+
+    assert!(harness.state().midi_map.lit().is_empty());
+    send_midi_on(&harness, 2, 1);
+    step_for(&mut harness, WINDOW);
+    assert!(
+        harness.state().midi_map.lit().is_empty(),
+        "channel 2 is not row 0's"
+    );
+    send_midi_on(&harness, 1, 1);
+    step_until(&mut harness, "light row 0", |editor| {
+        editor.midi_map.lit().contains(&0)
+    });
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn escape_in_a_field_reverts_the_draft_and_keeps_learn_armed() {
+    use egui::accesskit::Role;
+
+    let scratch = Scratch::new("ui_learn_escape");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    table_with_one_row(&mut harness);
+
+    harness.get_by_label("learn").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::TextInput, "1").focus();
+    harness.run_steps(2);
+    (harness.get_by_role_and_label(Role::TextInput, "1")).type_text("-4");
+    harness.run_steps(2);
+    assert_eq!(harness.state().midi_map.drafted(0), Some("1-4"));
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(4);
+    assert_eq!(harness.state().midi_map.drafted(0), Some("1"));
+    assert!(harness.state().learn.armed().is_some());
+
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(4);
+    assert!(harness.state().learn.armed().is_none());
+    harness.state_mut().engine.shutdown();
 }
 
 #[test]

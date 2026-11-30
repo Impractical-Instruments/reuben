@@ -9,18 +9,27 @@
 mod model;
 mod view;
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
+
 use eframe::egui;
 use reuben_agent_tools::names;
 use reuben_api::authoring::{
     Boundary, DescribeBoundary, DescribeInstrumentSurface, EditResult, Refusal, SurfaceView,
 };
-use reuben_api::engine::{call_tool, Channel, Event};
-use reuben_api::surface::SurfaceKind;
+use reuben_api::engine::{call_tool, Channel, Event, MidiSeen};
+use reuben_api::surface::{check_midi_control, SurfaceKind};
 
+pub use self::model::MidiMapModel;
+use self::model::Row;
 pub use self::model::{verb, Action};
-use self::model::{MidiMapModel, Row};
-use self::view::{Asked, Draft};
+pub use self::view::Asked;
+use self::view::{Draft, Learning};
+use crate::midi_learn::MidiLearn;
 use crate::surface_edit::not_written;
+
+/// How long a row stays lit after a message it matches.
+pub const LIT: Duration = Duration::from_millis(300);
 
 /// The open instrument's MIDI map, and what the table's fields hold.
 #[derive(Debug, Default)]
@@ -35,6 +44,8 @@ pub struct MidiMap {
     /// The last edit created the map, which records no undo step: there is no earlier state of
     /// the file for the server to restore.
     created: bool,
+    /// When each lit row goes dark.
+    lit: BTreeMap<usize, Instant>,
 }
 
 /// Read the MIDI map of the instrument the server names `top`, which it has open.
@@ -129,7 +140,6 @@ impl MidiMap {
         self.model.view.as_ref()
     }
 
-    #[cfg(test)]
     pub(crate) fn model(&self) -> &MidiMapModel {
         &self.model
     }
@@ -138,6 +148,40 @@ impl MidiMap {
     #[cfg(test)]
     pub(crate) fn drafted(&self, index: usize) -> Option<&str> {
         self.drafts.get(index).map(|draft| draft.channel.as_str())
+    }
+
+    /// Lights each row whose checked route matches one of `seen`, for [`LIT`] from `now`.
+    pub fn hear_midi(&mut self, seen: &[MidiSeen], now: Instant) {
+        self.lit.retain(|_, until| *until > now);
+        if seen.is_empty() {
+            return;
+        }
+        let Some(boundary) = &self.model.boundary else {
+            return;
+        };
+        for row in &self.model.rows {
+            let Some(Ok((route, _))) = self
+                .model
+                .control(row.index)
+                .map(|control| check_midi_control(control, boundary))
+            else {
+                continue;
+            };
+            let heard = seen
+                .iter()
+                .any(|m| route.matches(m.kind, m.channel, m.controller));
+            if heard {
+                self.lit.insert(row.index, now + LIT);
+            }
+        }
+    }
+
+    pub fn lit(&self) -> BTreeSet<usize> {
+        let now = Instant::now();
+        (self.lit.iter())
+            .filter(|(_, until)| **until > now)
+            .map(|(row, _)| *row)
+            .collect()
     }
 
     /// Take in what the server answered `action`.
@@ -165,8 +209,22 @@ impl MidiMap {
         self.refused = refused;
     }
 
-    /// Draw the table, and return the edit asked of it this frame.
-    pub fn show(&mut self, ui: &mut egui::Ui) -> Option<Action> {
+    /// Draw the table, and return what was asked of it this frame.
+    pub fn show(&mut self, ui: &mut egui::Ui, learn: &MidiLearn) -> Option<Asked> {
+        let lit = self.lit();
+        let now = Instant::now();
+        if let Some(until) = self.lit.values().filter(|u| **u > now).min() {
+            // The row goes dark on time even with nothing else to draw.
+            ui.ctx()
+                .request_repaint_after(until.saturating_duration_since(now));
+        }
+        let learning = Learning {
+            armed: learn.armed().map(|(_, origin)| origin),
+            shown: learn.prompt_target(),
+            prompt: learn.prompt(),
+            lit: &lit,
+            inputs: learn.inputs(),
+        };
         let asked = egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| {
@@ -176,15 +234,16 @@ impl MidiMap {
                     &mut self.drafts,
                     self.refused.as_ref(),
                     self.created,
+                    &learning,
                 )
             })
             .inner;
         match asked? {
-            Asked::Edit(action) => Some(action),
             Asked::Refuse(at, why) => {
                 self.refuse(Some((Some(at), why)));
                 None
             }
+            asked => Some(asked),
         }
     }
 }
