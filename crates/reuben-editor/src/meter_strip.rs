@@ -40,7 +40,7 @@ pub const CLIP_DBFS: f32 = 0.0;
 const HOLD: Duration = Duration::from_millis(1500);
 /// How often the engine is asked while its output is running: about the rate a level reads as
 /// moving smoothly. An attached engine's exchange dials afresh each time, which can stretch it.
-const EVERY: Duration = Duration::from_millis(33);
+pub const EVERY: Duration = Duration::from_millis(33);
 /// How often it is asked while no output frames move, as on an engine with no audio device:
 /// nothing changes until they do, so this only bounds how late the strip notices them start.
 const IDLE_EVERY: Duration = Duration::from_millis(500);

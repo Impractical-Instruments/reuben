@@ -166,7 +166,7 @@ pub struct Canvas {
     /// The paths `taps` read, each once, as [`probe_paths`](Self::probe_paths) answers them.
     probes: Vec<Vec<String>>,
     /// Each node box's drive as its bolts last showed it, by address, so a box's bolts fall back
-    /// across a reload rather than going out with it.
+    /// across a reload of the same document rather than going out with it.
     released: HashMap<String, meters::Release>,
 }
 
@@ -208,6 +208,10 @@ impl Canvas {
             if self.selection.is_none() && !self.also.is_empty() {
                 self.selection = Some(self.also.remove(0));
             }
+        }
+        // Another document's box at a shared address is another node, and does not take up its fall.
+        if self.instrument.as_deref() != Some(instrument) {
+            self.released.clear();
         }
         self.instrument = Some(instrument.to_string());
         self.loaded = Some(loaded);
@@ -894,8 +898,11 @@ impl Canvas {
             .map(|taps| meters::read(taps, &reported))
             .collect();
         let (drives, falling) = self.bolt_drives(&meters, now);
+        // At the meter poll's rate, so a fall moves as smoothly as a level does.
         if falling {
-            painter.ctx().request_repaint();
+            painter
+                .ctx()
+                .request_repaint_after(crate::meter_strip::EVERY);
         }
         let (Some(doc), Some(camera)) = (self.doc(), self.camera) else {
             return;
@@ -1072,6 +1079,11 @@ mod tests {
         canvas.reload(&path.display().to_string(), &read(&path));
         let (drives, falling) = canvas.bolt_drives(&[], 3.25);
         assert!(falling && drives[i] > 0.7, "{}", drives[i]);
+
+        // Another document's box at the same address starts dark.
+        canvas.reload("another", &read(&path));
+        let (drives, falling) = canvas.bolt_drives(&[], 3.3);
+        assert_eq!((drives[i], falling), (0.0, false), "{}", drives[i]);
     }
 
     /// The server a canvas asks while no engine is running.
