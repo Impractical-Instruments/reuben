@@ -122,6 +122,51 @@ pub fn write_to(
     result
 }
 
+/// Call each of `verbs` on the server in order, the first guarded by `expect`, each later one by
+/// the hash the one before it wrote; stop at the first not written. Record one undo [`Step`] from
+/// `expect` to the last written hash, when `expect` is `Some` and any was written.
+///
+/// One step for the whole chain is what lets a single undo put back what several verbs changed,
+/// and lets a chain stopped part-way undo to where it started. The session holds the [`Feedback`]
+/// for the last verb called, reads the tree again as after [`write_to`], and the result is the
+/// last verb's.
+#[expect(dead_code, reason = "first called by the Controls panel's Unlearn all")]
+pub fn write_chain_to(
+    session: &mut Session,
+    channel: &dyn Fn() -> Option<Channel>,
+    source: &str,
+    expect: Option<String>,
+    verbs: Vec<Box<dyn FnOnce(Option<String>) -> Verb>>,
+) -> Result<EditResult, Refusal> {
+    let mut guard = expect.clone();
+    let mut last_written: Option<String> = None;
+    let mut result = Err(Refusal {
+        message: "there was nothing to write".to_string(),
+    });
+    for verb in verbs {
+        result = call(channel, verb(guard.clone()));
+        *session.feedback_mut() = Feedback::of(source, guard.as_deref(), &result);
+        match &result {
+            Ok(edit) if edit.written => {
+                #[cfg(test)]
+                test_support::wrote();
+                guard = Some(edit.hash.clone());
+                last_written = guard.clone();
+            }
+            _ => break,
+        }
+    }
+    if let (Some(before), Some(after)) = (expect, last_written) {
+        session.undo_mut().record(Step {
+            source: source.to_string(),
+            before,
+            after,
+        });
+    }
+    session.refresh(channel);
+    result
+}
+
 /// Create the file `source` by calling `verbs` on the server one after another: the first with no
 /// `expect`, each later one guarded by the hash the one before it wrote. Stops at the first that is
 /// not written, leaving what was written. Answers the last verb's result, and whether any verb was
@@ -1290,6 +1335,84 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&path).expect("read the map"), first);
             assert!(matches!(redo(&mut rig), Restored::Landed));
             assert_eq!(midi_map(&rig).hash, Some(edited.hash));
+        });
+    }
+
+    /// A map of three rows, each its own undo step bar the first.
+    fn three_rows(rig: &mut Rig) {
+        for (index, cc) in [(None, 1), (None, 2), (None, 3)] {
+            map_level(rig, index, cc);
+        }
+        assert_eq!(midi_map(rig).controls.len(), 3);
+    }
+
+    fn remove_row(top: &str, index: usize) -> Box<dyn FnOnce(Option<String>) -> Verb> {
+        let top = top.to_string();
+        Box::new(move |expect| {
+            crate::midi_map::verb(&top, &crate::surface_edit::Action::Remove(index))(expect)
+        })
+    }
+
+    #[test]
+    fn a_chain_of_removes_is_one_undo_step() {
+        within(HANG_SECS, || {
+            let mut rig = mapped("chain_removes");
+            three_rows(&mut rig);
+            let view = midi_map(&rig);
+            let original = view.hash.clone().expect("a hash");
+            let top = rig.top_source();
+            let channel = rig.channel_source();
+            let done = write_chain_to(
+                &mut rig.session,
+                &channel,
+                &view.source,
+                view.hash.clone(),
+                vec![remove_row(&top, 2), remove_row(&top, 0)],
+            )
+            .expect("the chain ran");
+            assert!(done.written);
+            assert_eq!(midi_map(&rig).controls.len(), 1);
+            assert_eq!(
+                rig.session.undo().next(Direction::Undo),
+                Some(&Step {
+                    source: view.source.clone(),
+                    before: original.clone(),
+                    after: done.hash.clone(),
+                })
+            );
+
+            assert!(matches!(undo(&mut rig), Restored::Landed));
+            let back = midi_map(&rig);
+            assert_eq!(back.controls.len(), 3);
+            assert_eq!(back.hash, Some(original));
+        });
+    }
+
+    #[test]
+    fn a_refused_link_stops_the_chain_and_undo_restores_the_start() {
+        within(HANG_SECS, || {
+            let mut rig = mapped("chain_refused");
+            three_rows(&mut rig);
+            let view = midi_map(&rig);
+            let original = view.hash.clone().expect("a hash");
+            let top = rig.top_source();
+            let channel = rig.channel_source();
+            let stopped = write_chain_to(
+                &mut rig.session,
+                &channel,
+                &view.source,
+                view.hash.clone(),
+                vec![remove_row(&top, 0), remove_row(&top, 99)],
+            );
+            assert!(!matches!(&stopped, Ok(edit) if edit.written), "{stopped:?}");
+            assert_eq!(midi_map(&rig).controls.len(), 2);
+            assert!(matches!(
+                rig.session.undo().next(Direction::Undo),
+                Some(Step { before, .. }) if *before == original
+            ));
+
+            assert!(matches!(undo(&mut rig), Restored::Landed));
+            assert_eq!(midi_map(&rig).hash, Some(original));
         });
     }
 }
