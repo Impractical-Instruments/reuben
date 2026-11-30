@@ -6,7 +6,7 @@ use reuben_api::engine::ControlSendMessage;
 use reuben_api::surface::Cells;
 
 use super::model::{self, Control, Gesture, Kind, Panel, Shape, BLACK_DEPTH};
-use super::Setting;
+use super::{Learning, MidiAsk, MidiTags, Setting};
 use crate::{ink, theme};
 
 pub(super) const CELL_WIDTH: f32 = 72.0;
@@ -71,14 +71,17 @@ pub fn warnings(ui: &mut egui::Ui, warnings: &[String]) {
     }
 }
 
-/// Draw every control in its cells of the panel's grid, in reading order, and return what the
-/// player's gestures this frame send, in order.
+/// Draw every control in its cells of the panel's grid, in reading order, each with its tags from
+/// `midi` and its menu; return what the player's gestures this frame send, in order, and what was
+/// asked of MIDI learn.
 pub fn panel(
     ui: &mut egui::Ui,
     panel: &Panel,
     settings: &mut [Setting],
     low_key: &mut u8,
-) -> Vec<ControlSendMessage> {
+    midi: &MidiTags,
+    learning: Option<&Learning>,
+) -> (Vec<ControlSendMessage>, Option<MidiAsk>) {
     if panel.controls.is_empty() {
         ui.weak("This panel has no controls.");
     }
@@ -88,11 +91,95 @@ pub fn panel(
     );
     let (grid, _) = ui.allocate_exact_size(size, Sense::hover());
     let mut messages = Vec::new();
+    let mut asked = None;
     for (index, control) in panel.controls.iter().enumerate() {
-        let gestures = drawn_in(ui, grid.min, index, control, &mut settings[index], low_key);
+        let tags = midi.get(&control.bind).map_or(&[][..], Vec::as_slice);
+        let learning = learning.filter(|learning| learning.bind == control.bind);
+        let setting = &mut settings[index];
+        let gestures = drawn_in(ui, grid.min, index, control, setting, low_key, |ui| {
+            tag_area(ui, tags, learning)
+        });
         messages.extend(gestures.into_iter().filter_map(|g| control.message(g)));
+        let rect = cell_rect(grid.min, control.cells);
+        asked = asked.or(menu(ui, index, rect, &control.bind, tags, learning));
     }
-    messages
+    (messages, asked)
+}
+
+/// Under a control: the prompt while its input is armed; otherwise the note the last learn left on
+/// it, if any, over its routes' tags. Tags that do not fit on one line show as the first and a
+/// count of the rest, all of them on hover.
+fn tag_area(ui: &mut egui::Ui, tags: &[(usize, String)], learning: Option<&Learning>) {
+    let small = |text: &str| egui::RichText::new(text).small().weak();
+    if let Some(learning) = learning {
+        ui.add(egui::Label::new(small(&learning.text)).truncate());
+        if learning.armed {
+            return;
+        }
+    }
+    let Some((_, first)) = tags.first() else {
+        return;
+    };
+    let all = (tags.iter().map(|(_, tag)| tag.as_str()))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let width = (ui.painter())
+        .layout_no_wrap(all.clone(), font, egui::Color32::PLACEHOLDER)
+        .size()
+        .x;
+    let text = match tags.len() > 1 && width > ui.available_width() {
+        true => format!("{first} +{}", tags.len() - 1),
+        false => all.clone(),
+    };
+    let shown = ui.add(egui::Label::new(small(&text)).truncate());
+    if text != all {
+        shown.on_hover_text(all);
+    }
+}
+
+/// The play-mode menu of the control driving `bind`, whose cells are `rect`: opened by a
+/// right-click anywhere in them. A control's own widgets take the click, so the menu reads the
+/// pointer rather than a response of its own.
+fn menu(
+    ui: &egui::Ui,
+    salt: usize,
+    rect: Rect,
+    bind: &str,
+    tags: &[(usize, String)],
+    learning: Option<&Learning>,
+) -> Option<MidiAsk> {
+    let opened = ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.secondary_clicked());
+    let id = ui.id().with(("midi_menu", salt));
+    let anchor = egui::PopupAnchor::PointerFixed;
+    let mut asked = None;
+    egui::Popup::new(id, ui.ctx().clone(), anchor, ui.layer_id())
+        .kind(egui::PopupKind::Menu)
+        .layout(egui::Layout::top_down_justified(egui::Align::Min))
+        .style(egui::containers::menu::menu_style)
+        .open_memory(opened.then_some(egui::SetOpenCommand::Bool(true)))
+        .show(|ui| {
+            if learning.is_some_and(|learning| learning.armed) {
+                if ui.button("Stop learning").clicked() {
+                    asked = Some(MidiAsk::Disarm);
+                }
+            } else if ui.button("Learn MIDI…").clicked() {
+                asked = Some(MidiAsk::Learn(bind.to_string()));
+            }
+            if tags.is_empty() {
+                return;
+            }
+            ui.separator();
+            for (index, tag) in tags {
+                if ui.button(format!("Unlearn {tag}")).clicked() {
+                    asked = Some(MidiAsk::Unlearn(*index));
+                }
+            }
+            if ui.button("Unlearn all").clicked() {
+                asked = Some(MidiAsk::UnlearnAll(tags.iter().map(|(i, _)| *i).collect()));
+            }
+        });
+    asked
 }
 
 /// Where `cells` of a grid whose top-left corner is at `origin` are drawn, inside their margin.
@@ -105,7 +192,7 @@ pub(super) fn cell_rect(origin: egui::Pos2, cells: Cells) -> Rect {
 }
 
 /// `control` drawn in its cells of a grid whose top-left corner is at `origin`, in a child of `ui`
-/// salted with `salt`; the gestures made on it.
+/// salted with `salt`, with `under` drawn below it there; the gestures made on it.
 pub(super) fn drawn_in(
     ui: &mut egui::Ui,
     origin: egui::Pos2,
@@ -113,6 +200,7 @@ pub(super) fn drawn_in(
     control: &Control,
     setting: &mut Setting,
     low_key: &mut u8,
+    under: impl FnOnce(&mut egui::Ui),
 ) -> Vec<Gesture> {
     let cells = control.cells;
     let mut cell = ui.new_child(
@@ -123,7 +211,9 @@ pub(super) fn drawn_in(
     );
     // A fader taller than it is wide stands upright.
     let upright = cells.h > cells.w;
-    draw(&mut cell, control, setting, upright, low_key)
+    let gestures = draw(&mut cell, control, setting, upright, low_key);
+    under(&mut cell);
+    gestures
 }
 
 pub(super) fn draw(

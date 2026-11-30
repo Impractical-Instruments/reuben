@@ -3136,3 +3136,192 @@ fn panning_moves_nothing_relative_to_its_card() {
         assert!((*a + by - *b).length() < 1e-3, "{a:?} moved to {b:?}");
     }
 }
+
+/// [`instrument`] with two more `f32` interface inputs, `cutoff` and `drive`, at 0.5 in 0..1.
+fn filter(scratch: &Scratch) -> PathBuf {
+    let top = instrument(scratch);
+    let source = top.display().to_string();
+    let store = FsResolver::for_document(&source);
+    for name in ["cutoff", "drive"] {
+        let added = add_instrument_interface_input(
+            &AddInstrumentInterfaceInput {
+                source: source.clone(),
+                name: name.to_string(),
+                type_name: "f32".to_string(),
+                value: Some(json!(0.5)),
+                min: Some(0.0),
+                max: Some(1.0),
+                ..Default::default()
+            },
+            &store,
+        )
+        .expect("the input is added");
+        assert!(added.output.written, "{:?}", added.output.report);
+    }
+    top
+}
+
+/// Each row of the MIDI map as `(bind, route)`, as the table last read it.
+fn bound_routes(harness: &Harness<'_, Editor>) -> Vec<(String, String)> {
+    (harness.state().midi_map.model().rows.iter())
+        .map(|row| {
+            let route = row.midi.as_ref().map(ToString::to_string);
+            (row.bind.clone(), route.unwrap_or_default())
+        })
+        .collect()
+}
+
+fn bound(bind: &str, route: &str) -> (String, String) {
+    (bind.to_string(), route.to_string())
+}
+
+/// Append a route to the MIDI map through the server, behind the editor's back, and frame until
+/// the editor has read it.
+fn map_cc(harness: &mut Harness<'_, Editor>, top: &Path, bind: &str, channel: u8, cc: u8) {
+    use reuben_api::engine::call_tool;
+    let rows = harness.state().midi_map.model().rows.len();
+    let engine = harness.state().engine.channel().expect("the engine runs");
+    let args = json!({
+        "source": top.display().to_string(), "surface": "midi",
+        "control": {"bind": bind, "midi": {"kind": "cc", "channel": channel, "cc": cc}}
+    });
+    let set = call_tool("set_instrument_surface_control", &args, &engine).expect("the edit ran");
+    assert_eq!(set.output["written"], true, "{}", set.output);
+    step_until(harness, "read the appended route", |editor| {
+        editor.midi_map.model().rows.len() == rows + 1
+    });
+}
+
+/// Right-click the Controls panel's control labelled `label`.
+fn right_click(harness: &mut Harness<'_, Editor>, label: &str) {
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Slider, label)
+        .click_secondary();
+    harness.run_steps(2);
+}
+
+/// Arm `bind` from the menu of its control, labelled `label`, and frame until learn's first answer
+/// is in, so a message sent now is new. Holds only while nothing polled before the arm: the inputs
+/// are then unknown until the first answer since it.
+fn learn_from_control(harness: &mut Harness<'_, Editor>, label: &str, bind: &str) {
+    assert!(
+        harness.state().learn.inputs().is_none(),
+        "nothing polled yet"
+    );
+    right_click(harness, label);
+    harness.get_by_label("Learn MIDI…").click();
+    harness.run_steps(2);
+    assert!(matches!(
+        harness.state().learn.armed(),
+        Some((armed, Origin::Control)) if armed == bind
+    ));
+    step_until(harness, "hear the engine's inputs", |editor| {
+        editor.learn.inputs().is_some()
+    });
+}
+
+#[test]
+fn learn_from_a_control_appends_a_route_and_tags_it() {
+    let scratch = Scratch::new("ui_control_learn");
+    let config = TempConfig::new();
+    let top = filter(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    step_until(&mut harness, "read the map's interface", |editor| {
+        editor.midi_map.model().boundary.is_some()
+    });
+
+    learn_from_control(&mut harness, "Cutoff", "cutoff");
+    // The tag area reads what learn says while armed.
+    let prompt = harness.state().learn.prompt().expect("armed");
+    harness.get_by_label(&prompt);
+    send_midi_on(&harness, 1, 74);
+    step_until(&mut harness, "write the learned route", |editor| {
+        editor.learn.armed().is_none() && !editor.midi_map.model().rows.is_empty()
+    });
+    step_for(&mut harness, WINDOW);
+    assert_eq!(
+        bound_routes(&harness),
+        [bound("cutoff", "cc 74 on channel 1")]
+    );
+    harness.run_steps(2);
+    harness.get_by_label("CC74 ch1");
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn learning_onto_a_second_input_stacks() {
+    let scratch = Scratch::new("ui_control_learn_stacks");
+    let config = TempConfig::new();
+    let top = filter(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    step_until(&mut harness, "read the map's interface", |editor| {
+        editor.midi_map.model().boundary.is_some()
+    });
+    map_cc(&mut harness, &top, "cutoff", 1, 74);
+
+    learn_from_control(&mut harness, "Drive", "drive");
+    send_midi_on(&harness, 1, 74);
+    step_until(&mut harness, "write the learned route", |editor| {
+        editor.midi_map.model().rows.len() == 2
+    });
+    assert_eq!(
+        bound_routes(&harness),
+        [
+            bound("cutoff", "cc 74 on channel 1"),
+            bound("drive", "cc 74 on channel 1")
+        ]
+    );
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn unlearn_all_removes_every_route_in_one_undo() {
+    let scratch = Scratch::new("ui_control_unlearn_all");
+    let config = TempConfig::new();
+    let top = filter(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    map_cc(&mut harness, &top, "cutoff", 1, 74);
+    map_cc(&mut harness, &top, "drive", 1, 1);
+    map_cc(&mut harness, &top, "cutoff", 2, 20);
+    let original = bound_routes(&harness);
+    harness.run_steps(2);
+
+    right_click(&mut harness, "Cutoff");
+    harness.get_by_label("Unlearn all").click();
+    step_until(&mut harness, "remove cutoff's routes", |editor| {
+        editor.midi_map.model().rows.len() == 1
+    });
+    assert_eq!(
+        bound_routes(&harness),
+        [bound("drive", "cc 1 on channel 1")]
+    );
+
+    undo(&mut harness, "Undo");
+    step_until(&mut harness, "restore both routes", |editor| {
+        editor.midi_map.model().rows.len() == 3
+    });
+    assert_eq!(bound_routes(&harness), original);
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn unlearn_one_removes_only_that_route() {
+    let scratch = Scratch::new("ui_control_unlearn_one");
+    let config = TempConfig::new();
+    let top = filter(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    map_cc(&mut harness, &top, "cutoff", 1, 74);
+    map_cc(&mut harness, &top, "cutoff", 2, 20);
+    harness.run_steps(2);
+
+    right_click(&mut harness, "Cutoff");
+    harness.get_by_label("Unlearn CC20 ch2").click();
+    step_until(&mut harness, "remove the route", |editor| {
+        editor.midi_map.model().rows.len() == 1
+    });
+    assert_eq!(
+        bound_routes(&harness),
+        [bound("cutoff", "cc 74 on channel 1")]
+    );
+    harness.state_mut().engine.shutdown();
+}

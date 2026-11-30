@@ -129,11 +129,8 @@ pub fn write_to(
 /// One step for the whole chain is what lets a single undo put back what several verbs changed,
 /// and lets a chain stopped part-way undo to where it started. The session holds the [`Feedback`]
 /// for the last verb called, reads the tree again as after [`write_to`], and the result is the
-/// last verb's.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "first called by the Controls panel's Unlearn all")
-)]
+/// last verb's. A chain stopped part-way answers the stopping verb's result, an `Err` or
+/// `written: false`, while the verbs before it stay written and undo as one step.
 pub fn write_chain_to(
     session: &mut Session,
     channel: &dyn Fn() -> Option<Channel>,
