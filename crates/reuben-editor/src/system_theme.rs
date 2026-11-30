@@ -14,12 +14,13 @@ const NAMESPACE: &str = "org.freedesktop.appearance";
 const KEY: &str = "color-scheme";
 
 /// Follow the portal from a thread of its own, re-theming `ctx` on each change. No session bus or
-/// no portal leaves the light fallback in place.
+/// no portal leaves the light fallback in place; without a portal the thread waits on the bus for
+/// one that starts later.
 pub fn follow(ctx: egui::Context) {
     let spawned = std::thread::Builder::new()
         .name("system-theme".into())
         .spawn(move || {
-            // Nothing to report: without a portal the desktop has stated no preference.
+            // Nothing to report: without a session bus there is no desktop preference to follow.
             let _ = watch(&ctx);
         });
     if let Err(e) = spawned {
@@ -41,13 +42,17 @@ fn watch(ctx: &egui::Context) -> zbus::Result<()> {
     let changes = MessageIterator::for_match_rule(rule, &bus, None)?;
     apply(ctx, read(&bus)?.as_deref().and_then(theme_of));
     for change in changes {
-        let (_, _, value): (String, String, OwnedValue) = change?.body().deserialize()?;
+        // A malformed signal is skipped; only a lost connection stops the following.
+        let Ok((_, _, value)) = change?.body().deserialize::<(String, String, OwnedValue)>() else {
+            continue;
+        };
         apply(ctx, theme_of(&value));
     }
     Ok(())
 }
 
-/// `ReadOne` where the portal has it, else the `Read` that every portal version answers.
+/// `ReadOne` where the portal has it, else the `Read` that every portal version answers. `None` is
+/// no portal, or no such setting.
 fn read(bus: &Connection) -> zbus::Result<Option<OwnedValue>> {
     for method in ["ReadOne", "Read"] {
         match bus.call_method(
@@ -58,7 +63,10 @@ fn read(bus: &Connection) -> zbus::Result<Option<OwnedValue>> {
             &(NAMESPACE, KEY),
         ) {
             Ok(reply) => return Ok(Some(reply.body().deserialize()?)),
-            Err(zbus::Error::MethodError(..)) => continue,
+            Err(e @ zbus::Error::MethodError(..)) => match zbus::fdo::Error::from(e) {
+                zbus::fdo::Error::UnknownMethod(_) => continue,
+                _ => return Ok(None),
+            },
             Err(e) => return Err(e),
         }
     }
