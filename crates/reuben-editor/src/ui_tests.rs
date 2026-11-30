@@ -197,6 +197,23 @@ fn typing_in_the_inspector_then_clicking_another_tab_writes_what_was_typed() {
 }
 
 #[test]
+fn the_controls_title_row_carries_no_caption_about_where_the_panel_came_from() {
+    let scratch = Scratch::new("ui_controls_caption");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let harness = harness(editor(&top, &config));
+
+    assert!(harness.query_by_label("CONTROLS").is_some());
+    assert!(harness.query_by_label("Edit").is_some());
+    assert!(harness
+        .query_by_label("from the instrument's surface doc")
+        .is_none());
+    assert!(harness
+        .query_by_label("generated from the instrument's interface")
+        .is_none());
+}
+
+#[test]
 fn picking_a_box_brings_the_inspector_forward_over_the_pattern_panel() {
     let scratch = Scratch::new("ui_pick_inspects");
     let config = TempConfig::new();
