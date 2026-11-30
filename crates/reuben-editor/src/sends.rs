@@ -334,6 +334,12 @@ pub fn send(channel: &Channel, messages: Vec<ControlSendMessage>) -> Reply {
     Ok(SendOutcome::Queued)
 }
 
+/// The bound a call to a held engine must return within. A call that waited on the engine would
+/// never return, as the tests let it go only after checking, so this only has to tell returning
+/// from hanging; set tight, it fails whenever a shared CI runner is slow to schedule the test.
+#[cfg(test)]
+pub(crate) const RETURNS_AT_ONCE: Duration = Duration::from_secs(1);
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicBool;
@@ -459,10 +465,7 @@ mod tests {
         for value in [0.25, 0.375, 0.625] {
             live.send(vec![set("/cutoff/in", value)], &replies);
         }
-        assert!(
-            started.elapsed() < Duration::from_millis(100),
-            "a send waited"
-        );
+        assert!(started.elapsed() < RETURNS_AT_ONCE, "a send waited");
         assert_eq!(replies.latest(), None, "nothing has been answered yet");
 
         engine.held.store(false, Ordering::Release);
@@ -653,10 +656,7 @@ mod tests {
                 channel.ping().is_ok()
             }
         }));
-        assert!(
-            started.elapsed() < Duration::from_millis(100),
-            "the job waited"
-        );
+        assert!(started.elapsed() < RETURNS_AT_ONCE, "the job waited");
         assert_eq!(*ran.lock().unwrap(), None, "the engine is still held");
 
         engine.held.store(false, Ordering::Release);

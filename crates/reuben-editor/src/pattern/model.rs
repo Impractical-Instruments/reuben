@@ -741,7 +741,7 @@ mod tests {
         });
         model.poll(Some(&live));
         assert!(
-            started.elapsed() < Duration::from_millis(100),
+            started.elapsed() < crate::sends::RETURNS_AT_ONCE,
             "a save waited"
         );
         assert_eq!(marks(&model), []);
