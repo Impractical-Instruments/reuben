@@ -281,13 +281,14 @@ fn the_edit_banner_leaves_the_inspector_uncovered() {
     let mut harness = harness(editor);
     harness.run_steps(2);
 
-    // The inspector's heading, the selected pipe's name, sits at its panel's left margin.
-    let inspector = harness.get_by_label("gain").rect().left();
+    // The banner is in the top bar, so it stops above the inspector's heading, the selected
+    // pipe's name.
+    let inspector = harness.get_by_label("gain").rect().top();
     for part in ["did not land", "Dismiss"] {
         let rect = harness.get_by_label_contains(part).rect();
         assert!(
-            rect.right() <= inspector,
-            "the banner's {part:?} at {rect:?} reaches the inspector at x = {inspector}"
+            rect.bottom() <= inspector,
+            "the banner's {part:?} at {rect:?} reaches the inspector at y = {inspector}"
         );
     }
 }
@@ -309,7 +310,7 @@ fn undo_in_the_top_bar_steps_the_session_back() {
     assert_eq!(range(&harness), (Some(0.1), Some(1.0)));
 
     let undo = harness.get_by_label_contains("Undo");
-    let canvas = harness.get_by_label("Start screen").rect().top();
+    let canvas = harness.get_by_label("Add node").rect().top();
     assert!(
         undo.rect().bottom() <= canvas,
         "Undo at {:?} is not above the canvas at y = {canvas}",
@@ -329,7 +330,7 @@ fn whether_the_instrument_plays_is_said_in_the_top_bar_and_no_files_are_listed()
 
     // A session opens saying its instrument plays; this one's engine is a stand-in.
     let status = harness.get_by_label("Playing ui.").rect();
-    let canvas = harness.get_by_label("Start screen").rect();
+    let canvas = harness.get_by_label("Add node").rect();
     assert!(
         status.bottom() <= canvas.top(),
         "the status at {status:?} is not above the canvas at {canvas:?}"
@@ -1765,6 +1766,50 @@ fn the_pattern_panel_is_not_offered_on_the_start_screen() {
     assert!(harness.query_by_label("PATTERN FILE").is_none());
     assert!(harness.query_by_label("Pattern").is_none());
     assert!(harness.query_by_label("Open…").is_none());
+}
+
+#[test]
+fn the_start_screen_button_and_the_session_feedback_are_in_the_top_bar() {
+    let scratch = Scratch::new("ui_global_top_bar");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut editor = editor(&top, &config);
+    let session = editor.session.as_mut().expect("a session");
+    *session.feedback_mut() = Some(Feedback::Conflict {
+        source: top.display().to_string(),
+    });
+    let harness = harness(editor);
+
+    let canvas = harness.get_by_label("Add node").rect().top();
+    for label in ["Start screen", "Playing ui."] {
+        let rect = harness.get_by_label(label).rect();
+        assert!(
+            rect.bottom() <= canvas,
+            "{label:?} at {rect:?} is below y = {canvas}"
+        );
+    }
+    let banner = harness.get_by_label_contains("did not land").rect();
+    assert!(
+        banner.bottom() <= canvas,
+        "the banner at {banner:?} is below y = {canvas}"
+    );
+}
+
+#[test]
+fn many_report_lines_do_not_grow_the_top_bar_without_bound() {
+    let scratch = Scratch::new("ui_report_lines_bounded");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut editor = editor(&top, &config);
+    editor.engine = Engine::not_started("first line");
+    let mut harness = harness(editor);
+    harness.state_mut().engine = Engine::not_started("line\n".repeat(200));
+    harness.run_steps(2);
+    let canvas = harness.get_by_label("Add node").rect().top();
+    assert!(
+        canvas < 400.0,
+        "200 report lines pushed the canvas to y = {canvas}"
+    );
 }
 
 /// The labels of everything the instrument view draws around the start screen's own widgets.

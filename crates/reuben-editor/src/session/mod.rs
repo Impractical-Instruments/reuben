@@ -22,7 +22,7 @@ use reuben_native::tree_watch::LONGEST_WAIT;
 pub use self::tree::{nested, Document, Tree};
 pub use self::undo::{Direction, Step, Undo};
 use self::users::users;
-pub use self::view::{bar, shortcut, trail, TrailAsk};
+pub use self::view::{bar, bounded, shortcut, trail, TrailAsk};
 use crate::feedback::Feedback;
 
 /// How long after a read that no event set off, and that found the tree held, it is read once
