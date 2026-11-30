@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 
 use crate::authoring::*;
 use crate::surface::{
-    is_no_place_on_the_grid, render_surface, surface_hash, SurfaceDoc, SurfaceKind,
+    is_no_place_on_the_grid, is_skipped_takes_a_cell, render_surface, surface_hash, SurfaceDoc,
+    SurfaceKind,
 };
 
 /// Sources are exact keys. An instrument `<stem>.json` keeps its surface docs at
@@ -743,6 +744,7 @@ fn a_widget_change_whose_footprint_does_not_fit_is_refused() {
         assert!(!result.written, "{result:?}");
         let message = &result.report.errors[0].message;
         assert!(is_no_place_on_the_grid(message), "{message}");
+        assert!(!is_skipped_takes_a_cell(message), "{message}");
         assert!(message.contains("overlaps"), "{message}");
         assert!(
             !message.contains("skipped"),
@@ -990,8 +992,12 @@ fn place_that_would_let_a_skipped_control_take_a_cell_first_is_refused() {
     let result = edit(&store, PLACE, place(2, json!([0, 0]), None));
     assert!(!result.written, "{result:?}");
     let message = &result.report.errors[0].message;
+    assert!(is_skipped_takes_a_cell(message), "{message}");
     assert!(is_no_place_on_the_grid(message), "{message}");
-    assert!(!message.contains("skipped"), "{message}");
+    assert!(
+        !message.contains("— skipped"),
+        "a refusal skips nothing: {message}"
+    );
     assert_eq!(text(&store, SCREEN), before);
 }
 
@@ -1347,4 +1353,41 @@ fn a_grow_that_would_leave_a_placed_control_without_a_place_is_refused() {
     let message = &result.report.errors[0].message;
     assert!(is_no_place_on_the_grid(message), "{message}");
     assert_eq!(text(&store, SCREEN), before);
+}
+
+#[test]
+fn a_widget_change_to_a_control_with_no_at_keeps_it_in_its_cell() {
+    let store = store();
+    // The fader cannot fit down the column the radial blocks, so it is laid one column on.
+    put_screen(
+        &store,
+        json!([
+            {"bind": "mode"},
+            {"bind": "cutoff", "widget": "fader"},
+            {"bind": "cutoff", "widget": "radial", "at": [1, 1]}
+        ]),
+    );
+    let result = edit(
+        &store,
+        "set_instrument_surface_control",
+        set_screen(json!({"bind": "cutoff", "widget": "radial"}), Some(1)),
+    );
+    assert!(result.written, "{result:?}");
+    assert_eq!(
+        ats(&screen(&store)),
+        [None, Some([2, 0]), Some([1, 1])],
+        "a smaller widget would otherwise be laid at 1,0"
+    );
+
+    let result = edit(
+        &store,
+        "set_instrument_surface_control",
+        set_screen(json!({"bind": "mode", "label": "Mode"}), Some(0)),
+    );
+    assert!(result.written, "{result:?}");
+    assert_eq!(
+        screen(&store).controls[0].at,
+        None,
+        "a control a set does not move is not pinned"
+    );
 }

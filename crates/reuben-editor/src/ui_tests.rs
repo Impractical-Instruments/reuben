@@ -2594,6 +2594,91 @@ fn the_popup_stays_open_while_typed_in_and_closes_on_escape_or_a_click_away() {
     );
 }
 
+/// [`three_inputs`] in edit mode over a surface doc whose first control the panel skips, before
+/// a `gain` fader and `mode`; the popup of the fader is open, its label field typed `Typed` into
+/// and still focused. Returns where the skipped control's `×` is.
+fn typing_after_a_skipped_control(
+    scratch: &Scratch,
+    config: &TempConfig,
+) -> (Harness<'static, Editor>, egui::Pos2) {
+    use egui::accesskit::Role;
+
+    let top = three_inputs(scratch);
+    std::fs::create_dir_all(scratch.path("lib/surfaces")).expect("the surfaces directory");
+    std::fs::write(
+        scratch.path("lib/surfaces/ui.json"),
+        r#"{"surface_version": 1, "instrument": "ui", "controls": [
+            {"bind": "gain", "widget": "xy-pad"}, {"bind": "gain"}, {"bind": "mode"}]}"#,
+    )
+    .expect("the doc is written");
+    let mut harness = harness(editor(&top, config));
+    edit_mode(&mut harness);
+    assert!(harness.query_by_label_contains("skipped:").is_some());
+    open_popup(&mut harness, "gain");
+    harness
+        .get_by_role_and_label(Role::TextInput, "gain")
+        .focus();
+    harness.run_steps(2);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(Role::TextInput, "gain")
+        .type_text("Typed");
+    harness.run_steps(2);
+    let remove = (harness.get_all_by_role_and_label(Role::Button, "×").next())
+        .expect("the skipped control's remove")
+        .rect()
+        .center();
+    (harness, remove)
+}
+
+#[test]
+fn another_client_removing_a_control_before_the_popups_closes_it() {
+    let scratch = Scratch::new("ui_surface_popup_shift");
+    let config = TempConfig::new();
+    let (mut harness, _) = typing_after_a_skipped_control(&scratch, &config);
+    let channel = harness.state().engine.channel().expect("the engine runs");
+    let top = scratch.path("lib/ui.json").display().to_string();
+    let args = json!({"source": top, "surface": "screen", "index": 0});
+    reuben_api::engine::call_tool("remove_instrument_surface_control", &args, &channel)
+        .expect("the remove ran");
+
+    step_until(&mut harness, "closed the popup", |editor| {
+        !editor.controls.popup_open()
+    });
+    assert_eq!(
+        screen_doc(&scratch),
+        Some(vec![
+            control("gain", None, None),
+            control("mode", None, None)
+        ]),
+        "`mode` shifted up into the popup's place"
+    );
+}
+
+#[test]
+fn a_popup_commit_and_a_click_in_the_same_frame_keep_the_commit() {
+    let scratch = Scratch::new("ui_surface_popup_same_frame");
+    let config = TempConfig::new();
+    let (mut harness, remove) = typing_after_a_skipped_control(&scratch, &config);
+
+    // The click's release takes focus from the field, which commits, and clicks the `×`.
+    harness.drag_at(remove);
+    harness.run_steps(1);
+    harness.drop_at(remove);
+    harness.run_steps(4);
+
+    assert_eq!(
+        screen_doc(&scratch),
+        Some(vec![
+            control("gain", None, Some("xy-pad")),
+            control("gain", Some("Typed"), None),
+            control("mode", None, None)
+        ]),
+        "what was typed is written, and the click that took the field's focus is not made"
+    );
+}
+
 #[test]
 fn an_edit_while_the_instrument_does_not_load_keeps_the_panel_still_playing() {
     use reuben_native::test_support::within;

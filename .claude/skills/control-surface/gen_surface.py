@@ -4,9 +4,8 @@
 The deterministic half of the `control-surface` skill: a *surface doc* (`surfaces/*.json`,
 per `surfaces/surface.schema.json`) binds interface input pipes by name and carries the
 presentation (label/widget, its grid cell `at` and size `span` + an optional narrower range); the
-instrument's
-`interface.inputs` pipes carry the quantity contract (type/min/max/default/unit/curve).
-This script resolves the two into a concrete widget list and projects it to the `.tosc`
+instrument's `interface.inputs` pipes carry the quantity contract
+(type/min/max/default/unit/curve). This script resolves the two into a concrete widget list and projects it to the `.tosc`
 XML TouchOSC reads. The resolver semantics are shared verbatim with the web player's JS
 twin, which now lives in the private `reuben-web` repo and reads this repo through its
 `engine/` submodule.

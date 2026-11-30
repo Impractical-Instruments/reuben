@@ -269,6 +269,32 @@ fn a_control_with_no_place_on_the_grid_is_told_what_makes_room() {
 }
 
 #[test]
+fn an_edit_that_lets_a_skipped_control_take_a_cell_is_told_to_fix_that_control() {
+    use reuben_api::surface::{NO_PLACE_ON_THE_GRID, SKIPPED_TAKES_A_CELL};
+    let told = guide_message(&format!(
+        "{SKIPPED_TAKES_A_CELL}, so surface control `Cutoff` (input `cutoff`) \
+         {NO_PLACE_ON_THE_GRID}: at 0,0 spanning 1x1, it overlaps `Skipped` (input `mode`)"
+    ));
+    assert!(
+        told.ends_with(
+            "it overlaps `Skipped` (input `mode`). Find the skipped control with \
+             `describe_instrument_surface` (its `skipped` says where it is), move it onto free \
+             cells with `place_instrument_surface_control` or remove it with \
+             `remove_instrument_surface_control`, and retry."
+        ),
+        "{told}"
+    );
+    assert!(!told.contains("Place the control first"), "{told}");
+
+    // A set whose own new footprint lands on another control is still told to place it.
+    let told = guide_message(&format!(
+        "it would leave another control with no place: surface control `Cutoff` (input `cutoff`) \
+         {NO_PLACE_ON_THE_GRID}: at 3,0 spanning 1x1, it overlaps `Notes` (input `notes`)"
+    ));
+    assert!(told.contains("Place the control first"), "{told}");
+}
+
+#[test]
 fn each_place_refusal_is_told_its_next_step() {
     use reuben_api::authoring::{COLS_AT_LEAST_ONE, NAMES_NO_CONTROL, NO_GRID, TOO_NARROW};
     use reuben_api::surface::{COVERS_NO_CELL, PAST_THE_RIGHT_EDGE};

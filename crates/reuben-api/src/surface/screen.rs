@@ -21,6 +21,17 @@ pub fn is_no_place_on_the_grid(message: &str) -> bool {
     message.contains(NO_PLACE_ON_THE_GRID)
 }
 
+/// What every refusal says of an edit that moves nothing onto another control, but would let a
+/// control a reader skips now take a cell first and so leave a control with no place.
+pub const SKIPPED_TAKES_A_CELL: &str = "a control that is skipped now would take a cell first";
+
+/// Whether `message` refuses an edit for letting a skipped control take a cell first. Such a
+/// refusal also quotes the [`NO_PLACE_ON_THE_GRID`] reason of the control it leaves with no place,
+/// so test this first.
+pub fn is_skipped_takes_a_cell(message: &str) -> bool {
+    message.contains(SKIPPED_TAKES_A_CELL)
+}
+
 /// Every widget kind the surface schema names, drawn or reserved.
 const WIDGETS: [&str; 10] = [
     "fader",
@@ -391,8 +402,9 @@ pub fn place(
         .collect();
     // The reflow can leave a control with no `at` to fall into a cell the place freed.
     pin_unplaced(&mut placed, boundary, &wanted);
+    // The reflow moves every placed control clear, so only a skipped one can take a cell first.
     match displaced(&placed, &before, index, boundary) {
-        Some(why) => Err(why),
+        Some(why) => Err(format!("{SKIPPED_TAKES_A_CELL}, so {why}")),
         None => Ok(Placement { doc: placed, moved }),
     }
 }

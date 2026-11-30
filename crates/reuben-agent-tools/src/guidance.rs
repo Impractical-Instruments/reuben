@@ -14,7 +14,9 @@ use reuben_api::engine::{
     SwapResult, ENGINE_UNREACHABLE, NOT_OFFERED, NO_DOCUMENT_OPEN,
 };
 
-use reuben_api::surface::{is_covers_no_cell, is_no_place_on_the_grid, is_past_the_right_edge};
+use reuben_api::surface::{
+    is_covers_no_cell, is_no_place_on_the_grid, is_past_the_right_edge, is_skipped_takes_a_cell,
+};
 
 use crate::names;
 
@@ -84,6 +86,18 @@ fn make_room() -> String {
     )
 }
 
+/// The advice for an edit that would let a skipped control take a cell first: the fix is to that
+/// control, not to the edit.
+fn fix_the_skipped_control() -> String {
+    format!(
+        "Find the skipped control with `{}` (its `skipped` says where it is), move it onto free \
+         cells with `{}` or remove it with `{}`, and retry.",
+        names::DESCRIBE_INSTRUMENT_SURFACE,
+        names::PLACE_INSTRUMENT_SURFACE_CONTROL,
+        names::REMOVE_INSTRUMENT_SURFACE_CONTROL
+    )
+}
+
 /// The advice for an index past the doc's last control.
 fn find_the_index() -> String {
     format!(
@@ -137,6 +151,8 @@ pub fn guide_message(message: &str) -> String {
         )
     } else if is_layout_not_set(message) {
         format!("{message}. {}", keep_the_place())
+    } else if is_skipped_takes_a_cell(message) {
+        format!("{message}. {}", fix_the_skipped_control())
     } else if is_no_place_on_the_grid(message) {
         format!("{message}. {}", make_room())
     } else if is_names_no_control(message) {
