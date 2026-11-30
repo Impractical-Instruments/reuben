@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use reuben_api::engine::MidiActivity;
+use reuben_api::engine::{MidiActivity, MidiSeen};
 use reuben_api::surface::{
     check_midi_control, MidiKind, MidiSource, NumberPattern, SurfaceControl,
 };
@@ -42,7 +42,7 @@ struct Armed {
     /// The newest `seq` seen; `None` until the first answer, whose messages predate arming.
     cursor: Option<u64>,
     /// When the first fit came, and every fit since.
-    window: Option<(Instant, Vec<SurfaceControl>)>,
+    window: Option<(Instant, Vec<(MidiKind, SurfaceControl)>)>,
     misfit: Option<String>,
 }
 
@@ -132,17 +132,16 @@ impl Learn {
         })
     }
 
-    fn consider(
-        armed: &mut Armed,
-        seen: &reuben_api::engine::MidiSeen,
-        now: Instant,
-        map: &MidiMapModel,
-    ) {
+    fn consider(armed: &mut Armed, seen: &MidiSeen, now: Instant, map: &MidiMapModel) {
         if let Some((opened, _)) = &armed.window {
             if now >= *opened + WINDOW {
                 return;
             }
         }
+        // Without the instrument's interface the inputs are unknown, not gone: learn nothing.
+        let Some(boundary) = &map.boundary else {
+            return;
+        };
         let mut candidate = SurfaceControl {
             bind: armed.bind.clone(),
             midi: Some(MidiSource {
@@ -160,9 +159,6 @@ impl Learn {
                 candidate.max = row.max;
             }
         }
-        let Some(boundary) = &map.boundary else {
-            return;
-        };
         match check_midi_control(&candidate, boundary) {
             Ok(_) => {
                 armed.misfit = None;
@@ -170,7 +166,7 @@ impl Learn {
                     .window
                     .get_or_insert_with(|| (now, Vec::new()))
                     .1
-                    .push(candidate);
+                    .push((seen.kind, candidate));
             }
             Err(why) => armed.misfit = Some(why),
         }
@@ -182,7 +178,7 @@ impl Learn {
         let has_input = (map.boundary.iter())
             .flat_map(|boundary| &boundary.inputs)
             .any(|input| input.name == armed.bind);
-        let why = if !has_input {
+        let why = if map.boundary.is_some() && !has_input {
             "the input is gone"
         } else if matches!(&armed.origin, Origin::Row(index)
             if map.rows.get(*index).is_none_or(|row| row.bind != armed.bind))
@@ -201,11 +197,9 @@ impl Learn {
         if now < *opened + WINDOW {
             return None;
         }
-        let best = (fits.iter())
-            .min_by_key(|control| {
-                rank(control.midi.as_ref().map_or(MidiKind::Pressure, |m| m.kind))
-            })?
-            .clone();
+        // `min_by_key` keeps the earliest of equal ranks.
+        let (_, best) = fits.iter().min_by_key(|(kind, _)| rank(*kind))?;
+        let best = best.clone();
         let mapped = (map.rows.iter()).any(|row| row.bind == best.bind && row.midi == best.midi);
         let index = match armed.origin {
             Origin::Row(index) => Some(index),
@@ -518,6 +512,36 @@ mod tests {
         assert_eq!(learn.cursor(), Some(2));
         assert_eq!(learn.tick(t0 + 2 * WINDOW, &map), None);
         learn.take(&answer(3, vec![cc(3, 74)]), t0 + 2 * WINDOW, &map);
+        written(learn.tick(t0 + 4 * WINDOW, &map));
+    }
+
+    #[test]
+    fn the_earliest_of_equal_ranks_wins() {
+        let (map, t0) = (empty(), Instant::now());
+        let mut learn = primed("cutoff", Origin::Append, &map, t0);
+        learn.take(&answer(3, vec![cc(2, 1), cc(3, 2)]), t0, &map);
+        let (_, control) = written(learn.tick(t0 + WINDOW, &map));
+        assert_eq!(control.midi, route(MidiKind::Cc, Some(1)));
+    }
+
+    #[test]
+    fn a_fit_at_the_window_edge_is_excluded() {
+        let (map, t0) = (empty(), Instant::now());
+        let mut learn = primed("cutoff", Origin::Append, &map, t0);
+        learn.take(&answer(2, vec![cc(2, 74)]), t0, &map);
+        let (_, control) = written(learn.take(&answer(3, vec![cc(3, 75)]), t0 + WINDOW, &map));
+        assert_eq!(control.midi, route(MidiKind::Cc, Some(74)));
+    }
+
+    #[test]
+    fn a_map_without_its_interface_stays_armed_and_learns_nothing() {
+        let (map, t0) = (empty(), Instant::now());
+        let mut learn = primed("cutoff", Origin::Append, &map, t0);
+        let unknown = MidiMapModel::default();
+        assert_eq!(learn.take(&answer(2, vec![cc(2, 74)]), t0, &unknown), None);
+        assert_eq!(learn.tick(t0 + 2 * WINDOW, &unknown), None);
+        assert!(learn.armed().is_some());
+        learn.take(&answer(3, vec![cc(3, 74)]), t0 + 3 * WINDOW, &map);
         written(learn.tick(t0 + 4 * WINDOW, &map));
     }
 
