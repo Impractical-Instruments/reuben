@@ -129,6 +129,11 @@ impl EditList {
                 action,
             });
         }
+        if let Action::Place { .. } = action {
+            return Err(
+                "a control is placed on the grid only once the surface doc exists".to_string(),
+            );
+        }
         let before = self.controls();
         let after = surface_edit::applied(before.clone(), &action)
             .ok_or("the panel changed under that edit; try it again")?;
@@ -515,6 +520,29 @@ mod tests {
         (controls.iter())
             .map(|c| (c.bind.as_str(), c.widget.as_deref()))
             .collect()
+    }
+
+    #[test]
+    fn a_place_is_one_write_on_a_doc_and_none_before_there_is_one() {
+        let place = Action::Place {
+            index: 0,
+            at: [1, 0],
+            span: None,
+        };
+        let list = EditList::new(
+            &view(true, json!([{"control": {"bind": "cutoff"}}])),
+            &boundary(),
+        );
+        assert_eq!(
+            list.write(place.clone()),
+            Ok(Write::One {
+                source: "/lib/surfaces/synth.json".to_string(),
+                expect: Some("h1".to_string()),
+                action: place.clone(),
+            })
+        );
+        let generated = EditList::new(&view(false, json!([])), &boundary());
+        assert!(generated.write(place).is_err());
     }
 
     #[test]

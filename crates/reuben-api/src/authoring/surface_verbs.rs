@@ -1,4 +1,4 @@
-//! The surface-doc verbs: a read and two one-control edits over an instrument's MIDI map or
+//! The surface-doc verbs: a read and three one-control edits over an instrument's MIDI map or
 //! on-screen surface doc, each control checked against the instrument's interface inputs with the
 //! same checks `reuben play`'s MIDI router and the editor's panel use, and each screen control
 //! placed on the doc's grid as the editor places it.
@@ -13,8 +13,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use super::args::{
-    DescribeBoundary, DescribeInstrumentSurface, RemoveInstrumentSurfaceControl,
-    SetInstrumentSurfaceControl,
+    DescribeBoundary, DescribeInstrumentSurface, PlaceInstrumentSurfaceControl,
+    RemoveInstrumentSurfaceControl, SetInstrumentSurfaceControl,
 };
 use super::result::{Boundary, ControlView, Diag, EditResult, Report, SurfaceView};
 use super::verbs::{
@@ -22,10 +22,10 @@ use super::verbs::{
 };
 use crate::resources::{ResolveError, Resources, Undecoded};
 use crate::surface::grid::{first_free, footprint, Cells};
-use crate::surface::screen::SKIPPED;
+use crate::surface::screen::displaced;
 use crate::surface::{
-    check_midi_control, check_screen_control, check_screen_doc, render_surface, surface_hash,
-    Placed, SurfaceControl, SurfaceDoc, SurfaceKind,
+    check_midi_control, check_screen_control, check_screen_doc, place, render_surface,
+    surface_hash, Moved, Placed, SurfaceControl, SurfaceDoc, SurfaceKind,
 };
 
 /// What every refusal of a set that would move or resize a control says.
@@ -34,6 +34,22 @@ pub const LAYOUT_IS_NOT_SET: &str = "a set does not move or resize a control";
 /// Whether `message` refuses a set for changing a control's `at` or `span`.
 pub fn is_layout_not_set(message: &str) -> bool {
     message.contains(LAYOUT_IS_NOT_SET)
+}
+
+/// What every refusal of an index past a surface doc's last control says.
+pub const NAMES_NO_CONTROL: &str = "names no control";
+
+/// Whether `message` refuses an index past a surface doc's last control.
+pub fn is_names_no_control(message: &str) -> bool {
+    message.contains(NAMES_NO_CONTROL)
+}
+
+/// What every refusal of a place on a MIDI map says.
+pub const NO_GRID: &str = "a MIDI map has no grid";
+
+/// Whether `message` refuses a place on a MIDI map.
+pub fn is_no_grid(message: &str) -> bool {
+    message.contains(NO_GRID)
 }
 
 /// Read an instrument's surface doc of one kind, each control checked against the instrument.
@@ -169,7 +185,7 @@ pub fn set_instrument_surface_control(
                     return Ok(Err(diag(bind, why)));
                 }
             }
-            Ok(Ok(doc))
+            Ok(Ok((doc, Vec::new())))
         },
     )
 }
@@ -228,31 +244,6 @@ fn free_cell(
         .expect("a widget's default span is never wider than the grid, which grows downward")
 }
 
-/// Why the control at `index` of `doc`, just written, cannot stay: it has no place on the grid,
-/// or it leaves a control placed in `before` with none. `None` when it can.
-fn displaced(
-    doc: &SurfaceDoc,
-    before: &[Result<Placed, String>],
-    index: usize,
-    boundary: &Boundary,
-) -> Option<String> {
-    // A refusal writes nothing, so it skips nothing: the reader's ending is dropped.
-    let unskipped = |why: &str| why.strip_suffix(SKIPPED).unwrap_or(why).to_string();
-    let after = check_screen_doc(doc, boundary);
-    if let Err(why) = &after[index] {
-        return Some(unskipped(why));
-    }
-    (after.iter().enumerate())
-        .filter(|(other, _)| *other != index)
-        .find_map(|(other, placed)| match (before.get(other), placed) {
-            (Some(Ok(_)), Err(why)) => Some(format!(
-                "it would leave another control with no place: {}",
-                unskipped(why)
-            )),
-            _ => None,
-        })
-}
-
 /// Remove the control at `index`. The last one removed leaves an empty doc, not a missing one.
 pub fn remove_instrument_surface_control(
     args: &RemoveInstrumentSurfaceControl,
@@ -267,9 +258,55 @@ pub fn remove_instrument_surface_control(
             let mut doc = existing(doc, &args.source, args.surface)?;
             in_range(args.index, doc.controls.len(), args.surface)?;
             doc.controls.remove(args.index);
-            Ok(Ok(doc))
+            Ok(Ok((doc, Vec::new())))
         },
     )
+}
+
+/// Place the control at `index` of a screen doc at `at`, covering `span` when it is given and its
+/// own footprint when it is not; every control it lands on moves down, as
+/// [`place`](crate::surface::place) reflows it. One write, so one step to undo.
+///
+/// The result's `notes` say every control whose cell changed, from where to where. A MIDI map has
+/// no grid, so a place on one is refused.
+pub fn place_instrument_surface_control(
+    args: &PlaceInstrumentSurfaceControl,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    if args.surface == SurfaceKind::Midi {
+        return Err(Refusal::new(format!(
+            "{NO_GRID}: its controls have no place to change"
+        )));
+    }
+    edit_surface(
+        &args.source,
+        args.surface,
+        &args.expect,
+        resources,
+        |doc, boundary| {
+            let doc = existing(doc, &args.source, args.surface)?;
+            in_range(args.index, doc.controls.len(), args.surface)?;
+            let bind = Some(doc.controls[args.index].bind.as_str());
+            match place(&doc, boundary, args.index, args.at, args.span) {
+                Ok(placed) => {
+                    let notes = placed.moved.iter().map(moved_note).collect();
+                    Ok(Ok((placed.doc, notes)))
+                }
+                Err(why) => Ok(Err(diag(bind, why))),
+            }
+        },
+    )
+}
+
+fn moved_note(moved: &Moved) -> String {
+    let [col, row] = moved.to;
+    match moved.from {
+        Some([from_col, from_row]) => format!(
+            "control {} moved from {from_col},{from_row} to {col},{row}",
+            moved.index
+        ),
+        None => format!("control {} placed at {col},{row}", moved.index),
+    }
 }
 
 // --- the shared edit pipeline ---------------------------------------------------------------------
@@ -289,13 +326,17 @@ enum Stored {
 /// interface inputs, let `change` make the new doc, then write it and report on every control.
 ///
 /// `change` answers `Err` for a request that is not coherent (an index out of range, a doc that is
-/// not there), `Ok(Err)` for a control it will not write, and `Ok(Ok)` for the doc to write.
+/// not there), `Ok(Err)` for a control it will not write, and `Ok(Ok)` for the doc to write and the
+/// notes the result carries.
 fn edit_surface(
     source: &str,
     surface: SurfaceKind,
     expect: &Option<String>,
     resources: &dyn Resources,
-    change: impl FnOnce(Option<SurfaceDoc>, &Boundary) -> Result<Result<SurfaceDoc, Diag>, Refusal>,
+    change: impl FnOnce(
+        Option<SurfaceDoc>,
+        &Boundary,
+    ) -> Result<Result<(SurfaceDoc, Vec<String>), Diag>, Refusal>,
 ) -> Result<Answer<EditResult>, Refusal> {
     let at = locate(source, surface, resources)?;
     let current = match read(&at, resources)? {
@@ -330,8 +371,8 @@ fn edit_surface(
             return Ok(not_written(hash, diag(None, message), zoom));
         }
     };
-    let doc = match change(current, &boundary)? {
-        Ok(doc) => doc,
+    let (doc, notes) = match change(current, &boundary)? {
+        Ok(changed) => changed,
         Err(error) => return Ok(not_written(hash, error, zoom)),
     };
     resources
@@ -361,7 +402,7 @@ fn edit_surface(
         pre_existing: Vec::new(),
         written: true,
         hash: surface_hash(&doc),
-        notes: Vec::new(),
+        notes,
         zoom: render_surface(&doc, surface),
     };
     let summary = edit_summary(&output);
@@ -472,7 +513,7 @@ fn in_range(index: usize, len: usize, surface: SurfaceKind) -> Result<(), Refusa
         return Ok(());
     }
     Err(Refusal::new(format!(
-        "index {index} is out of range: the {} has {len} control(s)",
+        "index {index} {NAMES_NO_CONTROL}: the {} has {len} control(s)",
         doc_name(surface)
     )))
 }

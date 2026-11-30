@@ -860,6 +860,28 @@ pub struct RemoveInstrumentSurfaceControl {
     pub expect: Option<String>,
 }
 
+/// Arguments for `place_instrument_surface_control`.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlaceInstrumentSurfaceControl {
+    /// The instrument whose surface doc to edit: the open instrument, named as `open_instrument`
+    /// named it (a path for this door).
+    pub source: String,
+    /// `screen`: only the on-screen surface doc has a grid.
+    pub surface: SurfaceKind,
+    /// The position in `controls` of the control to place.
+    pub index: usize,
+    /// The grid cell `[col, row]` its top-left corner goes on.
+    pub at: [usize; 2],
+    /// The cells `[w, h]` it covers from there; omit to keep its footprint.
+    #[serde(default)]
+    pub span: Option<[usize; 2]>,
+    /// Optional content-hash write guard: the doc's `hash` as last read. A mismatch rejects the
+    /// write.
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::string::ToString;

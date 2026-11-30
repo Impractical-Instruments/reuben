@@ -574,10 +574,15 @@ sits on a grid — lives apart in a **surface doc** (`surfaces/<name>.json`, sch
 default 1x2 for a `fader`, the full width by 1 for a `keyboard`, and 1x1 otherwise. No two
 controls overlap and none runs past the grid's width; list order lays nothing out. Edit one
 through the surface verbs (`describe_instrument_surface`, `set_instrument_surface_control`,
-`remove_instrument_surface_control`), not by hand: the engine reads and writes the file, checks
-each control against the instrument's interface inputs, places an appended control in the first
-free cell, and commits without a Swap. A set never moves or resizes a control. The `control-surface` skill covers the workflow; the TouchOSC emitter and
-any host-side renderer read the file.
+`remove_instrument_surface_control`, `place_instrument_surface_control`), not by hand: the engine
+reads and writes the file, checks each control against the instrument's interface inputs, places
+an appended control in the first free cell, and commits without a Swap. A set never moves or
+resizes a control; a place is the one edit that changes a control's `at` or `span`. It puts the
+control at the cell given, and every control it lands on moves straight down just clear of it,
+cascading: columns are kept, the grid grows at the bottom, and nothing moves up into the holes
+left behind. That is one write and one undo step, and its `notes` list every control whose cell
+changed. The `control-surface` skill covers the workflow; the TouchOSC emitter and any host-side
+renderer read the file.
 
 A **MIDI map**, `surfaces/<stem>.midi.json`, is a surface doc of the same format whose controls
 carry a `midi` route (`{"kind": "cc", "channel": 1, "cc": 74}`; `channel` and `cc` also take a

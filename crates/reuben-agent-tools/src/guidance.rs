@@ -5,13 +5,13 @@
 //! wrong on a command line. An agent-facing consumer routes what it gets back through these
 //! functions, which recognise each refusal by the stem the window exports and write the advice.
 
-use reuben_api::authoring::{is_layout_not_set, Answer, Refusal};
+use reuben_api::authoring::{is_layout_not_set, is_names_no_control, is_no_grid, Answer, Refusal};
 use reuben_api::engine::{
     is_engine_unanswered, is_engine_unreachable, is_no_document_open, is_not_offered, EngineStatus,
     SwapResult, ENGINE_UNREACHABLE, NOT_OFFERED, NO_DOCUMENT_OPEN,
 };
 
-use reuben_api::surface::is_no_place_on_the_grid;
+use reuben_api::surface::{is_covers_no_cell, is_no_place_on_the_grid, is_past_the_right_edge};
 
 use crate::names;
 
@@ -64,15 +64,42 @@ fn reconcile() -> String {
 }
 
 /// The advice for a set that would move or resize a control.
-const KEEP_THE_PLACE: &str = "Leave `at` and `span` out to keep the control where it is.";
+fn keep_the_place() -> String {
+    format!(
+        "Leave `at` and `span` out to keep the control where it is, or move or resize it with \
+         `{}`.",
+        names::PLACE_INSTRUMENT_SURFACE_CONTROL
+    )
+}
 
 /// The advice for a control that would have no place on the grid.
 fn make_room() -> String {
     format!(
-        "Pick a widget whose footprint fits, or remove the control in its way with `{}`.",
-        names::REMOVE_INSTRUMENT_SURFACE_CONTROL
+        "Place the control first with a `span` that fits, using `{}`, which moves what it lands \
+         on out of the way.",
+        names::PLACE_INSTRUMENT_SURFACE_CONTROL
     )
 }
+
+/// The advice for an index past the doc's last control.
+fn find_the_index() -> String {
+    format!(
+        "Read the doc with `{}`: each control's index is its position in `controls`.",
+        names::DESCRIBE_INSTRUMENT_SURFACE
+    )
+}
+
+/// The advice for a place past the grid's right edge.
+const MOVE_LEFT_OR_NARROW: &str =
+    "Pick an `at` further left or a narrower `span`: `at[0]` plus the width is at most the doc's \
+     `cols`.";
+
+/// The advice for a `span` with a side of 0.
+const SPAN_AT_LEAST_ONE: &str =
+    "Give each side of `span` at least 1, or leave `span` out to keep the control's footprint.";
+
+/// The advice for a place on a MIDI map.
+const PLACE_ON_SCREEN: &str = "Only the on-screen surface doc (`surface: \"screen\"`) has a grid.";
 
 /// `message` with the advice it calls for, or unchanged when it is nothing the window gives advice
 /// for.
@@ -94,9 +121,17 @@ pub fn guide_message(message: &str) -> String {
             1,
         )
     } else if is_layout_not_set(message) {
-        format!("{message}. {KEEP_THE_PLACE}")
+        format!("{message}. {}", keep_the_place())
     } else if is_no_place_on_the_grid(message) {
         format!("{message}. {}", make_room())
+    } else if is_names_no_control(message) {
+        format!("{message}. {}", find_the_index())
+    } else if is_past_the_right_edge(message) {
+        format!("{message}. {MOVE_LEFT_OR_NARROW}")
+    } else if is_covers_no_cell(message) {
+        format!("{message}. {SPAN_AT_LEAST_ONE}")
+    } else if is_no_grid(message) {
+        format!("{message}. {PLACE_ON_SCREEN}")
     } else {
         message.to_string()
     }

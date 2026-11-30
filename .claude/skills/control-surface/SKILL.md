@@ -95,7 +95,8 @@ Semantics (full schema in `surfaces/surface.schema.json`):
 `gen_surface.py`) to route a MIDI controller to interface inputs. Each control carries `bind` and
 `midi`, and optionally a narrower `min`/`max`; `label`, `widget` and `cols` are allowed and
 ignored. A MIDI map has no grid: `set_instrument_surface_control` refuses an `at` or `span` on a
-control it appends, and never changes one a control already has. The ports `play` reads are named in the device profile's `midi.inputs`
+control it appends, and never changes one a control already has, and
+`place_instrument_surface_control` refuses a MIDI map. The ports `play` reads are named in the device profile's `midi.inputs`
 (`docs/device-profile.md`). An instrument whose own stem is `foo.midi` would collide with
 `foo`'s MIDI map; `play` always reads `surfaces/<stem>.midi.json` as the MIDI map of `<stem>`.
 
@@ -232,8 +233,9 @@ The warnings are your curation worklist: each skipped message pipe is a candidat
 ### 3. Edit — the round-trip
 
 The doc is the durable source. Read it with `describe_instrument_surface` and change it with
-`set_instrument_surface_control` (replace the control at `index`, or append) and
-`remove_instrument_surface_control`, passing
+`set_instrument_surface_control` (replace the control at `index`, or append),
+`remove_instrument_surface_control` and `place_instrument_surface_control` (move or resize one
+control on the grid, screen doc only), passing
 `surface: "screen"` for `surfaces/<stem>.json` and `surface: "midi"` for the MIDI map
 `surfaces/<stem>.midi.json`. Never hand-edit either file: the engine writes it, refuses a control
 that cannot drive its input, and commits without a Swap. Re-emit the `.tosc` afterwards; it reads
@@ -244,12 +246,18 @@ the file. The moves:
   its footprint fits, scanning row by row (a default-span keyboard takes the first wholly empty
   row);
 - **placement** — a set never moves or resizes a control: leave `at` and `span` out (or send the
-  control's own) and they stay as they are; any other `at` or `span` is refused;
+  control's own) and they stay as they are; any other `at` or `span` is refused. Move or resize
+  with `place_instrument_surface_control` (`index`, `at: [col, row]`, optional `span: [w, h]`;
+  without `span` the control keeps its footprint). Every control it lands on moves straight down
+  just clear of it, cascading; columns are kept, the grid grows at the bottom, and holes stay.
+  One write, one undo step; `notes` lists each control whose cell changed, from and to. Refused
+  when `at` plus the footprint runs past `cols` or `span` has a side of 0;
 - **narrow a range** — set `min`/`max` inside the pipe range (outside clamps, loudly);
 - **switch widgets** — e.g. `"widget": "radial"` for knobs (ask the user fader vs knob for the
   continuous controls; the choice is per control now, not global). A widget change also changes
   the control's default footprint (a 1x1 radial becoming a 1x2 fader); one whose new footprint
-  would overlap another control or run past the grid is refused;
+  would overlap another control or run past the grid is refused: place the control first with a
+  `span` that fits, then switch the widget;
 - **per-target variant** — the verbs edit only `<stem>.json` and the MIDI map; copy the doc to `surfaces/<stem>.touchosc.json` and diverge; `emit`
   prefers it for the TouchOSC target while the web target keeps reading `<stem>.json`
   (its own variant is `<stem>.web.json`).

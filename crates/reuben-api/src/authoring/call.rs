@@ -129,7 +129,8 @@ pub fn named_sources(tool: &str, args: &Value) -> Option<Vec<Named>> {
         | "set_instrument_layout"
         | "describe_instrument_surface"
         | "set_instrument_surface_control"
-        | "remove_instrument_surface_control" => document(),
+        | "remove_instrument_surface_control"
+        | "place_instrument_surface_control" => document(),
         _ => return None,
     })
 }
@@ -342,6 +343,11 @@ pub fn call_scoped<R: Resources>(
             args,
             RemoveInstrumentSurfaceControl,
             remove_instrument_surface_control
+        ),
+        "place_instrument_surface_control" => surface_edit!(
+            args,
+            PlaceInstrumentSurfaceControl,
+            place_instrument_surface_control
         ),
 
         "send_live_controls"

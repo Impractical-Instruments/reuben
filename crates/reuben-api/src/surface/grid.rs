@@ -5,6 +5,7 @@
 //! `at` and `span` come straight from a hand-editable doc with no upper bound, so every sum here
 //! is checked or saturating: a control near `usize::MAX` is off the grid, never an overflow.
 
+use alloc::vec;
 use alloc::vec::Vec;
 
 /// The grid width of a doc that names no `cols`.
@@ -153,6 +154,69 @@ pub fn misplaced(cells: &Cells, cols: usize, taken: &[(usize, Cells)]) -> Option
         .iter()
         .find(|(_, other)| other.overlaps(cells))
         .map(|(index, _)| Misplaced::Overlaps(*index))
+}
+
+/// Why a control cannot be placed where a caller asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unplaceable {
+    /// The index names no control.
+    NoControl,
+    /// The span covers no cell.
+    Empty,
+    /// The footprint runs past the grid's width.
+    OffGrid,
+}
+
+/// Every control's cells once the one at `index` is placed at `at`, covering `span`, on a grid
+/// `cols` wide. `cells` is each control's place as [`lay_out`] resolves it; `None` is a control the
+/// layout skips, which neither moves nor is in the way.
+///
+/// The placed control lands first. Every control it covers moves straight down, just far enough to
+/// clear it, and one that lands on another pushes that one down in turn. The displaced settle in
+/// the order of their cells before the place, top to bottom and then left to right, so list order
+/// decides nothing. Columns are kept, the grid grows at the bottom, and nothing moves up into the
+/// holes left behind.
+pub fn reflow(
+    cells: &[Option<Cells>],
+    cols: usize,
+    index: usize,
+    at: [usize; 2],
+    span: [usize; 2],
+) -> Result<Vec<Option<Cells>>, Unplaceable> {
+    if index >= cells.len() {
+        return Err(Unplaceable::NoControl);
+    }
+    if span.contains(&0) {
+        return Err(Unplaceable::Empty);
+    }
+    let placed = Cells::new(at, span);
+    if !placed.fits(cols) {
+        return Err(Unplaceable::OffGrid);
+    }
+    let mut order: Vec<(usize, Cells)> = (cells.iter().enumerate())
+        .filter(|(other, _)| *other != index)
+        .filter_map(|(other, cells)| Some((other, (*cells)?)))
+        .collect();
+    order.sort_unstable_by_key(|(other, cells)| (cells.row, cells.col, *other));
+    let mut laid = cells.to_vec();
+    laid[index] = Some(placed);
+    let mut settled = vec![placed];
+    // A control settled before this one and sharing a column with it was above it before the
+    // place, since nothing overlapped and nothing moves up, so clearing what is settled pushes it
+    // down past what pushed it and never lifts it over a control it was below. Each pass lands it
+    // strictly lower, and none overlaps at the last row, so the loop ends.
+    for (other, mut cells) in order {
+        while let Some(clear) = (settled.iter())
+            .filter(|done| done.overlaps(&cells))
+            .map(Cells::bottom)
+            .max()
+        {
+            cells.row = clear;
+        }
+        settled.push(cells);
+        laid[other] = Some(cells);
+    }
+    Ok(laid)
 }
 
 #[cfg(test)]
@@ -352,5 +416,157 @@ mod tests {
         let laid = lay_out(&[unplaced([5, 1]), unplaced([0, 1])], 4);
         let found: Vec<_> = laid.into_iter().flatten().collect();
         assert_eq!(found, [Err(Misplaced::OffGrid), Err(Misplaced::Empty)]);
+    }
+
+    fn at(col: usize, row: usize, w: usize, h: usize) -> Option<Cells> {
+        Some(Cells::new([col, row], [w, h]))
+    }
+
+    #[test]
+    fn a_control_placed_on_free_cells_moves_and_nothing_else_does() {
+        let cells = [at(0, 0, 1, 2), at(1, 0, 1, 1), at(2, 0, 1, 1)];
+        let placed = reflow(&cells, 4, 1, [3, 1], [1, 1]).unwrap();
+        assert_eq!(placed, [at(0, 0, 1, 2), at(3, 1, 1, 1), at(2, 0, 1, 1)]);
+    }
+
+    #[test]
+    fn what_the_placed_control_lands_on_moves_straight_down_just_clear_of_it() {
+        let cells = [
+            at(0, 0, 1, 1),
+            at(1, 0, 1, 1),
+            at(2, 0, 2, 1),
+            at(3, 3, 1, 1),
+        ];
+        let placed = reflow(&cells, 4, 0, [1, 0], [2, 2]).unwrap();
+        assert_eq!(
+            placed,
+            [
+                at(1, 0, 2, 2),
+                at(1, 2, 1, 1),
+                at(2, 2, 2, 1),
+                at(3, 3, 1, 1)
+            ],
+            "each moves down in its own columns; one in no way stays put"
+        );
+    }
+
+    #[test]
+    fn a_reflow_cascades_down_a_column() {
+        let cells = [
+            at(0, 0, 1, 1),
+            at(1, 0, 1, 2),
+            at(1, 2, 1, 1),
+            at(0, 3, 2, 1),
+            at(2, 3, 1, 1),
+        ];
+        let placed = reflow(&cells, 4, 0, [1, 0], [1, 1]).unwrap();
+        assert_eq!(
+            placed,
+            [
+                at(1, 0, 1, 1),
+                at(1, 1, 1, 2),
+                at(1, 3, 1, 1),
+                at(0, 4, 2, 1),
+                at(2, 3, 1, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reflow_pulls_nothing_up_into_the_holes_it_leaves() {
+        let cells = [at(0, 0, 1, 1), at(0, 1, 1, 1), at(0, 3, 1, 1)];
+        let placed = reflow(&cells, 4, 0, [2, 5], [1, 1]).unwrap();
+        assert_eq!(
+            placed,
+            [at(2, 5, 1, 1), at(0, 1, 1, 1), at(0, 3, 1, 1)],
+            "row 0 stays empty and row 2 stays a hole"
+        );
+    }
+
+    #[test]
+    fn a_reflow_grows_the_grid_at_the_bottom_and_keeps_every_column() {
+        let cells = [
+            at(0, 0, 4, 1),
+            at(0, 1, 1, 1),
+            at(3, 1, 1, 1),
+            at(1, 9, 1, 1),
+        ];
+        let placed = reflow(&cells, 4, 3, [0, 1], [4, 1]).unwrap();
+        assert_eq!(placed[0], at(0, 0, 4, 1));
+        assert_eq!(placed[1], at(0, 2, 1, 1));
+        assert_eq!(placed[2], at(3, 2, 1, 1));
+        assert_eq!(placed[3], at(0, 1, 4, 1));
+    }
+
+    #[test]
+    fn displaced_controls_settle_top_to_bottom_then_left_to_right() {
+        // Listed lowest first: list order must not decide who settles first.
+        let cells = [at(0, 2, 2, 1), at(1, 0, 1, 1), at(3, 5, 1, 1)];
+        let placed = reflow(&cells, 4, 2, [0, 0], [2, 3]).unwrap();
+        assert_eq!(
+            placed,
+            [at(0, 4, 2, 1), at(1, 3, 1, 1), at(0, 0, 2, 3)],
+            "the one from row 0 settles first, and the one from row 2 then clears it"
+        );
+    }
+
+    #[test]
+    fn a_skipped_control_is_neither_moved_nor_in_the_way_and_can_itself_be_placed() {
+        let cells = [None, at(0, 0, 1, 1), None];
+        let placed = reflow(&cells, 4, 2, [1, 0], [1, 1]).unwrap();
+        assert_eq!(placed, [None, at(0, 0, 1, 1), at(1, 0, 1, 1)]);
+        let placed = reflow(&cells, 4, 1, [0, 3], [1, 1]).unwrap();
+        assert_eq!(placed, [None, at(0, 3, 1, 1), None]);
+    }
+
+    #[test]
+    fn a_reflow_of_the_same_controls_is_the_same_every_time() {
+        let cells: Vec<Option<Cells>> = (0..12).map(|i| at(i % 4, i / 4, 1, 1)).collect();
+        let first = reflow(&cells, 4, 5, [0, 0], [3, 2]);
+        for _ in 0..8 {
+            assert_eq!(reflow(&cells, 4, 5, [0, 0], [3, 2]), first);
+        }
+        let placed = first.unwrap();
+        for (i, a) in placed.iter().enumerate() {
+            for b in &placed[i + 1..] {
+                assert!(!a.unwrap().overlaps(&b.unwrap()), "{a:?} overlaps {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_place_off_the_grid_or_covering_nothing_or_of_no_control_is_unplaceable() {
+        let cells = [at(0, 0, 1, 1)];
+        assert_eq!(
+            reflow(&cells, 4, 1, [0, 0], [1, 1]),
+            Err(Unplaceable::NoControl)
+        );
+        assert_eq!(
+            reflow(&cells, 4, 0, [3, 0], [2, 1]),
+            Err(Unplaceable::OffGrid)
+        );
+        assert_eq!(
+            reflow(&cells, 4, 0, [4, 0], [1, 1]),
+            Err(Unplaceable::OffGrid)
+        );
+        assert_eq!(
+            reflow(&cells, 4, 0, [usize::MAX, 0], [1, 1]),
+            Err(Unplaceable::OffGrid)
+        );
+        assert_eq!(
+            reflow(&cells, 4, 0, [0, 0], [0, 1]),
+            Err(Unplaceable::Empty)
+        );
+        assert_eq!(
+            reflow(&cells, 4, 0, [0, 0], [1, 0]),
+            Err(Unplaceable::Empty)
+        );
+    }
+
+    #[test]
+    fn a_reflow_pushed_to_the_last_row_neither_overflows_nor_loops() {
+        let cells = [at(0, 0, 1, 1), at(0, usize::MAX - 1, 1, 1)];
+        let placed = reflow(&cells, 4, 0, [0, usize::MAX - 1], [1, 1]).unwrap();
+        assert_eq!(placed[1], at(0, usize::MAX, 1, 1));
     }
 }
