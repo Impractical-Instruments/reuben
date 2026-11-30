@@ -184,6 +184,8 @@ roster! {
         authoring_prose::REMOVE_INSTRUMENT_SURFACE_CONTROL;
     PLACE_INSTRUMENT_SURFACE_CONTROL = "place_instrument_surface_control", Document,
         authoring_prose::PLACE_INSTRUMENT_SURFACE_CONTROL;
+    SET_INSTRUMENT_SURFACE_COLS = "set_instrument_surface_cols", Document,
+        authoring_prose::SET_INSTRUMENT_SURFACE_COLS;
 
     // Host-only verbs: served by a host's dispatcher, advertised by no door.
     READ_INSTRUMENT = "read_instrument", Host, authoring_prose::READ_INSTRUMENT;

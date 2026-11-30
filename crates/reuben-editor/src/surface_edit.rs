@@ -6,13 +6,13 @@ use eframe::egui;
 use reuben_agent_tools::names;
 use reuben_api::authoring::{
     EditResult, PlaceInstrumentSurfaceControl, Refusal, RemoveInstrumentSurfaceControl,
-    SetInstrumentSurfaceControl,
+    SetInstrumentSurfaceCols, SetInstrumentSurfaceControl,
 };
 use reuben_api::surface::{SurfaceControl, SurfaceKind};
 
 use crate::edit::Verb;
 
-/// One edit of a surface doc: a control written, removed or placed.
+/// One edit of a surface doc: a control written, removed or placed, or the grid's width set.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     /// Write `control` at `index`, or append it.
@@ -29,14 +29,18 @@ pub enum Action {
         at: [usize; 2],
         span: Option<[usize; 2]>,
     },
+    /// Make the grid `cols` cells wide; no control moves, as [`set_cols`](reuben_api::surface::set_cols)
+    /// keeps them.
+    SetCols(usize),
 }
 
 impl Action {
-    /// The control the edit is of; `None` for an append.
+    /// The control the edit is of; `None` for an append, and for the grid's width.
     pub fn row(&self) -> Option<usize> {
         match self {
             Self::Set { index, .. } => *index,
             Self::Remove(index) | Self::Place { index, .. } => Some(*index),
+            Self::SetCols(_) => None,
         }
     }
 }
@@ -81,6 +85,15 @@ pub fn verb(
                 expect,
             },
         ),
+        Action::SetCols(cols) => Verb::of(
+            names::SET_INSTRUMENT_SURFACE_COLS,
+            &SetInstrumentSurfaceCols {
+                source,
+                surface,
+                cols,
+                expect,
+            },
+        ),
     }
 }
 
@@ -104,7 +117,8 @@ pub fn not_written(result: &Result<EditResult, Refusal>) -> Option<String> {
 
 /// `controls` with `action` made on them, as the verb would make it on a doc holding them, but for
 /// the `at` the verb gives a control it appends; `None` for an index the verb would refuse as out
-/// of range, and for a place, which needs the doc's grid and inputs: that is [`place`](reuben_api::surface::place).
+/// of range, and for a place or a width, which need the doc's grid and inputs: those are
+/// [`place`](reuben_api::surface::place) and [`set_cols`](reuben_api::surface::set_cols).
 pub fn applied(mut controls: Vec<SurfaceControl>, action: &Action) -> Option<Vec<SurfaceControl>> {
     let len = controls.len();
     match action {
@@ -120,7 +134,7 @@ pub fn applied(mut controls: Vec<SurfaceControl>, action: &Action) -> Option<Vec
             (*index < len).then_some(())?;
             controls.remove(*index);
         }
-        Action::Place { .. } => return None,
+        Action::Place { .. } | Action::SetCols(_) => return None,
     }
     Some(controls)
 }
@@ -166,6 +180,26 @@ mod tests {
         assert_eq!(after(set(Some(3))), None);
         assert_eq!(after(Action::Remove(0)).as_deref(), Some("bc"));
         assert_eq!(after(Action::Remove(3)), None);
+    }
+
+    #[test]
+    fn a_width_is_the_cols_verb() {
+        let width = Action::SetCols(6);
+        assert_eq!(width.row(), None);
+        let verb = verb("/lib/synth.json", SurfaceKind::Screen, &width)(Some("h1".to_string()));
+        assert_eq!(
+            verb,
+            Verb::of(
+                names::SET_INSTRUMENT_SURFACE_COLS,
+                &SetInstrumentSurfaceCols {
+                    source: "/lib/synth.json".to_string(),
+                    surface: SurfaceKind::Screen,
+                    cols: 6,
+                    expect: Some("h1".to_string()),
+                },
+            )
+        );
+        assert_eq!(applied(Vec::new(), &width), None);
     }
 
     #[test]

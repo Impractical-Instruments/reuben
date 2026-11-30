@@ -269,6 +269,7 @@ fn reaches_surfaces(tool: &str) -> bool {
             | "set_instrument_surface_control"
             | "remove_instrument_surface_control"
             | "place_instrument_surface_control"
+            | "set_instrument_surface_cols"
             | "restore_instrument"
     )
 }
@@ -280,7 +281,8 @@ fn writes_a_surface(state: &ChannelState, tool: &str, args: &Value) -> bool {
     match tool {
         "set_instrument_surface_control"
         | "remove_instrument_surface_control"
-        | "place_instrument_surface_control" => true,
+        | "place_instrument_surface_control"
+        | "set_instrument_surface_cols" => true,
         "restore_instrument" => {
             let field = |key: &str| args.get(key).and_then(Value::as_str);
             field("source")
@@ -339,7 +341,8 @@ fn another_instruments_surface(
         "describe_instrument_surface"
         | "set_instrument_surface_control"
         | "remove_instrument_surface_control"
-        | "place_instrument_surface_control" => open.is_none_or(|open| open.top != *target),
+        | "place_instrument_surface_control"
+        | "set_instrument_surface_cols" => open.is_none_or(|open| open.top != *target),
         // The surface doc's own content is all that says it is one: its name follows no rule a
         // store must keep.
         "restore_instrument" => {
@@ -2496,6 +2499,29 @@ mod tests {
         assert_eq!(undone["written"], true, "{undone}");
         assert_eq!(s.files.get(screen), Some(before));
         assert_eq!(*written.lock().unwrap(), vec![SurfaceKind::Screen; 5]);
+        assert_eq!(installed_hash(&s.state), playing);
+    }
+
+    #[test]
+    fn a_cols_set_is_a_surface_edit_that_swaps_nothing() {
+        let (s, written) = serving_syn();
+        let playing = installed_hash(&s.state);
+        let set = json!({"source": "syn.json", "surface": "screen",
+                         "control": {"bind": "cutoff"}});
+        let (output, _) = call(&s, "set_instrument_surface_control", set);
+        assert_eq!(output["written"], true, "{output}");
+        let events = s.state.subscribe();
+        let cols = json!({"source": "syn.json", "surface": "screen", "cols": 6});
+        let (set, _) = call(&s, "set_instrument_surface_cols", cols);
+        assert_eq!(set["written"], true, "{set}");
+        assert_eq!(
+            events.try_recv(),
+            Ok(surface_changed(SurfaceKind::Screen, &set["hash"]))
+        );
+        assert_eq!(events.try_recv(), Err(TryRecvError::Empty));
+        let doc = SurfaceDoc::parse(&s.files.get("surfaces/syn.json").unwrap()).unwrap();
+        assert_eq!(doc.cols, Some(6));
+        assert_eq!(*written.lock().unwrap(), vec![SurfaceKind::Screen; 2]);
         assert_eq!(installed_hash(&s.state), playing);
     }
 

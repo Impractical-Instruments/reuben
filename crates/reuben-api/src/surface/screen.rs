@@ -6,7 +6,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::authoring::{Boundary, PortInfo, NAMES_NO_CONTROL};
+use crate::authoring::{Boundary, PortInfo, COLS_AT_LEAST_ONE, NAMES_NO_CONTROL, TOO_NARROW};
 use crate::surface::grid::{footprint, lay_out, reflow, Cells, Item, Misplaced, Unplaceable};
 use crate::surface::{SurfaceControl, SurfaceDoc};
 
@@ -408,6 +408,89 @@ pub fn place(
         Some(why) => Err(why),
         None => Ok(Placement { doc: placed, moved }),
     }
+}
+
+/// A screen doc with its grid width set, and each control that was written an `at` to stay put.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Resized {
+    pub doc: SurfaceDoc,
+    /// Each control with no `at` that the new width would have laid out elsewhere, with the cell it
+    /// stays on; `from` is `None`, since the doc never named one.
+    pub pinned: Vec<Moved>,
+}
+
+/// `doc` with its grid `cols` wide. `Err` says why it cannot be.
+///
+/// No control moves. A control that has no `at` is laid out by the grid's width, so one that the
+/// new width would put elsewhere is written the `at` of the cell it is on. A default-span
+/// keyboard is as wide as the grid and follows it. A control placed now whose footprint at the new
+/// width runs past it refuses the change, naming each by its `bind`; a control a reader already
+/// skips is not named and blocks nothing.
+pub fn set_cols(doc: &SurfaceDoc, boundary: &Boundary, cols: usize) -> Result<Resized, String> {
+    if cols < 1 {
+        return Err(format!(
+            "{COLS_AT_LEAST_ONE}: a grid is at least one cell wide"
+        ));
+    }
+    let before = check_screen_doc(doc, boundary);
+    let sticking_out: Vec<String> = (before.iter().zip(&doc.controls))
+        .filter_map(|(placed, control)| {
+            let placed = placed.as_ref().ok()?;
+            let span = footprint(control.span, &placed.control.widget, cols);
+            let cells = Cells::new([placed.cells.col, placed.cells.row], span);
+            let needs = cells.col.saturating_add(cells.w);
+            (!cells.fits(cols) && cells.w > 0)
+                .then(|| format!("`{}` (needs {needs})", control.bind))
+        })
+        .collect();
+    if !sticking_out.is_empty() {
+        return Err(format!(
+            "a grid {cols} column(s) wide {TOO_NARROW}: {} would run off its right edge",
+            sticking_out.join(", ")
+        ));
+    }
+    let mut resized = doc.clone();
+    resized.cols = Some(cols);
+    let mut pinned: Vec<Moved> = Vec::new();
+    // Each pass writes the `at` of at least one control, and a control with an `at` is laid where
+    // it says, so this ends.
+    loop {
+        let relaid = check_screen_doc(&resized, boundary);
+        let mut again = false;
+        for (index, (was, now)) in before.iter().zip(&relaid).enumerate() {
+            let Ok(was) = was else { continue };
+            let there = [was.cells.col, was.cells.row];
+            let control = &mut resized.controls[index];
+            let stays = now
+                .as_ref()
+                .is_ok_and(|now| [now.cells.col, now.cells.row] == there);
+            if control.at.is_none() && !stays {
+                control.at = Some(there);
+                pinned.push(Moved {
+                    index,
+                    from: None,
+                    to: there,
+                });
+                again = true;
+            }
+        }
+        if !again {
+            break;
+        }
+    }
+    let after = check_screen_doc(&resized, boundary);
+    for (was, now) in before.iter().zip(&after) {
+        if let (Ok(_), Err(why)) = (was, now) {
+            return Err(format!(
+                "it would leave a control with no place: {}",
+                unskipped(why)
+            ));
+        }
+    }
+    Ok(Resized {
+        doc: resized,
+        pinned,
+    })
 }
 
 /// `why` a reader skips a control, as a refusal says it: a refusal writes nothing, so it skips

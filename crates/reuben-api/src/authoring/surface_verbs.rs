@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 use super::args::{
     DescribeBoundary, DescribeInstrumentSurface, PlaceInstrumentSurfaceControl,
-    RemoveInstrumentSurfaceControl, SetInstrumentSurfaceControl,
+    RemoveInstrumentSurfaceControl, SetInstrumentSurfaceCols, SetInstrumentSurfaceControl,
 };
 use super::result::{Boundary, ControlView, Diag, EditResult, Report, SurfaceView};
 use super::verbs::{
@@ -24,7 +24,7 @@ use crate::resources::{ResolveError, Resources, Undecoded};
 use crate::surface::grid::{first_free, footprint, Cells};
 use crate::surface::screen::displaced;
 use crate::surface::{
-    check_midi_control, check_screen_control, check_screen_doc, place, render_surface,
+    check_midi_control, check_screen_control, check_screen_doc, place, render_surface, set_cols,
     surface_hash, Moved, Placed, SurfaceControl, SurfaceDoc, SurfaceKind,
 };
 
@@ -50,6 +50,22 @@ pub const NO_GRID: &str = "a MIDI map has no grid";
 /// Whether `message` refuses a place on a MIDI map.
 pub fn is_no_grid(message: &str) -> bool {
     message.contains(NO_GRID)
+}
+
+/// What every refusal of a grid width below one column says.
+pub const COLS_AT_LEAST_ONE: &str = "`cols` must be at least 1";
+
+/// Whether `message` refuses a grid width below one column.
+pub fn is_cols_at_least_one(message: &str) -> bool {
+    message.contains(COLS_AT_LEAST_ONE)
+}
+
+/// What every refusal of a grid width that would leave a control past its right edge says.
+pub const TOO_NARROW: &str = "is narrower than the controls on it";
+
+/// Whether `message` refuses a grid width narrower than a control on it.
+pub fn is_too_narrow(message: &str) -> bool {
+    message.contains(TOO_NARROW)
 }
 
 /// Read an instrument's surface doc of one kind, each control checked against the instrument.
@@ -293,6 +309,42 @@ pub fn place_instrument_surface_control(
                     Ok(Ok((placed.doc, notes)))
                 }
                 Err(why) => Ok(Err(diag(bind, why))),
+            }
+        },
+    )
+}
+
+/// Set a screen doc's grid width to `cols`, growing it or shrinking it; no control moves, and a
+/// control the new width would leave past its right edge refuses the shrink, as
+/// [`set_cols`](crate::surface::set_cols) checks it. One write, so one step to undo.
+///
+/// The result's `notes` say each control written with an `at` it did not have, so it stays where
+/// it is. A MIDI map has no grid, so it has no width to set.
+pub fn set_instrument_surface_cols(
+    args: &SetInstrumentSurfaceCols,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    if args.surface == SurfaceKind::Midi {
+        return Err(Refusal::new(format!("{NO_GRID}: it has no width to set")));
+    }
+    edit_surface(
+        &args.source,
+        args.surface,
+        &args.expect,
+        resources,
+        |doc, boundary| {
+            let doc = existing(doc, &args.source, args.surface)?;
+            match set_cols(&doc, boundary, args.cols) {
+                Ok(set) => {
+                    let notes = (set.pinned.iter())
+                        .map(|moved| {
+                            let [col, row] = moved.to;
+                            format!("control {} kept at {col},{row}", moved.index)
+                        })
+                        .collect();
+                    Ok(Ok((set.doc, notes)))
+                }
+                Err(why) => Ok(Err(diag(None, why))),
             }
         },
     )

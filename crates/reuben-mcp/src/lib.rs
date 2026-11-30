@@ -925,6 +925,21 @@ impl ReubenServer {
             self.engine.channel(),
         ))
     }
+
+    #[tool(
+        name = "set_instrument_surface_cols",
+        output_schema = edit_result_schema()
+    )]
+    async fn set_instrument_surface_cols(
+        &self,
+        Parameters(p): Parameters<authoring::SetInstrumentSurfaceCols>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::SET_INSTRUMENT_SURFACE_COLS,
+            &p,
+            self.engine.channel(),
+        ))
+    }
 }
 
 /// Write the roster's sentence onto every tool the router carries.

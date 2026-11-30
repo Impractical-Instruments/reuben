@@ -882,6 +882,23 @@ pub struct PlaceInstrumentSurfaceControl {
     pub expect: Option<String>,
 }
 
+/// Arguments for `set_instrument_surface_cols`.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetInstrumentSurfaceCols {
+    /// The instrument whose surface doc to edit: the open instrument, named as `open_instrument`
+    /// named it (a path for this door).
+    pub source: String,
+    /// `screen`: only the on-screen surface doc has a grid.
+    pub surface: SurfaceKind,
+    /// The grid's width in cells, at least 1.
+    pub cols: usize,
+    /// Optional content-hash write guard: the doc's `hash` as last read. A mismatch rejects the
+    /// write.
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::string::ToString;

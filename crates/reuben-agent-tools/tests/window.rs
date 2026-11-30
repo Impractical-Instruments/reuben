@@ -270,9 +270,20 @@ fn a_control_with_no_place_on_the_grid_is_told_what_makes_room() {
 
 #[test]
 fn each_place_refusal_is_told_its_next_step() {
-    use reuben_api::authoring::{NAMES_NO_CONTROL, NO_GRID};
+    use reuben_api::authoring::{COLS_AT_LEAST_ONE, NAMES_NO_CONTROL, NO_GRID, TOO_NARROW};
     use reuben_api::surface::{COVERS_NO_CELL, PAST_THE_RIGHT_EDGE};
     for (message, advice) in [
+        (
+            format!(
+                "a grid 3 column(s) wide {TOO_NARROW}: `mode` (needs 4) would run off its edge"
+            ),
+            "Place the named controls further left or narrower first, using \
+             `place_instrument_surface_control`, then set the width again.",
+        ),
+        (
+            format!("{COLS_AT_LEAST_ONE}: a grid is at least one cell wide"),
+            "Give `cols` at least 1.",
+        ),
         (
             format!("index 5 {NAMES_NO_CONTROL}: the surface doc has 2 control(s)"),
             "Read the doc with `describe_instrument_surface`",

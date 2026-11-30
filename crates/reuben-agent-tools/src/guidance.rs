@@ -5,7 +5,10 @@
 //! wrong on a command line. An agent-facing consumer routes what it gets back through these
 //! functions, which recognise each refusal by the stem the window exports and write the advice.
 
-use reuben_api::authoring::{is_layout_not_set, is_names_no_control, is_no_grid, Answer, Refusal};
+use reuben_api::authoring::{
+    is_cols_at_least_one, is_layout_not_set, is_names_no_control, is_no_grid, is_too_narrow,
+    Answer, Refusal,
+};
 use reuben_api::engine::{
     is_engine_unanswered, is_engine_unreachable, is_no_document_open, is_not_offered, EngineStatus,
     SwapResult, ENGINE_UNREACHABLE, NOT_OFFERED, NO_DOCUMENT_OPEN,
@@ -98,6 +101,18 @@ const MOVE_LEFT_OR_NARROW: &str =
 const SPAN_AT_LEAST_ONE: &str =
     "Give each side of `span` at least 1, or leave `span` out to keep the control's footprint.";
 
+/// The advice for a grid width that would leave a control past its right edge.
+fn place_then_shrink() -> String {
+    format!(
+        "Place the named controls further left or narrower first, using `{}`, then set the width \
+         again.",
+        names::PLACE_INSTRUMENT_SURFACE_CONTROL
+    )
+}
+
+/// The advice for a grid width below one column.
+const COLS_ONE_OR_MORE: &str = "Give `cols` at least 1.";
+
 /// The advice for a place on a MIDI map.
 const PLACE_ON_SCREEN: &str = "Only the on-screen surface doc (`surface: \"screen\"`) has a grid.";
 
@@ -130,6 +145,10 @@ pub fn guide_message(message: &str) -> String {
         format!("{message}. {MOVE_LEFT_OR_NARROW}")
     } else if is_covers_no_cell(message) {
         format!("{message}. {SPAN_AT_LEAST_ONE}")
+    } else if is_too_narrow(message) {
+        format!("{message}. {}", place_then_shrink())
+    } else if is_cols_at_least_one(message) {
+        format!("{message}. {COLS_ONE_OR_MORE}")
     } else if is_no_grid(message) {
         format!("{message}. {PLACE_ON_SCREEN}")
     } else {

@@ -130,7 +130,8 @@ pub fn named_sources(tool: &str, args: &Value) -> Option<Vec<Named>> {
         | "describe_instrument_surface"
         | "set_instrument_surface_control"
         | "remove_instrument_surface_control"
-        | "place_instrument_surface_control" => document(),
+        | "place_instrument_surface_control"
+        | "set_instrument_surface_cols" => document(),
         _ => return None,
     })
 }
@@ -349,6 +350,9 @@ pub fn call_scoped<R: Resources>(
             PlaceInstrumentSurfaceControl,
             place_instrument_surface_control
         ),
+        "set_instrument_surface_cols" => {
+            surface_edit!(args, SetInstrumentSurfaceCols, set_instrument_surface_cols)
+        }
 
         "send_live_controls"
         | "get_engine_status"
