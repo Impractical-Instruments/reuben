@@ -20,6 +20,7 @@ use reuben_api::surface::SurfaceKind;
 pub use self::model::{verb, Action};
 use self::model::{MidiMapModel, Row};
 use self::view::{Asked, Draft};
+use crate::surface_edit::not_written;
 
 /// The open instrument's MIDI map, and what the table's fields hold.
 #[derive(Debug, Default)]
@@ -67,24 +68,6 @@ fn load(channel: &Channel, top: &str) -> MidiMapModel {
         Ok(view) => MidiMapModel::from_view(view, &boundary),
         Err(e) => MidiMapModel::unread(format!("The MIDI map could not be read: {e}")),
     }
-}
-
-/// Why `result` was not written; `None` when it was.
-fn not_written(result: &Result<EditResult, Refusal>) -> Option<String> {
-    let edit = match result {
-        Ok(edit) if edit.written => return None,
-        Ok(edit) => edit,
-        Err(refusal) => return Some(refusal.message.clone()),
-    };
-    let said: Vec<&str> = (edit.report.errors.iter())
-        .chain(&edit.pre_existing)
-        .map(|error| error.message.as_str())
-        .chain(edit.notes.iter().map(String::as_str))
-        .collect();
-    Some(match said.is_empty() {
-        true => "the edit was not written".to_string(),
-        false => said.join("; "),
-    })
 }
 
 impl MidiMap {

@@ -478,8 +478,8 @@ impl Editor {
         let screen =
             |action: &surface_edit::Action| surface_edit::verb(&top, SurfaceKind::Screen, action);
         let held = matches!(session.status(), Status::Held(_));
-        // Whether any of it was written, or why none of it was tried.
-        let written = match &write {
+        // Whether any of it was written, and why the last of it was not.
+        let (written, why) = match &write {
             controls::Write::One {
                 source,
                 expect,
@@ -487,24 +487,37 @@ impl Editor {
             } => {
                 let result =
                     edit::write_to(session, &channel, source, expect.clone(), screen(action));
-                Ok(matches!(result, Ok(edit) if edit.written))
+                (
+                    matches!(&result, Ok(edit) if edit.written),
+                    surface_edit::not_written(&result),
+                )
             }
             controls::Write::Create { source, actions } => {
                 match Controls::doc_exists(&top, &channel) {
                     Some(false) => {
                         let verbs = actions.iter().map(|action| screen(action)(None)).collect();
-                        Ok(edit::create(session, &channel, source, verbs).1)
+                        let (result, landed) = edit::create(session, &channel, source, verbs);
+                        (landed, surface_edit::not_written(&result))
                     }
-                    Some(true) => Err("The surface doc was created since the panel read it, so \
-                                       nothing was written. Make the edit again."),
-                    None => Err("The surface doc could not be read, so nothing was written."),
+                    Some(true) => (
+                        false,
+                        Some(
+                            "The surface doc was created since the panel read it, so nothing \
+                             was written. Make the edit again."
+                                .to_string(),
+                        ),
+                    ),
+                    None => (
+                        false,
+                        Some(
+                            "The surface doc could not be read, so nothing was written."
+                                .to_string(),
+                        ),
+                    ),
                 }
             }
         };
-        match written {
-            Ok(written) => self.controls.answered(&write, written),
-            Err(why) => self.controls.refuse(why.to_string()),
-        }
+        self.controls.answered(&write, written, why);
         // A tree that does not load keeps the panel of the instrument still playing, as `poll`
         // does. Otherwise the panel reads the doc again whatever came of the write: what was
         // written shows on the next frame, and a doc changed where no `SurfaceChanged` reports it

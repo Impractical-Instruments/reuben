@@ -247,20 +247,17 @@ impl Panel {
                 doc.instrument, boundary.instrument
             ));
         }
-        let mut controls: Vec<Control> = check_screen_doc(doc, boundary)
+        let mut controls: Vec<Control> = arranged(doc, boundary)
             .into_iter()
-            .filter_map(|placed| {
-                let drawn = placed.and_then(|placed| {
-                    let kind = kind_of(&placed.control, boundary)?;
-                    warnings.extend(placed.adjusted);
-                    Ok(Control {
-                        bind: placed.control.bind,
-                        label: placed.control.label,
-                        cells: placed.cells,
-                        kind,
-                    })
-                });
-                drawn.map_err(|skipped| warnings.push(skipped)).ok()
+            .filter_map(|drawn| match drawn {
+                Ok((control, adjusted)) => {
+                    warnings.extend(adjusted);
+                    Some(control)
+                }
+                Err(skipped) => {
+                    warnings.push(skipped);
+                    None
+                }
             })
             .collect();
         reading_order(&mut controls);
@@ -279,6 +276,28 @@ impl Panel {
             .max()
             .unwrap_or(0)
     }
+}
+
+/// One control of a doc as the panel takes it: what it draws it as, with what resolving it
+/// adjusted, or why it skips it.
+pub(super) type Arranged = Result<(Control, Vec<String>), String>;
+
+/// Every control of `doc` in doc order, so an edit's `index` is a position here.
+pub(super) fn arranged(doc: &SurfaceDoc, boundary: &Boundary) -> Vec<Arranged> {
+    check_screen_doc(doc, boundary)
+        .into_iter()
+        .map(|placed| {
+            let placed = placed?;
+            let kind = kind_of(&placed.control, boundary)?;
+            let control = Control {
+                bind: placed.control.bind,
+                label: placed.control.label,
+                cells: placed.cells,
+                kind,
+            };
+            Ok((control, placed.adjusted))
+        })
+        .collect()
 }
 
 /// `controls` sorted row by row, then left to right: the order they read and take focus in.

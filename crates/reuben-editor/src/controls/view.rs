@@ -3,6 +3,7 @@
 
 use eframe::egui::{self, Rect, Sense, Stroke, StrokeKind, Vec2};
 use reuben_api::engine::ControlSendMessage;
+use reuben_api::surface::Cells;
 
 use super::model::{self, Control, Gesture, Kind, Panel, Shape, BLACK_DEPTH};
 use super::Setting;
@@ -10,7 +11,7 @@ use crate::{ink, theme};
 
 pub(super) const CELL_WIDTH: f32 = 72.0;
 /// One cell of the panel's grid: room for a knob with its label and readout, and a margin.
-const GRID_CELL: Vec2 = Vec2::new(CELL_WIDTH + 2.0 * CELL_MARGIN, 84.0);
+pub(super) const GRID_CELL: Vec2 = Vec2::new(CELL_WIDTH + 2.0 * CELL_MARGIN, 84.0);
 const CELL_MARGIN: f32 = 4.0;
 const SLIDER_LENGTH: f32 = 96.0;
 const KNOB_DIAMETER: f32 = 40.0;
@@ -88,24 +89,41 @@ pub fn panel(
     let (grid, _) = ui.allocate_exact_size(size, Sense::hover());
     let mut messages = Vec::new();
     for (index, control) in panel.controls.iter().enumerate() {
-        let cells = control.cells;
-        let rect = Rect::from_min_size(
-            grid.min + Vec2::new(cells.col as f32, cells.row as f32) * GRID_CELL,
-            Vec2::new(cells.w as f32, cells.h as f32) * GRID_CELL,
-        )
-        .shrink(CELL_MARGIN);
-        let mut cell = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt(index)
-                .max_rect(rect)
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-        );
-        // A fader taller than it is wide stands upright.
-        let upright = cells.h > cells.w;
-        let gestures = draw(&mut cell, control, &mut settings[index], upright, low_key);
+        let gestures = drawn_in(ui, grid.min, index, control, &mut settings[index], low_key);
         messages.extend(gestures.into_iter().filter_map(|g| control.message(g)));
     }
     messages
+}
+
+/// Where `cells` of a grid whose top-left corner is at `origin` are drawn, inside their margin.
+pub(super) fn cell_rect(origin: egui::Pos2, cells: Cells) -> Rect {
+    Rect::from_min_size(
+        origin + Vec2::new(cells.col as f32, cells.row as f32) * GRID_CELL,
+        Vec2::new(cells.w as f32, cells.h as f32) * GRID_CELL,
+    )
+    .shrink(CELL_MARGIN)
+}
+
+/// `control` drawn in its cells of a grid whose top-left corner is at `origin`, in a child of `ui`
+/// salted with `salt`; the gestures made on it.
+pub(super) fn drawn_in(
+    ui: &mut egui::Ui,
+    origin: egui::Pos2,
+    salt: usize,
+    control: &Control,
+    setting: &mut Setting,
+    low_key: &mut u8,
+) -> Vec<Gesture> {
+    let cells = control.cells;
+    let mut cell = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(salt)
+            .max_rect(cell_rect(origin, cells))
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    // A fader taller than it is wide stands upright.
+    let upright = cells.h > cells.w;
+    draw(&mut cell, control, setting, upright, low_key)
 }
 
 pub(super) fn draw(
@@ -554,7 +572,6 @@ mod tests {
     use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
 
     use super::*;
-    use reuben_api::surface::Cells;
 
     /// One control drawn at the top-left of a headless context, fed pointer events a frame at a
     /// time.
