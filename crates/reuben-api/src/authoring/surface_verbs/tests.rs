@@ -1351,6 +1351,7 @@ fn a_grow_that_would_leave_a_placed_control_without_a_place_is_refused() {
     let result = edit(&store, COLS, cols(4));
     assert!(!result.written, "{result:?}");
     let message = &result.report.errors[0].message;
+    assert!(is_skipped_takes_a_cell(message), "{message}");
     assert!(is_no_place_on_the_grid(message), "{message}");
     assert_eq!(text(&store, SCREEN), before);
 }
@@ -1389,5 +1390,33 @@ fn a_widget_change_to_a_control_with_no_at_keeps_it_in_its_cell() {
         screen(&store).controls[0].at,
         None,
         "a control a set does not move is not pinned"
+    );
+}
+
+#[test]
+fn a_widget_change_moves_no_later_control_with_no_at() {
+    let store = store();
+    // The fader covers 0,0 and 0,1; the fourth `mode` is laid at 1,1 and `notes` at 2,1.
+    put_screen(
+        &store,
+        json!([
+            {"bind": "cutoff"},
+            {"bind": "mode"},
+            {"bind": "mode"},
+            {"bind": "mode"},
+            {"bind": "mode"},
+            {"bind": "notes", "widget": "note-toggle", "note": 60}
+        ]),
+    );
+    let result = edit(
+        &store,
+        "set_instrument_surface_control",
+        set_screen(json!({"bind": "cutoff", "widget": "radial"}), Some(0)),
+    );
+    assert!(result.written, "{result:?}");
+    assert_eq!(
+        ats(&screen(&store)),
+        [None, None, None, None, Some([1, 1]), Some([2, 1])],
+        "the knob frees 0,1, which the last two would otherwise each shift one cell back into"
     );
 }

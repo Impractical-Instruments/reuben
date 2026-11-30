@@ -295,6 +295,66 @@ fn an_edit_that_lets_a_skipped_control_take_a_cell_is_told_to_fix_that_control()
 }
 
 #[test]
+fn an_edit_to_a_surface_doc_that_does_not_exist_is_told_to_create_it() {
+    #[derive(Default)]
+    struct Surfaces(MemoryStore);
+    impl Resources for Surfaces {
+        fn read_samples(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
+            self.0.read_samples(source)
+        }
+        fn read_text(&self, source: &str) -> Result<String, ResolveError> {
+            self.0.read_text(source)
+        }
+        fn write_text(&self, source: &str, text: &str) -> Result<(), ResolveError> {
+            self.0.write_text(source, text)
+        }
+        fn surface_source(
+            &self,
+            instrument: &str,
+            surface: reuben_api::surface::SurfaceKind,
+        ) -> Option<String> {
+            let stem = instrument.strip_suffix(".json")?;
+            Some(format!("surfaces/{stem}{}.json", surface.suffix()))
+        }
+    }
+    let store = DocumentHistory::new(Surfaces::default());
+    let instrument = json!({
+        "format_version": 4,
+        "instrument": "synth",
+        "interface": { "inputs": { "level": { "type": "f32", "default": 0.5 } } },
+        "nodes": [ { "type": "oscillator", "address": "/osc" } ]
+    });
+    store
+        .inner()
+        .write_text("synth.json", &instrument.to_string())
+        .unwrap();
+    for (verb, args) in [
+        (
+            names::SET_INSTRUMENT_SURFACE_COLS,
+            json!({"source": "synth.json", "surface": "screen", "cols": 6}),
+        ),
+        (
+            names::PLACE_INSTRUMENT_SURFACE_CONTROL,
+            json!({"source": "synth.json", "surface": "screen", "index": 0, "at": [0, 0]}),
+        ),
+        (
+            names::REMOVE_INSTRUMENT_SURFACE_CONTROL,
+            json!({"source": "synth.json", "surface": "screen", "index": 0}),
+        ),
+    ] {
+        let refusal = call(verb, args, &store).expect_err(verb);
+        let told = guide_refusal(refusal).message;
+        assert!(
+            told.ends_with(
+                "Create it first: a `set_instrument_surface_control` with no `index` writes it \
+                 with that control, then retry."
+            ),
+            "{verb}: {told}"
+        );
+    }
+}
+
+#[test]
 fn each_place_refusal_is_told_its_next_step() {
     use reuben_api::authoring::{COLS_AT_LEAST_ONE, NAMES_NO_CONTROL, NO_GRID, TOO_NARROW};
     use reuben_api::surface::{COVERS_NO_CELL, PAST_THE_RIGHT_EDGE};

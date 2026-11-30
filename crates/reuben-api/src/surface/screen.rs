@@ -416,7 +416,7 @@ pub fn place(
 /// A control with no `at` takes the first free cell after every placed one, so writing one `at` can
 /// move another. Each pass writes the `at` of at least one such control, and a control with an `at`
 /// is laid where it says, so this ends.
-fn pin_unplaced(
+pub(crate) fn pin_unplaced(
     doc: &mut SurfaceDoc,
     boundary: &Boundary,
     wanted: &[Option<[usize; 2]>],
@@ -492,8 +492,9 @@ pub fn set_cols(doc: &SurfaceDoc, boundary: &Boundary, cols: usize) -> Result<Re
             to: wanted[index].expect("a pinned control is wanted"),
         })
         .collect();
+    // Nothing placed moves, so only a skipped control the new width fits can take a cell first.
     if let Some(why) = left_without_place(&check_screen_doc(&resized, boundary), &before, None) {
-        return Err(why);
+        return Err(format!("{SKIPPED_TAKES_A_CELL}, so {why}"));
     }
     Ok(Resized {
         doc: resized,
