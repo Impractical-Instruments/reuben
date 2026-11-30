@@ -584,9 +584,10 @@ left behind. That is one write and one undo step, and its `notes` list every con
 changed. `set_instrument_surface_cols` sets the grid's width: nothing moves, a control with no `at`
 is written the `at` of the cell it is on, a keyboard with no `span` follows the width, and a
 shrink is refused, naming each control by `bind`, when a control's footprint would run past the new
-edge; place those controls first. It needs a surface doc, and a MIDI map has no grid. The
-`control-surface` skill covers the workflow; the TouchOSC emitter and any host-side
-renderer read the file.
+edge; place those controls first. Either way it is refused when a control skipped now would take
+a cell first at the new width, leaving another with no place. It needs a surface doc, and a MIDI
+map has no grid. The `control-surface` skill covers the workflow; the TouchOSC emitter and any
+host-side renderer read the file.
 
 A **MIDI map**, `surfaces/<stem>.midi.json`, is a surface doc of the same format whose controls
 carry a `midi` route (`{"kind": "cc", "channel": 1, "cc": 74}`; `channel` and `cc` also take a

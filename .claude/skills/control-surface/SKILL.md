@@ -257,7 +257,9 @@ the file. The moves:
   control moves: a control with no `at` is written the `at` of the cell it is on, so a wider or
   narrower grid does not re-lay it out, and a keyboard with no `span` follows the width. A shrink
   is refused, with nothing written, naming by `bind` each control whose footprint would run past
-  the new edge: place those first, then shrink. One write, one undo step;
+  the new edge: place those first, then shrink. A grow or a shrink that would let a control
+  skipped now take a cell first, leaving another with no place, is refused too: fix or remove the
+  skipped control. One write, one undo step;
 - **narrow a range** — set `min`/`max` inside the pipe range (outside clamps, loudly);
 - **switch widgets** — e.g. `"widget": "radial"` for knobs (ask the user fader vs knob for the
   continuous controls; the choice is per control now, not global). A widget change also changes
