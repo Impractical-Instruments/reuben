@@ -153,6 +153,9 @@ impl MidiMap {
     /// Lights each row whose checked route matches one of `seen`, for [`LIT`] from `now`.
     pub fn hear_midi(&mut self, seen: &[MidiSeen], now: Instant) {
         self.lit.retain(|_, until| *until > now);
+        if seen.is_empty() {
+            return;
+        }
         let Some(boundary) = &self.model.boundary else {
             return;
         };
@@ -210,10 +213,11 @@ impl MidiMap {
     /// Draw the table, and return what was asked of it this frame.
     pub fn show(&mut self, ui: &mut egui::Ui, learn: &MidiLearn) -> Option<Asked> {
         let lit = self.lit();
-        if let Some(until) = self.lit.values().max() {
+        let now = Instant::now();
+        if let Some(until) = self.lit.values().filter(|u| **u > now).min() {
             // The row goes dark on time even with nothing else to draw.
             ui.ctx()
-                .request_repaint_after(until.saturating_duration_since(Instant::now()));
+                .request_repaint_after(until.saturating_duration_since(now));
         }
         let learning = Learning {
             armed: learn.armed().map(|(_, origin)| origin),

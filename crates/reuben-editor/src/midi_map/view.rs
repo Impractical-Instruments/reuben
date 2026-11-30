@@ -135,12 +135,17 @@ pub fn table(
     let lit = ui.visuals().selection.bg_fill;
     let lit_rows = learning.lit.clone();
     egui::Grid::new("midi_map")
-        .striped(true)
         .num_columns(9)
-        // Row 0 of the grid is the header.
-        .with_row_color(move |grid_row, _| {
-            let lit_row = grid_row.checked_sub(1)?;
-            lit_rows.contains(&lit_row).then_some(lit)
+        // One closure, since a later `with_row_color` replaces `striped`'s: egui's stripe rule,
+        // under the lit rows. Row 0 of the grid is the header.
+        .with_row_color(move |grid_row, style| {
+            if grid_row
+                .checked_sub(1)
+                .is_some_and(|r| lit_rows.contains(&r))
+            {
+                return Some(lit);
+            }
+            (grid_row % 2 == 1).then_some(style.visuals.faint_bg_color)
         })
         .show(ui, |ui| {
             let mut cc_header = ui.id();
@@ -165,11 +170,12 @@ pub fn table(
     if model.rows.is_empty() {
         ui.weak("No input is mapped.");
     }
+    let added = model.added();
     ui.horizontal(|ui| {
-        match model.added() {
+        match &added {
             Ok(add) => {
                 if ui.button("+ add").clicked() {
-                    asked = asked.take().or(Some(Asked::Edit(add)));
+                    asked = asked.take().or(Some(Asked::Edit(add.clone())));
                 }
             }
             Err(why) => {
@@ -177,7 +183,7 @@ pub fn table(
                 ui.colored_label(ui.visuals().warn_fg_color, why);
             }
         }
-        ui.add_enabled_ui(model.added().is_ok(), |ui| {
+        ui.add_enabled_ui(added.is_ok(), |ui| {
             ui.menu_button("+ learn", |ui| {
                 for input in &model.inputs {
                     if ui.button(input).clicked() {
