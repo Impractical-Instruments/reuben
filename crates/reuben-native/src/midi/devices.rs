@@ -116,6 +116,10 @@ impl MidiInputs {
                 lost: false,
             });
         }
+        router
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_inputs(opened.iter().map(|port| port.name.clone()).collect());
         let read = opened
             .iter()
             .map(|port| (port.name.clone(), Arc::clone(&port.received)))
@@ -209,7 +213,7 @@ impl PortWatch {
                             router
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
-                                .device_lost();
+                                .device_lost(&port.name);
                         }
                     }
                 }

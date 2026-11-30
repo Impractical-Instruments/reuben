@@ -7,9 +7,10 @@ use std::collections::BTreeSet;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
-use reuben_api::engine::MAX_SEND_BATCH;
+use reuben_api::engine::{MidiActivity, MAX_SEND_BATCH};
 use reuben_api::render::Arg;
 
+use super::activity::Activity;
 use super::routes::{scale_value, RouteTable};
 use super::translate::{translate, Decoded, Translated};
 use crate::control::ControlProducer;
@@ -29,6 +30,7 @@ pub struct Router {
     /// it is sounding.
     held: BTreeSet<(String, u8, u8)>,
     diagnostics: Arc<Diagnostics>,
+    activity: Activity,
     /// Print each translated message and where it went to stderr.
     log: bool,
 }
@@ -41,6 +43,7 @@ impl Router {
             table: RouteTable::default(),
             held: BTreeSet::new(),
             diagnostics,
+            activity: Activity::new(),
             log,
         }
     }
@@ -61,6 +64,7 @@ impl Router {
     /// in one batch so the sends land in the same block.
     pub fn translated(&mut self, t: &Translated) {
         self.count(|d| &d.midi_received);
+        self.activity.record(t);
         let mut sends = Vec::new();
         let mut matched = false;
         for route in &self.table.routes {
@@ -122,10 +126,21 @@ impl Router {
         self.table = table;
     }
 
+    /// The messages translated after `since`, and the inputs open.
+    pub fn activity(&self, since: u64) -> MidiActivity {
+        self.activity.since(since)
+    }
+
+    /// Names the MIDI inputs open, for [`activity`](Self::activity).
+    pub fn set_inputs(&mut self, names: Vec<String>) {
+        self.activity.set_inputs(names);
+    }
+
     /// A device went away, and its note-offs with it: counts the loss and releases every held
     /// note. Held notes are not kept per device, so a note held on another device is released too.
-    pub fn device_lost(&mut self) {
+    pub fn device_lost(&mut self, name: &str) {
         self.count(|d| &d.midi_devices_lost);
+        self.activity.lost(name);
         let release = std::mem::take(&mut self.held);
         self.push(release.into_iter().map(note_off).collect());
     }
@@ -146,7 +161,7 @@ impl Router {
 }
 
 /// A translated note's pitch, and whether it is a note-on.
-fn note(args: &[Arg]) -> Option<(u8, bool)> {
+pub(super) fn note(args: &[Arg]) -> Option<(u8, bool)> {
     match args {
         [Arg::F32(pitch), Arg::F32(velocity)] => Some((*pitch as u8, *velocity > 0.0)),
         _ => None,
@@ -332,6 +347,26 @@ mod tests {
     }
 
     #[test]
+    fn routed_and_unmatched_messages_are_both_recorded() {
+        let level = Scale::Linear {
+            min: 0.0,
+            max: 1.0,
+            int: false,
+        };
+        let mut rig = Rig::new(vec![cc_route("1", "74", "a", level)]);
+        rig.router.bytes(&[0xB0, 74, 127]);
+        rig.router.bytes(&[0xB0, 75, 127]);
+        assert_eq!(rig.router.activity(0).messages.len(), 2);
+    }
+
+    #[test]
+    fn unsupported_bytes_are_not_recorded() {
+        let mut rig = Rig::new(vec![]);
+        rig.router.bytes(&[0xA0, 60, 10]);
+        assert!(rig.router.activity(0).messages.is_empty());
+    }
+
+    #[test]
     fn install_releases_notes_whose_route_is_gone() {
         let mut rig = Rig::new(vec![note_route("1", "keys")]);
         rig.router.bytes(&[0x90, 60, 100]);
@@ -401,7 +436,7 @@ mod tests {
         rig.router.bytes(&[0x90, 60, 100]);
         rig.router.bytes(&[0x81, 60, 0]);
         assert_eq!(rig.batches().len(), 1);
-        rig.router.device_lost();
+        rig.router.device_lost("");
         assert_eq!(rig.batches(), vec![vec![off("/keys/in", 60.0)]]);
     }
 
@@ -411,20 +446,28 @@ mod tests {
         rig.router.bytes(&[0x90, 60, 100]);
         rig.router.bytes(&[0x91, 40, 100]);
         rig.batches();
-        rig.router.device_lost();
+        rig.router.device_lost("");
         assert_eq!(
             rig.batches(),
             vec![vec![off("/bass/in", 40.0), off("/keys/in", 60.0)]]
         );
-        rig.router.device_lost();
+        rig.router.device_lost("");
         assert!(rig.batches().is_empty());
+    }
+
+    #[test]
+    fn a_lost_device_leaves_the_other_inputs_listed() {
+        let mut rig = Rig::new(vec![]);
+        rig.router.set_inputs(vec!["A".into(), "B".into()]);
+        rig.router.device_lost("A");
+        assert_eq!(rig.router.activity(0).inputs, vec!["B".to_string()]);
     }
 
     #[test]
     fn a_lost_device_is_counted() {
         let mut rig = Rig::new(vec![]);
-        rig.router.device_lost();
-        rig.router.device_lost();
+        rig.router.device_lost("");
+        rig.router.device_lost("");
         assert_eq!(rig.diagnostics.snapshot().midi_devices_lost, 2);
     }
 

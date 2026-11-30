@@ -40,8 +40,8 @@ use std::time::{Duration, Instant};
 use reuben_api::authoring::Diag;
 use reuben_api::engine::{
     admit, dispatch, dispatch_request, read_ndjson_line, Admit, ChannelState, DiagnosticsReport,
-    EngineHost, IngressClosed, ListWhat, MetersReport, PreparedMessage, Request, Response,
-    Subscription, Token, TOKEN_REQUIRED,
+    EngineHost, IngressClosed, ListWhat, MetersReport, MidiActivity, PreparedMessage, Request,
+    Response, Subscription, Token, NO_MIDI, TOKEN_REQUIRED,
 };
 use reuben_api::probe::ProbeSlots;
 use reuben_api::render::Arg;
@@ -616,11 +616,21 @@ impl EngineHost for NativeHost {
         Ok(())
     }
 
+    fn midi_activity(&self, since: u64) -> Option<MidiActivity> {
+        let router = self.midi.as_ref()?;
+        Some(
+            router
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .activity(since),
+        )
+    }
+
     /// Refuses an address and args no device could send, naming them, so a typo in an injected
     /// message is an error rather than a silent `midi_unmatched`.
     fn deliver_midi(&self, address: &str, args: Vec<Arg>) -> Result<(), String> {
         let Some(router) = &self.midi else {
-            return Err("this engine reads no MIDI".to_string());
+            return Err(NO_MIDI.to_string());
         };
         let translated = parse_translated(address, &args).ok_or_else(|| {
             let shown: Vec<String> = args
@@ -1670,6 +1680,36 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(diagnostics.snapshot().midi_received, 1);
+    }
+
+    #[test]
+    fn send_midi_shows_up_in_midi_activity() {
+        use crate::midi::router::Router;
+        use reuben_api::surface::MidiKind;
+
+        let diagnostics = Diagnostics::new();
+        let (tx, _rx) = ring_pair(Arc::clone(&diagnostics));
+        let (midi_tx, _midi_rx) = ring_pair(Arc::clone(&diagnostics));
+        let router = Router::new(midi_tx, Arc::clone(&diagnostics), false);
+        let host = NativeHost::new(Arc::clone(&diagnostics), tx)
+            .with_midi_router(Arc::new(Mutex::new(router)));
+
+        assert_eq!(
+            host.deliver_midi("/midi/1/cc/74", vec![Arg::F32(0.5)]),
+            Ok(())
+        );
+        let seen = host.midi_activity(0).expect("a router");
+        assert_eq!(seen.messages.len(), 1);
+        assert_eq!(seen.messages[0].kind, MidiKind::Cc);
+        assert_eq!(seen.messages[0].channel, 1);
+        assert_eq!(seen.messages[0].controller, Some(74));
+    }
+
+    #[test]
+    fn a_host_without_a_router_has_no_midi_activity() {
+        let (tx, _rx) = ring_pair(Diagnostics::new());
+        let host = NativeHost::new(Diagnostics::new(), tx);
+        assert!(host.midi_activity(0).is_none());
     }
 
     #[test]

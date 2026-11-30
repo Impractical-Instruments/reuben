@@ -15,6 +15,8 @@
 //!   not touch the Coordinator: control is not structure.
 //! - [`Request::SendMidi`] → one translated MIDI message, through the host's MIDI router, which
 //!   sends what the open instrument's MIDI map makes of it as control traffic. Nor does it.
+//! - [`Request::GetMidiActivity`] → the messages the host's MIDI router translated after a cursor,
+//!   and the inputs it has open; refused with `NO_MIDI` by a host with no router.
 //! - [`Request::Call`] → one non-engine roster verb against the engine's store. A read answers
 //!   directly. An edit waits in memory while the whole open instrument loads and plans with it;
 //!   only then is it written and the new Plan swapped in, and otherwise nothing is written and the
@@ -73,9 +75,12 @@ use call::{diag, handle_call, handle_library, read_tree};
 use super::send::{prepare_send, PreparedMessage};
 use super::wire::{
     over_long_batch_refusal, over_long_probe_set_refusal, ChangedBy, Conflict, ControlMessage,
-    DiagnosticsReport, DocumentSnapshot, Event, HeldSwap, ListWhat, MetersReport, Request,
-    Response, SwapReport, EMPTY_BATCH_REFUSAL, MAX_PROBES, MAX_SEND_BATCH,
+    DiagnosticsReport, DocumentSnapshot, Event, HeldSwap, ListWhat, MetersReport, MidiActivity,
+    Request, Response, SwapReport, EMPTY_BATCH_REFUSAL, MAX_PROBES, MAX_SEND_BATCH,
 };
+
+/// The refusal of a host with no MIDI router, for both `SendMidi` and `GetMidiActivity`.
+pub const NO_MIDI: &str = "this engine reads no MIDI";
 
 /// What a host must provide for the window to serve the engine verbs — the device, the clock and
 /// the store the window cannot know about.
@@ -164,7 +169,13 @@ pub trait EngineHost: Send + Sync {
     /// MIDI router. `Err` says why it was refused. Defaults to a refusal: a host with no MIDI
     /// router reads no MIDI.
     fn deliver_midi(&self, _address: &str, _args: Vec<Arg>) -> Result<(), String> {
-        Err("this engine reads no MIDI".to_string())
+        Err(NO_MIDI.to_string())
+    }
+
+    /// The MIDI messages the router translated after `since`. `None` means this host has no MIDI
+    /// router, and the request is refused with [`NO_MIDI`].
+    fn midi_activity(&self, _since: u64) -> Option<MidiActivity> {
+        None
     }
 
     /// The addresses of the messages the render side dropped, in batches whose strings were
@@ -655,6 +666,12 @@ fn serve(state: &ChannelState, request: Request, caller: Caller) -> Response {
             ..state.host.diagnostics()
         }),
         Request::GetMeters => Response::Meters(state.host.meters()),
+        Request::GetMidiActivity { since } => state.host.midi_activity(since).map_or_else(
+            || Response::Error {
+                message: NO_MIDI.into(),
+            },
+            Response::MidiActivity,
+        ),
         Request::SetProbes { paths } => handle_set_probes(state, paths),
         Request::Send { messages } => handle_send(state, messages),
         Request::SendMidi { address, args } => {
@@ -1450,6 +1467,16 @@ mod tests {
         };
         match dispatch(&state, &request.to_ndjson()) {
             Response::Error { message } => assert!(message.contains("MIDI"), "{message}"),
+            other => panic!("expected an error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_host_with_no_router_refuses_midi_activity() {
+        let (state, _host) = state_with(plain_host());
+        let request = Request::GetMidiActivity { since: 0 };
+        match dispatch(&state, &request.to_ndjson()) {
+            Response::Error { message } => assert_eq!(message, NO_MIDI),
             other => panic!("expected an error, got {other:?}"),
         }
     }

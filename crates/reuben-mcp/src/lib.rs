@@ -1240,6 +1240,7 @@ mod tests {
                     .find(|(scripted, _)| scripted == tool)
                     .map(|(_, response)| response),
                 Request::SetProbes { .. }
+                | Request::GetMidiActivity { .. }
                 | Request::Close { .. }
                 | Request::List { .. }
                 | Request::Library

@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use reuben_core::message::Arg;
 
 use crate::authoring::{Diag, Report};
-use crate::surface::SurfaceKind;
+use crate::surface::{MidiKind, SurfaceKind};
 
 /// The engine channel's default loopback bind/target: `127.0.0.1` only, shared here so the
 /// reuben-native server (`reuben play`) and the reuben-mcp client bind and dial the *same*
@@ -250,6 +250,13 @@ pub enum Request {
     GetDiagnostics,
     /// Read the engine's input and output levels, for a client to draw meters from.
     GetMeters,
+    /// Read the MIDI messages the engine translated after sequence number `since`, newest last,
+    /// for a client to learn a route from. Answers [`Response::MidiActivity`], or
+    /// [`Response::Error`] from an engine that reads no MIDI.
+    GetMidiActivity {
+        /// The `latest` of the previous answer; `0` reads everything the engine still holds.
+        since: u64,
+    },
     /// Choose which nodes' output levels [`GetMeters`](Self::GetMeters) reports, replacing the
     /// previous choice. Each path is a node's address from the root: one name per nesting level,
     /// so `["/voice", "/osc"]` is `/osc` inside the voice patch the node `/voice` hosts. A subpatch's
@@ -551,6 +558,8 @@ pub enum Response {
     /// `GetMeters`' answer: the levels at the device, one entry per channel, and those of the
     /// nodes [`SetProbes`](Request::SetProbes) chose.
     Meters(MetersReport),
+    /// `GetMidiActivity`' answer: the MIDI messages seen since the request's `since`.
+    MidiActivity(MidiActivity),
     /// `SetProbes`' answer: the paths that now measure, each as given, in request order. Fewer
     /// than were asked means the rest named no node with a Signal output, or repeated a path
     /// already given.
@@ -781,6 +790,37 @@ pub struct DiagnosticsReport {
     /// (ports). Absent from a report by an engine that predates it, and then zero.
     #[serde(default)]
     pub midi_devices_lost: u64,
+}
+
+/// `GetMidiActivity`' answer: what the MIDI router translated since the client last asked.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MidiActivity {
+    /// The newest sequence number the engine has issued; pass it as the next request's `since`.
+    /// A `latest` below the `since` sent means the engine restarted and its sequence started over:
+    /// reset the cursor to `0`.
+    pub latest: u64,
+    /// The names of the MIDI input ports currently open.
+    pub inputs: Vec<String>,
+    /// The messages with `seq` greater than the request's `since`, oldest first. A ring that
+    /// wrapped past `since` has dropped the oldest.
+    pub messages: Vec<MidiSeen>,
+}
+
+/// One translated MIDI message, as a route would match it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MidiSeen {
+    /// Strictly increasing across messages from every input.
+    pub seq: u64,
+    /// The message's kind.
+    pub kind: MidiKind,
+    /// The MIDI channel, 1 to 16.
+    pub channel: u8,
+    /// The controller number; present for [`MidiKind::Cc`] only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<u8>,
+    /// Whether it starts the note; present for [`MidiKind::Note`] only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note_on: Option<bool>,
 }
 
 /// The engine's levels at the device: what it sends out, after the output map, and what the input
@@ -1229,6 +1269,7 @@ mod tests {
             Request::GetDocument,
             Request::GetDiagnostics,
             Request::GetMeters,
+            Request::GetMidiActivity { since: 0 },
             Request::SetProbes {
                 paths: vec![vec!["osc".to_string()]],
             },
@@ -1400,6 +1441,10 @@ mod tests {
             "diagnostics"
         );
         assert_eq!(tag(&Response::Meters(meters_report())), "meters");
+        assert_eq!(
+            tag(&Response::MidiActivity(MidiActivity::default())),
+            "midi_activity"
+        );
         assert_eq!(tag(&Response::Sent), "sent");
         assert_eq!(
             tag(&Response::Conflict(Conflict {
@@ -1459,6 +1504,7 @@ mod tests {
             Response::Diagnostics(diagnostics_report()),
             Response::Meters(meters_report()),
             Response::Meters(MetersReport::default()),
+            Response::MidiActivity(MidiActivity::default()),
             Response::Sent,
             Response::SendRefused(send_refusal()),
             Response::Conflict(Conflict {
@@ -1658,6 +1704,42 @@ mod tests {
                 "frames": 96000
             })
         );
+    }
+
+    #[test]
+    fn get_midi_activity_carries_since() {
+        let request = Request::GetMidiActivity { since: 7 };
+        assert_eq!(
+            serde_json::to_value(&request).expect("as value"),
+            serde_json::json!({"verb": "get_midi_activity", "since": 7})
+        );
+        assert_one_line_round_trip(&request);
+    }
+
+    #[test]
+    fn midi_activity_rides_flat_beside_the_tag() {
+        let response = Response::MidiActivity(MidiActivity {
+            latest: 3,
+            inputs: vec!["Keys".to_string()],
+            messages: vec![MidiSeen {
+                seq: 3,
+                kind: MidiKind::Cc,
+                channel: 1,
+                controller: Some(74),
+                note_on: None,
+            }],
+        });
+        let v: serde_json::Value = serde_json::from_str(&response.to_ndjson()).expect("as value");
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "reply": "midi_activity",
+                "latest": 3,
+                "inputs": ["Keys"],
+                "messages": [{"seq": 3, "kind": "cc", "channel": 1, "controller": 74}]
+            })
+        );
+        assert_one_line_response_round_trip(&response);
     }
 
     #[test]
