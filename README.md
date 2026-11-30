@@ -2,7 +2,7 @@
 
 Deterministic CI performance trend: callgrind **instruction counts (Ir)** for rendering **1 s of audio** (375 × 128-frame blocks @ 48 kHz), recorded on every direct push to `main`. Instruction counts don't jitter — every visible move is a real code change (or a toolchain bump).
 
-**84 commits** · 2026-06-28 → 2026-11-29 · 5257 data points · last: `8ef4cfec` (2026-11-29T19:52:40-05:00)
+**85 commits** · 2026-06-28 → 2026-11-30 · 5361 data points · last: `169875f1` (2026-11-30T08:29:17-05:00)
 
 *Companion trend: the **dev** series lives on the [`bench-history-dev`](https://github.com/Impractical-Instruments/reuben/tree/bench-history-dev) branch.*
 
@@ -196,18 +196,18 @@ The deterministic tier of the eval harness: each task's **reference solution** (
 
 | Task | Metric | Latest | vs prev | vs first | since |
 |---|---|---:|---:|---:|---|
-| `from_scratch` | grounding tokens | 32,354 | ±0.0% | **+69.6%** | 2026-07-28 |
-| `from_scratch` | fixed grounding | 31,981 | ±0.0% | **+70.3%** | 2026-07-28 |
-| `intent_fan_out` | grounding tokens | 32,572 | ±0.0% | **+71.2%** | 2026-07-28 |
-| `intent_fan_out` | fixed grounding | 31,981 | ±0.0% | **+70.3%** | 2026-07-28 |
-| `intent_word` | grounding tokens | 32,189 | ±0.0% | **+70.4%** | 2026-07-28 |
-| `intent_word` | fixed grounding | 31,981 | ±0.0% | **+70.3%** | 2026-07-28 |
-| `repair` | grounding tokens | 32,332 | ±0.0% | **+70.2%** | 2026-07-28 |
-| `repair` | fixed grounding | 31,981 | ±0.0% | **+70.3%** | 2026-07-28 |
-| `repair_and_note` | grounding tokens | 32,409 | ±0.0% | **+51.2%** | 2026-11-19 |
-| `repair_and_note` | fixed grounding | 31,981 | ±0.0% | **+51.3%** | 2026-11-19 |
-| `tweak` | grounding tokens | 32,138 | ±0.0% | **+70.6%** | 2026-07-28 |
-| `tweak` | fixed grounding | 31,981 | ±0.0% | **+70.3%** | 2026-07-28 |
+| `from_scratch` | grounding tokens | 34,011 | **+5.1%** | **+78.3%** | 2026-07-28 |
+| `from_scratch` | fixed grounding | 33,638 | **+5.2%** | **+79.2%** | 2026-07-28 |
+| `intent_fan_out` | grounding tokens | 34,229 | **+5.1%** | **+79.9%** | 2026-07-28 |
+| `intent_fan_out` | fixed grounding | 33,638 | **+5.2%** | **+79.2%** | 2026-07-28 |
+| `intent_word` | grounding tokens | 33,846 | **+5.1%** | **+79.2%** | 2026-07-28 |
+| `intent_word` | fixed grounding | 33,638 | **+5.2%** | **+79.2%** | 2026-07-28 |
+| `repair` | grounding tokens | 33,989 | **+5.1%** | **+79.0%** | 2026-07-28 |
+| `repair` | fixed grounding | 33,638 | **+5.2%** | **+79.2%** | 2026-07-28 |
+| `repair_and_note` | grounding tokens | 34,066 | **+5.1%** | **+59.0%** | 2026-11-19 |
+| `repair_and_note` | fixed grounding | 33,638 | **+5.2%** | **+59.1%** | 2026-11-19 |
+| `tweak` | grounding tokens | 33,795 | **+5.2%** | **+79.4%** | 2026-07-28 |
+| `tweak` | fixed grounding | 33,638 | **+5.2%** | **+79.2%** | 2026-07-28 |
 
 - **Fixed grounding** is what every turn of every task pays before the model does anything: the server `instructions` plus every tool schema. It creeps when a tool description or the authoring guide grows, and nothing else watches it.
 - A **reference-solution rewrite** landed at `e01869d`. Every series steps there at once because the ideal call sequence itself changed; read that discontinuity as a re-baseline, not as the surface moving.
