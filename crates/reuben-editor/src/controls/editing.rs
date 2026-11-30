@@ -1,6 +1,6 @@
-//! The panel's edit mode: the surface doc's controls listed in doc order, each with its keys to
-//! change, and the edits those changes ask for. Where a control sits on the grid is not edited
-//! here.
+//! What the panel's edit mode edits: the surface doc's controls, in doc order, the edits a change
+//! asks for, and the popup that changes one control's content. Where a control sits on the grid is
+//! changed by dragging it ([`super::arrange`]), not here.
 //!
 //! With no surface doc the panel is generated, and the first edit writes the whole generated panel
 //! with the edit made on it ([`Write::Create`]), so the panel looks the same afterwards but for the
@@ -8,11 +8,13 @@
 
 use eframe::egui;
 use reuben_api::authoring::{Boundary, SurfaceView};
-use reuben_api::surface::{default_label, picks_a_variant, takes_a_value, Cells, SurfaceControl};
+use reuben_api::surface::{
+    check_screen_doc, default_label, picks_a_variant, place, takes_a_value, Placement,
+    SurfaceControl, SurfaceDoc,
+};
 
-use super::model::{self, Control, Kind, Panel};
+use super::model::{self, Arranged, Control, Kind, Panel};
 use super::view;
-use super::Setting;
 use crate::surface_edit::{self, committed, Action};
 use crate::theme;
 
@@ -32,7 +34,7 @@ const WIDGETS: [&str; 7] = [
 const PICKED_NOTE: i64 = 60;
 const PICKED_DEGREE: i64 = 0;
 
-/// The cell's remove button's label, a glyph the editor's fonts draw.
+/// The skipped-control remove button's label, a glyph the editor's fonts draw.
 const REMOVE: &str = "×";
 
 /// The surface doc the edits are made to.
@@ -60,6 +62,8 @@ pub struct EditList {
     pub cells: Vec<Cell>,
     /// One control for each interface input no control binds, that a control could drive.
     pub unbound: Vec<SurfaceControl>,
+    /// The doc as the server holds it; with no doc, as the generated panel's creation writes it.
+    surface: SurfaceDoc,
     /// The interface inputs the controls are checked against.
     boundary: Boundary,
 }
@@ -70,10 +74,24 @@ impl EditList {
     pub fn new(view: &SurfaceView, boundary: &Boundary) -> Self {
         let controls: Vec<SurfaceControl> = match view.exists {
             true => view.controls.iter().map(|c| c.control.clone()).collect(),
-            false => (Panel::generated(boundary).controls.iter())
-                .map(written)
-                .collect(),
+            false => generated(boundary),
         };
+        let mut surface = SurfaceDoc {
+            instrument: (view.instrument.clone().filter(|_| view.exists))
+                .unwrap_or_else(|| boundary.instrument.clone()),
+            cols: view.cols.filter(|_| view.exists),
+            controls: controls.clone(),
+        };
+        if !view.exists {
+            // The server gives each control it appends the first free cell, which is where a
+            // reader lays out a control with no `at`.
+            let laid = check_screen_doc(&surface, boundary);
+            for (control, placed) in surface.controls.iter_mut().zip(laid) {
+                control.at = placed
+                    .ok()
+                    .map(|placed| [placed.cells.col, placed.cells.row]);
+            }
+        }
         let cells = (controls.into_iter())
             .map(|control| Cell {
                 resolved: model::resolve(&control, boundary),
@@ -107,12 +125,35 @@ impl EditList {
             },
             cells,
             unbound,
+            surface,
             boundary: boundary.clone(),
         }
     }
 
+    /// The doc as the server holds it, or as the generated panel's creation writes it.
+    pub fn surface(&self) -> &SurfaceDoc {
+        &self.surface
+    }
+
+    pub fn boundary(&self) -> &Boundary {
+        &self.boundary
+    }
+
     fn controls(&self) -> Vec<SurfaceControl> {
         self.cells.iter().map(|cell| cell.control.clone()).collect()
+    }
+
+    /// The doc with the control at `index` placed at `at`, covering `span` or its footprint, as
+    /// the place verb places it: the verb runs the same function on the doc this was read from,
+    /// guarded by its hash, so what this shows is what the place lands. `Err` says why the verb
+    /// would refuse it.
+    pub fn preview(
+        &self,
+        index: usize,
+        at: [usize; 2],
+        span: Option<[usize; 2]>,
+    ) -> Result<Placement, String> {
+        place(&self.surface, &self.boundary, index, at, span)
     }
 
     /// The write that makes `action` on the doc, or why none is made.
@@ -129,21 +170,26 @@ impl EditList {
                 action,
             });
         }
-        if let Action::Place { .. } = action {
-            return Err(
-                "a control is placed on the grid only once the surface doc exists".to_string(),
-            );
-        }
         let before = self.controls();
+        let append = |control: SurfaceControl| Action::Set {
+            index: None,
+            control: Box::new(control),
+        };
+        if let Action::Place { index, at, span } = action {
+            // The generated panel is written as it is, then the control placed on it.
+            self.preview(index, at, span)?;
+            let mut actions: Vec<Action> = before.into_iter().map(append).collect();
+            actions.push(action);
+            return Ok(Write::Create {
+                source: self.doc.source.clone(),
+                actions,
+            });
+        }
         let after = surface_edit::applied(before.clone(), &action)
             .ok_or("the panel changed under that edit; try it again")?;
         for control in &after {
             model::resolve(control, &self.boundary)?;
         }
-        let append = |control: SurfaceControl| Action::Set {
-            index: None,
-            control: Box::new(control),
-        };
         let actions = match after.is_empty() {
             false => after.into_iter().map(append).collect(),
             // The verbs write no empty doc in one go: write what was there, then take it away.
@@ -159,16 +205,23 @@ impl EditList {
     }
 }
 
-/// The control a doc holds for `control` of a generated panel: its input and its widget, so the
-/// label, range and resting value keep following the input.
+/// The controls a doc holds for the generated panel, in the order [`Panel::generated`] placed
+/// them: appended in that order, each takes the cell it has on the generated panel. Each keeps
+/// its input and its widget, so the label, range and resting value keep following the input.
 ///
 /// [`Panel::generated`] draws only faders, selectors and keyboards, none of which takes a payload.
-fn written(control: &Control) -> SurfaceControl {
-    SurfaceControl {
-        bind: control.bind.clone(),
-        widget: Some(model::widget_of(&control.kind).to_string()),
-        ..SurfaceControl::default()
-    }
+fn generated(boundary: &Boundary) -> Vec<SurfaceControl> {
+    let panel = Panel::generated(boundary);
+    let mut controls: Vec<&Control> = panel.controls.iter().collect();
+    let position = |bind: &str| boundary.inputs.iter().position(|port| port.name == bind);
+    controls.sort_by_key(|control| position(&control.bind));
+    (controls.into_iter())
+        .map(|control| SurfaceControl {
+            bind: control.bind.clone(),
+            widget: Some(model::widget_of(&control.kind).to_string()),
+            ..SurfaceControl::default()
+        })
+        .collect()
 }
 
 /// The writes edit mode asks the editor to make.
@@ -185,6 +238,16 @@ pub enum Write {
         source: String,
         actions: Vec<Action>,
     },
+}
+
+impl Write {
+    /// The control the write is of, when it is one edit of one control.
+    pub fn row(&self) -> Option<usize> {
+        match self {
+            Self::One { action, .. } => action.row(),
+            Self::Create { .. } => None,
+        }
+    }
 }
 
 /// What a control's text fields hold while they are typed in.
@@ -215,125 +278,90 @@ impl Draft {
 }
 
 /// What edit mode was asked this frame.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Asked {
     Edit(Action),
-    /// A field committed with something no edit can be made of, and why.
-    Refuse(String),
+    /// Something no edit can be made of, the control it was of, if any, and why.
+    Refuse(Option<usize>, String),
 }
 
-/// Draw edit mode over `list`. `drafts` holds one draft per cell; `more` is the cell whose other
-/// keys are shown, if any.
-pub fn panel(
-    ui: &mut egui::Ui,
-    list: &EditList,
-    drafts: &mut [Draft],
-    more: &mut Option<usize>,
-) -> Option<Asked> {
-    let mut asked = None;
-    if !list.doc.exists {
-        ui.weak(
-            "The panel is generated. The first edit writes it as a surface doc, which cannot be \
-             undone.",
-        );
-    }
-    ui.horizontal_wrapped(|ui| {
-        for (at, (cell, draft)) in list.cells.iter().zip(drafts.iter_mut()).enumerate() {
-            let cell_asked = ui.push_id(("edit", at), |ui| self::cell(ui, cell, draft, at, more));
-            asked = asked.take().or(cell_asked.inner);
-        }
-        if let Some(added) = add(ui, &list.unbound) {
-            asked = asked.take().or(Some(Asked::Edit(added)));
-        }
-    });
-    asked
-}
-
-fn cell(
+/// The popup's content for the control at `at`: its label, widget and the keys its widget takes,
+/// each committing as one edit, and its removal. `refused` is why the last edit of it was not
+/// made, shown beside the widget picker. Returns what was asked, and whether a field has focus.
+pub fn content(
     ui: &mut egui::Ui,
     cell: &Cell,
     draft: &mut Draft,
     at: usize,
-    more: &mut Option<usize>,
-) -> Option<Asked> {
+    refused: Option<&str>,
+) -> (Option<Asked>, bool) {
     let mut asked = None;
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                if ui.small_button(REMOVE).on_hover_text("Remove").clicked() {
-                    asked = asked.take().or(Some(Asked::Edit(Action::Remove(at))));
-                }
-            });
-            let shown = Draft::of(&cell.control);
-            let bind = ui.weak(&cell.control.bind);
-            let label = theme::field(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut draft.label)
-                        .id_salt("label")
-                        .desired_width(view::CELL_WIDTH * 1.5),
-                )
-            })
-            .labelled_by(bind.id)
-            .on_hover_text("label");
-            if committed(ui, &label, &mut draft.label, &shown.label) && draft.label != shown.label {
-                let typed = draft.label.trim().to_string();
-                asked = asked.take().or(set(cell, at, |control| {
-                    control.label = (!typed.is_empty()).then_some(typed);
-                }));
-            }
-            let showing = match &cell.resolved {
-                Ok(kind) => model::widget_of(kind),
-                Err(_) => cell.control.widget.as_deref().unwrap_or("?"),
-            };
-            let mut picked = showing.to_string();
-            egui::ComboBox::from_id_salt("widget")
-                .selected_text(showing)
-                .show_ui(ui, |ui| {
-                    for offered in WIDGETS {
-                        ui.selectable_value(&mut picked, offered.to_string(), offered);
-                    }
-                })
-                .response
-                .labelled_by(bind.id)
-                .on_hover_text("widget");
-            if picked != showing {
-                asked = asked
-                    .take()
-                    .or(set(cell, at, |control| pick(control, &picked)));
-            }
-            match &cell.resolved {
-                Ok(kind) => preview(ui, &cell.control, kind),
-                Err(why) => {
-                    ui.colored_label(ui.visuals().warn_fg_color, format!("skipped: {why}"));
-                }
-            }
-            let open = *more == Some(at);
-            if ui
-                .small_button(if open { "less" } else { "more" })
-                .clicked()
-            {
-                *more = (!open).then_some(at);
-            }
-            if open {
-                asked = asked.take().or(keys(ui, cell, draft, &shown, at));
-            }
-        });
-    });
-    asked
+    let mut typing = false;
+    ui.set_max_width(view::CELL_WIDTH * 3.0);
+    let shown = Draft::of(&cell.control);
+    let bind = ui.weak(&cell.control.bind);
+    let label = theme::field(ui, |ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut draft.label)
+                .id_salt("label")
+                .desired_width(view::CELL_WIDTH * 2.5),
+        )
+    })
+    .labelled_by(bind.id)
+    .on_hover_text("label");
+    typing |= label.has_focus();
+    if committed(ui, &label, &mut draft.label, &shown.label) && draft.label != shown.label {
+        let typed = draft.label.trim().to_string();
+        asked = asked.take().or(set(cell, at, |control| {
+            control.label = (!typed.is_empty()).then_some(typed);
+        }));
+    }
+    let showing = match &cell.resolved {
+        Ok(kind) => model::widget_of(kind),
+        Err(_) => cell.control.widget.as_deref().unwrap_or("?"),
+    };
+    ui.weak("widget");
+    let picked = widget_chips(ui, showing);
+    if let Some(why) = refused {
+        ui.colored_label(ui.visuals().error_fg_color, why);
+    }
+    if let Some(picked) = picked {
+        asked = asked
+            .take()
+            .or(set(cell, at, |control| pick(control, picked)));
+    }
+    if let Err(why) = &cell.resolved {
+        ui.colored_label(ui.visuals().warn_fg_color, format!("skipped: {why}"));
+    }
+    let (keyed, focused) = keys(ui, cell, draft, &shown, at);
+    asked = asked.take().or(keyed);
+    typing |= focused;
+    ui.separator();
+    if ui.button("Remove").clicked() {
+        asked = asked.take().or(Some(Asked::Edit(Action::Remove(at))));
+    }
+    (asked, typing)
 }
 
-/// `control`, drawn as `kind`, as the panel draws it, at rest, taking no gesture.
-fn preview(ui: &mut egui::Ui, control: &SurfaceControl, kind: &Kind) {
-    let control = Control {
-        bind: control.bind.clone(),
-        label: (control.label.clone()).unwrap_or_else(|| default_label(&control.bind)),
-        cells: Cells::new([0, 0], [1, 1]),
-        kind: kind.clone(),
-    };
-    let mut setting = Setting::at_rest(&control);
-    let mut low_key = super::DEFAULT_LOW_KEY;
-    ui.add_enabled_ui(false, |ui| {
-        view::draw(ui, &control, &mut setting, false, &mut low_key);
+/// The widget picker's chips, `showing` selected; the one clicked, unless it is `showing`.
+fn widget_chips(ui: &mut egui::Ui, showing: &str) -> Option<&'static str> {
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        // egui draws an idle unselected chip with no frame, and the frame it gains on hover adds
+        // its stroke to the chip's size, so a chip at the wrap edge flips rows under the pointer.
+        // Every chip keeps its frame instead, invisible while idle, so its size never changes.
+        let idle = &mut ui.visuals_mut().widgets.inactive;
+        idle.weak_bg_fill = egui::Color32::TRANSPARENT;
+        idle.bg_stroke.color = egui::Color32::TRANSPARENT;
+        for offered in WIDGETS {
+            let chip =
+                egui::Button::selectable(offered == showing, offered).frame_when_inactive(true);
+            if ui.add(chip).clicked() && offered != showing {
+                picked = Some(offered);
+            }
+        }
     });
+    picked
 }
 
 /// `control` given `widget`, keeping the keys `widget` takes and dropping the rest, with a `note`
@@ -365,25 +393,28 @@ type NumberField = (
     fn(&Draft) -> &str,
 );
 
-/// The fields of the keys the control's widget takes.
+/// The fields of the keys the control's widget takes; what they asked, and whether one has focus.
 fn keys(
     ui: &mut egui::Ui,
     cell: &Cell,
     draft: &mut Draft,
     shown: &Draft,
     at: usize,
-) -> Option<Asked> {
+) -> (Option<Asked>, bool) {
     let mut asked = None;
-    let field = |ui: &mut egui::Ui, name: &str, text: &mut String, was: &str| -> bool {
+    let mut typing = false;
+    let mut field = |ui: &mut egui::Ui, name: &str, text: &mut String, was: &str| -> bool {
         ui.horizontal(|ui| {
-            ui.weak(name);
+            let key = ui.weak(name);
             let field = theme::field(ui, |ui| {
                 ui.add(
                     egui::TextEdit::singleline(text)
                         .id_salt(name)
                         .desired_width(view::CELL_WIDTH),
                 )
-            });
+            })
+            .labelled_by(key.id);
+            typing |= field.has_focus();
             committed(ui, &field, text, was) && text.as_str() != was
         })
         .inner
@@ -420,10 +451,10 @@ fn keys(
         });
         asked = asked.take().or(match edit {
             Ok(edit) => edit,
-            Err(why) => Some(Asked::Refuse(why)),
+            Err(why) => Some(Asked::Refuse(Some(at), why)),
         });
     }
-    asked
+    (asked, typing)
 }
 
 /// What `text` typed into the `name` field sets: nothing for an empty field. `note` and `degree`
@@ -452,8 +483,9 @@ fn set(cell: &Cell, at: usize, change: impl FnOnce(&mut SurfaceControl)) -> Opti
     }))
 }
 
-/// The `+ add` tile: a menu of the inputs no control binds; the edit appending the one picked.
-fn add(ui: &mut egui::Ui, unbound: &[SurfaceControl]) -> Option<Action> {
+/// The `+ add` button: a menu of the inputs no control binds; the edit appending the one picked,
+/// which the server places in the first free cell it fits.
+pub fn add(ui: &mut egui::Ui, unbound: &[SurfaceControl]) -> Option<Action> {
     let mut added = None;
     ui.add_enabled_ui(!unbound.is_empty(), |ui| {
         ui.menu_button("+ add", |ui| {
@@ -473,12 +505,51 @@ fn add(ui: &mut egui::Ui, unbound: &[SurfaceControl]) -> Option<Action> {
     added
 }
 
+/// The controls the panel skips of those `arranged` from the doc, each with why and a button
+/// removing it: they have no cell to drag or right-click.
+pub fn skipped(ui: &mut egui::Ui, arranged: &[Arranged]) -> Option<Asked> {
+    let mut asked = None;
+    for (at, arranged) in arranged.iter().enumerate() {
+        let Err(why) = arranged else { continue };
+        ui.horizontal(|ui| {
+            if ui.small_button(REMOVE).on_hover_text("Remove").clicked() {
+                asked = Some(Asked::Edit(Action::Remove(at)));
+            }
+            ui.colored_label(ui.visuals().warn_fg_color, format!("skipped: {why}"));
+        });
+    }
+    asked
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
+    use reuben_api::surface::Cells;
+
     use super::*;
     use crate::theme;
+
+    #[test]
+    fn a_widget_chip_keeps_its_size_under_the_pointer() {
+        use egui_kittest::kittest::Queryable;
+        use egui_kittest::Harness;
+
+        let mut harness = Harness::builder()
+            .with_size(egui::Vec2::new(190.0, 200.0))
+            .build_ui(|ui| {
+                widget_chips(ui, "radial");
+            });
+        theme::install(&harness.ctx, egui::ThemePreference::Dark);
+        harness.run();
+        let rects = |harness: &Harness| WIDGETS.map(|chip| harness.get_by_label(chip).rect());
+        let idle = rects(&harness);
+        for chip in WIDGETS {
+            harness.get_by_label(chip).hover();
+            harness.run();
+            assert_eq!(rects(&harness), idle, "hovering {chip}");
+        }
+    }
 
     #[test]
     fn the_remove_button_draws_with_the_editors_fonts() {
@@ -523,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn a_place_is_one_write_on_a_doc_and_none_before_there_is_one() {
+    fn a_place_is_one_write_on_a_doc_and_follows_the_creation_before_there_is_one() {
         let place = Action::Place {
             index: 0,
             at: [1, 0],
@@ -542,7 +613,84 @@ mod tests {
             })
         );
         let generated = EditList::new(&view(false, json!([])), &boundary());
-        assert!(generated.write(place).is_err());
+        let Ok(Write::Create { actions, .. }) = generated.write(place.clone()) else {
+            panic!("the doc is created");
+        };
+        let (place_last, appends) = actions.split_last().expect("actions");
+        assert_eq!(*place_last, place);
+        assert_eq!(appends.len(), 3);
+        assert!(appends.iter().all(|action| matches!(
+            action,
+            Action::Set { index: None, control } if control.at.is_none() && control.span.is_none()
+        )));
+        let off_grid = Action::Place {
+            index: 0,
+            at: [4, 0],
+            span: None,
+        };
+        let why = generated.write(off_grid).expect_err("nothing is written");
+        assert!(why.contains("right edge"), "{why}");
+    }
+
+    #[test]
+    fn a_preview_reflows_the_doc_as_the_place_verb_does() {
+        let list = EditList::new(
+            &view(
+                true,
+                json!([
+                    {"control": {"bind": "mode", "at": [0, 0]}},
+                    {"control": {"bind": "cutoff", "at": [1, 0]}},
+                    {"control": {"bind": "mode", "at": [1, 2]}}
+                ]),
+            ),
+            &boundary(),
+        );
+        let placed = list.preview(0, [1, 0], None).expect("a place");
+        let ats: Vec<Option<[usize; 2]>> = placed.doc.controls.iter().map(|c| c.at).collect();
+        assert_eq!(ats, [Some([1, 0]), Some([1, 1]), Some([1, 3])]);
+        assert_eq!(placed.moved.len(), 3);
+        let refused = list.preview(0, [4, 0], None).expect_err("off the grid");
+        assert!(refused.contains("right edge"), "{refused}");
+    }
+
+    #[test]
+    fn the_generated_panels_creation_lays_out_as_the_generated_panel() {
+        // Reading order puts `mode` before `notes`; the boundary lists `notes` first.
+        let boundary: Boundary = serde_json::from_value(json!({
+            "instrument": "synth",
+            "inputs": [
+                {"name": "cutoff", "kind": "value", "min": 20.0, "max": 20000.0},
+                {"name": "notes", "kind": "message"},
+                {"name": "mode", "kind": "enum", "variants": ["lp", "hp"]},
+                {"name": "q", "kind": "value", "min": 0.0, "max": 1.0}
+            ],
+            "outputs": []
+        }))
+        .expect("a boundary");
+        let list = EditList::new(&view(false, json!([])), &boundary);
+        let binds: Vec<&str> = list.cells.iter().map(|c| c.control.bind.as_str()).collect();
+        assert_eq!(
+            binds,
+            ["cutoff", "notes", "mode", "q"],
+            "in the boundary's order"
+        );
+
+        let mut laid: Vec<(String, Cells)> = model::arranged(list.surface(), &boundary)
+            .into_iter()
+            .map(|drawn| {
+                let (control, _) = drawn.expect("drawn");
+                (control.bind, control.cells)
+            })
+            .collect();
+        laid.sort_by_key(|(_, cells)| (cells.row, cells.col));
+        let generated: Vec<(String, Cells)> = (Panel::generated(&boundary).controls.into_iter())
+            .map(|control| (control.bind, control.cells))
+            .collect();
+        assert_eq!(laid, generated);
+        assert!(
+            list.surface().controls.iter().all(|c| c.at.is_some()),
+            "each written where the server puts it"
+        );
     }
 
     #[test]

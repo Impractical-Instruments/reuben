@@ -5,10 +5,10 @@
 use eframe::egui;
 use reuben_agent_tools::names;
 use reuben_api::authoring::{
-    Boundary, PlaceInstrumentSurfaceControl, RemoveInstrumentSurfaceControl,
-    SetInstrumentSurfaceControl, SurfaceView,
+    EditResult, PlaceInstrumentSurfaceControl, Refusal, RemoveInstrumentSurfaceControl,
+    SetInstrumentSurfaceControl,
 };
-use reuben_api::surface::{place, Placement, SurfaceControl, SurfaceDoc, SurfaceKind};
+use reuben_api::surface::{SurfaceControl, SurfaceKind};
 
 use crate::edit::Verb;
 
@@ -23,14 +23,7 @@ pub enum Action {
     },
     Remove(usize),
     /// Put the control at `index` on grid cell `at`, covering `span` or, without one, its
-    /// footprint; what it lands on moves down, as [`preview`] shows.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no gesture asks for a place until the grid takes a drag"
-        )
-    )]
+    /// footprint; what it lands on moves down, as [`place`](reuben_api::surface::place) reflows it.
     Place {
         index: usize,
         at: [usize; 2],
@@ -91,37 +84,27 @@ pub fn verb(
     }
 }
 
-/// The screen doc the server answered `view` for, with the control at `index` placed at `at` as
-/// the place verb places it: the server runs the same function on the same hash-guarded doc, so
-/// what this shows is what a place lands. `Err` says why the verb would refuse it.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "no gesture asks for a place until the grid takes a drag"
-    )
-)]
-pub fn preview(
-    view: &SurfaceView,
-    boundary: &Boundary,
-    index: usize,
-    at: [usize; 2],
-    span: Option<[usize; 2]>,
-) -> Result<Placement, String> {
-    let Some(instrument) = view.instrument.clone().filter(|_| view.exists) else {
-        return Err("there is no surface doc to place a control on".to_string());
+/// Why `result` was not written; `None` when it was.
+pub fn not_written(result: &Result<EditResult, Refusal>) -> Option<String> {
+    let edit = match result {
+        Ok(edit) if edit.written => return None,
+        Ok(edit) => edit,
+        Err(refusal) => return Some(refusal.message.clone()),
     };
-    let doc = SurfaceDoc {
-        instrument,
-        cols: view.cols,
-        controls: view.controls.iter().map(|c| c.control.clone()).collect(),
-    };
-    place(&doc, boundary, index, at, span)
+    let said: Vec<&str> = (edit.report.errors.iter())
+        .chain(&edit.pre_existing)
+        .map(|error| error.message.as_str())
+        .chain(edit.notes.iter().map(String::as_str))
+        .collect();
+    Some(match said.is_empty() {
+        true => "the edit was not written".to_string(),
+        false => said.join("; "),
+    })
 }
 
 /// `controls` with `action` made on them, as the verb would make it on a doc holding them, but for
 /// the `at` the verb gives a control it appends; `None` for an index the verb would refuse as out
-/// of range, and for a place, which needs the doc's grid and inputs: that is [`preview`].
+/// of range, and for a place, which needs the doc's grid and inputs: that is [`place`](reuben_api::surface::place).
 pub fn applied(mut controls: Vec<SurfaceControl>, action: &Action) -> Option<Vec<SurfaceControl>> {
     let len = controls.len();
     match action {
@@ -208,43 +191,5 @@ mod tests {
                 },
             )
         );
-    }
-
-    fn view(controls: serde_json::Value) -> SurfaceView {
-        serde_json::from_value(serde_json::json!({
-            "source": "/lib/surfaces/synth.json",
-            "exists": true,
-            "hash": "h1",
-            "instrument": "synth",
-            "controls": controls,
-        }))
-        .expect("a surface view")
-    }
-
-    fn boundary() -> Boundary {
-        serde_json::from_value(serde_json::json!({
-            "instrument": "synth",
-            "inputs": [
-                {"name": "cutoff", "kind": "value", "min": 20.0, "max": 20000.0, "default": 800.0},
-                {"name": "mode", "kind": "enum", "variants": ["lp", "hp"], "default": "hp"}
-            ],
-            "outputs": []
-        }))
-        .expect("a boundary")
-    }
-
-    #[test]
-    fn a_preview_reflows_the_doc_as_the_place_verb_does() {
-        let view = view(serde_json::json!([
-            {"control": {"bind": "mode", "at": [0, 0]}},
-            {"control": {"bind": "cutoff", "at": [1, 0]}},
-            {"control": {"bind": "mode", "at": [1, 2]}}
-        ]));
-        let placed = preview(&view, &boundary(), 0, [1, 0], None).expect("a place");
-        let ats: Vec<Option<[usize; 2]>> = placed.doc.controls.iter().map(|c| c.at).collect();
-        assert_eq!(ats, [Some([1, 0]), Some([1, 1]), Some([1, 3])]);
-        assert_eq!(placed.moved.len(), 3);
-        let refused = preview(&view, &boundary(), 0, [4, 0], None).expect_err("off the grid");
-        assert!(refused.contains("right edge"), "{refused}");
     }
 }

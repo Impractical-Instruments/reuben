@@ -14,8 +14,9 @@
 //! outside the widget's range — is set to what the control can show and sent again, so the engine
 //! plays what the panel shows.
 //!
-//! Edit mode turns the panel into an editor of its surface doc ([`editing`]): it sends nothing
-//! while on, and asks the editor for each write, which goes through the surface verbs.
+//! Edit mode arranges the panel in place ([`arrange`]) and edits each control's content in a popup
+//! ([`editing`]): it sends nothing while on, and asks the editor for each write, which goes through
+//! the surface verbs.
 //!
 //! Two races remain, both bounded by one Swap:
 //!
@@ -26,6 +27,7 @@
 //! - A send queued on the engine just before an install, and not yet rendered when the install
 //!   lands, is dropped with the retiring Engine, while the panel shows what was sent.
 
+mod arrange;
 mod editing;
 mod model;
 mod view;
@@ -39,6 +41,7 @@ use reuben_api::authoring::{Boundary, DescribeBoundary, DescribeInstrumentSurfac
 use reuben_api::engine::{call_tool, Channel, Event};
 use reuben_api::surface::{SurfaceDoc, SurfaceKind};
 
+use self::arrange::Arranging;
 pub use self::editing::Write;
 use self::editing::{Asked, Draft, EditList};
 use self::model::{Control, Gesture, Kind, Panel};
@@ -211,10 +214,11 @@ pub struct Controls {
     editing: bool,
     /// What each control's fields hold in edit mode, one per control of the list.
     drafts: Vec<Draft>,
-    /// The control whose other keys edit mode shows.
-    more: Option<usize>,
-    /// Why the last field committed in edit mode made no edit, until the next edit.
-    refused: Option<String>,
+    /// The control edit mode's grid holds, and the popup it has open.
+    arranging: Arranging,
+    /// Why the last edit asked in edit mode was not made, and the control it was of, until the
+    /// next edit.
+    refused: Option<(Option<usize>, String)>,
     /// The last edit created the surface doc, which records no undo step.
     created: bool,
     /// The write edit mode asked for this frame, for the editor to make.
@@ -275,7 +279,7 @@ impl Controls {
             stale: false,
             editing: false,
             drafts: Vec::new(),
-            more: None,
+            arranging: Arranging::default(),
             refused: None,
             created: false,
             asked: None,
@@ -372,7 +376,11 @@ impl Controls {
             }
         }
         fresh.editing = self.editing;
-        fresh.more = self.more.filter(|at| *at < fresh.drafts.len());
+        let cells = match &fresh.loaded {
+            Some(Ok(Loaded { list: Ok(list), .. })) => list.cells.as_slice(),
+            _ => &[],
+        };
+        fresh.arranging = std::mem::take(&mut self.arranging).reread(cells);
         fresh.refused = self.refused.take();
         fresh.created = self.created;
         *self = fresh;
@@ -452,10 +460,25 @@ impl Controls {
                             .map(|cell| Draft::of(&cell.control))
                             .collect();
                     }
-                    (self.more, self.refused, self.created) = (None, None, false);
+                    self.arranging = Arranging::default();
+                    (self.refused, self.created) = (None, false);
                 }
                 if let (true, Ok(list)) = (self.editing, &loaded.list) {
                     // Nothing is sent while editing: a re-send owed stays owed until playing again.
+                    let mut asked = None;
+                    ui.horizontal(|ui| {
+                        asked = editing::add(ui, &list.unbound).map(Asked::Edit);
+                        ui.weak(
+                            "Drag a control to place it, its corner to resize it; right-click it \
+                             for its options.",
+                        );
+                    });
+                    if !list.doc.exists {
+                        ui.weak(
+                            "The panel is generated. The first edit writes it as a surface doc, \
+                             which cannot be undone.",
+                        );
+                    }
                     if self.created {
                         ui.colored_label(
                             ui.visuals().warn_fg_color,
@@ -463,27 +486,57 @@ impl Controls {
                              steps back through the edits made before it.",
                         );
                     }
-                    if let Some(why) = &self.refused {
-                        ui.colored_label(ui.visuals().error_fg_color, why);
+                    let popup = self.arranging.popup();
+                    if let Some((row, why)) = &self.refused {
+                        // The popup of the control it was of says it there.
+                        if popup.is_none() || *row != popup {
+                            ui.colored_label(ui.visuals().error_fg_color, why);
+                        }
                     }
-                    let asked = egui::ScrollArea::both()
+                    let arranged = model::arranged(list.surface(), list.boundary());
+                    let played = (&loaded.panel, self.settings.as_slice(), self.low_key);
+                    let on_grid = egui::ScrollArea::both()
                         .auto_shrink(false)
                         .show(ui, |ui| {
-                            editing::panel(ui, list, &mut self.drafts, &mut self.more)
+                            let removed = editing::skipped(ui, &arranged);
+                            let placed =
+                                arrange::grid(ui, list, &arranged, played, &mut self.arranging);
+                            removed.or(placed)
                         })
                         .inner;
+                    let in_popup = arrange::popup(
+                        ui.ctx(),
+                        list,
+                        &mut self.drafts,
+                        &mut self.arranging,
+                        self.refused.as_ref(),
+                    );
+                    // A field of the popup commits as it loses focus, which the click that asked
+                    // for another edit this frame takes from it: the commit is made, and that
+                    // click is not, since one write a frame is all the editor makes.
+                    let asked = in_popup.or(asked).or(on_grid);
                     if let Some(Asked::Edit(Action::Remove(_))) = &asked {
-                        // The cells shift under it, so it would open on another control.
-                        self.more = None;
+                        // The controls after the one taken out shift up under the popup, so it
+                        // closes, dropping what was typed in it as closing it always does.
+                        let open = self.arranging.popup();
+                        if let (Some(cell), Some(draft)) = (
+                            open.and_then(|at| list.cells.get(at)),
+                            open.and_then(|at| self.drafts.get_mut(at)),
+                        ) {
+                            *draft = Draft::of(&cell.control);
+                        }
+                        self.arranging.close_popup();
                     }
-                    let asked = match asked {
-                        Some(Asked::Edit(action)) => list.write(action),
-                        Some(Asked::Refuse(why)) => Err(why),
-                        None => return,
-                    };
                     match asked {
-                        Ok(write) => self.asked = Some(write),
-                        Err(why) => self.refused = Some(why),
+                        Some(Asked::Edit(action)) => {
+                            let row = action.row();
+                            match list.write(action) {
+                                Ok(write) => self.asked = Some(write),
+                                Err(why) => self.refused = Some((row, why)),
+                            }
+                        }
+                        Some(Asked::Refuse(row, why)) => self.refused = Some((row, why)),
+                        None => {}
                     }
                     return;
                 }
@@ -540,21 +593,35 @@ impl Controls {
         Some(view.exists)
     }
 
-    /// Say `why` an edit edit mode asked for was not made, until the next edit.
-    pub fn refuse(&mut self, why: String) {
-        self.refused = Some(why);
-    }
-
-    /// Take in that `write` was made, and whether any of it was `written`. A refusal is the
-    /// session's feedback.
-    pub fn answered(&mut self, write: &Write, written: bool) {
+    /// Take in that `write` was made, whether any of it was `written`, and `why` the last of it
+    /// was not: said, until the next edit, beside the control it was of. The session's feedback
+    /// says it too.
+    pub fn answered(&mut self, write: &Write, written: bool, why: Option<String>) {
         self.created = written && matches!(write, Write::Create { .. });
-        self.refused = None;
+        self.refused = why.map(|why| (write.row(), why));
     }
 
     #[cfg(test)]
     pub fn editing(&self) -> bool {
         self.editing
+    }
+
+    /// The doc's controls' `at`, in doc order, as placing the held control where the pointer aims
+    /// it would leave them; `None` while no place is previewed, `Err` for one the verb refuses.
+    #[cfg(test)]
+    pub fn previewed(&self) -> Option<Result<Vec<Option<[usize; 2]>>, String>> {
+        let preview = self.arranging.preview()?.as_ref();
+        Some(
+            preview
+                .map(|placed| placed.doc.controls.iter().map(|c| c.at).collect())
+                .map_err(String::clone),
+        )
+    }
+
+    /// Whether a control's popup is open.
+    #[cfg(test)]
+    pub fn popup_open(&self) -> bool {
+        self.arranging.popup().is_some()
     }
 
     fn heard(&mut self) {
@@ -1074,7 +1141,7 @@ mod reload_tests {
             stale: false,
             editing: false,
             drafts: Vec::new(),
-            more: None,
+            arranging: Arranging::default(),
             refused: None,
             created: false,
             asked: None,

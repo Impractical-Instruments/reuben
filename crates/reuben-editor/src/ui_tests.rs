@@ -2003,9 +2003,73 @@ fn edit_mode_off(harness: &mut Harness<'_, Editor>) {
     assert!(!harness.state().controls.editing());
 }
 
-/// Type `text` over the label field of the control driving `bind`, and press Enter.
+/// Where the edit-mode overlay of the control driving `bind` is.
+fn overlay(harness: &Harness<'_, Editor>, bind: &str) -> egui::Rect {
+    let suffix = format!("({bind})");
+    harness
+        .get_by(|node| node.label().is_some_and(|l| l.ends_with(&suffix)))
+        .rect()
+}
+
+/// Open the popup of the control driving `bind`, closing any popup open first.
+fn open_popup(harness: &mut Harness<'_, Editor>, bind: &str) {
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    let suffix = format!("({bind})");
+    harness
+        .get_by(|node| node.label().is_some_and(|l| l.ends_with(&suffix)))
+        .click_secondary();
+    harness.run_steps(2);
+    assert!(harness.state().controls.popup_open(), "the popup opened");
+}
+
+/// Remove the control driving `bind` through its popup.
+fn remove(harness: &mut Harness<'_, Editor>, bind: &str) {
+    open_popup(harness, bind);
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Remove")
+        .click();
+    harness.run_steps(4);
+}
+
+/// Pick `widget` in the popup of the control driving `bind`.
+fn pick_widget(harness: &mut Harness<'_, Editor>, bind: &str, widget: &str) {
+    open_popup(harness, bind);
+    harness.get_by_label(widget).click();
+    harness.run_steps(4);
+}
+
+/// Press the pointer at `from` and move it to `to` a step a frame, holding it there.
+fn hold(harness: &mut Harness<'_, Editor>, from: egui::Pos2, to: egui::Pos2) {
+    harness.drag_at(from);
+    harness.run_steps(1);
+    for step in 1..=4 {
+        harness.hover_at(from + (to - from) * (step as f32 / 4.0));
+        harness.run_steps(1);
+    }
+}
+
+/// [`hold`], then let go at `to`.
+fn drag(harness: &mut Harness<'_, Editor>, from: egui::Pos2, to: egui::Pos2) {
+    hold(harness, from, to);
+    harness.drop_at(to);
+    harness.run_steps(4);
+}
+
+/// A control's `at` and `span`, as a surface doc holds them.
+type Layout = (Option<[usize; 2]>, Option<[usize; 2]>);
+
+/// The `at` of every control of `lib/surfaces/ui.json`, and its `span`, in doc order.
+fn cells(scratch: &Scratch) -> Vec<Layout> {
+    let text = std::fs::read_to_string(scratch.path("lib/surfaces/ui.json")).expect("the doc");
+    let doc = reuben_api::surface::SurfaceDoc::parse(&text).expect("the surface doc parses");
+    doc.controls.iter().map(|c| (c.at, c.span)).collect()
+}
+
+/// Type `text` over the label field of the control driving `bind`, in its popup, and press Enter.
 fn relabel(harness: &mut Harness<'_, Editor>, bind: &str, text: &str) {
     use egui::accesskit::Role;
+    open_popup(harness, bind);
     harness.get_by_role_and_label(Role::TextInput, bind).focus();
     harness.run_steps(2);
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -2096,7 +2160,7 @@ fn relabelling_and_removing_are_each_an_undo_step() {
             .map(|c| c.0)
             .collect()
     };
-    click_nth(&mut harness, "×", 2);
+    remove(&mut harness, "notes");
     assert_eq!(binds(&scratch), ["gain", "mode"]);
     undo(&mut harness, "Undo");
     assert_eq!(binds(&scratch), ["gain", "mode", "notes"]);
@@ -2114,8 +2178,8 @@ fn add_lists_only_the_inputs_no_control_binds_and_appends_the_one_picked() {
     let top = three_inputs(&scratch);
     let mut harness = harness(editor(&top, &config));
     edit_mode(&mut harness);
-    click_nth(&mut harness, "×", 2);
-    click_nth(&mut harness, "×", 0);
+    remove(&mut harness, "notes");
+    remove(&mut harness, "gain");
     assert_eq!(
         screen_doc(&scratch),
         Some(vec![control("mode", None, Some("selector"))])
@@ -2143,8 +2207,6 @@ fn add_lists_only_the_inputs_no_control_binds_and_appends_the_one_picked() {
 
 #[test]
 fn a_widget_that_cannot_drive_its_input_is_refused_and_the_doc_left_as_it_is() {
-    use egui::accesskit::Role;
-
     let scratch = Scratch::new("ui_surface_refused_widget");
     let config = TempConfig::new();
     let top = three_inputs(&scratch);
@@ -2154,14 +2216,7 @@ fn a_widget_that_cannot_drive_its_input_is_refused_and_the_doc_left_as_it_is() {
     let before = std::fs::read_to_string(scratch.path("lib/surfaces/ui.json")).expect("created");
     let written = crate::edit::test_support::writes();
 
-    harness
-        .get_by_role_and_label(Role::ComboBox, "gain")
-        .click();
-    harness.run_steps(2);
-    harness
-        .get_by_role_and_label(Role::Button, "chord-button")
-        .click();
-    harness.run_steps(4);
+    pick_widget(&mut harness, "gain", "chord-button");
 
     let after = std::fs::read_to_string(scratch.path("lib/surfaces/ui.json")).expect("still there");
     assert_eq!(after, before);
@@ -2250,8 +2305,6 @@ fn in_edit_mode_nothing_is_sent() {
 
 #[test]
 fn a_creation_holding_a_refused_widget_writes_nothing() {
-    use egui::accesskit::Role;
-
     let scratch = Scratch::new("ui_surface_refused_creation");
     let config = TempConfig::new();
     let top = three_inputs(&scratch);
@@ -2259,12 +2312,7 @@ fn a_creation_holding_a_refused_widget_writes_nothing() {
     edit_mode(&mut harness);
     let written = crate::edit::test_support::writes();
 
-    harness
-        .get_by_role_and_label(Role::ComboBox, "notes")
-        .click();
-    harness.run_steps(2);
-    harness.get_by_role_and_label(Role::Button, "fader").click();
-    harness.run_steps(4);
+    pick_widget(&mut harness, "notes", "fader");
 
     assert_eq!(
         screen_doc(&scratch),
@@ -2273,6 +2321,362 @@ fn a_creation_holding_a_refused_widget_writes_nothing() {
     );
     assert_eq!(crate::edit::test_support::writes(), written);
     assert!(harness.query_by_label_contains("cannot drive").is_some());
+}
+
+/// Close the popup, if one is open.
+fn close_popup(harness: &mut Harness<'_, Editor>) {
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert!(!harness.state().controls.popup_open());
+}
+
+/// [`three_inputs`] in edit mode, its surface doc created by relabelling `gain` and no popup open.
+/// On the grid `gain` covers cells 0,0 and 0,1, `mode` is at 1,0 and `notes` spans row 2.
+fn created(scratch: &Scratch, config: &TempConfig) -> Harness<'static, Editor> {
+    let top = three_inputs(scratch);
+    let mut harness = harness(editor(&top, config));
+    edit_mode(&mut harness);
+    relabel(&mut harness, "gain", "Level");
+    close_popup(&mut harness);
+    assert_eq!(
+        cells(scratch),
+        [
+            (Some([0, 0]), None),
+            (Some([1, 0]), None),
+            (Some([0, 2]), None)
+        ]
+    );
+    harness
+}
+
+/// How far apart, in points, two neighbouring grid columns are.
+fn column(harness: &Harness<'_, Editor>) -> f32 {
+    overlay(harness, "mode").left() - overlay(harness, "gain").left()
+}
+
+#[test]
+fn a_drop_on_free_cells_is_one_place_and_one_undo_step() {
+    let scratch = Scratch::new("ui_surface_drop_free");
+    let config = TempConfig::new();
+    let mut harness = created(&scratch, &config);
+    let before = cells(&scratch);
+    let written = crate::edit::test_support::writes();
+
+    let gain = overlay(&harness, "gain").center();
+    let step = column(&harness);
+    drag(&mut harness, gain, gain + egui::vec2(2.0 * step, 0.0));
+
+    assert_eq!(crate::edit::test_support::writes(), written + 1);
+    let after = cells(&scratch);
+    assert_eq!(after[0], (Some([2, 0]), None));
+    assert_eq!(after[1..], before[1..], "nothing else moved");
+    undo(&mut harness, "Undo");
+    assert_eq!(cells(&scratch), before);
+}
+
+#[test]
+fn a_held_control_previews_exactly_what_its_drop_writes() {
+    let scratch = Scratch::new("ui_surface_preview");
+    let config = TempConfig::new();
+    let mut harness = created(&scratch, &config);
+    let written = crate::edit::test_support::writes();
+
+    // `gain` dropped onto `mode`, which is pushed down, and pushes `notes` down in turn.
+    let from = overlay(&harness, "gain").center();
+    let onto = overlay(&harness, "mode").center();
+    hold(&mut harness, from, onto);
+    let previewed = (harness.state().controls.previewed())
+        .expect("a place is previewed")
+        .expect("the place is one the verb makes");
+    assert_eq!(
+        crate::edit::test_support::writes(),
+        written,
+        "nothing is written while held"
+    );
+    assert_eq!(previewed[0], Some([1, 0]));
+    assert!(
+        previewed[1].is_some_and(|[_, row]| row >= 2),
+        "{previewed:?}"
+    );
+    harness.drop_at(onto);
+    harness.run_steps(4);
+
+    assert_eq!(crate::edit::test_support::writes(), written + 1);
+    let landed: Vec<Option<[usize; 2]>> = cells(&scratch).iter().map(|c| c.0).collect();
+    assert_eq!(landed, previewed);
+    assert!(harness.state().controls.previewed().is_none());
+}
+
+#[test]
+fn dragging_a_corner_resizes_the_control_as_one_place() {
+    let scratch = Scratch::new("ui_surface_resize");
+    let config = TempConfig::new();
+    let mut harness = created(&scratch, &config);
+    let written = crate::edit::test_support::writes();
+
+    let corner = overlay(&harness, "mode").right_bottom() - egui::vec2(3.0, 3.0);
+    let step = column(&harness);
+    drag(&mut harness, corner, corner + egui::vec2(step, 0.0));
+
+    assert_eq!(crate::edit::test_support::writes(), written + 1);
+    assert_eq!(cells(&scratch)[1], (Some([1, 0]), Some([2, 1])));
+}
+
+#[test]
+fn a_first_drop_on_the_generated_panel_writes_it_with_the_control_placed() {
+    let scratch = Scratch::new("ui_surface_first_drop");
+    let config = TempConfig::new();
+    let top = three_inputs(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    edit_mode(&mut harness);
+    let written = crate::edit::test_support::writes();
+
+    let gain = overlay(&harness, "gain").center();
+    let step = column(&harness);
+    drag(&mut harness, gain, gain + egui::vec2(2.0 * step, 0.0));
+
+    assert_eq!(
+        screen_doc(&scratch),
+        Some(vec![
+            control("gain", None, Some("fader")),
+            control("mode", None, Some("selector")),
+            control("notes", None, Some("keyboard")),
+        ])
+    );
+    assert_eq!(
+        crate::edit::test_support::writes(),
+        written + 4,
+        "the generated panel's three controls, then the place"
+    );
+    let ats: Vec<Option<[usize; 2]>> = cells(&scratch).iter().map(|c| c.0).collect();
+    assert_eq!(ats, [Some([2, 0]), Some([1, 0]), Some([0, 2])]);
+    assert!(
+        !undo_steps(&harness),
+        "creating the doc is not an undo step"
+    );
+}
+
+#[test]
+fn each_popup_field_commits_as_one_set() {
+    use egui::accesskit::Role;
+
+    let scratch = Scratch::new("ui_surface_popup_fields");
+    let config = TempConfig::new();
+    let mut harness = created(&scratch, &config);
+    let written = crate::edit::test_support::writes();
+
+    relabel(&mut harness, "gain", "Louder");
+    assert_eq!(crate::edit::test_support::writes(), written + 1);
+    assert_eq!(
+        screen_doc(&scratch).expect("the doc")[0],
+        control("gain", Some("Louder"), Some("fader"))
+    );
+
+    assert!(
+        harness.state().controls.popup_open(),
+        "it stays open past a commit"
+    );
+    harness
+        .get_by_role_and_label(Role::TextInput, "min")
+        .focus();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(Role::TextInput, "min")
+        .type_text("0.25");
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(4);
+    assert_eq!(crate::edit::test_support::writes(), written + 2);
+    let text = std::fs::read_to_string(scratch.path("lib/surfaces/ui.json")).expect("the doc");
+    let doc = reuben_api::surface::SurfaceDoc::parse(&text).expect("it parses");
+    assert_eq!(doc.controls[0].min, Some(0.25));
+    assert_eq!(
+        doc.controls[0].at,
+        Some([0, 0]),
+        "a set leaves the layout alone"
+    );
+
+    pick_widget(&mut harness, "gain", "radial");
+    assert_eq!(crate::edit::test_support::writes(), written + 3);
+    assert_eq!(
+        screen_doc(&scratch).expect("the doc")[0],
+        control("gain", Some("Louder"), Some("radial"))
+    );
+}
+
+#[test]
+fn a_widget_whose_footprint_does_not_fit_is_refused_beside_the_picker() {
+    let scratch = Scratch::new("ui_surface_popup_refusal");
+    let config = TempConfig::new();
+    let mut harness = created(&scratch, &config);
+    // `gain` as a knob covers one cell, and `mode` is put in the one below it.
+    pick_widget(&mut harness, "gain", "radial");
+    close_popup(&mut harness);
+    let mode = overlay(&harness, "mode").center();
+    // `notes` is two rows below `mode`.
+    let row = (overlay(&harness, "notes").top() - overlay(&harness, "mode").top()) / 2.0;
+    let step = column(&harness);
+    drag(&mut harness, mode, mode + egui::vec2(-step, row));
+    let before = cells(&scratch);
+    assert_eq!(before[1].0, Some([0, 1]));
+    let written = crate::edit::test_support::writes();
+
+    // A fader is two cells tall, and the one below `gain` is taken.
+    pick_widget(&mut harness, "gain", "fader");
+
+    assert_eq!(crate::edit::test_support::writes(), written);
+    assert_eq!(cells(&scratch), before);
+    assert!(harness.state().controls.popup_open());
+    let picker = harness.get_by_label("fader").rect();
+    let remove = harness.get_by_label("Remove").rect();
+    // The session's feedback in the top bar says it too.
+    let said: Vec<egui::Rect> = (harness.get_all_by_label_contains("no place on the grid"))
+        .map(|node| node.rect())
+        .collect();
+    assert!(
+        (said.iter()).any(|said| picker.bottom() <= said.top() && said.bottom() <= remove.top()),
+        "the refusal is said in the popup, under the picker: {said:?}, {picker:?}, {remove:?}"
+    );
+}
+
+#[test]
+fn the_popup_stays_open_while_typed_in_and_closes_on_escape_or_a_click_away() {
+    use egui::accesskit::Role;
+
+    let scratch = Scratch::new("ui_surface_popup_focus");
+    let config = TempConfig::new();
+    let mut harness = created(&scratch, &config);
+    let away = harness.get_by_label("CONTROLS").rect().center();
+    let click_away = |harness: &mut Harness<'_, Editor>| {
+        harness.drag_at(away);
+        harness.run_steps(1);
+        harness.drop_at(away);
+        harness.run_steps(4);
+    };
+
+    open_popup(&mut harness, "gain");
+    harness
+        .get_by_role_and_label(Role::TextInput, "gain")
+        .focus();
+    harness.run_steps(2);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(Role::TextInput, "gain")
+        .type_text("Typed");
+    harness.run_steps(2);
+    click_away(&mut harness);
+    assert!(
+        harness.state().controls.popup_open(),
+        "a click away while typing leaves it open"
+    );
+    assert_eq!(
+        screen_doc(&scratch).expect("the doc")[0].1.as_deref(),
+        Some("Typed"),
+        "and commits what was typed"
+    );
+    click_away(&mut harness);
+    assert!(
+        !harness.state().controls.popup_open(),
+        "with nothing typed in, it closes"
+    );
+
+    open_popup(&mut harness, "gain");
+    harness
+        .get_by_role_and_label(Role::TextInput, "gain")
+        .focus();
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert!(
+        !harness.state().controls.popup_open(),
+        "Escape closes it, even from a field"
+    );
+}
+
+/// [`three_inputs`] in edit mode over a surface doc whose first control the panel skips, before
+/// a `gain` fader and `mode`; the popup of the fader is open, its label field typed `Typed` into
+/// and still focused. Returns where the skipped control's `×` is.
+fn typing_after_a_skipped_control(
+    scratch: &Scratch,
+    config: &TempConfig,
+) -> (Harness<'static, Editor>, egui::Pos2) {
+    use egui::accesskit::Role;
+
+    let top = three_inputs(scratch);
+    std::fs::create_dir_all(scratch.path("lib/surfaces")).expect("the surfaces directory");
+    std::fs::write(
+        scratch.path("lib/surfaces/ui.json"),
+        r#"{"surface_version": 1, "instrument": "ui", "controls": [
+            {"bind": "gain", "widget": "xy-pad"}, {"bind": "gain"}, {"bind": "mode"}]}"#,
+    )
+    .expect("the doc is written");
+    let mut harness = harness(editor(&top, config));
+    edit_mode(&mut harness);
+    assert!(harness.query_by_label_contains("skipped:").is_some());
+    open_popup(&mut harness, "gain");
+    harness
+        .get_by_role_and_label(Role::TextInput, "gain")
+        .focus();
+    harness.run_steps(2);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run_steps(1);
+    harness
+        .get_by_role_and_label(Role::TextInput, "gain")
+        .type_text("Typed");
+    harness.run_steps(2);
+    let remove = (harness.get_all_by_role_and_label(Role::Button, "×").next())
+        .expect("the skipped control's remove")
+        .rect()
+        .center();
+    (harness, remove)
+}
+
+#[test]
+fn another_client_removing_a_control_before_the_popups_closes_it() {
+    let scratch = Scratch::new("ui_surface_popup_shift");
+    let config = TempConfig::new();
+    let (mut harness, _) = typing_after_a_skipped_control(&scratch, &config);
+    let channel = harness.state().engine.channel().expect("the engine runs");
+    let top = scratch.path("lib/ui.json").display().to_string();
+    let args = json!({"source": top, "surface": "screen", "index": 0});
+    reuben_api::engine::call_tool("remove_instrument_surface_control", &args, &channel)
+        .expect("the remove ran");
+
+    step_until(&mut harness, "closed the popup", |editor| {
+        !editor.controls.popup_open()
+    });
+    assert_eq!(
+        screen_doc(&scratch),
+        Some(vec![
+            control("gain", None, None),
+            control("mode", None, None)
+        ]),
+        "`mode` shifted up into the popup's place"
+    );
+}
+
+#[test]
+fn a_popup_commit_and_a_click_in_the_same_frame_keep_the_commit() {
+    let scratch = Scratch::new("ui_surface_popup_same_frame");
+    let config = TempConfig::new();
+    let (mut harness, remove) = typing_after_a_skipped_control(&scratch, &config);
+
+    // The click's release takes focus from the field, which commits, and clicks the `×`.
+    harness.drag_at(remove);
+    harness.run_steps(1);
+    harness.drop_at(remove);
+    harness.run_steps(4);
+
+    assert_eq!(
+        screen_doc(&scratch),
+        Some(vec![
+            control("gain", None, Some("xy-pad")),
+            control("gain", Some("Typed"), None),
+            control("mode", None, None)
+        ]),
+        "what was typed is written, and the click that took the field's focus is not made"
+    );
 }
 
 #[test]
