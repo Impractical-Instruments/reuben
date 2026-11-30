@@ -47,6 +47,7 @@ use self::editing::{Asked, Draft, EditList};
 use self::model::{Control, Gesture, Kind, Panel};
 use crate::engine::Engine;
 use crate::sends::{self, Replies};
+use crate::surface_edit::Action;
 
 /// The lowest key the on-screen keyboard starts on: C3.
 const DEFAULT_LOW_KEY: u8 = 48;
@@ -375,7 +376,11 @@ impl Controls {
             }
         }
         fresh.editing = self.editing;
-        fresh.arranging = std::mem::take(&mut self.arranging).reread(fresh.drafts.len());
+        let cells = match &fresh.loaded {
+            Some(Ok(Loaded { list: Ok(list), .. })) => list.cells.as_slice(),
+            _ => &[],
+        };
+        fresh.arranging = std::mem::take(&mut self.arranging).reread(cells);
         fresh.refused = self.refused.take();
         fresh.created = self.created;
         *self = fresh;
@@ -506,7 +511,23 @@ impl Controls {
                         &mut self.arranging,
                         self.refused.as_ref(),
                     );
-                    match asked.or(on_grid).or(in_popup) {
+                    // A field of the popup commits as it loses focus, which the click that asked
+                    // for another edit this frame takes from it: the commit is made, and that
+                    // click is not, since one write a frame is all the editor makes.
+                    let asked = in_popup.or(asked).or(on_grid);
+                    if let Some(Asked::Edit(Action::Remove(_))) = &asked {
+                        // The controls after the one taken out shift up under the popup, so it
+                        // closes, dropping what was typed in it as closing it always does.
+                        let open = self.arranging.popup();
+                        if let (Some(cell), Some(draft)) = (
+                            open.and_then(|at| list.cells.get(at)),
+                            open.and_then(|at| self.drafts.get_mut(at)),
+                        ) {
+                            *draft = Draft::of(&cell.control);
+                        }
+                        self.arranging.close_popup();
+                    }
+                    match asked {
                         Some(Asked::Edit(action)) => {
                             let row = action.row();
                             match list.write(action) {

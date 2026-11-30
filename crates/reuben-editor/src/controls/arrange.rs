@@ -9,7 +9,7 @@
 use eframe::egui::{self, Id, Order, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use reuben_api::surface::{Cells, Placement};
 
-use super::editing::{self, Asked, Draft, EditList};
+use super::editing::{self, Asked, Cell, Draft, EditList};
 use super::model::{self, Arranged, Control, Panel};
 use super::view::{self, GRID_CELL};
 use super::Setting;
@@ -41,13 +41,27 @@ impl Arranging {
         self.held.as_ref()?.preview.as_ref()
     }
 
-    /// `self` for a list of `len` controls, read again: a held control is let go, its place
-    /// previewed against a doc no longer there, and a popup of a control past the end is closed.
-    pub fn reread(self, len: usize) -> Self {
+    /// `self` for the list read again, whose controls are `cells`: a held control is let go, its
+    /// place previewed against a doc no longer there, and a popup is closed unless its index still
+    /// holds the control it was opened on. A control taken out before it shifts the rest up, and
+    /// the doc says nothing of which one went, so any list shorter than before closes it too.
+    pub fn reread(self, cells: &[Cell]) -> Self {
+        let popup = self.popup.filter(|popup| {
+            cells.len() >= popup.len
+                && (cells.get(popup.index)).is_some_and(|cell| cell.control.bind == popup.bind)
+        });
         Self {
             held: None,
-            popup: self.popup.filter(|popup| popup.index < len),
+            popup: popup.map(|popup| Popup {
+                len: cells.len(),
+                ..popup
+            }),
         }
+    }
+
+    /// Close the popup: its control is about to be taken out, or shifted under it.
+    pub fn close_popup(&mut self) {
+        self.popup = None;
     }
 }
 
@@ -122,6 +136,9 @@ impl Held {
 #[derive(Debug)]
 struct Popup {
     index: usize,
+    /// The input its control drives, and how many controls the list had, when last read.
+    bind: String,
+    len: usize,
     at: Pos2,
     /// A field of it had focus at the end of the last frame.
     typing: bool,
@@ -137,6 +154,21 @@ fn cell_at(origin: Pos2, pos: Pos2) -> [usize; 2] {
     let cell = ((pos - origin) / GRID_CELL).floor();
     // A negative float saturates to zero.
     [cell.x as usize, cell.y as usize]
+}
+
+/// The first grid cell of `clip` on the grid at `grid`, and the cell past its last each way.
+fn in_view(grid: Rect, clip: Rect) -> ([usize; 2], [usize; 2]) {
+    let shown = grid.intersect(clip);
+    if !shown.is_positive() {
+        return ([0, 0], [0, 0]);
+    }
+    let first = ((shown.min - grid.min) / GRID_CELL).floor();
+    let end = ((shown.max - grid.min) / GRID_CELL).ceil();
+    // A float past `usize::MAX` saturates.
+    (
+        [first.x as usize, first.y as usize],
+        [end.x as usize, end.y as usize],
+    )
 }
 
 /// What the player set `control`, as the doc lays it out now, to on the played panel.
@@ -175,13 +207,15 @@ pub fn grid(
         ui.weak("This panel has no controls.");
     }
     // A row to spare below the lowest control while one is held, to drop it into.
-    let rows = (lowest + usize::from(held_index.is_some())).max(1);
+    let rows = (lowest.saturating_add(usize::from(held_index.is_some()))).max(1);
     let size = Vec2::new(cols as f32 * GRID_CELL.x, rows as f32 * GRID_CELL.y);
     let (grid, _) = ui.allocate_exact_size(size, Sense::hover());
     let scheme = theme::scheme(ui.visuals());
     let faint = Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
-    for row in 0..rows {
-        for col in 0..cols {
+    // `at` and `cols` have no upper bound, so only the cells in view are outlined.
+    let ([first_col, first_row], [end_col, end_row]) = in_view(grid, ui.clip_rect());
+    for row in first_row..end_row.min(rows) {
+        for col in first_col..end_col.min(cols) {
             let cell = Cells::new([col, row], [1, 1]);
             let rect = view::cell_rect(grid.min, cell);
             ui.painter()
@@ -299,9 +333,12 @@ pub fn grid(
         );
     }
     if let Some((index, at)) = opened {
-        if !state.popup.as_ref().is_some_and(|popup| popup.typing) {
+        let typing = state.popup.as_ref().is_some_and(|popup| popup.typing);
+        if let (false, Some(cell)) = (typing, list.cells.get(index)) {
             state.popup = Some(Popup {
                 index,
+                bind: cell.control.bind.clone(),
+                len: list.cells.len(),
                 at,
                 typing: false,
             });
@@ -314,7 +351,7 @@ pub fn grid(
 /// holding `drafts`. `refused` is why the last edit was not made, and the control it was of.
 ///
 /// It stays open while a field has focus. A click away from it closes it only when none had focus
-/// as the click came; Escape always closes it, and so does removing its control.
+/// as the click came; Escape always closes it, and so does removing any control.
 pub fn popup(
     ctx: &egui::Context,
     list: &EditList,
@@ -353,4 +390,69 @@ pub fn popup(
         state.popup = None;
     }
     asked
+}
+
+#[cfg(test)]
+mod tests {
+    use reuben_api::surface::SurfaceControl;
+
+    use super::*;
+
+    fn cells(binds: &[&str]) -> Vec<Cell> {
+        (binds.iter())
+            .map(|bind| Cell {
+                control: SurfaceControl {
+                    bind: bind.to_string(),
+                    ..Default::default()
+                },
+                resolved: Err(String::new()),
+            })
+            .collect()
+    }
+
+    fn open_on(index: usize, list: &[Cell]) -> Arranging {
+        Arranging {
+            held: None,
+            popup: Some(Popup {
+                index,
+                bind: list[index].control.bind.clone(),
+                len: list.len(),
+                at: Pos2::ZERO,
+                typing: true,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_popup_stays_open_only_while_its_index_holds_the_control_it_was_opened_on() {
+        let list = cells(&["gain", "mode", "notes"]);
+        let kept = open_on(1, &list).reread(&list);
+        assert_eq!(kept.popup(), Some(1), "an edit that shifts nothing");
+        let appended = open_on(1, &list).reread(&cells(&["gain", "mode", "notes", "gain"]));
+        assert_eq!(appended.popup(), Some(1));
+
+        let shifted = open_on(1, &list).reread(&cells(&["mode", "notes"]));
+        assert_eq!(shifted.popup(), None, "`notes` shifted up under it");
+        let same_bind =
+            open_on(1, &cells(&["gain", "gain", "gain"])).reread(&cells(&["gain", "gain"]));
+        assert_eq!(
+            same_bind.popup(),
+            None,
+            "the same input, but another control"
+        );
+        let past_the_end = open_on(2, &list).reread(&cells(&["gain", "mode"]));
+        assert_eq!(past_the_end.popup(), None);
+    }
+
+    #[test]
+    fn only_the_cells_in_view_are_outlined() {
+        let grid = Rect::from_min_size(Pos2::ZERO, GRID_CELL * Vec2::new(100_000.0, 1_000_000.0));
+        let clip = Rect::from_min_size(
+            Pos2::new(GRID_CELL.x * 2.5, GRID_CELL.y * 10.0),
+            GRID_CELL * 2.0,
+        );
+        assert_eq!(in_view(grid, clip), ([2, 10], [5, 12]));
+        let away = Rect::from_min_size(Pos2::new(-500.0, -500.0), Vec2::splat(100.0));
+        assert_eq!(in_view(grid, away), ([0, 0], [0, 0]));
+    }
 }
