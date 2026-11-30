@@ -1278,9 +1278,10 @@ fn a_control_with_no_at_keeps_its_cell_across_a_width_change() {
     assert_eq!(laid(&store), was, "no control moved");
     let doc = screen(&store);
     assert_eq!(doc.cols, Some(5));
-    assert!(
-        doc.controls.iter().skip(1).any(|c| c.at.is_some()),
-        "{doc:?}"
+    assert_eq!(ats(&doc), [Some([0, 0]), None, Some([1, 1]), Some([0, 2])]);
+    assert_eq!(
+        result.notes,
+        ["control 2 kept at 1,1", "control 3 kept at 0,2"]
     );
 }
 
