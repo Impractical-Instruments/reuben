@@ -109,7 +109,8 @@ pub struct EngineConfig {
     /// I/O paths adds jitter.
     pub log_osc: bool,
     /// Which swaps arriving over the engine-channel socket are held for the host's user rather than
-    /// installed. `None` holds none, which is `reuben play`.
+    /// installed, and whether a client's close is refused. `None` does neither, which is
+    /// `reuben play`.
     pub swap_hold: Option<SwapHold>,
     /// Reload the open instrument when something outside the engine writes its files. On for
     /// `reuben play`; off for a host whose user decides what plays, since a reload installs without

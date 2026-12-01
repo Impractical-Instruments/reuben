@@ -923,7 +923,7 @@ mod tests {
 
     #[test]
     fn the_engine_started_at_launch_holds_what_the_launch_says() {
-        let hold = reuben_native::engine_channel::SwapHold::new(|_| true);
+        let hold = reuben_native::engine_channel::SwapHold::new(|_| true, || false);
         let (config, _) = started(&["reuben-editor", "instrument.json"], Some(hold));
         assert!(config.expect("an engine starts").swap_hold.is_some());
     }
