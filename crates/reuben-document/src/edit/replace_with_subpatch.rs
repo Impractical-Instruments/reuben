@@ -800,6 +800,7 @@ impl<'a> Swap<'a> {
                     voice: None,
                     patch: Some(self.patch.to_string()),
                     bind: inst.bind.clone(),
+                    slots: Vec::new(),
                     layout: self.doc.nodes[inst.set[0]].layout,
                     control: None,
                 },

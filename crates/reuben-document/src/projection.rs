@@ -1554,6 +1554,12 @@ pub const FIELD_COVERAGE: &[(&str, &str)] = &[
     ("nodes[].voice", "node-zoom, resources-view"),
     ("nodes[].patch", "node-zoom, resources-view"),
     ("nodes[].bind{}", "node-zoom, resources-view"),
+    // A `channel` node's slot list, in chain order, on its zoom; each slot's patch and bind values
+    // are resource uses like a `subpatch`'s.
+    ("nodes[].slots[].patch", "node-zoom, resources-view"),
+    ("nodes[].slots[].inputs{}", "node-zoom"),
+    ("nodes[].slots[].inputs{}.from", "node-zoom"),
+    ("nodes[].slots[].bind{}", "node-zoom, resources-view"),
     (
         "nodes[].layout.x",
         "omit:editor-owned canvas position, no meaning to the engine or the agent",

@@ -28,6 +28,7 @@ crate::operator_census! {
     abs::*,
     add::*,
     ceil::*,
+    channel::{Channel},
     channel_strip::{ChannelStrip},
     chord::{Chord},
     clamp::*,

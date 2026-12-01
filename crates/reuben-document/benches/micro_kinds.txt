@@ -9,6 +9,7 @@ add_i32_value
 ceil_f32_i32_value
 ceil_f32_signal
 ceil_f32_value
+channel
 channel_strip
 chord
 clamp_f32_signal

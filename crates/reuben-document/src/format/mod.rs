@@ -500,6 +500,11 @@ pub struct NodeDoc {
     /// forwarding a bound id through its own `bind` hands the grandchild this document's source.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bind: BTreeMap<String, String>,
+    /// A `channel` node's processors, in chain order: each slot inlines like a `subpatch` under
+    /// `<address>/s<i>`, and the chain ends in the node's `channel_strip`. Only valid on a
+    /// `channel` node; elsewhere it is [`LoadError::UnknownResource`] (slot `slots`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<SlotDoc>,
     /// This node's editor canvas position; editor-owned, see [`Layout`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<Layout>,
@@ -528,6 +533,33 @@ impl NodeDoc {
             ("patch", &self.patch),
         ]
     }
+
+    /// The resource ids a `channel` node's slots name, in slot order. Kept apart from
+    /// [`resource_refs`](Self::resource_refs): that list is one ref per descriptor slot, and a
+    /// channel holds any number of patches.
+    pub fn slot_refs(&self) -> impl Iterator<Item = &str> {
+        self.slots.iter().map(|s| s.patch.as_str())
+    }
+}
+
+/// The type name of the node a [`slots`](NodeDoc::slots) list is valid on.
+pub(crate) const CHANNEL: &str = "channel";
+
+/// One processor in a `channel` node's [`slots`](NodeDoc::slots): a patch inlined as a `subpatch`
+/// would be, with that `subpatch`'s `inputs` literals and `bind`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SlotDoc {
+    /// A logical id into the document's `resources` table naming the processor patch.
+    pub patch: String,
+    /// Literals on the processor's interface inputs, checked and clamped as a `subpatch` node's
+    /// boundary literals are.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<String, InputValue>,
+    /// The processor's resource bindings, as a `subpatch` node's [`bind`](NodeDoc::bind).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bind: BTreeMap<String, String>,
 }
 
 /// One [`NodeDoc::inputs`] value: a wire-ref, a string literal, or a numeric literal.
@@ -2400,6 +2432,15 @@ impl InstrumentDoc {
                     },
                 );
             }
+            if !n.slots.is_empty() && n.type_name != CHANNEL {
+                found.push(
+                    site,
+                    LoadError::UnknownResource {
+                        node: n.address.clone(),
+                        slot: "slots".to_string(),
+                    },
+                );
+            }
             for (slot, provided) in n.resource_refs() {
                 if provided.is_some() && !descriptor.has_resource(slot) {
                     found.push(
@@ -3220,6 +3261,7 @@ impl InstrumentDoc {
                     // children, never the reference
                     patch: None,
                     bind: BTreeMap::new(),
+                    slots: Vec::new(),
                     // A graph carries no canvas position; flattening starts the editor fresh.
                     layout: None,
                     // Presentation lives in a surface doc now, not the graph.

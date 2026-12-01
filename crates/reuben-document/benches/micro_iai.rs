@@ -69,6 +69,7 @@ micro_bench_ops! {
     ceil_to_i32 => "ceil_f32_i32_value",
     ceil => "ceil_f32_signal",
     ceil_value => "ceil_f32_value",
+    channel => "channel",
     channel_strip => "channel_strip",
     chord => "chord",
     clamp => "clamp_f32_signal",
