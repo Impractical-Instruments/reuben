@@ -1,6 +1,7 @@
 //! Drawing the Mixer view, and turning what is done to it into [`Ask`]s.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use eframe::egui;
 use reuben_api::authoring::{
@@ -248,7 +249,13 @@ fn strip(
     asks: &mut Vec<Ask>,
 ) {
     let address = &at.channel.address;
-    label(ui, mixer, at, asks);
+    // The header: the label on the strip's colour, then the colour picked.
+    let fill = tint(at.channel.colour.as_deref()).map(|c| c.gamma_multiply(0.5));
+    egui::Frame::new()
+        .fill(fill.unwrap_or(egui::Color32::TRANSPARENT))
+        .inner_margin(2.0)
+        .show(ui, |ui| label(ui, mixer, at, asks));
+    colour(ui, at, asks);
     ui.horizontal(|ui| {
         ui.weak(address);
         if ui.small_button(format!("Remove {address}")).clicked() {
@@ -306,23 +313,74 @@ fn label(ui: &mut egui::Ui, mixer: &mut MixerView, at: Strip<'_>, asks: &mut Vec
     if !field.has_focus() {
         let typed = mixer.labels.remove(address).unwrap_or_default();
         if field.lost_focus() && typed.trim() != held {
-            let mut channels: BTreeMap<String, ChannelLook> = (at.read.channels.iter())
-                .map(|c| {
-                    let look = ChannelLook {
-                        label: c.label.clone(),
-                        colour: c.colour.clone(),
-                    };
-                    (c.address.clone(), look)
-                })
-                .collect();
             let typed = typed.trim();
-            channels.entry(address.clone()).or_default().label =
-                (!typed.is_empty()).then(|| typed.to_string());
-            asks.push(Ask::Looks {
-                channels,
-                expect: at.read.surface_hash.clone(),
-            });
+            let label = (!typed.is_empty()).then(|| typed.to_string());
+            asks.push(restyled(at, |look| look.label = label));
         }
+    }
+}
+
+/// The strip's colour, picked from [`COLOURS`] and written to the mixer surface.
+fn colour(ui: &mut egui::Ui, at: Strip<'_>, asks: &mut Vec<Ask>) {
+    let held = at.channel.colour.as_deref();
+    let shown = (COLOURS.iter())
+        .find(|(_, hex)| Some(*hex) == held)
+        .map_or(held.unwrap_or("no colour"), |(name, _)| name);
+    let mut picked = None;
+    let combo = egui::ComboBox::from_id_salt(("colour", &at.channel.address))
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(held.is_none(), "no colour").clicked() {
+                picked = Some(None);
+            }
+            for (name, hex) in COLOURS {
+                if ui.selectable_label(held == Some(hex), name).clicked() {
+                    picked = Some(Some(hex.to_string()));
+                }
+            }
+        });
+    name(
+        ui,
+        &combo.response,
+        &format!("colour {}", at.channel.address),
+    );
+    if let Some(colour) = picked.filter(|colour| colour.as_deref() != held) {
+        asks.push(restyled(at, |look| look.colour = colour));
+    }
+}
+
+/// The colours a strip can be given, by name, as the surface spells them.
+const COLOURS: [(&str, &str); 8] = [
+    ("red", "#d04a3c"),
+    ("orange", "#d98a2b"),
+    ("yellow", "#d6c23a"),
+    ("green", "#4a9a4f"),
+    ("teal", "#3a9a96"),
+    ("blue", "#3f6fc4"),
+    ("purple", "#8a54b8"),
+    ("grey", "#888888"),
+];
+
+/// The surface's colour `colour` as one to draw, when it spells one as `#rrggbb`.
+fn tint(colour: Option<&str>) -> Option<egui::Color32> {
+    egui::Color32::from_hex(colour?).ok()
+}
+
+/// The write of every channel's look as the mixer shows it, with this strip's changed by `change`.
+fn restyled(at: Strip<'_>, change: impl FnOnce(&mut ChannelLook)) -> Ask {
+    let mut channels: BTreeMap<String, ChannelLook> = (at.read.channels.iter())
+        .map(|c| {
+            let look = ChannelLook {
+                label: c.label.clone(),
+                colour: c.colour.clone(),
+            };
+            (c.address.clone(), look)
+        })
+        .collect();
+    change(channels.entry(at.channel.address.clone()).or_default());
+    Ask::Looks {
+        channels,
+        expect: at.read.surface_hash.clone(),
     }
 }
 
@@ -399,18 +457,49 @@ fn slots(
             );
         }
     }
+    let index = node.slots.len();
+    let top_source = session.top();
+    let dir = Path::new(top_source).parent().unwrap_or(Path::new(""));
+    // The library's instruments the table does not name yet, each by its source from here.
+    let held = |name: &str| (at.top.resources.iter()).any(|e| e.canonical == name);
+    let library: Vec<(&String, String)> = (mixer.library.iter())
+        .filter(|name| name.as_str() != top_source && !held(name))
+        .filter_map(|name| Some((name, inspector::relative_source(dir, Path::new(name)).ok()?)))
+        .collect();
     let add = ui.menu_button("+ slot", |ui| {
-        if patches.is_empty() {
-            ui.weak("Add a patch to the resources table first.");
-        }
         for entry in &patches {
             if ui.button(&entry.id).on_hover_text(&entry.source).clicked() {
                 asks.push(slot(SlotEdit::Insert {
-                    index: node.slots.len(),
+                    index,
                     patch: entry.id.clone(),
                 }));
                 ui.close();
             }
+        }
+        if !patches.is_empty() && !library.is_empty() {
+            ui.separator();
+        }
+        egui::ScrollArea::vertical()
+            .max_height(240.0)
+            .show(ui, |ui| {
+                for (name, shown) in &library {
+                    if !ui.button(shown).on_hover_text(name.as_str()).clicked() {
+                        continue;
+                    }
+                    ui.close();
+                    match inspector::new_entry(at.top, dir, Path::new(name)) {
+                        Ok((id, patch)) => asks.push(Ask::Edit(MixerEdit::AddProcessor {
+                            channel: address.clone(),
+                            index,
+                            id,
+                            patch,
+                        })),
+                        Err(why) => mixer.notice = Some(why),
+                    }
+                }
+            });
+        if patches.is_empty() && library.is_empty() {
+            ui.weak("The server offers no instrument to play here.");
         }
     });
     name(ui, &add.response, &format!("Add slot to {address}"));

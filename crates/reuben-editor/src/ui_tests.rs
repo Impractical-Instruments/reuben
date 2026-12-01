@@ -4034,3 +4034,120 @@ fn opening_builtin_slot_follows_copy() {
         harness.state_mut().engine.shutdown();
     });
 }
+
+#[test]
+fn a_fresh_mixer_takes_a_library_processor_into_a_slot_in_one_step() {
+    let scratch = Scratch::new("ui_mixer_library_slot");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 0);
+    let lib = top.parent().expect("in the library").to_path_buf();
+    std::fs::create_dir_all(lib.join("patches")).expect("create the patch directory");
+    std::fs::write(lib.join("patches/alpha.json"), processor("alpha")).expect("write the patch");
+    let mut harness = harness(editor(&top, &config));
+
+    harness.get_by_label("new channel address").focus();
+    harness.run_steps(2);
+    harness
+        .get_by_label("new channel address")
+        .type_text("/vox");
+    harness.run_steps(2);
+    harness.get_by_label("Add channel").click();
+    harness.run_steps(4);
+    harness.get_by_label("Add slot to /vox").scroll_to_me();
+    harness.run_steps(20);
+    harness.get_by_label("Add slot to /vox").click();
+    harness.run_steps(2);
+    harness.get_by_label("patches/alpha.json").click();
+    harness.run_steps(4);
+
+    let session = harness.state().session.as_ref().expect("a session");
+    assert_eq!(session.feedback(), None);
+    let read = described(&top);
+    let vox = read
+        .channels
+        .iter()
+        .find(|c| c.address == "/vox")
+        .expect("/vox");
+    assert_eq!(vox.slots, ["alpha"]);
+
+    // The resource and the slot are one step: one undo takes both away.
+    let editor = harness.state_mut();
+    let session = editor.session.as_mut().expect("a session");
+    let engine = &editor.engine;
+    let undone = crate::edit::restore(
+        session,
+        &|| engine.channel(),
+        crate::session::Direction::Undo,
+    );
+    assert!(
+        matches!(undone, crate::edit::Restored::Landed),
+        "{undone:?}"
+    );
+    let read = described(&top);
+    let vox = read
+        .channels
+        .iter()
+        .find(|c| c.address == "/vox")
+        .expect("/vox");
+    assert!(vox.slots.is_empty());
+    let top_read = session.tree().top().read.as_ref().expect("reads");
+    assert!(top_read.resources.is_empty(), "{:?}", top_read.resources);
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn copy_to_editable_of_a_builtin_mixer_lands_in_the_user_library() {
+    use reuben_native::test_support::within;
+
+    let scratch = Scratch::new("ui_mixer_copy_builtin");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    let lib = top.parent().expect("in the library").to_path_buf();
+    let user = scratch.path("user");
+    std::fs::create_dir_all(&user).expect("create the user library");
+    // Taken already, so the copy picks the next free name.
+    std::fs::write(user.join("desk-graph.json"), processor("taken")).expect("write");
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let mut harness = harness(editor_with(&top, &config, |config| EngineConfig {
+            instrument_root: Some(user.clone()),
+            builtin_root: Some(lib.clone()),
+            ..config
+        }));
+
+        harness.get_by_label("Copy to editable graph").click();
+        harness.run_steps(4);
+
+        let editor = harness.state();
+        let session = editor.session.as_ref().expect("a session");
+        let expected = user.join("desk-graph-2.json").display().to_string();
+        assert_eq!(session.top(), expected);
+        assert!(!editor.mixer.shown());
+        assert!(
+            !lib.join("desk-graph.json").exists(),
+            "nothing in the built-ins"
+        );
+        assert!(harness.query_by_label("Add node").is_some());
+        harness.state_mut().engine.shutdown();
+    });
+}
+
+#[test]
+fn recolour_writes_surface_only() {
+    let scratch = Scratch::new("ui_mixer_recolour");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    let mut harness = harness(editor(&top, &config));
+    let before = top_hash(&harness);
+
+    harness.get_by_label("colour /c0").click();
+    harness.run_steps(2);
+    harness.get_by_label("red").click();
+    harness.run_steps(4);
+
+    let session = harness.state().session.as_ref().expect("a session");
+    assert_eq!(session.feedback(), None);
+    assert_eq!(top_hash(&harness), before, "the instrument is not written");
+    let read = described(&top);
+    assert_eq!(read.channels[0].colour.as_deref(), Some("#d04a3c"));
+    harness.state_mut().engine.shutdown();
+}

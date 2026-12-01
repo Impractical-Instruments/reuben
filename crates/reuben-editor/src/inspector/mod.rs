@@ -33,7 +33,7 @@ use crate::feedback::Feedback;
 use crate::sends::{self, Live, Replies};
 use crate::session::Session;
 
-pub(crate) use self::resources::relative_source;
+pub(crate) use self::resources::{new_entry, relative_source};
 pub use self::view::show;
 
 /// The entries of `top`'s resources table a slot can play: its documents.

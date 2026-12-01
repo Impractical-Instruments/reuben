@@ -266,6 +266,16 @@ pub fn relative_source(dir: &Path, picked: &Path) -> Result<String, String> {
     Ok(parts.ok_or_else(unnamed)?.join("/"))
 }
 
+/// The entry a new resource naming `picked` gets in `top`, the document at `dir`: an id made from
+/// the file's name that `top` does not have yet, and its source relative to `dir`.
+pub(crate) fn new_entry(
+    top: &InstrumentStructure,
+    dir: &Path,
+    picked: &Path,
+) -> Result<(String, String), String> {
+    Ok((free_id(top, picked), relative_source(dir, picked)?))
+}
+
 /// The file's name without its extension, as an id `top` does not have: `testvox`, else
 /// `testvox_2`, `testvox_3`, ….
 fn free_id(top: &InstrumentStructure, picked: &Path) -> String {

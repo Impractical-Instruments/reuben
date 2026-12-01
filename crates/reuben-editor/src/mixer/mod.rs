@@ -12,11 +12,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use reuben_agent_tools::names;
 use reuben_api::authoring::{
-    AddMixerChannel, DescribeInstrumentMixerSurface, DescribeMixer, MixerNonconformance,
-    MixerRouteTo, MixerSurfaceView, MixerView as Read, RemoveMixerChannel, SetMixerMainWidth,
-    SetMixerRoute, UnwireMixerPorts, WireMixerPorts,
+    AddInstrumentResource, AddMixerChannel, BatchStep, DescribeInstrumentMixerSurface,
+    DescribeMixer, EditInstrumentBatch, MixerNonconformance, MixerRouteTo, MixerSurfaceView,
+    MixerView as Read, RemoveMixerChannel, SetInstrumentChannelSlot, SetMixerMainWidth,
+    SetMixerRoute, SlotMode, UnwireMixerPorts, WireMixerPorts,
 };
-use reuben_api::engine::{call_tool, Channel, Event};
+use reuben_api::engine::{call_tool, Channel, Event, ListWhat};
 use reuben_api::surface::SurfaceKind;
 use serde::de::DeserializeOwned;
 
@@ -40,6 +41,8 @@ pub struct MixerView {
     holds: Holds,
     /// The label typed into each channel's box, by address, while it is typed into.
     labels: HashMap<String, String>,
+    /// Every instrument the server offers, any of which a slot can play.
+    library: Vec<String>,
     /// The address typed for a channel to add.
     adding: String,
     /// The output and the input picked to wire under "Advanced routing".
@@ -82,6 +85,7 @@ impl MixerView {
             }
         };
         self.surface = Some(surface.source);
+        self.library = (channel.list(ListWhat::Instruments)).unwrap_or_default();
         let read: Result<Read, String> =
             ask(&channel, names::DESCRIBE_MIXER, &DescribeMixer { source });
         self.model = Some(match read {
@@ -183,6 +187,14 @@ pub enum MixerEdit {
         channel: String,
         edit: SlotEdit,
     },
+    /// A resource `id` naming `patch` added, and a slot playing it put at `index`: one batch, so
+    /// one write and one undo step.
+    AddProcessor {
+        channel: String,
+        index: usize,
+        id: String,
+        patch: String,
+    },
 }
 
 impl MixerEdit {
@@ -243,6 +255,37 @@ impl MixerEdit {
                 },
             ),
             MixerEdit::Slot { channel, edit } => edit.verb(source, channel, expect),
+            MixerEdit::AddProcessor {
+                channel,
+                index,
+                id,
+                patch,
+            } => {
+                let steps = vec![
+                    BatchStep::AddInstrumentResource(AddInstrumentResource {
+                        source: source.clone(),
+                        id: id.clone(),
+                        resource_source: patch,
+                        expect: None,
+                    }),
+                    BatchStep::SetInstrumentChannelSlot(SetInstrumentChannelSlot {
+                        source: source.clone(),
+                        channel,
+                        index,
+                        patch: id,
+                        mode: SlotMode::Insert,
+                        expect: None,
+                    }),
+                ];
+                Verb::of(
+                    names::EDIT_INSTRUMENT_BATCH,
+                    &EditInstrumentBatch {
+                        source,
+                        steps,
+                        expect,
+                    },
+                )
+            }
         }
     }
 }

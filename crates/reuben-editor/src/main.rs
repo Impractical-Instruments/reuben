@@ -562,8 +562,10 @@ impl Editor {
         }
     }
 
-    /// Copy the open instrument, a mixer, to an ordinary instrument beside it and open that: the
-    /// first of `<stem>-graph.json`, `<stem>-graph-2.json`, … not already taken.
+    /// Copy the open instrument, a mixer, to an ordinary instrument and open that: beside it, or
+    /// when that directory takes no new instrument (a built-in's), in the first directory the
+    /// server creates instruments in. Named the first of `<stem>-graph.json`,
+    /// `<stem>-graph-2.json`, … not already taken.
     fn copy_to_editable(&mut self, ctx: &egui::Context) {
         let Some(session) = &self.session else {
             return;
@@ -571,36 +573,26 @@ impl Editor {
         let top = session.top().to_string();
         let at = std::path::Path::new(&top);
         let stem = (at.file_stem()).map_or_else(|| "mixer".into(), |s| s.to_string_lossy());
-        let dir = at.parent().unwrap_or(std::path::Path::new(""));
-        let mut why = None;
-        for n in 1..=COPY_NAMES {
-            let name = match n {
-                1 => format!("{stem}-graph.json"),
-                n => format!("{stem}-graph-{n}.json"),
-            };
-            let to = dir.join(name).display().to_string();
-            let args = reuben_api::authoring::CopyInstrumentToEditable {
-                source: top.clone(),
-                to: to.clone(),
-            };
-            let verb = edit::Verb::of(
-                reuben_agent_tools::names::COPY_INSTRUMENT_TO_EDITABLE,
-                &args,
-            );
-            let result = edit::call(&|| self.engine.channel(), verb);
-            match surface_edit::not_written(&result) {
-                None => {
-                    self.open(&to, ctx);
-                    return;
-                }
-                Some(said) if said.contains("already exists") => why = Some(said),
-                Some(said) => {
-                    why = Some(said);
-                    break;
+        let beside = at
+            .parent()
+            .unwrap_or(std::path::Path::new(""))
+            .to_path_buf();
+        let channel = || self.engine.channel();
+        let made = match copy_into(&top, &stem, &beside, &channel) {
+            Err(why) if !why.contains(TAKEN) => {
+                let created = (channel().and_then(|channel| channel.library().ok()))
+                    .and_then(|library| library.dirs.into_iter().next());
+                match created {
+                    Some(dir) => copy_into(&top, &stem, std::path::Path::new(&dir), &channel),
+                    None => Err(why),
                 }
             }
+            made => made,
+        };
+        match made {
+            Ok(to) => self.open(&to, ctx),
+            Err(why) => self.mixer.answered(Some(why)),
         }
-        self.mixer.answered(why);
     }
 
     /// Write the edit the controls panel's edit mode asked for to the open instrument's surface doc.
@@ -842,6 +834,42 @@ fn report_lines(ui: &mut egui::Ui, engine: &Engine, bounded: bool) {
 
 /// How many names "Copy to editable graph" tries for the copy before it gives up.
 const COPY_NAMES: usize = 20;
+
+/// What the server's refusal of a copy onto a document that exists says.
+const TAKEN: &str = "already exists";
+
+/// Have `channel`'s server copy the mixer `top` to an ordinary instrument in `dir`, under the first
+/// of `<stem>-graph.json`, `<stem>-graph-2.json`, … not already taken. The copy's name, or why it
+/// was not made.
+fn copy_into(
+    top: &str,
+    stem: &str,
+    dir: &std::path::Path,
+    channel: &dyn Fn() -> Option<Channel>,
+) -> Result<String, String> {
+    let mut why = String::new();
+    for n in 1..=COPY_NAMES {
+        let name = match n {
+            1 => format!("{stem}-graph.json"),
+            n => format!("{stem}-graph-{n}.json"),
+        };
+        let to = dir.join(name).display().to_string();
+        let args = reuben_api::authoring::CopyInstrumentToEditable {
+            source: top.to_string(),
+            to: to.clone(),
+        };
+        let verb = edit::Verb::of(
+            reuben_agent_tools::names::COPY_INSTRUMENT_TO_EDITABLE,
+            &args,
+        );
+        match surface_edit::not_written(&edit::call(channel, verb)) {
+            None => return Ok(to),
+            Some(said) if said.contains(TAKEN) => why = said,
+            Some(said) => return Err(said),
+        }
+    }
+    Err(why)
+}
 
 /// The side area's opening width. One panel holds every tab, so the width is shared; the MIDI map
 /// table is the widest of them.
