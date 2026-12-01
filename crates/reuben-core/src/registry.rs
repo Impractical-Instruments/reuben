@@ -257,31 +257,6 @@ mod tests {
     // a test.
 
     #[test]
-    fn every_built_in_fits_the_render_path_and_mix16_is_the_widest() {
-        use crate::operator::{MAX_INPUTS, MAX_SIGNAL_OUTPUTS};
-        let r = Registry::builtin();
-        let widest = r.entries().map(|e| e.descriptor.inputs.len()).max();
-        assert_eq!(
-            widest,
-            Some(MAX_INPUTS),
-            "MAX_INPUTS is the widest built-in's width"
-        );
-        assert_eq!(
-            r.get("mix16").map(|e| e.descriptor.inputs.len()),
-            Some(MAX_INPUTS)
-        );
-        for e in r.entries() {
-            let buffers = e
-                .descriptor
-                .outputs
-                .iter()
-                .filter(|p| p.ty.is_buffer())
-                .count();
-            assert!(buffers <= MAX_SIGNAL_OUTPUTS, "{}", e.descriptor.type_name);
-        }
-    }
-
-    #[test]
     fn mix_is_an_alias_of_mix16_that_enumeration_does_not_list() {
         let r = Registry::builtin();
         let (alias, wide) = (r.get("mix").unwrap(), r.get("mix16").unwrap());

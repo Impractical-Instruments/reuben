@@ -64,16 +64,6 @@ impl core::ops::AddAssign for OperatorCounts {
     }
 }
 
-/// The most input ports an Operator may declare. [`Io`] and the render loop hold one entry per
-/// input inline, and a wider Operator would spill them to the heap on the render thread every
-/// segment, so [`Plan::instantiate`](crate::plan::Plan::instantiate) refuses one. The widest
-/// built-in, `mix16`, declares 32.
-pub const MAX_INPUTS: usize = 32;
-
-/// The most [buffer](crate::descriptor::PortType::is_buffer) outputs an Operator may declare, for
-/// the reason [`MAX_INPUTS`] bounds its inputs.
-pub const MAX_SIGNAL_OUTPUTS: usize = 2;
-
 /// The per-call I/O view handed to [`Operator::process`] for one (sub)block.
 ///
 /// All dense slices are exactly [`Io::frames`] samples long; held values are constant for the
