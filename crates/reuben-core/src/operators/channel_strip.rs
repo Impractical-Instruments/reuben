@@ -27,13 +27,19 @@ crate::operator_contract!(ChannelStrip {
                gain: f32_buffer { 0.0..=4.0, default 1.0, "", lin },
                pan:  f32_buffer { 0.0..=1.0, default 0.5, "", lin } },
     outputs: { post_l: f32_buffer, post_r: f32_buffer,
-               main1: f32_buffer,main2: f32_buffer,main3: f32_buffer,main4: f32_buffer,main5: f32_buffer,main6: f32_buffer,main7: f32_buffer,main8: f32_buffer,main9: f32_buffer,main10: f32_buffer,main11: f32_buffer,main12: f32_buffer,main13: f32_buffer,main14: f32_buffer,main15: f32_buffer,main16: f32_buffer },
+               main1: f32_buffer, main2: f32_buffer, main3: f32_buffer, main4: f32_buffer,
+               main5: f32_buffer, main6: f32_buffer, main7: f32_buffer, main8: f32_buffer,
+               main9: f32_buffer, main10: f32_buffer, main11: f32_buffer, main12: f32_buffer,
+               main13: f32_buffer, main14: f32_buffer, main15: f32_buffer, main16: f32_buffer },
     constants: { channels: i32 { 1..=16, default 2 } },
 });
 
 const MAX_CHANNELS: usize = 16;
 
-const MAINS: [crate::operator::Out<crate::operator::form::SignalF32>; MAX_CHANNELS] = [OUT_MAIN1, OUT_MAIN2, OUT_MAIN3, OUT_MAIN4, OUT_MAIN5, OUT_MAIN6, OUT_MAIN7, OUT_MAIN8, OUT_MAIN9, OUT_MAIN10, OUT_MAIN11, OUT_MAIN12, OUT_MAIN13, OUT_MAIN14, OUT_MAIN15, OUT_MAIN16];
+const MAINS: [crate::operator::Out<crate::operator::form::SignalF32>; MAX_CHANNELS] = [
+    OUT_MAIN1, OUT_MAIN2, OUT_MAIN3, OUT_MAIN4, OUT_MAIN5, OUT_MAIN6, OUT_MAIN7, OUT_MAIN8,
+    OUT_MAIN9, OUT_MAIN10, OUT_MAIN11, OUT_MAIN12, OUT_MAIN13, OUT_MAIN14, OUT_MAIN15, OUT_MAIN16,
+];
 
 pub struct ChannelStrip {
     channels: usize,
@@ -55,9 +61,13 @@ impl ChannelStrip {
 /// `(i + 1, sin)`; the second is `None` past the last channel.
 fn spread(p: f32, last: usize) -> (usize, f32, Option<(usize, f32)>) {
     let p = p.clamp(0.0, last as f32);
-    let i = (p as usize).min(last);
+    let i = p as usize;
     let theta = (p - i as f32) * core::f32::consts::FRAC_PI_2;
-    let upper = if i < last { Some((i + 1, Float::sin(theta))) } else { None };
+    let upper = if i < last {
+        Some((i + 1, Float::sin(theta)))
+    } else {
+        None
+    };
     (i, Float::cos(theta), upper)
 }
 
@@ -110,6 +120,7 @@ impl Operator for ChannelStrip {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::descriptor::PortType;
     use crate::op_driver::OpDriver;
 
     const SR: f32 = 48_000.0;
@@ -122,7 +133,9 @@ mod tests {
     }
 
     fn ramp(scale: f32) -> Vec<f32> {
-        (0..N).map(|i| scale * (i as f32 + 1.0) / N as f32).collect()
+        (0..N)
+            .map(|i| scale * (i as f32 + 1.0) / N as f32)
+            .collect()
     }
 
     fn main_of(d: &OpDriver, k: usize) -> Vec<f32> {
@@ -133,7 +146,11 @@ mod tests {
     fn stereo_main_centred_is_passthrough() {
         let (l, r) = (ramp(1.0), ramp(-0.5));
         let mut d = OpDriver::for_type(strip(2), SR);
-        d.set(IN_GAIN, 1.0).set(IN_PAN, 0.5).drive(IN_L, &l).drive(IN_R, &r).render(N);
+        d.set(IN_GAIN, 1.0)
+            .set(IN_PAN, 0.5)
+            .drive(IN_L, &l)
+            .drive(IN_R, &r)
+            .render(N);
         for i in 0..N {
             assert!((main_of(&d, 0)[i] - l[i]).abs() < 1e-6);
             assert!((main_of(&d, 1)[i] - r[i]).abs() < 1e-6);
@@ -147,7 +164,10 @@ mod tests {
     fn post_pair_is_input_times_gain() {
         let (l, r) = (ramp(1.0), ramp(-0.5));
         let mut d = OpDriver::for_type(strip(2), SR);
-        d.set(IN_GAIN, 0.5).drive(IN_L, &l).drive(IN_R, &r).render(N);
+        d.set(IN_GAIN, 0.5)
+            .drive(IN_L, &l)
+            .drive(IN_R, &r)
+            .render(N);
         for i in 0..N {
             assert!((d.output(OUT_POST_L)[i] - 0.5 * l[i]).abs() < 1e-6);
             assert!((d.output(OUT_POST_R)[i] - 0.5 * r[i]).abs() < 1e-6);
@@ -158,7 +178,10 @@ mod tests {
     fn mono_main_sums() {
         let (l, r) = (ramp(1.0), ramp(-0.25));
         let mut d = OpDriver::for_type(strip(1), SR);
-        d.set(IN_GAIN, 1.0).drive(IN_L, &l).drive(IN_R, &r).render(N);
+        d.set(IN_GAIN, 1.0)
+            .drive(IN_L, &l)
+            .drive(IN_R, &r)
+            .render(N);
         for i in 0..N {
             assert!((main_of(&d, 0)[i] - (l[i] + r[i])).abs() < 1e-6);
         }
@@ -171,7 +194,11 @@ mod tests {
     fn pan_edges_are_finite_and_full_level() {
         for pan in [0.0, 1.0] {
             let mut d = OpDriver::for_type(strip(2), SR);
-            d.set(IN_L, 0.6).set(IN_R, 0.0).set(IN_GAIN, 1.0).set(IN_PAN, pan).render(N);
+            d.set(IN_L, 0.6)
+                .set(IN_R, 0.0)
+                .set(IN_GAIN, 1.0)
+                .set(IN_PAN, pan)
+                .render(N);
             assert!(d.outputs().iter().flatten().all(|x| x.is_finite()));
             let (m1, m2) = (main_of(&d, 0)[0], main_of(&d, 1)[0]);
             assert!((m1 * m1 + m2 * m2 - 0.36).abs() < 1e-6, "pan {pan}");
@@ -189,7 +216,11 @@ mod tests {
     fn equal_power_across_sixteen() {
         let pan: Vec<f32> = (0..64).map(|i| i as f32 / 63.0).collect();
         let mut d = OpDriver::for_type(strip(16), SR);
-        d.set(IN_L, 1.0).set(IN_R, 0.0).set(IN_GAIN, 1.0).drive(IN_PAN, &pan).render(64);
+        d.set(IN_L, 1.0)
+            .set(IN_R, 0.0)
+            .set(IN_GAIN, 1.0)
+            .drive(IN_PAN, &pan)
+            .render(64);
         for i in 0..64 {
             let e: f32 = (0..16).map(|k| main_of(&d, k)[i].powi(2)).sum();
             assert!((e - 1.0).abs() < 1e-5, "energy {e} at {i}");
@@ -197,9 +228,54 @@ mod tests {
     }
 
     #[test]
+    fn fresh_strip_uses_the_descriptor_default_channels() {
+        let d = ChannelStrip::descriptor();
+        let i = d.constant_index("channels").expect("channels constant");
+        let PortType::I32 { meta: Some(m) } = &d.constants[i].ty else {
+            panic!("channels is a bounded i32");
+        };
+        assert_eq!(ChannelStrip::new().channels as i32, m.default);
+    }
+
+    #[test]
+    fn right_source_is_equal_power_across_sixteen() {
+        let pan: Vec<f32> = (0..64).map(|i| i as f32 / 63.0).collect();
+        let mut d = OpDriver::for_type(strip(16), SR);
+        d.set(IN_L, 0.0)
+            .set(IN_R, 1.0)
+            .set(IN_GAIN, 1.0)
+            .drive(IN_PAN, &pan)
+            .render(64);
+        for i in 0..64 {
+            let e: f32 = (0..16).map(|k| main_of(&d, k)[i].powi(2)).sum();
+            assert!((e - 1.0).abs() < 1e-5, "energy {e} at {i}");
+        }
+    }
+
+    #[test]
+    fn hard_left_at_sixteen_folds_onto_the_edge() {
+        let mut d = OpDriver::for_type(strip(16), SR);
+        d.set(IN_L, 1.0)
+            .set(IN_R, 1.0)
+            .set(IN_GAIN, 1.0)
+            .set(IN_PAN, 0.0)
+            .render(N);
+        let h = core::f32::consts::FRAC_1_SQRT_2;
+        // L clamps to main1; R sits half way between main1 and main2.
+        assert!((main_of(&d, 0)[0] - (1.0 + h)).abs() < 1e-6);
+        assert!((main_of(&d, 1)[0] - h).abs() < 1e-6);
+        for k in 2..16 {
+            assert!(main_of(&d, k).iter().all(|&x| x == 0.0));
+        }
+    }
+
+    #[test]
     fn outputs_past_channels_are_silent() {
         let mut d = OpDriver::for_type(strip(4), SR);
         d.set(IN_L, 1.0).set(IN_R, 1.0).set(IN_PAN, 0.9).render(N);
+        for k in 2..4 {
+            assert!(main_of(&d, k).iter().any(|&x| x != 0.0), "main{}", k + 1);
+        }
         for k in 4..16 {
             assert!(main_of(&d, k).iter().all(|&x| x == 0.0), "main{}", k + 1);
         }
