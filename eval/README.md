@@ -1,11 +1,10 @@
 # `eval/` — what authoring an instrument costs a model
 
 The perf gate watches what the engine costs the CPU. This watches what the **agent surface** costs a
-model: grounding tokens, repair rounds, and freehand JSON. Built for the
-[#574 map](https://github.com/Impractical-Instruments/reuben/issues/574), whose destination is
-authoring that a small, local model can drive cheaply through every door.
+model: grounding tokens, repair rounds, and freehand JSON. Built so that
+authoring a small, local model can drive cheaply through every door.
 
-Every prototype on that map claims a win against one of three numbers, and none can be *judged*
+Every prototype claims a win against one of three numbers, and none can be *judged*
 until they exist:
 
 | | metric | what moves it |
@@ -47,8 +46,7 @@ the task's document. It is killed when the session ends, however it ends. `REUBE
 
 The gate is **visibility, not a verdict**. A grounding metric that regresses lands as a warning
 annotation and a point on the trend — never a build failure. A gate that FAILs on roster growth
-would encode "the library must not grow", a non-goal
-([#612](https://github.com/Impractical-Instruments/reuben/issues/612)); only two things fail it — a
+would encode "the library must not grow", a non-goal; only two things fail it — a
 reference solution that stops passing (a real engine break) or a metric the harness can't compute. A
 derived **per-tool schema density** (schema bytes ÷ tool count) sits beside the totals so capability
 growth (more tools, flat density) reads differently from bloat (denser schemas, no new tool) — the
@@ -70,8 +68,7 @@ cd eval && python3 -m reuben_eval.live --rung 16gb
 
 ## The tasks
 
-The first four shapes are frozen by
-[#592](https://github.com/Impractical-Instruments/reuben/issues/592); all are bound to committed
+The first four shapes are frozen; all are bound to committed
 `instruments/` fixtures, so the workload moves with the engine:
 
 | task | shape | fixture |
