@@ -441,7 +441,8 @@ pub fn describe_patch(
 /// The face a `channel` node shows, from its slots' boundaries in slot order and its main width
 /// `channels` — the face the loader synthesizes, for a view that describes slots one by one.
 /// Inputs are slot 0's, or `in_l`/`in_r` with no slots, then `gain` and `pan`; outputs are
-/// `post_l`, `post_r`, `main1..main{channels}`, then the last slot's non-audio outputs.
+/// `post_l`, `post_r`, `main1..main{channels}`, then the last slot's non-audio outputs (ranged
+/// signals among them).
 pub(crate) fn channel_boundary(
     registry: &Registry,
     slots: &[PatchBoundary],
@@ -490,8 +491,11 @@ pub(crate) fn channel_boundary(
         face.outputs.push(port(&strip.outputs, &name, &name));
     }
     if let Some(last) = slots.last() {
-        let audio = port_kind(&PortType::F32Buffer);
-        (face.outputs).extend(last.outputs.iter().filter(|p| p.kind != audio).cloned());
+        // A ranged signal is a control, not audio; only an output fed from a ranged port can
+        // declare a range, so `min` is set exactly on those.
+        let signal = port_kind(&PortType::F32Buffer);
+        let audio = |p: &PortInfo| p.kind == signal && p.min.is_none();
+        (face.outputs).extend(last.outputs.iter().filter(|p| !audio(p)).cloned());
         face.dark_outputs = last.dark_outputs.clone();
     }
     face

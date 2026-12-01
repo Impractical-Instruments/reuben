@@ -2849,6 +2849,7 @@ impl InstrumentDoc {
                         ty: p.ty.clone(),
                         node: voicer,
                         port,
+                        ranged: p.meta.is_some(),
                     })
                     .collect(),
                 outputs: (descriptor.outputs.iter().enumerate())
@@ -2857,6 +2858,7 @@ impl InstrumentDoc {
                         ty: p.ty.clone(),
                         node: voicer,
                         port,
+                        ranged: p.meta.is_some(),
                     })
                     .collect(),
                 dark_inputs: BTreeSet::new(),
@@ -2980,12 +2982,13 @@ impl InstrumentDoc {
                     pipe.address = address;
                     let key = graph.nodes.insert(pipe);
                     graph.connect(key, 0, voicer, base + i);
-                    let ty = graph.nodes[key].descriptor.inputs[0].ty.clone();
+                    let inner = &graph.nodes[key].descriptor.inputs[0];
                     face.inputs.push(FacePort {
                         name: name.clone(),
-                        ty,
+                        ty: inner.ty.clone(),
                         node: key,
                         port: 0,
+                        ranged: inner.meta.is_some(),
                     });
                 }
                 if !minted {
@@ -3629,6 +3632,9 @@ struct FacePort {
     ty: PortType,
     node: reuben_core::graph::NodeKey,
     port: usize,
+    /// Whether the inner port declares a numeric range: a ranged signal is a control, which a
+    /// `channel`'s default chain never treats as audio.
+    ranged: bool,
 }
 
 impl BoundaryFace {
@@ -3883,8 +3889,13 @@ enum Audio<'a> {
     Mono(&'a FacePort),
 }
 
+/// Whether `p` is chain audio: a signal with no declared range. A ranged signal is a control.
+fn is_audio(p: &FacePort) -> bool {
+    p.ty.is_buffer() && !p.ranged
+}
+
 fn audio_units(ports: &[FacePort]) -> Vec<Audio<'_>> {
-    let signal: Vec<&FacePort> = ports.iter().filter(|p| p.ty.is_buffer()).collect();
+    let signal: Vec<&FacePort> = ports.iter().filter(|p| is_audio(p)).collect();
     let partner = |p: &FacePort, from: &str, to: &str| {
         let stem = p.name.strip_suffix(from)?;
         (signal.iter().copied()).find(|q| q.name.strip_suffix(to) == Some(stem))
@@ -3900,7 +3911,8 @@ fn audio_units(ports: &[FacePort]) -> Vec<Audio<'_>> {
     units
 }
 
-fn non_audio(ports: &[FacePort]) -> Vec<&FacePort> {
+/// The ports the per-type chain rule takes: every one that is not a signal.
+fn non_signal(ports: &[FacePort]) -> Vec<&FacePort> {
     ports.iter().filter(|p| !p.ty.is_buffer()).collect()
 }
 
@@ -3912,9 +3924,9 @@ fn port_index(ports: &[Port], name: &str) -> usize {
 
 /// The default chain of a `channel` node whose slot faces are `faces`, in slot order, ending in
 /// `strip`. Between two slots, the k-th audio unit out feeds the k-th audio unit in (a mono output
-/// feeds both sides of a pair; a pair feeds a mono input from its left), and for every other type
-/// the k-th output of that type feeds the k-th input of it. The last slot's first audio unit feeds
-/// the strip's `l`/`r`.
+/// feeds both sides of a pair; a pair feeds a mono input from its left), and for every non-signal
+/// type the k-th output of that type feeds the k-th input of it. A ranged signal port is in neither
+/// rule. The last slot's first audio unit feeds the strip's `l`/`r`.
 fn chain_edges(
     faces: &[BoundaryFace],
     strip: NodeKey,
@@ -3950,7 +3962,7 @@ fn chain_edges(
                 }
             }
         }
-        let (outs, ins) = (non_audio(&from.outputs), non_audio(&to.inputs));
+        let (outs, ins) = (non_signal(&from.outputs), non_signal(&to.inputs));
         for (k, out) in outs.iter().enumerate() {
             let nth = outs[..k]
                 .iter()
@@ -3987,7 +3999,7 @@ fn strip_face_name(name: &str) -> bool {
 /// The face of a `channel` node at `node` whose slot faces are `faces` and whose strip is `strip`,
 /// `channels` wide: slot 0's inputs (the strip's `l`/`r` as `in_l`/`in_r` with no slots) plus
 /// `gain` and `pan`; then `post_l`, `post_r`, `main1..main{channels}` and the last slot's
-/// non-audio outputs. A slot face name the strip holds is [`LoadError::ChannelFaceClash`].
+/// non-audio outputs, ranged signals among them. A slot face name the strip holds is [`LoadError::ChannelFaceClash`].
 fn channel_face(
     node: &str,
     faces: &[BoundaryFace],
@@ -4002,6 +4014,7 @@ fn channel_face(
             ty: ports[i].ty.clone(),
             node: strip,
             port: i,
+            ranged: ports[i].meta.is_some(),
         }
     };
     let clash =
@@ -4043,7 +4056,10 @@ fn channel_face(
         face.outputs.push(strip_port(&desc.outputs, &name, &name));
     }
     if let Some(last) = faces.last() {
-        let others: Vec<FacePort> = non_audio(&last.outputs).into_iter().cloned().collect();
+        let others: Vec<FacePort> = (last.outputs.iter())
+            .filter(|p| !is_audio(p))
+            .cloned()
+            .collect();
         clash(faces.len() - 1, &others)?;
         face.outputs.extend(others);
         face.dark_outputs = last.dark_outputs.clone();
@@ -4440,16 +4456,17 @@ fn splice_subpatch(
                      output: bool| {
         let node = key_map[ck];
         let d = &parent.nodes[node].descriptor;
-        let ty = if output {
-            d.outputs[*port].ty.clone()
+        let inner = if output {
+            &d.outputs[*port]
         } else {
-            d.inputs[*port].ty.clone()
+            &d.inputs[*port]
         };
         FacePort {
             name: name.clone(),
-            ty,
+            ty: inner.ty.clone(),
             node,
             port: *port,
+            ranged: inner.meta.is_some(),
         }
     };
     Ok(BoundaryFace {

@@ -111,9 +111,45 @@ const LOOP: &str = r#"{
     "nodes": [ { "type": "channel", "address": "/ch", "slots": [ { "patch": "loop" } ] } ]
 }"#;
 
+/// A processor whose ranged signal input `drive` sorts before its audio `in`.
+const DRIVE: &str = r#"{
+    "format_version": 4,
+    "instrument": "drive",
+    "interface": {
+        "inputs": {
+            "drive": { "type": "f32_buffer", "default": 1.0, "min": 0.0, "max": 4.0 },
+            "in": { "type": "f32_buffer" }
+        },
+        "outputs": { "out": { "from": "/vca.out" } }
+    },
+    "nodes": [
+        { "type": "mul_f32_signal", "address": "/vca",
+          "inputs": { "a": { "from": "/in" }, "b": { "from": "/drive" } } }
+    ]
+}"#;
+
+/// A processor whose ranged signal output `a_level` sorts before its audio `out`.
+const METERED: &str = r#"{
+    "format_version": 4,
+    "instrument": "metered",
+    "interface": {
+        "inputs": {
+            "in": { "type": "f32_buffer" },
+            "level": { "type": "f32_buffer", "default": 0.5, "min": 0.0, "max": 1.0 }
+        },
+        "outputs": { "a_level": { "from": "/level" }, "out": { "from": "/vca.out" } }
+    },
+    "nodes": [
+        { "type": "mul_f32_signal", "address": "/vca",
+          "inputs": { "a": { "from": "/in" }, "b": { "from": "/level" } } }
+    ]
+}"#;
+
 fn library() -> MemoryResolver {
     let mut r = MemoryResolver::new();
     r.insert_text("space.json", SPACE)
+        .insert_text("drive.json", DRIVE)
+        .insert_text("metered.json", METERED)
         .insert_text("notes.json", NOTES)
         .insert_text("widen.json", WIDEN)
         .insert_text("clash.json", CLASH)
@@ -122,6 +158,7 @@ fn library() -> MemoryResolver {
 }
 
 const RESOURCES: &str = r#"{ "space": "space.json", "notes": "notes.json", "widen": "widen.json",
+    "drive": "drive.json", "metered": "metered.json",
     "clash": "clash.json", "loop": "loop.json", "gone": "gone.json" }"#;
 
 /// A document holding `nodes` and `outputs`, with every library patch in its resources.
@@ -511,4 +548,43 @@ fn a_wire_in_a_slot_input_is_refused() {
         )),
         "{errors}"
     );
+}
+
+#[test]
+fn a_ranged_signal_input_is_a_control_the_chain_skips() {
+    let g = loaded(&fed_channel(
+        r#""in": { "from": "/osc.audio" }"#,
+        r#""slots": [ { "patch": "space" }, { "patch": "drive" } ]"#,
+    ))
+    .graph;
+    assert!(
+        feeders(&g, "/ch/s1/drive", 0).is_empty(),
+        "the chain fed `drive`"
+    );
+    assert_eq!(
+        feeders(&g, "/ch/s1/in", 0),
+        [("/ch/s0/verb".to_string(), 0)]
+    );
+}
+
+#[test]
+fn a_ranged_signal_output_is_not_fed_to_the_strip() {
+    let json = doc(
+        r#"{ "type": "oscillator", "address": "/osc" },
+           { "type": "channel", "address": "/ch", "slots": [ { "patch": "metered" } ],
+             "inputs": { "in": { "from": "/osc.audio" } } }"#,
+        r#"{ "m": { "from": "/ch.main1" }, "level": { "from": "/ch.a_level" } }"#,
+    );
+    let g = loaded(&json).graph;
+    let vca = ("/ch/s0/vca".to_string(), 0);
+    assert_eq!(feeders(&g, "/ch/strip", 0), std::slice::from_ref(&vca));
+    assert_eq!(feeders(&g, "/ch/strip", 1), [vca]);
+
+    let reg = Registry::builtin();
+    let normalized = NormalizedDoc::from_json(&json, &reg, None).expect("parse");
+    let read = structure::read(&normalized, &reg, &library());
+    let outputs: Vec<&str> = (read.nodes[1].ports.outputs.iter())
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(outputs, ["post_l", "post_r", "main1", "main2", "a_level"]);
 }
