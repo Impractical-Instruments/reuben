@@ -22,6 +22,13 @@ const BLOCK: usize = 128;
 /// its master gain.
 const SEED: &str = include_str!("../../reuben-document/tests/fixtures/mixer/seed.json");
 
+/// Two channels, `/a` routed into `/bus` and `/bus` to main.
+const ROUTED: &str = include_str!("../../reuben-document/tests/fixtures/mixer/channel-route.json");
+
+/// One channel whose one slot is `meter.json`.
+const METERED: &str = include_str!("../../reuben-document/tests/fixtures/mixer/metered.json");
+const METER: &str = include_str!("../../reuben-document/tests/fixtures/mixer/meter.json");
+
 const SURFACE: &str = r#"{"template":"mixer","surface_version":1,"instrument":"seed",
     "order":[],"channels":{},"advanced":false}"#;
 
@@ -57,6 +64,7 @@ impl Dir {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("surfaces")).unwrap();
         std::fs::write(dir.join("doc.json"), doc).unwrap();
+        std::fs::write(dir.join("meter.json"), METER).unwrap();
         if let Some(surface) = surface {
             std::fs::write(dir.join("surfaces/doc.mixer.json"), surface).unwrap();
         }
@@ -190,4 +198,207 @@ fn mixer_surface_write_commits_without_swap() {
     assert_eq!(written["order"], json!(["/vox"]));
     assert_eq!(written["channels"]["/vox"]["label"], "Vox");
     assert_eq!(written["template"], "mixer");
+}
+
+/// `SEED` with a stray `lfo` at its top level, written by hand.
+fn broken_seed() -> String {
+    let mut doc: Value = serde_json::from_str(SEED).unwrap();
+    (doc["nodes"].as_array_mut().unwrap()).push(json!({"type": "lfo", "address": "/lfo"}));
+    doc.to_string()
+}
+
+fn add_lfo(source: &str) -> Value {
+    json!({"source": source, "address": "/lfo", "type": "lfo"})
+}
+
+fn messages(diags: &Value) -> String {
+    diags.to_string()
+}
+
+#[test]
+fn generic_edit_breaking_mixer_is_refused() {
+    let dir = Dir::new("breaking", SEED, Some(SURFACE));
+    let mut s = Served::open(&dir);
+    let before = std::fs::read_to_string(dir.doc()).unwrap();
+    let events = s.state.subscribe();
+
+    let added = s.call("add_instrument_node", add_lfo(&name(&dir.doc())));
+
+    assert_eq!(added["written"], false, "{added}");
+    let errors = messages(&added["report"]["errors"]);
+    assert!(
+        errors.contains("this instrument is a mixer, and this edit would break it: /lfo:"),
+        "{added}"
+    );
+    assert_eq!(std::fs::read_to_string(dir.doc()).unwrap(), before);
+    assert_eq!(swaps(&drain(&events)), 0);
+}
+
+#[test]
+fn generic_edit_keeping_conformance_is_accepted() {
+    let dir = Dir::new("keeping", ROUTED, Some(SURFACE));
+    let mut s = Served::open(&dir);
+    let events = s.state.subscribe();
+
+    let set = s.call(
+        "set_instrument_input",
+        json!({"source": name(&dir.doc()), "address": "/a", "input": "gain", "value": 0.5}),
+    );
+
+    assert_eq!(set["written"], true, "{set}");
+    assert_eq!(swaps(&drain(&events)), 1);
+}
+
+#[test]
+fn slot_edit_on_mixer_is_accepted() {
+    let dir = Dir::new("slot", METERED, Some(SURFACE));
+    let mut s = Served::open(&dir);
+
+    let removed = s.call(
+        "remove_instrument_channel_slot",
+        json!({"source": name(&dir.doc()), "channel": "/m", "index": 0}),
+    );
+
+    assert_eq!(removed["written"], true, "{removed}");
+}
+
+#[test]
+fn without_mixer_surface_no_check_runs() {
+    let dir = Dir::new("plain", SEED, None);
+    let mut s = Served::open(&dir);
+
+    let added = s.call("add_instrument_node", add_lfo(&name(&dir.doc())));
+
+    assert_eq!(added["written"], true, "{added}");
+}
+
+#[test]
+fn hand_broken_mixer_loads_plays_and_validate_reports() {
+    let dir = Dir::new("hand_broken", &broken_seed(), Some(SURFACE));
+    // It opens and plays: `open` asserts the Swap.
+    let mut s = Served::open(&dir);
+    let source = name(&dir.doc());
+
+    let validated = s.call("validate_instrument", json!({"source": source}));
+    assert_eq!(validated["ok"], false, "{validated}");
+    assert!(
+        messages(&validated["errors"]).contains("/lfo"),
+        "{validated}"
+    );
+
+    let before = std::fs::read_to_string(dir.doc()).unwrap();
+    let renamed = s.call(
+        "set_instrument_name",
+        json!({"source": source, "name": "still-broken"}),
+    );
+    assert_eq!(renamed["written"], false, "{renamed}");
+    assert!(
+        messages(&renamed["pre_existing"]).contains("/lfo"),
+        "{renamed}"
+    );
+    assert_eq!(std::fs::read_to_string(dir.doc()).unwrap(), before);
+
+    // Removing what broke it is the edit that is let through.
+    let fixed = s.call(
+        "remove_instrument_node",
+        json!({"source": source, "address": "/lfo"}),
+    );
+    assert_eq!(fixed["written"], true, "{fixed}");
+}
+
+#[test]
+fn relabel_does_not_check_or_swap() {
+    // A mixer no instrument edit is let through, so a write that passed was never checked.
+    let dir = Dir::new("relabel", &broken_seed(), Some(SURFACE));
+    let mut s = Served::open(&dir);
+    let events = s.state.subscribe();
+    let before = std::fs::read_to_string(dir.doc()).unwrap();
+
+    let set = s.call(
+        "set_instrument_mixer_surface",
+        json!({"source": name(&dir.doc()), "channels": {"/a": {"label": "Lead"}},
+               "order": ["/a"]}),
+    );
+
+    assert_eq!(set["written"], true, "{set}");
+    assert_eq!(swaps(&drain(&events)), 0);
+    assert_eq!(std::fs::read_to_string(dir.doc()).unwrap(), before);
+}
+
+#[test]
+fn describe_mixer_merges_surface_order() {
+    let surface = r##"{"template":"mixer","surface_version":1,"instrument":"channel-route",
+        "order":["/bus","/a"],"channels":{"/a":{"label":"Lead","colour":"#ff8800"}},
+        "advanced":false}"##;
+    let dir = Dir::new("describe", ROUTED, Some(surface));
+    let mut s = Served::open(&dir);
+
+    let mixer = s.call("describe_mixer", json!({"source": name(&dir.doc())}));
+
+    assert_eq!(mixer["width"], 2, "{mixer}");
+    let channels = mixer["channels"].as_array().unwrap();
+    let order: Vec<&str> = channels
+        .iter()
+        .map(|c| c["address"].as_str().unwrap())
+        .collect();
+    assert_eq!(order, ["/bus", "/a"]);
+    assert_eq!(channels[1]["label"], "Lead");
+    assert_eq!(channels[1]["colour"], "#ff8800");
+    assert_eq!(
+        channels[1]["routes"][0],
+        json!({"output": "main", "to": {"kind": "channel", "address": "/bus"}})
+    );
+    assert_eq!(
+        channels[0]["routes"][0],
+        json!({"output": "main", "to": {"kind": "main"}})
+    );
+    assert!(mixer.get("nonconformance").is_none(), "{mixer}");
+}
+
+#[test]
+fn a_batch_is_held_to_the_mixer_by_its_final_document_only() {
+    let dir = Dir::new("batch", SEED, Some(SURFACE));
+    let mut s = Served::open(&dir);
+    let source = name(&dir.doc());
+    let before = std::fs::read_to_string(dir.doc()).unwrap();
+
+    let breaking = s.call(
+        "edit_instrument_batch",
+        json!({"source": source, "steps": [
+            {"verb": "add_instrument_node", "address": "/lfo", "type": "lfo"}]}),
+    );
+    assert_eq!(breaking["written"], false, "{breaking}");
+    assert!(messages(&breaking["report"]["errors"]).contains("/lfo"));
+    assert_eq!(std::fs::read_to_string(dir.doc()).unwrap(), before);
+
+    let passing = s.call(
+        "edit_instrument_batch",
+        json!({"source": source, "steps": [
+            {"verb": "add_instrument_node", "address": "/lfo", "type": "lfo"},
+            {"verb": "remove_instrument_node", "address": "/lfo"},
+            {"verb": "set_instrument_name", "name": "desk"}]}),
+    );
+    assert_eq!(passing["written"], true, "{passing}");
+}
+
+#[test]
+fn an_edit_that_writes_a_child_too_is_held_to_the_mixer() {
+    let dir = Dir::new("encapsulate", SEED, Some(SURFACE));
+    let mut s = Served::open(&dir);
+    let before = std::fs::read_to_string(dir.doc()).unwrap();
+
+    let moved = s.call(
+        "encapsulate_instrument_nodes",
+        json!({"source": name(&dir.doc()), "nodes": ["/sum0_0", "/master0"],
+               "patch_source": name(&dir.0.join("main0.json")), "patch_name": "main0",
+               "address": "/main0"}),
+    );
+
+    assert_eq!(moved["written"], false, "{moved}");
+    assert!(
+        messages(&moved["report"]["errors"]).contains("this edit would break it: /main0:"),
+        "{moved}"
+    );
+    assert_eq!(std::fs::read_to_string(dir.doc()).unwrap(), before);
+    assert!(!dir.0.join("main0.json").exists());
 }

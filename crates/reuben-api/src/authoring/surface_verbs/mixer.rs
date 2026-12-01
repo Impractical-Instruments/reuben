@@ -15,10 +15,10 @@ use super::{diag, locate_any, not_written};
 use crate::resources::{ResolveError, Resources};
 use crate::surface::{mixer_surface_hash, render_mixer_surface, MixerSurface, SurfaceKind};
 
-/// What every refusal of an edit to a mixer surface that does not exist says.
-pub const NO_MIXER_SURFACE: &str = "has no mixer surface to edit";
+/// What every refusal of a mixer read or edit of an instrument with no mixer surface says.
+pub const NO_MIXER_SURFACE: &str = "has no mixer surface";
 
-/// Whether `message` refuses an edit to a mixer surface that does not exist.
+/// Whether `message` refuses a mixer read or edit of an instrument with no mixer surface.
 pub fn is_no_mixer_surface(message: &str) -> bool {
     message.contains(NO_MIXER_SURFACE)
 }
@@ -99,7 +99,7 @@ pub fn set_instrument_mixer_surface(
     let mut doc = match read(&at, resources)? {
         Stored::Missing => {
             return Err(Refusal::new(format!(
-                "`{}` {NO_MIXER_SURFACE}",
+                "`{}` {NO_MIXER_SURFACE} to edit",
                 args.source
             )))
         }

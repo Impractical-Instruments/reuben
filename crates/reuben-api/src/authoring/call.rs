@@ -162,7 +162,8 @@ pub fn named_sources(tool: &str, args: &Value) -> Option<Vec<Named>> {
         | "place_instrument_surface_control"
         | "set_instrument_surface_cols"
         | "describe_instrument_mixer_surface"
-        | "set_instrument_mixer_surface" => document(),
+        | "set_instrument_mixer_surface"
+        | "describe_mixer" => document(),
         _ => return None,
     })
 }
@@ -419,6 +420,7 @@ pub(crate) fn call_across<R: Resources>(
         "set_instrument_surface_cols" => {
             surface_edit!(args, SetInstrumentSurfaceCols, set_instrument_surface_cols)
         }
+        "describe_mixer" => run::<DescribeMixer, _>(args, read, |a| describe_mixer(a, res)),
         "describe_instrument_mixer_surface" => {
             run::<DescribeInstrumentMixerSurface, _>(args, read, |a| {
                 describe_instrument_mixer_surface(a, res)

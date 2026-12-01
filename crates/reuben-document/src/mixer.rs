@@ -15,15 +15,14 @@
 //!   each `in*` is unset or wired from a channel's `main<k+1>` or from another `/sum<k>_<j>.out`,
 //!   no channel is summed twice, and every gain is left at its default.
 //!
-//! The seed a new mixer starts as has no channels: per main channel, an empty `/sum<k>_0` feeding
+//! The seed a new mixer starts as has no channels and no sources: `master` declared `f32`, default
+//! 1 in 0..4 as `mix16`'s gains are, and per main channel an empty `/sum<k>_0` feeding
 //! `/master<k>`, which renders silence. Adding a channel only adds it and wires its `main*` into
 //! the trees, and a tree grows past 16 leaves by wiring a new `/sum<k>_<j>` into a free `in*`.
-//!
-//! The reader only reads, so a hand-made graph of this shape reads as a mixer whatever its names'
-//! history.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::contract::Diag;
 use crate::format::channel::{audio_units, channel_width, Audio, ChannelPort};
 use crate::format::{InstrumentDoc, NormalizedDoc, CHANNEL};
 use crate::introspect::PortInfo;
@@ -120,12 +119,46 @@ pub struct Nonconformance {
     pub why: String,
 }
 
+/// What the refusal of an edit that would leave a mixer unreadable as one says, before its reasons.
+pub const BREAKS_THE_MIXER: &str = "this instrument is a mixer, and this edit would break it";
+
+/// What a validation of a mixer that does not read as one says, before its reasons.
+pub const NOT_A_MIXER: &str = "this instrument has a mixer surface but does not read as a mixer";
+
 impl Nonconformance {
     fn new(at: impl Into<String>, why: impl Into<String>) -> Self {
         Nonconformance {
             at: at.into(),
             why: why.into(),
         }
+    }
+
+    /// The error an edit is refused with for this reason.
+    pub fn refusal(&self) -> Diag {
+        self.diag(BREAKS_THE_MIXER)
+    }
+
+    /// The error a validation reports for this reason.
+    pub fn finding(&self) -> Diag {
+        self.diag(NOT_A_MIXER)
+    }
+
+    fn diag(&self, stem: &str) -> Diag {
+        Diag {
+            node: None,
+            port: None,
+            message: format!("{stem}: {}: {}", self.at, self.why),
+        }
+    }
+
+    /// This reason with `at` read after the node at `from` moved to `to`.
+    pub(crate) fn renamed(self, from: &str, to: &str) -> Self {
+        let at = match self.at.strip_prefix(from) {
+            Some("") => to.to_string(),
+            Some(port) if port.starts_with('.') => format!("{to}{port}"),
+            _ => self.at,
+        };
+        Nonconformance { at, why: self.why }
     }
 }
 

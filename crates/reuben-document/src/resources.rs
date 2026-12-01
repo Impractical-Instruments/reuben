@@ -100,6 +100,16 @@ pub trait ResourceResolver {
         }
         self.write_text(source, text).map(|()| Created::Written)
     }
+
+    /// Whether the host keeps a mixer surface for the document at `source`. While it does, an edit
+    /// is accepted only if the document it leaves still reads as a mixer
+    /// ([`read_mixer`](crate::mixer::read_mixer)). Defaults to `false`: a store that keeps no
+    /// surfaces holds no document to the mixer shape. A resolver that wraps another must hand
+    /// this on, or an edit through it skips the check.
+    fn has_mixer_surface(&self, source: &str) -> bool {
+        let _ = source;
+        false
+    }
 }
 
 /// An in-memory [`ResourceResolver`]: sources are exact map keys, nothing touches a

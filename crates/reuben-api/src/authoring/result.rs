@@ -465,6 +465,89 @@ pub struct MixerSurfaceView {
     pub error: Option<String>,
 }
 
+/// What `describe_mixer` answers: the instrument read as a mixer, its channels in the mixer
+/// surface's order, or every reason it does not read as one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MixerView {
+    /// The instrument's content hash, to pass as `expect` on its next edit.
+    pub hash: String,
+    /// The mixer surface's content hash, to pass as `expect` on its next edit.
+    pub surface_hash: String,
+    /// The number of main channels: the interface outputs `main_0` onward. 0 when the instrument
+    /// does not read as a mixer.
+    pub width: usize,
+    /// Whether the mixer shows advanced routing.
+    pub advanced: bool,
+    /// Each channel: first those the surface orders, in its order, then the rest in document
+    /// order.
+    pub channels: Vec<MixerChannel>,
+    /// Each interface input but `master`, and the channel inputs it feeds.
+    pub sources: Vec<MixerSource>,
+    /// Why the instrument does not read as a mixer, each at a node, `<node>.<input>`, or pipe. While
+    /// any is listed, every edit of the instrument is refused until they are fixed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nonconformance: Vec<MixerNonconformance>,
+}
+
+/// One channel of a mixer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MixerChannel {
+    /// The `channel` node's address.
+    pub address: String,
+    /// The name shown, from the mixer surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The colour shown, from the mixer surface.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<String>,
+    /// Each slot's patch resource id, in chain order.
+    pub slots: Vec<String>,
+    /// Where each output goes: `main`, the strip's audio, first, then each output that is not
+    /// audio.
+    pub routes: Vec<MixerRoute>,
+    /// Whether any route is wired some way other than to main, to one channel, or nowhere.
+    pub custom: bool,
+}
+
+/// Where one channel output goes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MixerRoute {
+    /// `main` for the strip's audio, else the output's name.
+    pub output: String,
+    pub to: MixerRouteTarget,
+}
+
+/// A route's destination.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MixerRouteTarget {
+    /// Summed into every main channel.
+    Main,
+    /// Into the first matching input of the channel at `address`.
+    Channel { address: String },
+    /// Wired to nothing.
+    Nowhere,
+    /// Wired some other way: each input it feeds as `<node>.<input>`, and `main_<k>` for a main
+    /// channel it is summed into.
+    Custom { to: Vec<String> },
+}
+
+/// One source of a mixer: an interface input and the channel inputs it feeds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MixerSource {
+    pub pipe: String,
+    /// Each channel input it feeds, as `<node>.<input>`.
+    pub to: Vec<String>,
+}
+
+/// One reason an instrument does not read as a mixer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MixerNonconformance {
+    /// A node address, `<node>.<input>`, or an interface pipe name.
+    pub at: String,
+    pub why: String,
+}
+
 /// One control of a surface doc and what checking it against the instrument found.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ControlView {

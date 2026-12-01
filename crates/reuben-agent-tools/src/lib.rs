@@ -200,6 +200,13 @@ roster! {
     SET_INSTRUMENT_SURFACE_COLS = "set_instrument_surface_cols", Document,
         authoring_prose::SET_INSTRUMENT_SURFACE_COLS;
 
+    // A mixer: the instrument read as one, and its mixer surface.
+    DESCRIBE_MIXER = "describe_mixer", Document, authoring_prose::DESCRIBE_MIXER;
+    DESCRIBE_INSTRUMENT_MIXER_SURFACE = "describe_instrument_mixer_surface", Document,
+        authoring_prose::DESCRIBE_INSTRUMENT_MIXER_SURFACE;
+    SET_INSTRUMENT_MIXER_SURFACE = "set_instrument_mixer_surface", Document,
+        authoring_prose::SET_INSTRUMENT_MIXER_SURFACE;
+
     // Host-only verbs: served by a host's dispatcher, advertised by no door.
     READ_INSTRUMENT = "read_instrument", Host, authoring_prose::READ_INSTRUMENT;
     READ_INSTRUMENT_TREE = "read_instrument_tree", Host,

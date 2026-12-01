@@ -726,6 +726,10 @@ impl ResourceResolver for Pending<'_> {
     fn canonical(&self, source: &str, referrer: Option<&str>) -> String {
         self.inner.canonical(source, referrer)
     }
+
+    fn has_mixer_surface(&self, source: &str) -> bool {
+        self.inner.has_mixer_surface(source)
+    }
 }
 
 /// `inner` with every sample read as empty: a flattened graph read for what each node names, never

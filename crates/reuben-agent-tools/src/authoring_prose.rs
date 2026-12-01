@@ -223,6 +223,24 @@ pub const SET_INSTRUMENT_SURFACE_COLS: &str =
      write and one undo step. Refused when the doc does not exist, and for a MIDI map, which has \
      no grid.";
 
+// --- mixers ---------------------------------------------------------------------------------------
+
+pub const DESCRIBE_MIXER: &str =
+    "Read an instrument that has a mixer surface as a mixer: its main width, its channels in the \
+     surface's order with their labels, colours, slots and where each output goes (`main`, a \
+     channel, nowhere, or custom), and its source inputs. While it has a mixer surface every edit \
+     of the instrument must leave it a mixer, and is refused otherwise; when it no longer reads as \
+     one, `nonconformance` lists why, and every edit is refused until that is fixed.";
+
+pub const DESCRIBE_INSTRUMENT_MIXER_SURFACE: &str =
+    "Read an instrument's mixer surface: the channel `order`, each channel's `label` and `colour`, \
+     whether `advanced` routing is shown, and the `hash` to pass as `expect`.";
+
+pub const SET_INSTRUMENT_MIXER_SURFACE: &str =
+    "Set a mixer surface's channel `order`, its channels' `label` and `colour`, or `advanced`; each \
+     one given replaces the stored one whole. Presentation only: what plays does not change. \
+     Refused when the instrument has no mixer surface.";
+
 pub const READ_INSTRUMENT: &str = "Read an instrument document back as a projection.";
 
 pub const READ_INSTRUMENT_TREE: &str =

@@ -1034,6 +1034,54 @@ impl ReubenServer {
             self.engine.channel(),
         ))
     }
+
+    #[tool(
+        name = "describe_mixer",
+        output_schema = rmcp::handler::server::tool::schema_for_output::<authoring::MixerView>()
+            .expect("MixerView is an object schema")
+    )]
+    async fn describe_mixer(
+        &self,
+        Parameters(p): Parameters<authoring::DescribeMixer>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::DESCRIBE_MIXER,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(
+        name = "describe_instrument_mixer_surface",
+        output_schema =
+            rmcp::handler::server::tool::schema_for_output::<authoring::MixerSurfaceView>()
+                .expect("MixerSurfaceView is an object schema")
+    )]
+    async fn describe_instrument_mixer_surface(
+        &self,
+        Parameters(p): Parameters<authoring::DescribeInstrumentMixerSurface>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::DESCRIBE_INSTRUMENT_MIXER_SURFACE,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(
+        name = "set_instrument_mixer_surface",
+        output_schema = edit_result_schema()
+    )]
+    async fn set_instrument_mixer_surface(
+        &self,
+        Parameters(p): Parameters<authoring::SetInstrumentMixerSurface>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::SET_INSTRUMENT_MIXER_SURFACE,
+            &p,
+            self.engine.channel(),
+        ))
+    }
 }
 
 /// Write the roster's sentence onto every tool the router carries.

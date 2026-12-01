@@ -36,6 +36,7 @@ use crate::format::{
     PipeDefault, WirePorts, WireTarget, CHANNEL, FORMAT_VERSION, PIPE_INPUT_PORT,
 };
 use crate::introspect::{validate_faulted, Fault};
+use crate::mixer::{read_mixer, Nonconformance};
 use crate::projection::{Projector, Rebased, Scalar, Selection};
 use crate::resources::{Created, ResolveError, ResourceResolver};
 use crate::vocabulary::Section;
@@ -318,7 +319,7 @@ fn finish_at(
     let (mut report, faults) = validate_faulted(&new_json, registry, resolver);
     let mut notes = applied.notes;
     // Only a rejection pays for the second validation; a written edit has nothing to attribute.
-    let pre_existing = match before {
+    let mut pre_existing = match before {
         Some(before) if !report.ok => {
             let (prior, mut found) = validate_faulted(before, registry, resolver);
             for (from, to) in &applied.renamed {
@@ -339,6 +340,28 @@ fn finish_at(
         }
         _ => Vec::new(),
     };
+    if resolver.has_mixer_surface(source) {
+        if let Err(reasons) = read_mixer(&normalized, registry, resolver) {
+            let mut prior: Vec<Nonconformance> = before
+                .and_then(|text| NormalizedDoc::from_json(text, registry, Some(resolver)).ok())
+                .and_then(|doc| read_mixer(&doc, registry, resolver).err())
+                .unwrap_or_default();
+            for (from, to) in &applied.renamed {
+                prior = prior.into_iter().map(|r| r.renamed(from, to)).collect();
+            }
+            for reason in reasons {
+                let diag = reason.refusal();
+                match prior.iter().position(|p| *p == reason) {
+                    Some(i) => {
+                        prior.swap_remove(i);
+                        pre_existing.push(diag);
+                    }
+                    None => report.errors.push(diag),
+                }
+            }
+            report.ok = false;
+        }
+    }
     if report.ok {
         // The text validated is already current, so the renames and strips the parse made reach
         // the caller only from here — on the edit that writes them, and never again.

@@ -1169,6 +1169,14 @@ pub struct DescribeInstrumentMixerSurface {
     pub source: String,
 }
 
+/// Arguments for `describe_mixer`.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DescribeMixer {
+    /// The instrument to read as a mixer: one with a mixer surface (a path for this door).
+    pub source: String,
+}
+
 /// Arguments for `set_instrument_mixer_surface`. Each field given replaces the stored one whole;
 /// one left out keeps it.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]

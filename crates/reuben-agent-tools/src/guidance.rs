@@ -6,8 +6,9 @@
 //! functions, which recognise each refusal by the stem the window exports and write the advice.
 
 use reuben_api::authoring::{
-    is_batch_step_refused, is_cols_at_least_one, is_layout_not_set, is_names_no_control,
-    is_no_doc_to_edit, is_no_grid, is_slot_index_out_of_range, is_too_narrow, Answer, Refusal,
+    is_batch_step_refused, is_breaks_the_mixer, is_cols_at_least_one, is_layout_not_set,
+    is_mixer_holds_no_controls, is_names_no_control, is_no_doc_to_edit, is_no_grid,
+    is_slot_index_out_of_range, is_too_narrow, Answer, Refusal,
 };
 use reuben_api::engine::{
     is_engine_unanswered, is_engine_unreachable, is_no_document_open, is_not_offered, EngineStatus,
@@ -146,6 +147,28 @@ fn read_the_slots() -> String {
     )
 }
 
+/// The advice for an edit that would leave a mixer unreadable as one.
+fn keep_it_a_mixer() -> String {
+    format!(
+        "Edit this instrument through the channel slot verbs (`{}`, `{}`, `{}`, `{}`), or with \
+         edits that leave its top level a mixer, as `{}` describes it.",
+        names::SET_INSTRUMENT_CHANNEL_SLOT,
+        names::REMOVE_INSTRUMENT_CHANNEL_SLOT,
+        names::MOVE_INSTRUMENT_CHANNEL_SLOT,
+        names::SET_INSTRUMENT_CHANNEL_SLOT_INPUT,
+        names::DESCRIBE_MIXER
+    )
+}
+
+/// The advice for a control verb aimed at a mixer surface.
+fn use_the_mixer_surface_verbs() -> String {
+    format!(
+        "Read it with `{}` and edit it with `{}`.",
+        names::DESCRIBE_INSTRUMENT_MIXER_SURFACE,
+        names::SET_INSTRUMENT_MIXER_SURFACE
+    )
+}
+
 /// The advice for a batch refused for one of its steps.
 const RESEND_THE_BATCH: &str =
     "No step was written: correct that step and send the whole batch again.";
@@ -201,6 +224,10 @@ fn advised(message: &str) -> String {
         format!("{message}. {}", read_the_slots())
     } else if is_no_doc_to_edit(message) {
         format!("{message}. {}", create_the_doc())
+    } else if is_breaks_the_mixer(message) {
+        format!("{message}. {}", keep_it_a_mixer())
+    } else if is_mixer_holds_no_controls(message) {
+        format!("{message}. {}", use_the_mixer_surface_verbs())
     } else {
         message.to_string()
     }
@@ -234,7 +261,7 @@ fn created_at(to: &str) -> String {
 }
 
 /// A document verb's answer, whose rejected edit may say there was nothing open to edit: the
-/// advice goes onto each error of its report. An edit that moved a built-in to its copy, or created
+/// advice goes onto each error of its report, and of what it lists as already there. An edit that moved a built-in to its copy, or created
 /// in the user library a document aimed at the built-in one, says where later edits go, in its
 /// notes and its summary.
 pub fn guide_edit(answer: &mut Answer<serde_json::Value>) {
@@ -263,14 +290,13 @@ pub fn guide_edit(answer: &mut Answer<serde_json::Value>) {
         }
         answer.summary = format!("{} — {told}", answer.summary);
     }
-    let errors = answer
-        .output
-        .pointer_mut("/report/errors")
-        .and_then(serde_json::Value::as_array_mut);
-    for error in errors.into_iter().flatten() {
-        if let Some(message) = error.get_mut("message") {
-            if let Some(text) = message.as_str() {
-                *message = serde_json::Value::String(guide_message(text));
+    for pointer in ["/report/errors", "/pre_existing"] {
+        let errors = (answer.output.pointer_mut(pointer)).and_then(serde_json::Value::as_array_mut);
+        for error in errors.into_iter().flatten() {
+            if let Some(message) = error.get_mut("message") {
+                if let Some(text) = message.as_str() {
+                    *message = serde_json::Value::String(guide_message(text));
+                }
             }
         }
     }
