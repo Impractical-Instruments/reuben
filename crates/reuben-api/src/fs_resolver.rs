@@ -333,21 +333,21 @@ impl Resources for FsResolver {
     }
 
     /// Where the doc is, or where the first write creates it, in `canonical`'s spelling: beside the
-    /// instrument's other surface doc when it has one, else in the nearest searched directory
+    /// first of the instrument's other surface docs it has, else in the nearest searched directory
     /// that already has a `surfaces/`, else in a `surfaces/` beside the instrument.
     fn surface_source(&self, instrument: &str, surface: SurfaceKind) -> Option<String> {
         let instrument = PathBuf::from(self.canonical(instrument, None));
         let name = surface_file_name(&instrument, surface)?;
-        let other = match surface {
-            SurfaceKind::Screen => SurfaceKind::Midi,
-            SurfaceKind::Midi => SurfaceKind::Screen,
-        };
         let itself = absolute(instrument.clone());
         let not_itself = |path: PathBuf| (path != itself).then_some(path);
         let path = find_surface(&instrument, surface)
             .or_else(|| {
-                let beside = find_surface(&instrument, other)?;
-                not_itself(beside.parent()?.join(&name))
+                (SurfaceKind::ALL.into_iter())
+                    .filter(|other| *other != surface)
+                    .find_map(|other| {
+                        let beside = find_surface(&instrument, other)?;
+                        not_itself(beside.parent()?.join(&name))
+                    })
             })
             .or_else(|| {
                 surface_search_dirs(&instrument)
@@ -1104,6 +1104,14 @@ mod tests {
     }
 
     #[test]
+    fn mixer_surface_file_name_is_stem_dot_mixer() {
+        assert_eq!(
+            surface_file_name(Path::new("/lib/my.desk.json"), SurfaceKind::Mixer).as_deref(),
+            Some("my.desk.mixer.json")
+        );
+    }
+
+    #[test]
     fn wrappers_forward_surface_source() {
         use crate::authoring::DocumentHistory;
         use crate::staged::Staged;
@@ -1115,7 +1123,7 @@ mod tests {
         let wrapped = DocumentHistory::new(Staged::new(FsResolver::for_instrument(Path::new(
             &instrument,
         ))));
-        for kind in [SurfaceKind::Screen, SurfaceKind::Midi] {
+        for kind in SurfaceKind::ALL {
             let expected = plain.surface_source(&instrument, kind);
             assert!(expected.is_some());
             assert_eq!(wrapped.surface_source(&instrument, kind), expected);

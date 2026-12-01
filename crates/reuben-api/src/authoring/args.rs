@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::surface::{SurfaceControl, SurfaceKind};
+use crate::surface::{ChannelLook, SurfaceControl, SurfaceKind};
 
 /// Arguments for `describe_operators`: an optional `name` filter plus the `compact` mode switch.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1153,6 +1153,40 @@ pub struct SetInstrumentSurfaceCols {
     /// The grid's width in cells, at least 1.
     pub cols: usize,
     /// Optional content-hash write guard: the doc's `hash` as last read. A mismatch rejects the
+    /// write.
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
+// --- the mixer surface ----------------------------------------------------------------------------
+
+/// Arguments for `describe_instrument_mixer_surface`.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DescribeInstrumentMixerSurface {
+    /// The instrument whose mixer surface to read: the open instrument, named as `open_instrument`
+    /// named it (a path for this door).
+    pub source: String,
+}
+
+/// Arguments for `set_instrument_mixer_surface`. Each field given replaces the stored one whole;
+/// one left out keeps it.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetInstrumentMixerSurface {
+    /// The instrument whose mixer surface to edit: the open instrument, named as `open_instrument`
+    /// named it (a path for this door).
+    pub source: String,
+    /// Channel node addresses, in the order the mixer shows them.
+    #[serde(default)]
+    pub order: Option<Vec<String>>,
+    /// Each channel's `label` and `colour`, by node address.
+    #[serde(default)]
+    pub channels: Option<BTreeMap<String, ChannelLook>>,
+    /// Whether the mixer shows advanced routing.
+    #[serde(default)]
+    pub advanced: Option<bool>,
+    /// Optional content-hash write guard: the surface's `hash` as last read. A mismatch rejects the
     /// write.
     #[serde(default)]
     pub expect: Option<String>,

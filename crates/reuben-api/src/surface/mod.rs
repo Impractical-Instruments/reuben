@@ -1,6 +1,7 @@
 //! A surface doc: the presentation layer over an instrument's interface inputs, in the format
-//! `surfaces/surface.schema.json` defines. One doc shape serves both kinds of surface: a screen
-//! doc (`<stem>.json`) and a MIDI map (`<stem>.midi.json`).
+//! `surfaces/surface.schema.json` defines. One doc shape serves both kinds of control surface: a
+//! screen doc (`<stem>.json`) and a MIDI map (`<stem>.midi.json`). The third kind, a mixer surface
+//! (`<stem>.mixer.json`), has a shape of its own: see [`mixer`].
 //!
 //! A surface doc names inputs and says how to present or drive them; it carries no ranges or
 //! defaults of its own beyond an optional narrowing. Checking a screen control against the
@@ -8,6 +9,7 @@
 
 pub mod grid;
 pub mod midi;
+pub mod mixer;
 pub mod pattern;
 pub mod screen;
 
@@ -22,6 +24,9 @@ use serde::{Deserialize, Serialize};
 
 pub use grid::{Cells, DEFAULT_COLS};
 pub use midi::{check_midi_control, MidiKind, MidiRoute, MidiSource, Scale};
+pub use mixer::{
+    mixer_surface_hash, render_mixer_surface, ChannelLook, MixerSurface, MIXER_TEMPLATE,
+};
 pub use pattern::{NumberPattern, NumberSet, PatternError};
 pub use screen::{
     check_screen_control, check_screen_doc, clamp, default_label, is_covers_no_cell,
@@ -33,20 +38,39 @@ pub use screen::{
 /// The one `surface_version` this reader knows.
 const SURFACE_VERSION: i64 = 1;
 
-/// Which of an instrument's two surface docs an edit or read addresses.
+/// Which of an instrument's surface docs an edit or read addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SurfaceKind {
     Screen,
     Midi,
+    Mixer,
 }
 
 impl SurfaceKind {
+    pub const ALL: [SurfaceKind; 3] = [Self::Screen, Self::Midi, Self::Mixer];
+
     /// What this kind appends to the instrument's stem, before `.json`.
     pub fn suffix(self) -> &'static str {
         match self {
             Self::Screen => "",
             Self::Midi => ".midi",
+            Self::Mixer => ".mixer",
+        }
+    }
+}
+
+/// The content hash and the rendered lines of `text` read as a surface doc of `kind`, or `None`
+/// when it is not one.
+pub fn surface_view(text: &str, kind: SurfaceKind) -> Option<(String, String)> {
+    match kind {
+        SurfaceKind::Mixer => {
+            let doc = MixerSurface::parse(text).ok()?;
+            Some((mixer_surface_hash(&doc), render_mixer_surface(&doc)))
+        }
+        SurfaceKind::Screen | SurfaceKind::Midi => {
+            let doc = SurfaceDoc::parse(text).ok()?;
+            Some((surface_hash(&doc), render_surface(&doc, kind)))
         }
     }
 }
@@ -153,6 +177,9 @@ pub enum SurfaceError {
     Parse(serde_json::Error),
     /// The doc declares a `surface_version` other than the one this reader knows.
     Version(serde_json::Value),
+    /// The doc's `template` is not the one this reader reads: a control surface has none, and a
+    /// mixer surface's is [`MIXER_TEMPLATE`].
+    Template(serde_json::Value),
 }
 
 impl fmt::Display for SurfaceError {
@@ -163,6 +190,7 @@ impl fmt::Display for SurfaceError {
                 f,
                 "declares surface_version {found}; only version {SURFACE_VERSION} is read"
             ),
+            Self::Template(found) => write!(f, "is a surface of template {found}, not this one"),
         }
     }
 }
@@ -181,6 +209,11 @@ impl SurfaceDoc {
         let version = value.get("surface_version").cloned().unwrap_or_default();
         if version.as_i64() != Some(SURFACE_VERSION) {
             return Err(SurfaceError::Version(version));
+        }
+        // Unknown keys are otherwise ignored, so without this a mixer surface would read as a doc
+        // with no controls, and a rewrite would drop everything it holds.
+        if let Some(template) = value.get("template") {
+            return Err(SurfaceError::Template(template.clone()));
         }
         // Read again from the text, not from `value`, so a shape error carries its line and
         // column.
@@ -231,7 +264,8 @@ pub fn render_surface(doc: &SurfaceDoc, surface: SurfaceKind) -> String {
                 Some(midi) => format!("{index} {} \u{2190} {midi}", control.bind),
                 None => format!("{index} {} \u{2190} ?", control.bind),
             },
-            SurfaceKind::Screen => format!(
+            // A mixer surface holds no controls; its own renderer is `render_mixer_surface`.
+            SurfaceKind::Screen | SurfaceKind::Mixer => format!(
                 "{index} {} {} {}",
                 control.bind,
                 control.widget.as_deref().unwrap_or("-"),

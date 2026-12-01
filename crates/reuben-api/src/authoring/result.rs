@@ -13,6 +13,7 @@
 //! `//` comments, which schemars does not pick up. Guarded end-to-end over the real advertised
 //! surface by `advertised_prose_is_model_facing`.
 
+use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -22,7 +23,7 @@ use reuben_document::format::{DocValue, Layout};
 use reuben_document::introspect as core_introspect;
 use reuben_document::{contract as core_contract, edit as core_edit, structure as core_structure};
 
-use crate::surface::SurfaceControl;
+use crate::surface::{ChannelLook, SurfaceControl};
 
 /// One diagnostic — an error or a warning — with the offending node/port when the loader localized
 /// it, so an agent can jump straight to the offending node.
@@ -431,6 +432,35 @@ pub struct SurfaceView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
     /// Why the doc does not parse. It is left as it is: no edit replaces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// What `describe_instrument_mixer_surface` answers: how the mixer view presents an instrument.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct MixerSurfaceView {
+    /// Where the surface is, or would be.
+    pub source: String,
+    /// Whether the surface exists. While it does, every edit of the instrument must keep it a
+    /// mixer.
+    pub exists: bool,
+    /// The surface's content hash, to pass as `expect` on the next edit. Absent when the surface
+    /// is missing or does not parse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+    /// The instrument the surface was written for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<String>,
+    /// Channel node addresses, in the order the mixer shows them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
+    /// Each channel's `label` and `colour`, by node address.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub channels: BTreeMap<String, ChannelLook>,
+    /// Whether the mixer shows advanced routing.
+    #[serde(default)]
+    pub advanced: bool,
+    /// Why the surface does not parse. It is left as it is: no edit replaces it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

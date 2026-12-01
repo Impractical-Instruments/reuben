@@ -50,9 +50,6 @@ impl From<Stop> for Response {
     }
 }
 
-/// The surface doc kinds a copy carries along.
-const SURFACES: [SurfaceKind; 2] = [SurfaceKind::Screen, SurfaceKind::Midi];
-
 /// What a call's redirect did: each `(built-in, copy)` pair the call's documents moved to, which of
 /// them name a document the call creates rather than a copy, the files the redirect wrote, and,
 /// when the open instrument moved, what it was before, so a call that writes nothing can be undone.
@@ -223,7 +220,9 @@ fn written_keys(tool: &str) -> &'static [&'static str] {
         | "wire_compatibility"
         | "read_instrument"
         | "read_instrument_tree"
-        | "describe_instrument_surface" => &[],
+        | "describe_instrument_surface"
+        | "describe_instrument_mixer_surface"
+        | "describe_mixer" => &[],
         "copy_instrument" => &["to"],
         "encapsulate_instrument_nodes" => &["source", "patch_source"],
         _ => &["source"],
@@ -344,7 +343,7 @@ fn copy_into_user(
         // Copied already, and what the open instrument reads, or one of its surface docs, in the
         // built-in's place.
         let read = (state.tree_cell()?.sources).contains(&copy);
-        let surface = (SURFACES.into_iter())
+        let surface = (SurfaceKind::ALL.into_iter())
             .any(|kind| state.store.surface_source(&top, kind).as_deref() == Some(copy.as_str()));
         if read || surface {
             moved.note(target.to_string(), copy.clone());
@@ -352,7 +351,7 @@ fn copy_into_user(
         }
     }
     // One of the open instrument's surface docs: its instrument is what is copied.
-    let surface = SURFACES
+    let surface = SurfaceKind::ALL
         .into_iter()
         .find(|kind| state.store.surface_source(&top, *kind).as_deref() == Some(target));
     let path = match surface {
@@ -494,7 +493,7 @@ fn stage_copies(
                 )))
             }
         }
-        for kind in SURFACES {
+        for kind in SurfaceKind::ALL {
             let Some(surface) = state.store.surface_source(document, kind) else {
                 continue;
             };

@@ -60,3 +60,8 @@ required-features = ["fs-resolver", "render"]
 [[test]]
 name = "batch_edit"
 required-features = ["fs-resolver", "render"]
+
+# A mixer surface and the lock it turns on are served through the engine channel over a directory.
+[[test]]
+name = "mixer_lock"
+required-features = ["fs-resolver", "render"]
