@@ -497,3 +497,18 @@ fn every_spliced_channel_node_has_a_fingerprint() {
     assert!(unprinted.is_empty(), "{unprinted:?}");
     assert!(manifest.nodes.iter().any(|n| n.address == "/ch/strip"));
 }
+
+#[test]
+fn a_wire_in_a_slot_input_is_refused() {
+    let errors = load_errors(&fed_channel(
+        r#""in": { "from": "/osc.audio" }"#,
+        r#""slots": [ { "patch": "space", "inputs": { "tone": { "from": "/osc.audio" } } } ]"#,
+    ));
+    assert!(
+        errors.iter().any(|e| matches!(
+            e,
+            LoadError::BadInputLiteral { node, name, .. } if node == "/ch" && name == "s0/tone"
+        )),
+        "{errors}"
+    );
+}

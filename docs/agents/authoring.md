@@ -654,6 +654,52 @@ presentation lives in a surface doc read by the
 [`control-surface` skill](../../.claude/skills/control-surface/SKILL.md) and by any host-side
 renderer (`instruments/groovebox.json` + `surfaces/groovebox.json` are the worked pair).
 
+### A `channel` node: processors chained into a strip <!-- lanes: skills,mcp,web -->
+
+A **`channel`** node holds an ordered list of processor patches, its **`slots`**, and ends in a
+fixed `channel_strip` (gain, pan, and a spread across `channels` main outputs):
+
+```json
+{ "type": "channel", "address": "/vox",
+  "slots": [
+    { "patch": "comp" },
+    { "patch": "space", "inputs": { "tone": 3000 } }
+  ],
+  "inputs": { "gain": 0.8, "pan": 0.5 },
+  "config": { "channels": 2 } }
+```
+
+Each slot is `{ "patch", "inputs"?, "bind"? }`: `patch` is an id in `resources`, `inputs` holds
+literals on that processor's interface inputs (checked and clamped as a `subpatch` literal is; a
+wire there is refused), and `bind` is a `subpatch`'s `bind`. The node's own `inputs` set the
+strip's `gain` (0..4) and `pan` (0..1) and slot 0's inputs, as literals or wires; `config.channels`
+is the main width, 1..=16, default 2. `slots` on any other node is a fatal `UnknownResource`.
+
+At build the node dissolves like a `subpatch`. Slot `i` inlines under **`/<channel>/s<i>`**
+(`/vox/s1/verb`; a send reaches a slot knob at `/vox/s1/tone/in`), and the strip is
+**`/<channel>/strip`**. The slots are chained by default:
+
+- For each type, output k of slot i feeds input k of that type on slot i+1, taking ports in name
+  order. Two slots that share no type are simply not connected.
+- Signal pipes named `<x>_l` and `<x>_r` are one stereo pair, and pairs count as one: a mono output
+  into a pair feeds both sides, and a pair into a mono input feeds it from `_l`.
+- The last slot's first audio output feeds the strip: a pair feeds `l`/`r`, a mono output feeds
+  both. A last slot with no audio output leaves the strip silent.
+- A slot input the chain does not feed keeps its literal or its declared default, an output
+  nothing consumes is dropped, and neither warns.
+
+The node's **face** is what a wire can name:
+
+- inputs: every interface input of slot 0 under its own name (with no slots, `in_l` and `in_r`,
+  straight into the strip), then `gain` and `pan`;
+- outputs: `post_l`/`post_r` (post-fader, before the spread), `main1` .. `main{channels}`, then
+  every non-audio output of the last slot under its own name (`notes` from a note-making slot).
+
+The ports between slots are not on the face. A slot 0 input or last-slot output named `gain`,
+`pan`, `post_*` or `main*` is a fatal `ChannelFaceClash` naming the slot and the pipe. A slot
+whose patch is missing or unreadable darkens the whole channel (a warning; nothing of it is
+spliced); a malformed one is fatal; a slot patch that reaches itself is a fatal `CyclicResource`.
+
 ## Instrument reuse: the recipe-role and the library index <!-- lanes: skills,mcp,web -->
 
 There is one noun — **instrument**. A "recipe" is not a second kind of file: it is a role an
