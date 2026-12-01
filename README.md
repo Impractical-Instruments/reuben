@@ -2,7 +2,7 @@
 
 Deterministic CI performance trend: callgrind **instruction counts (Ir)** for rendering **1 s of audio** (375 × 128-frame blocks @ 48 kHz), recorded on every direct push to `dev`. Instruction counts don't jitter — every visible move is a real code change (or a toolchain bump).
 
-**293 commits** · 2026-07-12 → 2026-12-01 · 25722 data points · last: `373415af` (2026-12-01T13:04:51-05:00)
+**294 commits** · 2026-07-12 → 2026-12-01 · 25826 data points · last: `e2195cb1` (2026-12-01T13:35:26-05:00)
 
 *Companion trend: the **main** series lives on the [`bench-history`](https://github.com/Impractical-Instruments/reuben/tree/bench-history) branch.*
 
@@ -206,7 +206,7 @@ The deterministic tier of the eval harness: each task's **reference solution** (
 | `nudge` | fixed grounding | 17,808 | ±0.0% | **+273.6%** | 2026-07-22 |
 | `repair` | grounding tokens | 33,993 | ±0.0% | **+605.0%** | 2026-07-22 |
 | `repair` | fixed grounding | 33,638 | ±0.0% | **+605.6%** | 2026-07-22 |
-| `repair_and_note` | grounding tokens | 34,062 | ±0.0% | **+58.9%** | 2026-11-19 |
+| `repair_and_note` | grounding tokens | 34,066 | ±0.0% | **+59.0%** | 2026-11-19 |
 | `repair_and_note` | fixed grounding | 33,638 | ±0.0% | **+59.1%** | 2026-11-19 |
 | `tweak` | grounding tokens | 33,795 | ±0.0% | **+607.0%** | 2026-07-22 |
 | `tweak` | fixed grounding | 33,638 | ±0.0% | **+605.6%** | 2026-07-22 |
