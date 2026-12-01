@@ -114,22 +114,31 @@ impl<S: Resources> Staged<S> {
     /// at the first failure and returns it; pending is cleared either way. A create that finds its
     /// source taken by then fails with [`ResolveError::Write`] and writes nothing there.
     pub fn commit(&self) -> Result<(), ResolveError> {
+        self.commit_created().1
+    }
+
+    /// [`commit`](Self::commit), and the sources of the pending creates it wrote, in order: only
+    /// those are this commit's to take back, never one another writer created first.
+    pub fn commit_created(&self) -> (Vec<String>, Result<(), ResolveError>) {
         let drained = core::mem::take(&mut *lock(&self.shared.pending));
+        let mut created = Vec::new();
         for (source, pending) in &drained {
             if !pending.create {
-                self.shared.inner.write_text(source, &pending.text)?;
+                if let Err(e) = self.shared.inner.write_text(source, &pending.text) {
+                    return (created, Err(e));
+                }
                 continue;
             }
-            match self.shared.inner.create_text(source, &pending.text)? {
-                Created::Written => {}
-                Created::Taken => {
-                    return Err(ResolveError::Write(format!(
-                        "{source}: something was created there first"
-                    )))
+            match self.shared.inner.create_text(source, &pending.text) {
+                Ok(Created::Written) => created.push(source.clone()),
+                Ok(Created::Taken) => {
+                    let taken = format!("{source}: something was created there first");
+                    return (created, Err(ResolveError::Write(taken)));
                 }
+                Err(e) => return (created, Err(e)),
             }
         }
-        Ok(())
+        (created, Ok(()))
     }
 
     /// Drop every pending write.
@@ -188,6 +197,13 @@ impl<S: Resources> Resources for Staged<S> {
             },
         );
         Ok(())
+    }
+
+    /// Drops a pending write to `source` and removes what the inner store holds there.
+    fn remove_text(&self, source: &str) -> Result<(), ResolveError> {
+        let key = self.key(source);
+        lock(&self.shared.pending).remove(&key);
+        self.shared.inner.remove_text(&key)
     }
 
     fn create_text(&self, source: &str, text: &str) -> Result<Created, ResolveError> {
@@ -267,6 +283,20 @@ mod tests {
         staged.commit().unwrap();
         assert_eq!(inner.read_text("a").unwrap(), "new");
         assert!(staged.pending().is_empty());
+    }
+
+    #[test]
+    fn a_commit_names_only_the_creates_it_wrote() {
+        let inner = Arc::new(Map::default());
+        let staged = Staged::new(Arc::clone(&inner));
+        assert_eq!(staged.create_text("a", "mine").unwrap(), Created::Written);
+        assert_eq!(staged.create_text("b", "mine").unwrap(), Created::Written);
+        // Another writer gets to `b` between the stage and the commit.
+        inner.write_text("b", "theirs").unwrap();
+        let (created, committed) = staged.commit_created();
+        assert!(committed.is_err(), "the create of `b` found it taken");
+        assert_eq!(created, ["a"], "`b` is not this commit's to undo");
+        assert_eq!(inner.read_text("b").unwrap(), "theirs");
     }
 
     #[test]

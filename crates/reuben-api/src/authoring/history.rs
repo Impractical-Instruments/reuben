@@ -193,6 +193,10 @@ impl<R: Resources> Resources for DocumentHistory<R> {
         Ok(created)
     }
 
+    fn remove_text(&self, source: &str) -> Result<(), ResolveError> {
+        self.inner.remove_text(source)
+    }
+
     fn canonical(&self, source: &str, referrer: Option<&str>) -> String {
         self.inner.canonical(source, referrer)
     }

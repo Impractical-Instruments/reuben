@@ -23,10 +23,11 @@ use reuben_agent_tools::names;
 use reuben_api::authoring::{self, Diag, PortInfo, COMPACT_DESCRIBE_LEGEND, SCAFFOLD_DEFAULT_NAME};
 use reuben_api::engine::call_tool;
 use reuben_native::cli::{
-    EngineFlags, InstrumentRoot, RunningServerFlags, ServerFlags, INSTRUMENT_ROOT_ENV, LOG_OSC_ENV,
+    EngineFlags, InstrumentRoot, LibraryRoots, RunningServerFlags, ServerFlags,
+    INSTRUMENT_ROOT_ENV, LOG_OSC_ENV,
 };
 use reuben_native::client::{self, Names, Reached, Temporary};
-use reuben_native::engine::{self, Instrument};
+use reuben_native::engine::{self, EngineConfig, Instrument};
 use reuben_native::engine_channel::lexical_absolute;
 use reuben_native::live::{self, SEND_READ_TIMEOUT};
 use reuben_native::scaffold;
@@ -225,7 +226,7 @@ fn main() -> ExitCode {
     match cli.command {
         // The server offers its library's instruments to clients, so it looks for one when none
         // is named; a one-shot command keeps references resolving beside the file alone.
-        Command::Play { path, engine } => play(path, engine, root.resolve_or_default()),
+        Command::Play { path, engine } => play(path, engine, root.roots()),
         Command::Describe {
             op,
             json,
@@ -903,12 +904,15 @@ fn cmd_validate(path: &Path, json: bool, server: &ServerFlags, root: Option<Path
 ///
 /// Everything it starts is [`engine::start`]'s; what is left here is the terminal — the flags, the
 /// startup lines, and the signal that ends the session.
-fn play(path: Option<PathBuf>, flags: EngineFlags, root: Option<PathBuf>) -> ExitCode {
+fn play(path: Option<PathBuf>, flags: EngineFlags, roots: LibraryRoots) -> ExitCode {
     let instrument = path.map_or(Instrument::Default, Instrument::Path);
     // A malformed profile is a structural load error — fatal, like any other bad input this
     // binary reads.
-    let config = match flags.config(instrument, root) {
-        Ok(config) => config,
+    let config = match flags.config(instrument, roots.user) {
+        Ok(config) => EngineConfig {
+            builtin_root: roots.builtin,
+            ..config
+        },
         Err(e) => {
             eprintln!("error: {e}");
             return ExitCode::FAILURE;
@@ -934,6 +938,12 @@ fn play(path: Option<PathBuf>, flags: EngineFlags, root: Option<PathBuf>) -> Exi
             "library: none (no instruments/ here or beside reuben; name one with \
              --instrument-root or {INSTRUMENT_ROOT_ENV})"
         ),
+    }
+    if let Some(root) = &config.builtin_root {
+        println!(
+            "built-in library: {} (edits land on a copy)",
+            root.display()
+        );
     }
 
     let log_osc = config.log_osc;

@@ -50,3 +50,8 @@ hound = { workspace = true, optional = true }
 [[test]]
 name = "prepared_send"
 required-features = ["authoring", "render"]
+
+# The built-in and user libraries are directories, so this serves them through the filesystem store.
+[[test]]
+name = "copy_on_edit"
+required-features = ["fs-resolver", "render"]

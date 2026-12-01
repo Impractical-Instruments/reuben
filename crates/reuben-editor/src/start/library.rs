@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver};
 
-use reuben_api::engine::wire::{Library, LibraryEntry, ListWhat};
+use reuben_api::engine::wire::{Library, LibraryEntry, LibraryOrigin, ListWhat};
 use reuben_api::engine::Channel;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -16,6 +16,19 @@ pub struct Entry {
     pub description: Option<String>,
     /// Why the document does not read; it is listed, and cannot be opened from the list.
     pub error: Option<String>,
+    /// Which library it is in, when that is worth saying: `built-in` for one shipped with the
+    /// engine, whose edits land on a copy, and `modified` for that copy.
+    pub tag: Option<&'static str>,
+}
+
+impl Entry {
+    /// What its button reads: the title, and the tag when there is one.
+    pub fn label(&self) -> String {
+        match self.tag {
+            Some(tag) => format!("{} · {tag}", self.title),
+            None => self.title.clone(),
+        }
+    }
 }
 
 impl From<&LibraryEntry> for Entry {
@@ -25,6 +38,11 @@ impl From<&LibraryEntry> for Entry {
             title: (entry.title.clone()).unwrap_or_else(|| stem(&entry.name)),
             description: entry.description.clone(),
             error: entry.error.clone(),
+            tag: match entry.origin {
+                LibraryOrigin::Builtin => Some("built-in"),
+                LibraryOrigin::UserShadowsBuiltin => Some("modified"),
+                LibraryOrigin::User => None,
+            },
         }
     }
 }
@@ -119,6 +137,26 @@ mod tests {
             );
             engine.shutdown();
         });
+    }
+
+    #[test]
+    fn a_built_in_and_a_modified_one_say_so() {
+        let entry = |origin| {
+            Entry::from(&LibraryEntry {
+                name: "/l/a.json".to_string(),
+                title: Some("a".to_string()),
+                description: None,
+                error: None,
+                reads: Vec::new(),
+                origin,
+            })
+        };
+        assert_eq!(entry(LibraryOrigin::Builtin).label(), "a · built-in");
+        assert_eq!(
+            entry(LibraryOrigin::UserShadowsBuiltin).label(),
+            "a · modified"
+        );
+        assert_eq!(entry(LibraryOrigin::User).label(), "a");
     }
 
     #[test]

@@ -292,6 +292,8 @@ pub struct NativeHost {
     render_config: Arc<dyn RenderConfigPublisher>,
     hold: Option<SwapHold>,
     library_root: Option<PathBuf>,
+    /// The read-only library searched after `library_root`, offered but never written.
+    builtin_root: Option<PathBuf>,
     /// The directories [`offer_dir`](Self::offer_dir) added, absolute and normalized, each once.
     extra_dirs: Mutex<Vec<PathBuf>>,
     /// Where `send_midi` injects; `None` refuses it.
@@ -361,6 +363,7 @@ impl NativeHost {
             }),
             hold: None,
             library_root: None,
+            builtin_root: None,
             extra_dirs: Mutex::new(Vec::new()),
             midi: None,
             midi_map_generation: Arc::new(AtomicU64::new(0)),
@@ -386,17 +389,17 @@ impl NativeHost {
         self
     }
 
-    /// The directories a client may name: the library root, every [offered](Self::offer_dir)
-    /// directory and the open instrument's directory, absolute and normalized, each once.
+    /// The directories a client may name: the library root, the built-in library, every
+    /// [offered](Self::offer_dir) directory and the open instrument's directory, absolute and
+    /// normalized, each once.
     fn offered_dirs(&self, open: Option<&str>) -> Vec<PathBuf> {
         let open_dir = open
             .and_then(|source| lexical_absolute(Path::new(source)))
             .and_then(|source| source.parent().map(Path::to_path_buf));
         let extra = self.extra_dirs().clone();
         let mut dirs = Vec::new();
-        for dir in self
-            .library_root
-            .iter()
+        for dir in (self.library_root.iter())
+            .chain(&self.builtin_root)
             .filter_map(|root| lexical_absolute(root))
             .chain(extra)
             .chain(open_dir)
@@ -409,19 +412,22 @@ impl NativeHost {
     }
 
     /// [`offered_dirs`](Self::offered_dirs), each with whether [`offered`](EngineHost::offered)
-    /// lists beneath it. The library root's and the open instrument's directory's subdirectories
+    /// lists beneath it. The libraries' and the open instrument's directory's subdirectories
     /// list, wherever else that directory was named from: "Open file…" offers the file's own
     /// directory before it opens the file, and its voices and samples must still list. Any other
     /// offered directory lists only its own files, since one may be as wide as a home directory.
     fn walked_dirs(&self, open: Option<&str>) -> Vec<(PathBuf, bool)> {
-        let root = (self.library_root.as_deref()).and_then(lexical_absolute);
+        let roots: Vec<PathBuf> = (self.library_root.iter())
+            .chain(&self.builtin_root)
+            .filter_map(|root| lexical_absolute(root))
+            .collect();
         let open_dir = open
             .and_then(|source| lexical_absolute(Path::new(source)))
             .and_then(|source| source.parent().map(Path::to_path_buf));
         self.offered_dirs(open)
             .into_iter()
             .map(|dir| {
-                let deep = Some(&dir) == root.as_ref() || Some(&dir) == open_dir.as_ref();
+                let deep = roots.contains(&dir) || Some(&dir) == open_dir.as_ref();
                 (dir, deep)
             })
             .collect()
@@ -451,6 +457,15 @@ impl NativeHost {
     /// own directory: the one the session's resolver falls back to.
     pub fn with_library_root(mut self, root: Option<PathBuf>) -> Self {
         self.library_root = root;
+        self
+    }
+
+    /// The read-only library the session's resolver falls back to after the library root:
+    /// offered and listed, never [creatable](EngineHost::creatable) in, and reported as
+    /// [`builtin_root`](EngineHost::builtin_root) so an edit to a document under it lands on a
+    /// copy under the library root.
+    pub fn with_builtin_root(mut self, root: Option<PathBuf>) -> Self {
+        self.builtin_root = root;
         self
     }
 
@@ -596,12 +611,28 @@ impl EngineHost for NativeHost {
         found.into_iter().collect()
     }
 
-    /// The offered directories, absolute.
+    /// The offered directories, absolute, but none in the built-in library.
     fn creatable(&self, open: Option<&str>) -> Vec<String> {
+        let builtin = (self.builtin_root.as_deref()).and_then(lexical_absolute);
         self.offered_dirs(open)
             .iter()
+            .filter(|dir| {
+                builtin
+                    .as_ref()
+                    .is_none_or(|builtin| !dir.starts_with(builtin))
+            })
             .map(|dir| dir.display().to_string())
             .collect()
+    }
+
+    fn builtin_root(&self) -> Option<String> {
+        let root = lexical_absolute(self.builtin_root.as_deref()?)?;
+        Some(root.display().to_string())
+    }
+
+    fn user_root(&self) -> Option<String> {
+        let root = lexical_absolute(self.library_root.as_deref()?)?;
+        Some(root.display().to_string())
     }
 
     /// **One push onto the ring, not one per message.** That single push is what makes the
@@ -1418,6 +1449,29 @@ mod tests {
         assert_eq!(
             diagnostics_report(&d.snapshot()).retire_queue_dropped_full,
             counted
+        );
+    }
+
+    #[test]
+    fn creatable_never_offers_the_builtin_root() {
+        let base = std::env::temp_dir().join("reuben-creatable-builtin-test");
+        let (tx, _rx) = ring_pair(Diagnostics::new());
+        let host = NativeHost::new(Diagnostics::new(), tx)
+            .with_library_root(Some(base.join("user")))
+            .with_builtin_root(Some(base.join("builtin")));
+        let open = base.join("builtin/voices/a.json").display().to_string();
+        assert_eq!(
+            host.creatable(Some(&open)),
+            [base.join("user").display().to_string()]
+        );
+        assert!(host.within(&open, None), "the built-in library is offered");
+        assert_eq!(
+            host.builtin_root(),
+            Some(base.join("builtin").display().to_string())
+        );
+        assert_eq!(
+            host.user_root(),
+            Some(base.join("user").display().to_string())
         );
     }
 

@@ -19,7 +19,10 @@ use crate::authoring::{
 use crate::resources::{Adapter, Anchored, ResolveError, Resources, SampleBuffer};
 use crate::surface::{render_surface, surface_hash, SurfaceDoc, SurfaceKind};
 
-use super::super::wire::{ChangedBy, Event, Library, LibraryEntry, Response, SwapReport};
+use super::super::wire::{
+    ChangedBy, Event, Library, LibraryEntry, LibraryOrigin, Response, SwapReport,
+};
+use super::copy_on_edit;
 use super::{prepare_recording, went_live, ChannelState, Poisoned, ServerStore, Tree, Went};
 
 /// What the document at `origin` reaches, itself included: one load through `store`, building no
@@ -36,8 +39,9 @@ pub(super) fn read_tree(store: &ServerStore, origin: &str) -> Tree {
     Tree::new(log.finish(), store.canonical(origin, None))
 }
 
-/// The instruments the host offers, each read through the store, and the directories it lets a
-/// client create in. Each entry is read under the Coordinator lock of its own, as [`handle_call`]
+/// The instruments the host offers, each read through the store and marked with its library, and
+/// the directories it lets a client create in. A built-in with a copy in the user library is listed
+/// once, as the copy. Each entry is read under the Coordinator lock of its own, as [`handle_call`]
 /// reads, so a long library never holds an edit back for longer than one entry takes; each leaves
 /// nothing staged. A document that does not read is an entry with `error` set.
 pub(super) fn handle_library(state: &ChannelState) -> Response {
@@ -47,9 +51,9 @@ pub(super) fn handle_library(state: &ChannelState) -> Response {
     };
     let open = open.as_deref();
     let mut instruments = Vec::new();
-    for name in state.host.library(open) {
+    for (name, origin) in copy_on_edit::with_origins(state, state.host.library(open)) {
         match library_entry(state, name) {
-            Ok(entry) => instruments.push(entry),
+            Ok(entry) => instruments.push(LibraryEntry { origin, ..entry }),
             Err(poisoned) => return poisoned.into(),
         }
     }
@@ -97,12 +101,13 @@ fn library_entry(state: &ChannelState, name: String) -> Result<LibraryEntry, Poi
         description,
         error,
         reads,
+        origin: LibraryOrigin::User,
     })
 }
 
 /// A store that serves every sample as empty and decodes none: for reading a document only for
 /// what it says of itself and the documents it reaches.
-struct NoSamples<'a>(&'a dyn Resources);
+pub(super) struct NoSamples<'a>(pub &'a dyn Resources);
 
 impl Resources for NoSamples<'_> {
     fn read_samples(&self, _source: &str) -> Result<SampleBuffer, ResolveError> {
@@ -136,11 +141,76 @@ impl Resources for NoSamples<'_> {
 ///
 /// [`DocumentHistory`] has already recorded an edit refused here as written. That is harmless: a
 /// later restore to its hash passes through this same check.
+///
+/// No document under the host's built-in library is written: see [`copy_on_edit`].
 pub(super) fn handle_call(state: &ChannelState, tool: &str, args: Value) -> Response {
     let mut coordinator = match state.coordinator() {
         Ok(coordinator) => coordinator,
         Err(poisoned) => return poisoned.into(),
     };
+    let mut args = args;
+    let mut moved = match copy_on_edit::redirect(state, tool, &mut args) {
+        Ok(moved) => moved,
+        Err(stop) => return stop.into(),
+    };
+    let across_roots = copy_on_edit::copies_across_roots(state, tool, &args, &moved);
+    // Each round copies at least one more document, so a verb whose writes a copy cannot redirect
+    // is refused after a few.
+    for _ in 0..MAX_COPY_ROUNDS {
+        match run(state, &mut coordinator, tool, args.clone(), across_roots) {
+            Ran::Answered(answer) => return moved.settle(state, &coordinator, answer),
+            Ran::WritesBuiltin(sources) => {
+                if let Err(stop) = copy_on_edit::copy_written(state, &sources, &mut moved) {
+                    return moved.settle(state, &coordinator, stop.into());
+                }
+            }
+        }
+    }
+    let refused = Response::Refused {
+        message: "the edit would write a document in the built-in library, which is read-only; \
+                  nothing was written"
+            .to_string(),
+    };
+    moved.settle(state, &coordinator, refused)
+}
+
+/// How many times [`handle_call`] copies what a verb tried to write in the built-in library and
+/// runs it again.
+const MAX_COPY_ROUNDS: usize = 4;
+
+/// What one run of a verb came to.
+enum Ran {
+    Answered(Response),
+    /// The verb staged writes to these built-in documents, and nothing was written.
+    WritesBuiltin(Vec<String>),
+}
+
+fn run(
+    state: &ChannelState,
+    coordinator: &mut Coordinator,
+    tool: &str,
+    args: Value,
+    across_roots: bool,
+) -> Ran {
+    let mut builtin = Vec::new();
+    let answer = run_answer(state, coordinator, tool, args, across_roots, &mut builtin);
+    if builtin.is_empty() {
+        Ran::Answered(answer)
+    } else {
+        Ran::WritesBuiltin(builtin)
+    }
+}
+
+/// One run of the verb. When it stages a write under the built-in library, that write is dropped,
+/// `builtin` names the documents, and the answer is not one to give.
+fn run_answer(
+    state: &ChannelState,
+    coordinator: &mut Coordinator,
+    tool: &str,
+    args: Value,
+    across_roots: bool,
+    builtin: &mut Vec<String>,
+) -> Response {
     let named = resolved_names(state, tool, &args);
     let open = match open_surfaces(state) {
         Ok(open) => open,
@@ -181,7 +251,7 @@ pub(super) fn handle_call(state: &ChannelState, tool: &str, args: Value) -> Resp
         output,
         summary,
         kind,
-    } = match authoring::call_scoped(tool, args, &*state.store, scope) {
+    } = match authoring::call_across(tool, args, &*state.store, scope, across_roots) {
         Ok(called) => called,
         Err(refusal) => {
             staged.discard();
@@ -190,6 +260,13 @@ pub(super) fn handle_call(state: &ChannelState, tool: &str, args: Value) -> Resp
             };
         }
     };
+    *builtin = copy_on_edit::staged_builtin_writes(state);
+    if !builtin.is_empty() {
+        staged.discard();
+        return Response::Refused {
+            message: String::new(),
+        };
+    }
     // Every document the verb staged, not only those its arguments name: an edit may also write
     // one it reached through a resource row, which `unoffered_name` above never saw.
     let writes: Vec<(String, String)> = (staged.pending().into_iter())
@@ -239,7 +316,7 @@ pub(super) fn handle_call(state: &ChannelState, tool: &str, args: Value) -> Resp
                 .and_then(|open| open.kind_of(&canonical));
             match surface {
                 Some(surface) => commit_surface(state, output, summary, surface, &canonical),
-                None => edit_or_refuse(state, &mut coordinator, output, summary, &source),
+                None => edit_or_refuse(state, coordinator, output, summary, &source),
             }
         }
     }
@@ -1314,6 +1391,7 @@ mod tests {
                 description: None,
                 error: None,
                 reads: vec!["a.json".to_string()],
+                origin: Default::default(),
             }],
             dirs: vec!["lib/".to_string()],
         });

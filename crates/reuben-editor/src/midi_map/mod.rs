@@ -124,7 +124,8 @@ impl MidiMap {
                 ..
             }
             | Event::Changed { .. }
-            | Event::Opened { .. } => self.stale = true,
+            | Event::Opened { .. }
+            | Event::Moved { .. } => self.stale = true,
             _ => {}
         }
     }

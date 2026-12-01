@@ -91,8 +91,12 @@ pub enum Instrument {
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
     pub instrument: Instrument,
-    /// The library root a reference missing beside its referencing file is looked up under.
+    /// The writable library root a reference missing beside its referencing file is looked up
+    /// under first.
     pub instrument_root: Option<PathBuf>,
+    /// The read-only library searched after [`instrument_root`](Self::instrument_root). An edit to
+    /// a document in it lands on a copy under `instrument_root`.
+    pub builtin_root: Option<PathBuf>,
     /// Device selection, channel maps and rate/buffer preferences.
     pub profile: DeviceProfile,
     pub block_size: usize,
@@ -125,6 +129,7 @@ impl EngineConfig {
         Self {
             instrument,
             instrument_root: None,
+            builtin_root: None,
             profile: DeviceProfile::default(),
             block_size: DEFAULT_BLOCK_SIZE,
             osc_in: Some(format!("0.0.0.0:{DEFAULT_OSC_PORT}")),
@@ -589,6 +594,7 @@ pub(crate) fn start_with(
     let EngineConfig {
         instrument,
         instrument_root,
+        builtin_root,
         profile,
         block_size,
         osc_in,
@@ -606,7 +612,11 @@ pub(crate) fn start_with(
     };
     let library_root = instrument_root.clone();
     let nothing_open = instrument == Instrument::Silent;
-    let (instrument_json, resolver, initial_source) = read_instrument(instrument, instrument_root)?;
+    let roots = (instrument_root.iter())
+        .chain(&builtin_root)
+        .cloned()
+        .collect();
+    let (instrument_json, resolver, initial_source) = read_instrument(instrument, roots)?;
 
     // The counters every producer and the render side feed, made first because the control
     // producers count their drops into it.
@@ -735,6 +745,7 @@ pub(crate) fn start_with(
             .with_render_config(render_config)
             .with_swap_hold(swap_hold)
             .with_library_root(library_root)
+            .with_builtin_root(builtin_root)
             .with_midi_router(Arc::clone(&midi_router)),
     );
     diagnostics.watch_retire_queue(coordinator.retired());
@@ -812,11 +823,11 @@ fn resolve_engine_addr(
 ///
 /// The Coordinator owns the resolver for the session, and every swap resolves through it. Its base
 /// directory is the anchor for this document; an open hands the opened file's own path in as the
-/// referrer, so that document resolves from its own directory. The library root is the fallback
-/// for both.
+/// referrer, so that document resolves from its own directory. The library roots, the writable one
+/// first, are the fallback for both.
 fn read_instrument(
     instrument: Instrument,
-    root: Option<PathBuf>,
+    roots: Vec<PathBuf>,
 ) -> Result<(String, FsResolver, Option<String>), StartError> {
     let (json, resolver, source) = match instrument {
         Instrument::Path(path) => {
@@ -836,11 +847,7 @@ fn read_instrument(
         Instrument::Default => (DEFAULT_JSON.to_string(), FsResolver::new("."), None),
         Instrument::Silent => (SILENCE.to_string(), FsResolver::new("."), None),
     };
-    let resolver = match root {
-        Some(root) => resolver.with_root(root),
-        None => resolver,
-    };
-    Ok((json, resolver, source))
+    Ok((json, resolver.with_roots(roots), source))
 }
 
 /// The OSC-out sender: encodes and sends each outbound Message off the audio thread. Dropping it

@@ -302,7 +302,16 @@ impl Session {
     /// Take in the server's `events` since the last call: any at all, of whatever kind, is one
     /// read of the tree, since an event does not say which document changed. With none, a read
     /// that came due is made.
+    ///
+    /// A [`Moved`](Event::Moved) of the open instrument is followed here, as
+    /// [`follow`](Self::follow) follows a move an edit answered with: it is the same instrument at
+    /// a new path, not an open.
     pub fn poll(&mut self, events: &[Event], channel: &dyn Fn() -> Option<Channel>) -> Poll {
+        for event in events {
+            if let Event::Moved { from, to, .. } = event {
+                self.follow(&[(from.clone(), to.clone())]);
+            }
+        }
         let opened = (events.iter().rev())
             .find_map(|event| match event {
                 Event::Opened { name, .. } => Some(name),
@@ -321,6 +330,26 @@ impl Session {
             reloaded: std::mem::take(&mut self.changed),
             opened,
             wait: self.recheck.map(|due| due.saturating_duration_since(now)),
+        }
+    }
+
+    /// Follow the documents the server moved, each `(from, to)`, as an open of the moved top-level
+    /// document would, keeping the view and the undo stack: a write to a built-in landed on its copy
+    /// in the user library, and the server plays the copy from then on. The next read of the tree
+    /// reads the copies.
+    pub fn follow(&mut self, moved: &[(String, String)]) {
+        let to = |source: &str| {
+            (moved.iter())
+                .find(|(from, _)| from == source)
+                .map(|(_, to)| to.clone())
+        };
+        if let Some(top) = to(&self.top) {
+            self.top = top;
+        }
+        for crumb in &mut self.trail {
+            if let Some(source) = to(&crumb.source) {
+                crumb.source = source;
+            }
         }
     }
 
@@ -648,14 +677,52 @@ pub(crate) mod test_support {
             )
         }
 
+        /// [`open`](Self::open), with the library as the server's built-in one and `user/` in the
+        /// scratch directory as its user library.
+        pub fn builtin(test: &str, instrument: &str) -> Self {
+            let scratch = Scratch::new(test);
+            let lib = scratch.library();
+            let top = lib.join(instrument);
+            let user = scratch.path("user");
+            Self::serving(
+                scratch,
+                lib,
+                top,
+                DocumentHistory::<Store>::DEFAULT_CAPACITY,
+                Some(user),
+            )
+        }
+
         fn started(scratch: Scratch, lib: PathBuf, top: PathBuf, states: usize) -> Self {
+            Self::serving(scratch, lib, top, states, None)
+        }
+
+        /// A rig whose `lib` is the built-in library when there is a `user` library.
+        fn serving(
+            scratch: Scratch,
+            lib: PathBuf,
+            top: PathBuf,
+            states: usize,
+            user: Option<PathBuf>,
+        ) -> Self {
             let text = std::fs::read_to_string(&top).expect("read the fixture");
-            let staged: Store = Staged::new(Box::new(FsResolver::for_instrument(&top)));
+            let roots = match &user {
+                Some(user) => vec![user.clone(), lib.clone()],
+                None => Vec::new(),
+            };
+            let staged: Store =
+                Staged::new(Box::new(FsResolver::for_instrument(&top).with_roots(roots)));
             let (coordinator, side, _warnings) =
                 install_initial(&text, staged.clone(), AudioConfig::new(48_000.0, 128))
                     .expect("install the fixture");
             let (control, control_rx) = ring_pair(Diagnostics::new());
             let host = NativeHost::new(Diagnostics::new(), control);
+            let host = match user {
+                Some(user) => host
+                    .with_library_root(Some(user))
+                    .with_builtin_root(Some(lib.clone())),
+                None => host,
+            };
             let state = ChannelState::new(
                 coordinator,
                 Arc::new(host),
@@ -1320,6 +1387,34 @@ mod tests {
             let poll = rig.session.poll(&[other], &channel);
             assert_eq!(poll.opened.as_deref(), Some("/elsewhere/other.json"));
             assert_eq!(rig.session.poll(&[same], &channel).opened, None);
+        });
+    }
+
+    #[test]
+    fn a_moved_event_for_the_open_instrument_follows_it_and_is_no_open() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("moved", "default.json");
+            let channel = rig.channel_source();
+            let top = rig.top_source();
+            let to = rig.lib.join("moved-copy.json").display().to_string();
+            std::fs::copy(&rig.top, &to).unwrap();
+            let elsewhere = Event::Moved {
+                from: "/elsewhere/other.json".to_string(),
+                to: "/elsewhere/copy.json".to_string(),
+                hash: String::new(),
+            };
+            let poll = rig.session.poll(&[elsewhere], &channel);
+            assert_eq!(rig.session.top(), top, "another instrument's move");
+            assert_eq!(poll.opened, None);
+            let moved = Event::Moved {
+                from: top,
+                to: to.clone(),
+                hash: String::new(),
+            };
+            let poll = rig.session.poll(&[moved], &channel);
+            assert_eq!(poll.opened, None, "a move is not an open");
+            assert_eq!(rig.session.top(), to);
+            assert_eq!(rig.session.tree().top().source, to);
         });
     }
 

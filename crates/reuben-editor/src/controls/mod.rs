@@ -1326,6 +1326,19 @@ mod reload_tests {
     }
 
     #[test]
+    fn a_live_value_survives_a_move_of_the_open_instrument() {
+        let mut controls = moved(&["cutoff"]);
+        let move_to_copy = Event::Moved {
+            from: "t.json".to_string(),
+            to: "copy/t.json".to_string(),
+            hash: "h".to_string(),
+        };
+        controls.hear(&move_to_copy, "t.json");
+        controls.replace_keeping_settings(panel(vec![value("cutoff", 0.3, 1.0)]));
+        assert_eq!(controls.value("cutoff"), Some(0.7), "the engine kept it");
+    }
+
+    #[test]
     fn a_screen_surface_change_reloads_the_panel() {
         let change = |surface| Event::SurfaceChanged {
             surface,

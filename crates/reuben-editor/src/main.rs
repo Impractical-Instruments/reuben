@@ -46,7 +46,7 @@ use clap::{CommandFactory, Parser};
 use eframe::egui;
 use reuben_api::engine::{Channel, Event};
 use reuben_api::surface::SurfaceKind;
-use reuben_native::cli::{EngineFlags, InstrumentRoot};
+use reuben_native::cli::{EngineFlags, InstrumentRoot, LibraryRoots};
 use reuben_native::engine::{EngineConfig, Instrument};
 use reuben_native::engine_channel::SwapHold;
 
@@ -136,7 +136,7 @@ fn main() -> eframe::Result {
                 let ctx = cc.egui_ctx.clone();
                 move || ctx.request_repaint()
             };
-            let root = args.instrument_root.clone().resolve_or_default();
+            let roots = args.instrument_root.clone().roots();
             let mut start_screen = Start::new(ConfigDir::user());
             let held = HeldSwaps::new(wake.clone());
             let mut audio = AudioSettings::load(ConfigDir::user());
@@ -144,7 +144,7 @@ fn main() -> eframe::Result {
                 Some(addr) => Engine::attach(addr, token.clone(), wake.clone()),
                 None => start(
                     &args,
-                    root,
+                    roots,
                     &mut audio,
                     Some(held.swap_hold()),
                     Engine::start,
@@ -198,14 +198,15 @@ fn main() -> eframe::Result {
 /// [`Engine::start`], or a test's stand-in that opens no device.
 fn start(
     args: &Args,
-    root: Option<PathBuf>,
+    roots: LibraryRoots,
     audio: &mut AudioSettings,
     swap_hold: Option<SwapHold>,
     start_engine: impl FnOnce(EngineConfig) -> Engine,
 ) -> Engine {
-    match audio.engine_config(&args.engine, Instrument::Silent, root) {
+    match audio.engine_config(&args.engine, Instrument::Silent, roots.user) {
         Ok(config) => start_engine(EngineConfig {
             swap_hold,
+            builtin_root: roots.builtin,
             ..config
         }),
         Err(e) => Engine::not_started(e),
@@ -431,6 +432,9 @@ impl Editor {
                 }
                 Event::Opened { name, hash } if !name.is_empty() => {
                     self.engine.note_installed(name.clone(), hash.clone());
+                }
+                Event::Moved { to, hash, .. } => {
+                    self.engine.note_installed(to.clone(), hash.clone());
                 }
                 _ => {}
             }
@@ -914,10 +918,16 @@ mod tests {
         let temp = TempConfig::new();
         let mut audio = AudioSettings::load_with(temp.dir(), two_devices);
         let mut config = None;
-        let engine = start(&args, None, &mut audio, swap_hold, |asked| {
-            config = Some(asked);
-            Engine::idle()
-        });
+        let engine = start(
+            &args,
+            LibraryRoots::default(),
+            &mut audio,
+            swap_hold,
+            |asked| {
+                config = Some(asked);
+                Engine::idle()
+            },
+        );
         (config, engine)
     }
 

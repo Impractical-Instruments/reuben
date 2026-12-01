@@ -73,6 +73,7 @@ mod tests {
             description: None,
             error: None,
             reads: reads.iter().map(|r| r.to_string()).collect(),
+            origin: Default::default(),
         };
         let library = Library {
             instruments: vec![
