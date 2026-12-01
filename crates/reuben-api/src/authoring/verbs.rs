@@ -6,6 +6,7 @@
 //! reported a problem* (an ordinary [`Answer`] carrying `ok: false`) and one that could not do the
 //! job at all (a [`Refusal`]).
 
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -446,21 +447,24 @@ pub fn set_instrument_channel_slot(
     args: &SetInstrumentChannelSlot,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
-    let mode = match args.mode {
-        SlotMode::Insert => core_edit::SlotMode::Insert,
-        SlotMode::Replace => core_edit::SlotMode::Replace,
-    };
     run_edit(&args.source, &args.expect, resources, |src, reg, res| {
         core_edit::set_instrument_channel_slot(
             src,
             &args.channel,
             args.index,
             &args.patch,
-            mode,
+            slot_mode(args.mode),
             reg,
             res,
         )
     })
+}
+
+fn slot_mode(mode: SlotMode) -> core_edit::SlotMode {
+    match mode {
+        SlotMode::Insert => core_edit::SlotMode::Insert,
+        SlotMode::Replace => core_edit::SlotMode::Replace,
+    }
 }
 
 /// Remove a slot from a channel.
@@ -504,6 +508,9 @@ pub fn set_instrument_channel_slot_input(
 /// Whether `message` refuses a slot index past a channel's slot list.
 pub use core_edit::is_slot_index_out_of_range;
 
+/// Whether `message` refuses a batch for one of its steps.
+pub use core_edit::is_batch_step_refused;
+
 /// Set (or clear) a node's description.
 pub fn set_instrument_node_description(
     args: &SetInstrumentNodeDescription,
@@ -544,17 +551,22 @@ pub fn set_instrument_inputs_by_intent(
     args: &SetInstrumentInputsByIntent,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
-    let section = match args.section.as_deref() {
-        None => None,
-        Some(word) => Some(Section::parse(word).ok_or_else(|| {
-            Refusal::new(format!(
-                "`{word}` is not a section of the intent vocabulary — the sections are timbral, \
-                 rhythmic and tonal, and most words need none"
-            ))
-        })?),
-    };
+    let section = section(args.section.as_deref()).map_err(Refusal::new)?;
     run_edit(&args.source, &args.expect, resources, |src, reg, res| {
         core_edit::set_instrument_inputs_by_intent(src, &args.word, section, &args.target, reg, res)
+    })
+}
+
+/// The intent vocabulary's section `word` names, or why it names none.
+fn section(word: Option<&str>) -> Result<Option<Section>, String> {
+    let Some(word) = word else {
+        return Ok(None);
+    };
+    Section::parse(word).map(Some).ok_or_else(|| {
+        format!(
+            "`{word}` is not a section of the intent vocabulary — the sections are timbral, \
+             rhythmic and tonal, and most words need none"
+        )
     })
 }
 
@@ -711,11 +723,21 @@ pub fn clear_instrument_interface_meta(
     args: &ClearInstrumentInterfaceMeta,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
-    let direction = match args.direction {
+    let (direction, fields) = (pipe_direction(args.direction), meta_fields(&args.fields));
+    run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+        core_edit::clear_instrument_interface_meta(src, &args.name, direction, &fields, reg, res)
+    })
+}
+
+fn pipe_direction(direction: PipeDirection) -> core_edit::PipeDirection {
+    match direction {
         PipeDirection::Input => core_edit::PipeDirection::Input,
         PipeDirection::Output => core_edit::PipeDirection::Output,
-    };
-    let fields: Vec<core_edit::MetaField> = (args.fields.iter())
+    }
+}
+
+fn meta_fields(fields: &[MetaField]) -> Vec<core_edit::MetaField> {
+    (fields.iter())
         .map(|field| match field {
             MetaField::Channel => core_edit::MetaField::Channel,
             MetaField::Min => core_edit::MetaField::Min,
@@ -723,10 +745,7 @@ pub fn clear_instrument_interface_meta(
             MetaField::Curve => core_edit::MetaField::Curve,
             MetaField::Unit => core_edit::MetaField::Unit,
         })
-        .collect();
-    run_edit(&args.source, &args.expect, resources, |src, reg, res| {
-        core_edit::clear_instrument_interface_meta(src, &args.name, direction, &fields, reg, res)
-    })
+        .collect()
 }
 
 /// Feed an existing interface output pipe from another internal port, keeping its metadata and
@@ -778,9 +797,14 @@ pub fn set_instrument_layout(
     args: &SetInstrumentLayout,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
-    let positions: Vec<(core_edit::LayoutTarget, Layout)> = args
-        .positions
-        .iter()
+    let positions = layout_positions(&args.positions);
+    run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+        core_edit::set_instrument_layout(src, &positions, reg, res)
+    })
+}
+
+fn layout_positions(positions: &[LayoutPosition]) -> Vec<(core_edit::LayoutTarget, Layout)> {
+    (positions.iter())
         .map(|p| {
             let target = match &p.target {
                 LayoutTarget::Node(address) => core_edit::LayoutTarget::Node(address.clone()),
@@ -790,9 +814,177 @@ pub fn set_instrument_layout(
             };
             (target, Layout { x: p.x, y: p.y })
         })
-        .collect();
+        .collect()
+}
+
+/// Apply `steps` to one document as one edit: one validation and one write. A step that cannot run
+/// refuses the batch, naming its index and verb, and nothing is written.
+pub fn edit_instrument_batch(
+    args: &EditInstrumentBatch,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
     run_edit(&args.source, &args.expect, resources, |src, reg, res| {
-        core_edit::set_instrument_layout(src, &positions, reg, res)
+        let steps = (args.steps.iter().enumerate())
+            .map(|(index, step)| {
+                batch_op(step).map_err(|why| EditError::BatchStep {
+                    index,
+                    verb: step.verb(),
+                    inner: Box::new(EditError::Target(why)),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        core_edit::edit_batch(src, &steps, reg, res)
+    })
+}
+
+/// The engine's edit for `step`, or why its arguments describe none.
+fn batch_op(step: &BatchStep) -> Result<core_edit::BatchOp, String> {
+    use core_edit::BatchOp as Op;
+    Ok(match step.clone() {
+        BatchStep::SetInstrumentName(a) => Op::SetInstrumentName { name: a.name },
+        BatchStep::SetInstrumentDescription(a) => Op::SetInstrumentDescription {
+            description: a.description,
+        },
+        BatchStep::AddInstrumentNode(a) => Op::AddInstrumentNode {
+            address: a.address,
+            type_name: a.type_name,
+            inputs: a.inputs,
+            config: a.config,
+            description: a.description,
+            sample: a.sample,
+            voice: a.voice,
+            patch: a.patch,
+            bind: a.bind,
+        },
+        BatchStep::RemoveInstrumentNode(a) => Op::RemoveInstrumentNode { address: a.address },
+        BatchStep::RenameInstrumentNode(a) => Op::RenameInstrumentNode {
+            from: a.from,
+            to: a.to,
+        },
+        BatchStep::ReplaceInstrumentNode(a) => Op::ReplaceInstrumentNode {
+            address: a.address,
+            type_name: a.type_name,
+            sample: a.sample,
+            voice: a.voice,
+            patch: a.patch,
+        },
+        BatchStep::SetInstrumentNodeDescription(a) => Op::SetInstrumentNodeDescription {
+            address: a.address,
+            description: a.description,
+        },
+        BatchStep::SetInstrumentInput(a) => Op::SetInstrumentInput {
+            address: a.address,
+            input: a.input,
+            value: a.value,
+        },
+        BatchStep::SetInstrumentInputsByIntent(a) => Op::SetInstrumentInputsByIntent {
+            section: section(a.section.as_deref())?,
+            word: a.word,
+            target: a.target,
+        },
+        BatchStep::WireInstrumentInput(a) => Op::WireInstrumentInput {
+            address: a.address,
+            input: a.input,
+            from: a.from,
+        },
+        BatchStep::UnwireInstrumentInput(a) => Op::UnwireInstrumentInput {
+            address: a.address,
+            input: a.input,
+        },
+        BatchStep::SetInstrumentConstant(a) => Op::SetInstrumentConstant {
+            address: a.address,
+            name: a.name,
+            value: a.value,
+        },
+        BatchStep::RemoveInstrumentConstant(a) => Op::RemoveInstrumentConstant {
+            address: a.address,
+            name: a.name,
+        },
+        BatchStep::AddInstrumentInterfaceInput(a) => Op::AddInstrumentInterfaceInput {
+            name: a.name,
+            ty: a.type_name,
+            channel: a.channel,
+            value: a.value,
+            min: a.min,
+            max: a.max,
+            curve: a.curve,
+            unit: a.unit,
+        },
+        BatchStep::AddInstrumentInterfaceOutput(a) => Op::AddInstrumentInterfaceOutput {
+            name: a.name,
+            from: a.from,
+            channel: a.channel,
+            min: a.min,
+            max: a.max,
+            unit: a.unit,
+        },
+        BatchStep::RemoveInstrumentInterfaceInput(a) => {
+            Op::RemoveInstrumentInterfaceInput { name: a.name }
+        }
+        BatchStep::RemoveInstrumentInterfaceOutput(a) => {
+            Op::RemoveInstrumentInterfaceOutput { name: a.name }
+        }
+        BatchStep::SetInstrumentInterfaceInputMeta(a) => Op::SetInstrumentInterfaceInputMeta {
+            name: a.name,
+            channel: a.channel,
+            min: a.min,
+            max: a.max,
+            curve: a.curve,
+            unit: a.unit,
+        },
+        BatchStep::SetInstrumentInterfaceOutputMeta(a) => Op::SetInstrumentInterfaceOutputMeta {
+            name: a.name,
+            channel: a.channel,
+            min: a.min,
+            max: a.max,
+            unit: a.unit,
+        },
+        BatchStep::ClearInstrumentInterfaceMeta(a) => Op::ClearInstrumentInterfaceMeta {
+            direction: pipe_direction(a.direction),
+            fields: meta_fields(&a.fields),
+            name: a.name,
+        },
+        BatchStep::WireInstrumentInterfaceOutput(a) => Op::WireInstrumentInterfaceOutput {
+            name: a.name,
+            from: a.from,
+        },
+        BatchStep::SetInstrumentLayout(a) => Op::SetInstrumentLayout {
+            positions: layout_positions(&a.positions),
+        },
+        BatchStep::AddInstrumentResource(a) => Op::AddInstrumentResource {
+            id: a.id,
+            resource_source: a.resource_source,
+        },
+        BatchStep::SetInstrumentResource(a) => Op::SetInstrumentResource {
+            id: a.id,
+            resource_source: a.resource_source,
+        },
+        BatchStep::RemoveInstrumentResource(a) => Op::RemoveInstrumentResource { id: a.id },
+        BatchStep::AddInstrumentChannel(a) => Op::AddInstrumentChannel {
+            address: a.address,
+            channels: a.channels,
+        },
+        BatchStep::SetInstrumentChannelSlot(a) => Op::SetInstrumentChannelSlot {
+            channel: a.channel,
+            index: a.index,
+            patch: a.patch,
+            mode: slot_mode(a.mode),
+        },
+        BatchStep::RemoveInstrumentChannelSlot(a) => Op::RemoveInstrumentChannelSlot {
+            channel: a.channel,
+            index: a.index,
+        },
+        BatchStep::MoveInstrumentChannelSlot(a) => Op::MoveInstrumentChannelSlot {
+            channel: a.channel,
+            from: a.from,
+            to: a.to,
+        },
+        BatchStep::SetInstrumentChannelSlotInput(a) => Op::SetInstrumentChannelSlotInput {
+            channel: a.channel,
+            index: a.index,
+            input: a.input,
+            value: a.value,
+        },
     })
 }
 

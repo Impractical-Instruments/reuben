@@ -95,6 +95,23 @@ pub fn named_sources(tool: &str, args: &Value) -> Option<Vec<Named>> {
             .filter_map(|key| text(key).map(Named::Document))
             .collect(),
         "add_instrument_resource" | "set_instrument_resource" => with_reference("resource_source"),
+        "edit_instrument_batch" => {
+            let mut named: Vec<Named> = document();
+            let steps = args.get("steps").and_then(Value::as_array);
+            for step in steps.into_iter().flatten() {
+                let verb = step.get("verb").and_then(Value::as_str);
+                let reference = step.get("resource_source").and_then(Value::as_str);
+                if let (Some("add_instrument_resource" | "set_instrument_resource"), Some(name)) =
+                    (verb, reference)
+                {
+                    named.extend(text("source").map(|document| Named::Reference {
+                        document,
+                        name: name.to_string(),
+                    }));
+                }
+            }
+            named
+        }
         "describe_instrument"
         | "validate_instrument"
         | "describe_boundary"
@@ -370,6 +387,7 @@ pub(crate) fn call_across<R: Resources>(
             edit!(args, SetInstrumentResource, set_instrument_resource)
         }
         "set_instrument_layout" => edit!(args, SetInstrumentLayout, set_instrument_layout),
+        "edit_instrument_batch" => edit!(args, EditInstrumentBatch, edit_instrument_batch),
 
         "describe_instrument_surface" => {
             run::<DescribeInstrumentSurface, _>(args, read, |a| describe_instrument_surface(a, res))
@@ -495,6 +513,90 @@ mod tests {
                     name: "k.wav".into()
                 }
             ])
+        );
+    }
+
+    #[test]
+    fn a_batch_names_its_document_and_each_reference_a_step_writes() {
+        let args = json!({"source": "a.json", "steps": [
+            {"verb": "add_instrument_node", "address": "/k", "type": "oscillator"},
+            {"verb": "add_instrument_resource", "id": "k", "resource_source": "k.wav"}
+        ]});
+        assert_eq!(
+            named_sources("edit_instrument_batch", &args),
+            Some(vec![
+                Named::Document("a.json".into()),
+                Named::Reference {
+                    document: "a.json".into(),
+                    name: "k.wav".into()
+                }
+            ])
+        );
+    }
+
+    #[test]
+    fn a_batch_step_takes_neither_source_nor_expect() {
+        let store = store_with_doc_at_a();
+        for key in ["source", "expect"] {
+            let mut step = json!({"verb": "set_instrument_name", "name": "x"});
+            step[key] = json!("a");
+            let refusal = call(
+                "edit_instrument_batch",
+                json!({"source": "a", "steps": [step]}),
+                &store,
+            )
+            .unwrap_err();
+            assert!(
+                refusal
+                    .message
+                    .contains(&format!("a step takes no `{key}`")),
+                "{refusal}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_batch_step_round_trips_through_its_wire_form() {
+        let step = json!({"verb": "wire_instrument_input", "address": "/amp", "input": "a",
+                          "from": "/osc"});
+        let parsed: BatchStep = serde_json::from_value(step.clone()).unwrap();
+        assert_eq!(parsed.verb(), "wire_instrument_input");
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), step);
+    }
+
+    #[test]
+    fn a_batch_lands_as_one_edit() {
+        let store = store_with_doc_at_a();
+        let called = call(
+            "edit_instrument_batch",
+            json!({"source": "a", "steps": [
+                {"verb": "set_instrument_name", "name": "x"},
+                {"verb": "set_instrument_description", "description": "y"}
+            ]}),
+            &store,
+        )
+        .unwrap();
+        assert_eq!(called.kind, CallKind::Edit { source: "a".into() });
+        assert_eq!(called.output["written"], true, "{:?}", called.output);
+    }
+
+    #[test]
+    fn a_refused_step_is_named_by_index_and_verb() {
+        let store = store_with_doc_at_a();
+        let refusal = call(
+            "edit_instrument_batch",
+            json!({"source": "a", "steps": [
+                {"verb": "set_instrument_name", "name": "x"},
+                {"verb": "set_instrument_inputs_by_intent", "word": "warmer", "section": "nope"}
+            ]}),
+            &store,
+        )
+        .unwrap_err();
+        assert!(
+            refusal
+                .message
+                .starts_with("step 1 (set_instrument_inputs_by_intent): `nope`"),
+            "{refusal}"
         );
     }
 

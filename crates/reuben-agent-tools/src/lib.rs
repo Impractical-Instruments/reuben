@@ -185,6 +185,9 @@ roster! {
     REMOVE_INSTRUMENT_RESOURCE = "remove_instrument_resource", Document,
         authoring_prose::REMOVE_INSTRUMENT_RESOURCE;
 
+    EDIT_INSTRUMENT_BATCH = "edit_instrument_batch", Document,
+        authoring_prose::EDIT_INSTRUMENT_BATCH;
+
     // An instrument's surface docs: its MIDI map and its on-screen surface doc.
     DESCRIBE_INSTRUMENT_SURFACE = "describe_instrument_surface", Document,
         authoring_prose::DESCRIBE_INSTRUMENT_SURFACE;
@@ -240,6 +243,7 @@ const VERB_PREFIXES: &[&str] = &[
     "clear_",
     "copy_",
     "describe_",
+    "edit_",
     "encapsulate_",
     "get_",
     "list_",

@@ -165,6 +165,11 @@ pub const ADD_INSTRUMENT_RESOURCE: &str =
 
 pub const REMOVE_INSTRUMENT_RESOURCE: &str = "Remove a resource entry by id.";
 
+pub const EDIT_INSTRUMENT_BATCH: &str =
+    "Apply several edits to one document as one: each step is an edit's arguments, without \
+     `source` or `expect`, plus `verb` naming it; a step may rely on the ones before it, only \
+     the final document is validated, and nothing is written unless every step lands.";
+
 // --- surface docs ---------------------------------------------------------------------------------
 
 pub const DESCRIBE_INSTRUMENT_SURFACE: &str =

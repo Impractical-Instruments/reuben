@@ -6,6 +6,14 @@
 
 use super::*;
 
+/// Whether `message` refuses a batch for one of its steps.
+pub fn is_batch_step_refused(message: &str) -> bool {
+    (message
+        .strip_prefix("step ")
+        .and_then(|rest| rest.split_once(" (")))
+    .is_some_and(|(index, _)| index.parse::<usize>().is_ok())
+}
+
 /// One step of an [`edit_batch`]: an in-place edit verb with its arguments, less the `source` the
 /// batch names once. Each variant is the verb of the same name.
 #[derive(Debug, Clone)]

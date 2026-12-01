@@ -6,8 +6,8 @@
 //! functions, which recognise each refusal by the stem the window exports and write the advice.
 
 use reuben_api::authoring::{
-    is_cols_at_least_one, is_layout_not_set, is_names_no_control, is_no_doc_to_edit, is_no_grid,
-    is_slot_index_out_of_range, is_too_narrow, Answer, Refusal,
+    is_batch_step_refused, is_cols_at_least_one, is_layout_not_set, is_names_no_control,
+    is_no_doc_to_edit, is_no_grid, is_slot_index_out_of_range, is_too_narrow, Answer, Refusal,
 };
 use reuben_api::engine::{
     is_engine_unanswered, is_engine_unreachable, is_no_document_open, is_not_offered, EngineStatus,
@@ -146,9 +146,23 @@ fn read_the_slots() -> String {
     )
 }
 
+/// The advice for a batch refused for one of its steps.
+const RESEND_THE_BATCH: &str =
+    "No step was written: correct that step and send the whole batch again.";
+
 /// `message` with the advice it calls for, or unchanged when it is nothing the window gives advice
 /// for.
 pub fn guide_message(message: &str) -> String {
+    let guided = advised(message);
+    if is_batch_step_refused(message) {
+        format!("{}. {RESEND_THE_BATCH}", guided.trim_end_matches('.'))
+    } else {
+        guided
+    }
+}
+
+/// `message` with the advice its own stem calls for.
+fn advised(message: &str) -> String {
     if is_engine_unreachable(message) {
         format!("{message} {START_THE_ENGINE}")
     } else if is_engine_unanswered(message) {

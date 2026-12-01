@@ -453,3 +453,29 @@ fn a_slot_index_out_of_range_is_told_to_read_the_slots() {
          `describe_instrument` (view `nodes`, `select` the channel)."
     );
 }
+
+#[test]
+fn a_refused_batch_step_is_told_to_resend_the_batch() {
+    let store = DocumentHistory::new(MemoryStore::default());
+    call(
+        names::NEW_INSTRUMENT,
+        json!({ "source": "a", "name": "t" }),
+        &store,
+    )
+    .expect("a seed document");
+    let refusal = call(
+        names::EDIT_INSTRUMENT_BATCH,
+        json!({ "source": "a", "steps": [
+            { "verb": "add_instrument_channel", "address": "/ch" },
+            { "verb": "remove_instrument_channel_slot", "channel": "/ch", "index": 0 }
+        ] }),
+        &store,
+    )
+    .expect_err("a channel with no slots has no slot 0");
+    assert_eq!(
+        guide_refusal(refusal).message,
+        "step 1 (remove_instrument_channel_slot): channel /ch has no slots to remove. Read the \
+         channel's slots with `describe_instrument` (view `nodes`, `select` the channel). No step \
+         was written: correct that step and send the whole batch again."
+    );
+}

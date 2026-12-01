@@ -941,6 +941,21 @@ impl ReubenServer {
     }
 
     #[tool(
+        name = "edit_instrument_batch",
+        output_schema = edit_result_schema()
+    )]
+    async fn edit_instrument_batch(
+        &self,
+        Parameters(p): Parameters<authoring::EditInstrumentBatch>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::EDIT_INSTRUMENT_BATCH,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(
         name = "describe_instrument_surface",
         output_schema = rmcp::handler::server::tool::schema_for_output::<authoring::SurfaceView>()
             .expect("SurfaceView is an object schema")

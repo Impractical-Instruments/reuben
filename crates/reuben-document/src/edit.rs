@@ -49,7 +49,7 @@ mod encapsulate;
 mod intent;
 mod replace_with_subpatch;
 
-pub use batch::{edit_batch, BatchOp};
+pub use batch::{edit_batch, is_batch_step_refused, BatchOp};
 pub use channel::{
     add_instrument_channel, is_slot_index_out_of_range, move_instrument_channel_slot,
     remove_instrument_channel_slot, set_instrument_channel_slot, set_instrument_channel_slot_input,
