@@ -3892,3 +3892,342 @@ fn renaming_a_subpatch_reports_the_random_patterns_it_moves() {
     .expect("set the reported seed in the child");
     assert_eq!(before, rendered(&resolver));
 }
+
+// --- channel slots -------------------------------------------------------------------------------
+
+/// A mono processor whose only audio input is `x`, so a channel with it in slot 0 has no `in`.
+const MONO: &str = r#"{
+    "format_version": 4,
+    "instrument": "mono",
+    "interface": {
+        "inputs": { "x": { "type": "f32_buffer" } },
+        "outputs": { "out": { "from": "/vca.out" } }
+    },
+    "nodes": [
+        { "type": "mul_f32_signal", "address": "/vca", "inputs": { "a": { "from": "/x" }, "b": 0.5 } }
+    ]
+}"#;
+
+/// A document whose `/ch` channel holds `slots` and whose channel inputs are `inputs`, beside an
+/// oscillator; its resources are `space` and `verb` (both the `space` patch) and `mono`.
+fn channel_doc(slots: serde_json::Value, inputs: serde_json::Value) -> MemoryResolver {
+    let doc = json!({
+        "format_version": 4,
+        "instrument": "chan",
+        "resources": { "space": "space.json", "verb": "space.json", "mono": "mono.json" },
+        "interface": { "outputs": { "main": { "from": "/ch.main1" } } },
+        "nodes": [
+            { "type": "oscillator", "address": "/osc" },
+            { "type": "channel", "address": "/ch", "slots": slots, "inputs": inputs }
+        ]
+    });
+    let mut r = resolver_with(&doc.to_string());
+    r.insert_text(
+        "space.json",
+        include_str!("../../../../instruments/patches/space.json"),
+    );
+    r.insert_text("mono.json", MONO);
+    r
+}
+
+/// The written document's node at `address`.
+fn node_at(resolver: &MemoryResolver, address: &str) -> serde_json::Value {
+    let doc = readback(resolver);
+    (doc["nodes"].as_array().expect("nodes").iter())
+        .find(|n| n["address"] == address)
+        .unwrap_or_else(|| panic!("no node {address} in {doc:#}"))
+        .clone()
+}
+
+/// The patch ids of the written `/ch`'s slots, in order.
+fn slot_patches(resolver: &MemoryResolver) -> Vec<String> {
+    let ch = node_at(resolver, "/ch");
+    (ch.get("slots")
+        .and_then(|s| s.as_array())
+        .into_iter()
+        .flatten())
+    .map(|s| s["patch"].as_str().expect("patch").to_string())
+    .collect()
+}
+
+fn target_message(result: Result<EditResult, EditError>) -> String {
+    match result {
+        Err(EditError::Target(m)) => m,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
+fn add_channel_seeds_empty_slots_and_default_channels() {
+    let registry = Registry::builtin();
+    let resolver = resolver_with(&seed());
+
+    let result =
+        add_instrument_channel(SRC, "/ch", None, &registry, &resolver).expect("adds a channel");
+    assert!(result.written, "{result:?}");
+    let ch = node_at(&resolver, "/ch");
+    assert_eq!(ch["type"], json!("channel"));
+    assert!(slot_patches(&resolver).is_empty(), "{ch:#}");
+    assert!(
+        ch.get("config").is_none(),
+        "the strip's default width: {ch:#}"
+    );
+
+    let wide = add_instrument_channel(SRC, "/wide", Some(4), &registry, &resolver).expect("adds");
+    assert!(wide.written, "{wide:?}");
+    assert_eq!(
+        node_at(&resolver, "/wide")["config"]["channels"],
+        json!(4.0)
+    );
+
+    let taken = add_instrument_channel(SRC, "/ch", None, &registry, &resolver);
+    assert_eq!(
+        target_message(taken),
+        "a node already exists at address `/ch`"
+    );
+}
+
+#[test]
+fn insert_slot_at_end_and_middle() {
+    let registry = Registry::builtin();
+    let resolver = channel_doc(json!([{ "patch": "space" }]), json!({}));
+
+    let end = set_instrument_channel_slot(
+        SRC,
+        "/ch",
+        1,
+        "mono",
+        SlotMode::Insert,
+        &registry,
+        &resolver,
+    )
+    .expect("inserts at the end");
+    assert!(end.written, "{end:?}");
+    assert_eq!(slot_patches(&resolver), ["space", "mono"]);
+
+    let middle = set_instrument_channel_slot(
+        SRC,
+        "/ch",
+        1,
+        "verb",
+        SlotMode::Insert,
+        &registry,
+        &resolver,
+    )
+    .expect("inserts in the middle");
+    assert!(middle.written, "{middle:?}");
+    assert_eq!(slot_patches(&resolver), ["space", "verb", "mono"]);
+}
+
+#[test]
+fn replace_slot_keeps_neighbours() {
+    let registry = Registry::builtin();
+    let resolver = channel_doc(
+        json!([
+            { "patch": "space", "inputs": { "tone": 3000.0 } },
+            { "patch": "mono" },
+            { "patch": "space", "inputs": { "space": 0.5 } }
+        ]),
+        json!({}),
+    );
+
+    let result = set_instrument_channel_slot(
+        SRC,
+        "/ch",
+        1,
+        "verb",
+        SlotMode::Replace,
+        &registry,
+        &resolver,
+    )
+    .expect("replaces");
+    assert!(result.written, "{result:?}");
+    assert_eq!(slot_patches(&resolver), ["space", "verb", "space"]);
+    let ch = node_at(&resolver, "/ch");
+    assert_eq!(ch["slots"][0]["inputs"], json!({ "tone": 3000.0 }));
+    assert_eq!(ch["slots"][2]["inputs"], json!({ "space": 0.5 }));
+}
+
+#[test]
+fn remove_slot_shifts_following() {
+    let registry = Registry::builtin();
+    let resolver = channel_doc(
+        json!([{ "patch": "space" }, { "patch": "mono" }, { "patch": "verb" }]),
+        json!({}),
+    );
+
+    let result =
+        remove_instrument_channel_slot(SRC, "/ch", 1, &registry, &resolver).expect("removes");
+    assert!(result.written, "{result:?}");
+    assert_eq!(slot_patches(&resolver), ["space", "verb"]);
+}
+
+#[test]
+fn move_slot_reorders() {
+    let registry = Registry::builtin();
+    let resolver = channel_doc(
+        json!([
+            { "patch": "space", "inputs": { "tone": 3000.0 } },
+            { "patch": "mono" },
+            { "patch": "verb" }
+        ]),
+        json!({}),
+    );
+
+    let result =
+        move_instrument_channel_slot(SRC, "/ch", 0, 2, &registry, &resolver).expect("moves");
+    assert!(result.written, "{result:?}");
+    assert_eq!(slot_patches(&resolver), ["mono", "verb", "space"]);
+    assert_eq!(
+        node_at(&resolver, "/ch")["slots"][2]["inputs"],
+        json!({ "tone": 3000.0 }),
+        "a slot's literals move with it"
+    );
+}
+
+#[test]
+fn slot_input_sets_literal() {
+    let registry = Registry::builtin();
+    let resolver = channel_doc(json!([{ "patch": "space" }]), json!({}));
+
+    let result = set_instrument_channel_slot_input(
+        SRC,
+        "/ch",
+        0,
+        "tone",
+        InputValue::Number(3000.0),
+        &registry,
+        &resolver,
+    )
+    .expect("sets");
+    assert!(result.written, "{result:?}");
+    assert_eq!(
+        node_at(&resolver, "/ch")["slots"][0]["inputs"],
+        json!({ "tone": 3000.0 })
+    );
+    assert_eq!(result.zoom, "/ch.s0/tone (unset) → 3000");
+}
+
+#[test]
+fn slot_index_out_of_range_is_refused() {
+    let registry = Registry::builtin();
+    let resolver = channel_doc(json!([{ "patch": "space" }]), json!({}));
+    let before = readback(&resolver);
+
+    let insert = set_instrument_channel_slot(
+        SRC,
+        "/ch",
+        2,
+        "mono",
+        SlotMode::Insert,
+        &registry,
+        &resolver,
+    );
+    assert_eq!(
+        target_message(insert),
+        "channel /ch has 1 slots; index must be 0..=1"
+    );
+    let replace = set_instrument_channel_slot(
+        SRC,
+        "/ch",
+        1,
+        "mono",
+        SlotMode::Replace,
+        &registry,
+        &resolver,
+    );
+    assert_eq!(
+        target_message(replace),
+        "channel /ch has 1 slots; index must be 0..1"
+    );
+    let remove = remove_instrument_channel_slot(SRC, "/ch", 1, &registry, &resolver);
+    assert_eq!(
+        target_message(remove),
+        "channel /ch has 1 slots; index must be 0..1"
+    );
+    let moved = move_instrument_channel_slot(SRC, "/ch", 0, 1, &registry, &resolver);
+    assert_eq!(
+        target_message(moved),
+        "channel /ch has 1 slots; index must be 0..1"
+    );
+    let input = set_instrument_channel_slot_input(
+        SRC,
+        "/ch",
+        1,
+        "tone",
+        InputValue::Number(1.0),
+        &registry,
+        &resolver,
+    );
+    assert_eq!(
+        target_message(input),
+        "channel /ch has 1 slots; index must be 0..1"
+    );
+    let not_a_channel = remove_instrument_channel_slot(SRC, "/osc", 0, &registry, &resolver);
+    assert_eq!(
+        target_message(not_a_channel),
+        "`/osc` is a node of type `oscillator`, not a `channel`"
+    );
+    assert_eq!(before, readback(&resolver), "nothing was written");
+}
+
+#[test]
+fn unknown_slot_input_is_refused() {
+    let registry = Registry::builtin();
+    let resolver = channel_doc(json!([{ "patch": "space" }]), json!({}));
+    let before = readback(&resolver);
+
+    let result = set_instrument_channel_slot_input(
+        SRC,
+        "/ch",
+        0,
+        "nope",
+        InputValue::Number(1.0),
+        &registry,
+        &resolver,
+    )
+    .expect("the verb runs; the edit is rejected");
+    assert!(!result.written, "{result:?}");
+    assert!(
+        (result.report.errors.iter()).any(|d| d.message == r#"node "/ch" has no input "s0/nope""#),
+        "{:?}",
+        result.report.errors
+    );
+    assert_eq!(before, readback(&resolver));
+}
+
+#[test]
+fn removed_slot_resource_is_kept() {
+    let registry = Registry::builtin();
+    let resolver = channel_doc(
+        json!([{ "patch": "space" }, { "patch": "mono" }]),
+        json!({}),
+    );
+
+    let result =
+        remove_instrument_channel_slot(SRC, "/ch", 1, &registry, &resolver).expect("removes");
+    assert!(result.written, "{result:?}");
+    assert_eq!(slot_patches(&resolver), ["space"]);
+    assert_eq!(readback(&resolver)["resources"]["mono"], json!("mono.json"));
+}
+
+#[test]
+fn move_breaking_outside_wire_is_rejected_naming_it() {
+    let registry = Registry::builtin();
+    let resolver = channel_doc(
+        json!([{ "patch": "space" }, { "patch": "mono" }]),
+        json!({ "in": { "from": "/osc" } }),
+    );
+    let before = readback(&resolver);
+
+    let result = move_instrument_channel_slot(SRC, "/ch", 1, 0, &registry, &resolver)
+        .expect("the verb runs; the edit is rejected");
+    assert!(!result.written, "{result:?}");
+    assert!(
+        (result.report.errors.iter())
+            .any(|d| d.node.as_deref() == Some("/ch") && d.port.as_deref() == Some("in")),
+        "the wire into `/ch.in` is named: {:?}",
+        result.report.errors
+    );
+    assert_eq!(before, readback(&resolver));
+}

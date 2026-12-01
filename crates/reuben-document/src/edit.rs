@@ -41,10 +41,15 @@ use reuben_core::graph::Graph;
 use reuben_core::message::Arg;
 use reuben_core::Registry;
 
+mod channel;
 mod encapsulate;
 mod intent;
 mod replace_with_subpatch;
 
+pub use channel::{
+    add_instrument_channel, move_instrument_channel_slot, remove_instrument_channel_slot,
+    set_instrument_channel_slot, set_instrument_channel_slot_input, SlotMode,
+};
 pub use encapsulate::encapsulate_instrument_nodes;
 use encapsulate::Undecoded;
 pub use replace_with_subpatch::replace_instrument_nodes_with_subpatch;
