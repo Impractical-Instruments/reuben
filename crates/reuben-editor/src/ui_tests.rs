@@ -3462,3 +3462,128 @@ fn edit_mode_offers_no_midi_menu() {
     }
     harness.state_mut().engine.shutdown();
 }
+
+/// A processor patch named `name`: audio in to a saturator out, and an `amount` from 0 to 1 at
+/// 0.5.
+fn processor(name: &str) -> String {
+    json!({
+        "format_version": 4,
+        "instrument": name,
+        "interface": {
+            "inputs": {
+                "in": {"type": "f32_buffer"},
+                "amount": {"type": "f32", "default": 0.5, "min": 0.0, "max": 1.0}
+            },
+            "outputs": {"out": {"from": "/sat.audio"}}
+        },
+        "nodes": [{"type": "saturator", "address": "/sat", "inputs": {"audio": {"from": "/in"}}}]
+    })
+    .to_string()
+}
+
+/// `lib/strip.json`: a `channel` node `/ch` whose slots play `patches/alpha.json` then
+/// `patches/beta.json`, the second with its `amount` at 0.25, into `main`.
+fn channelled(scratch: &Scratch) -> PathBuf {
+    let lib = scratch.path("lib");
+    std::fs::create_dir_all(lib.join("patches")).expect("create the patch directory");
+    for name in ["alpha", "beta"] {
+        std::fs::write(lib.join(format!("patches/{name}.json")), processor(name))
+            .expect("write the patch");
+    }
+    let top = lib.join("strip.json");
+    let text = json!({
+        "format_version": 4,
+        "instrument": "strip",
+        "resources": {"alpha": "patches/alpha.json", "beta": "patches/beta.json"},
+        "interface": {"outputs": {"main": {"from": "/ch.post_l"}}},
+        "nodes": [{
+            "type": "channel", "address": "/ch",
+            "slots": [{"patch": "alpha"}, {"patch": "beta", "inputs": {"amount": 0.25}}]
+        }]
+    })
+    .to_string();
+    std::fs::write(&top, text).expect("write the instrument");
+    top
+}
+
+/// The patch ids of the slots of the channel `address` in the viewed document, in chain order.
+fn slots_of(harness: &Harness<'_, Editor>, address: &str) -> Vec<String> {
+    let session = harness.state().session.as_ref().expect("a session");
+    let top = session.viewed().read.as_ref().expect("the document reads");
+    let node = (top.nodes.iter())
+        .find(|n| n.address == address)
+        .expect("the channel is a node");
+    node.slots.iter().map(|s| s.patch.clone()).collect()
+}
+
+#[test]
+fn palette_adds_a_channel_node() {
+    let scratch = Scratch::new("ui_palette_channel");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+
+    harness.get_by_label("Add node").click();
+    harness.run_steps(2);
+    harness.get_by_label("channel").click();
+    harness.run_steps(4);
+
+    let session = harness.state().session.as_ref().expect("a session");
+    assert_eq!(session.feedback(), None);
+    let read = session.viewed().read.as_ref().expect("the document reads");
+    assert!(
+        (read.nodes.iter()).any(|n| n.address == "/channel" && n.type_name == "channel"),
+        "{:?}",
+        read.nodes
+    );
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn inspector_lists_and_reorders_slots() {
+    let scratch = Scratch::new("ui_inspector_slots");
+    let config = TempConfig::new();
+    let top = channelled(&scratch);
+    let mut editor = editor(&top, &config);
+    editor.canvas.select(Some(Item::Node("/ch".to_string())));
+    let mut harness = harness(editor);
+
+    // Below the fold of the side area until scrolled to.
+    harness.get_by_label("s1 amount").scroll_to_me();
+    harness.run_steps(20);
+    let alpha = harness.get_by_label("slot 0: alpha").rect().center();
+    let beta = harness.get_by_label("slot 1: beta").rect().center();
+    // The second slot's own literal is its knob's value.
+    assert!(harness.query_by_label("s1 amount").is_some());
+    drag(&mut harness, beta, alpha);
+
+    let session = harness.state().session.as_ref().expect("a session");
+    assert_eq!(session.feedback(), None);
+    assert_eq!(slots_of(&harness, "/ch"), ["beta", "alpha"]);
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn entering_a_slot_opens_its_patch() {
+    let scratch = Scratch::new("ui_enter_slot");
+    let config = TempConfig::new();
+    let top = channelled(&scratch);
+    let mut editor = editor(&top, &config);
+    editor.canvas.select(Some(Item::Node("/ch".to_string())));
+    let mut harness = harness(editor);
+
+    harness.get_by_label("Open slot 1").scroll_to_me();
+    harness.run_steps(20);
+    harness.get_by_label("Open slot 1").click();
+    harness.run_steps(4);
+
+    let session = harness.state().session.as_ref().expect("a session");
+    let viewed = session.viewed().read.as_ref().expect("the patch reads");
+    assert_eq!(viewed.instrument, "beta");
+    assert_eq!(
+        session.trail().last().map(|c| c.address.as_str()),
+        Some("/ch/s1")
+    );
+    assert_eq!(session.probe_path("/sat"), ["/ch/s1/sat"]);
+    harness.state_mut().engine.shutdown();
+}

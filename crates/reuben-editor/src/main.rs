@@ -876,7 +876,8 @@ impl eframe::App for Editor {
             ui.ctx().request_repaint();
         }
         // After the gestures, which were made on the document drawn this frame.
-        if let (Some(address), Some(session)) = (self.canvas.take_entered(), &mut self.session) {
+        let entered = (self.canvas.take_entered()).or_else(|| self.inspector.take_entered());
+        if let (Some(address), Some(session)) = (entered, &mut self.session) {
             match session.enter(&address) {
                 Ok(()) => view(&mut self.canvas, &mut self.inspector, session),
                 Err(why) => self.canvas.refuse(why),

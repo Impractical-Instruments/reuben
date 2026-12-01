@@ -470,7 +470,7 @@ fn node_slots(node: &StructureNode) -> Vec<(String, Option<String>)> {
 }
 
 /// The entries of `top` a node's `slot` can read: samples for `sample`, documents otherwise.
-fn offered<'a>(top: &'a InstrumentStructure, slot: &str) -> Vec<&'a ResourceEntry> {
+pub(super) fn offered<'a>(top: &'a InstrumentStructure, slot: &str) -> Vec<&'a ResourceEntry> {
     let kind = Kind::read_by(slot);
     (top.resources.iter())
         .filter(|entry| Kind::of(&entry.source) == kind)

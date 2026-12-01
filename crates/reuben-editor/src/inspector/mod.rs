@@ -15,14 +15,17 @@ mod view;
 
 use reuben_agent_tools::names;
 use reuben_api::authoring::{
-    RemoveInstrumentConstant, ReplaceInstrumentNode, SetInstrumentConstant,
-    SetInstrumentDescription, SetInstrumentInput, SetInstrumentName, SetInstrumentNodeDescription,
+    MoveInstrumentChannelSlot, RemoveInstrumentChannelSlot, RemoveInstrumentConstant,
+    ReplaceInstrumentNode, SetInstrumentChannelSlot, SetInstrumentChannelSlotInput,
+    SetInstrumentConstant, SetInstrumentDescription, SetInstrumentInput, SetInstrumentName,
+    SetInstrumentNodeDescription, SlotMode,
 };
 use reuben_api::engine::{Channel, ControlSendMessage};
 use serde_json::Value;
 
 use self::interface::{Adding, PipeEdit};
-use self::model::{fields, pipe_field, Control, Drafts, Holds, Step, Target};
+use self::model::{fields, pipe_field, slot_fields, Control, Drafts};
+pub(crate) use self::model::{Holds, Reach, Step, Target};
 use self::resources::ResourceEdit;
 use crate::canvas::palette::Palette;
 use crate::edit::{self, Verb};
@@ -59,6 +62,73 @@ enum Edit {
         address: String,
         type_name: String,
     },
+    /// A change to the slots of the `channel` node at `channel`.
+    Slot {
+        channel: String,
+        edit: SlotEdit,
+    },
+}
+
+/// One change to a `channel` node's slots, each counted from 0 at the channel's input.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SlotEdit {
+    /// A slot playing the resource `patch` put at `index`, the later ones moving up one.
+    Insert {
+        index: usize,
+        patch: String,
+    },
+    /// The slot at `index` playing the resource `patch` in place of what it played.
+    Replace {
+        index: usize,
+        patch: String,
+    },
+    Remove(usize),
+    Move {
+        from: usize,
+        to: usize,
+    },
+}
+
+impl SlotEdit {
+    /// This edit's verb on the `channel` node at `channel` of the document `source`.
+    pub fn verb(self, source: String, channel: String, expect: Option<String>) -> Verb {
+        let set = |index, patch, mode| {
+            Verb::of(
+                names::SET_INSTRUMENT_CHANNEL_SLOT,
+                &SetInstrumentChannelSlot {
+                    source: source.clone(),
+                    channel: channel.clone(),
+                    index,
+                    patch,
+                    mode,
+                    expect: expect.clone(),
+                },
+            )
+        };
+        match self {
+            SlotEdit::Insert { index, patch } => set(index, patch, SlotMode::Insert),
+            SlotEdit::Replace { index, patch } => set(index, patch, SlotMode::Replace),
+            SlotEdit::Remove(index) => Verb::of(
+                names::REMOVE_INSTRUMENT_CHANNEL_SLOT,
+                &RemoveInstrumentChannelSlot {
+                    source,
+                    channel,
+                    index,
+                    expect,
+                },
+            ),
+            SlotEdit::Move { from, to } => Verb::of(
+                names::MOVE_INSTRUMENT_CHANNEL_SLOT,
+                &MoveInstrumentChannelSlot {
+                    source,
+                    channel,
+                    from,
+                    to,
+                    expect,
+                },
+            ),
+        }
+    }
 }
 
 impl Edit {
@@ -73,6 +143,26 @@ impl Edit {
                     source,
                     address: target.address,
                     name: target.name,
+                    value,
+                    expect,
+                },
+            ),
+            Edit::Value {
+                target:
+                    Target {
+                        address,
+                        name,
+                        reach: Reach::Slot(index),
+                        ..
+                    },
+                value,
+            } => Verb::of(
+                names::SET_INSTRUMENT_CHANNEL_SLOT_INPUT,
+                &SetInstrumentChannelSlotInput {
+                    source,
+                    channel: address,
+                    index,
+                    input: name,
                     value,
                     expect,
                 },
@@ -133,6 +223,7 @@ impl Edit {
                     ..Default::default()
                 },
             ),
+            Edit::Slot { channel, edit } => edit.verb(source, channel, expect),
         }
     }
 }
@@ -149,12 +240,21 @@ pub struct Inspector {
     /// Why the last live send did not reach the engine, until an edit or a send does.
     error: Option<String>,
     replies: Replies,
+    /// The slot whose processor was asked to be opened, as its address under the channel
+    /// (`/<channel>/s<i>`), until the caller takes it.
+    entered: Option<String>,
     /// How many times a verb has been run to write the document.
     #[cfg(test)]
     writes: usize,
 }
 
 impl Inspector {
+    /// The slot whose processor was asked to be opened since the last call, as
+    /// [`Session::enter`] takes it.
+    pub fn take_entered(&mut self) -> Option<String> {
+        self.entered.take()
+    }
+
     /// Forget what is held and typed: the document they were set against cannot be read, so
     /// there is nothing to write them to.
     fn unreadable(&mut self) {
@@ -163,7 +263,7 @@ impl Inspector {
     }
 
     /// Do what a number field asked for this frame.
-    fn step(
+    pub(crate) fn step(
         &mut self,
         step: Step,
         session: &mut Session,
@@ -210,9 +310,15 @@ impl Inspector {
         let node = (top.nodes.iter())
             .find(|node| node.address == target.address)
             .and_then(|node| {
-                fields(node)
-                    .into_iter()
-                    .find(|field| field.target == *target)
+                let fields = match target.reach {
+                    Reach::Slot(index) => {
+                        let viewed = session.viewed();
+                        let inputs = viewed.slot_inputs(session.tree(), &node.address, index);
+                        slot_fields(node, index, &inputs)
+                    }
+                    _ => fields(node),
+                };
+                fields.into_iter().find(|field| field.target == *target)
             });
         let pipe = || {
             (top.inputs.iter())

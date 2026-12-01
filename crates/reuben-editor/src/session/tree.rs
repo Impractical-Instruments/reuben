@@ -5,15 +5,19 @@ use std::path::Path;
 
 use reuben_agent_tools::names;
 use reuben_api::authoring::{
-    InstrumentStructure, InstrumentTree, ReadInstrumentTree, ResourceEntry, StructureNode,
+    InstrumentStructure, InstrumentTree, PortInfo, ReadInstrumentTree, ResourceEntry, StructureNode,
 };
 use reuben_api::engine::{call_tool, Channel};
 
 /// The node slot whose document runs as a voice: a Plan of its own, hosted by the node.
 const VOICE_SLOT: &str = "voice";
 
-/// The node slots whose resource is a document rather than a sample.
+/// The node slots whose resource is a document rather than a sample. A `channel` node's slots each
+/// read through `patch`.
 const DOCUMENT_SLOTS: [&str; 2] = [VOICE_SLOT, "patch"];
+
+/// The type name of a node whose processors are built under `<node>/s<i>`.
+pub const CHANNEL: &str = "channel";
 
 /// The resolved source of the document `node` of `structure` references as its voice or its
 /// patch: the source a load of `structure` reads it from.
@@ -21,7 +25,8 @@ pub fn nested<'a>(structure: &'a InstrumentStructure, node: &StructureNode) -> O
     reference(structure, node).map(|entry| entry.canonical.as_str())
 }
 
-/// The `resources` entry through which `node` of `structure` references its voice or its patch.
+/// The `resources` entry through which `node` of `structure` references its voice or its patch:
+/// for a `channel` node, slot 0's.
 fn reference<'a>(
     structure: &'a InstrumentStructure,
     node: &StructureNode,
@@ -29,6 +34,24 @@ fn reference<'a>(
     let reference = (node.resources.iter())
         .find(|reference| DOCUMENT_SLOTS.contains(&reference.slot.as_str()))?;
     (structure.resources.iter()).find(|entry| entry.id == reference.id)
+}
+
+/// The `resources` entry the processor of slot `index` of the `channel` node `node` of
+/// `structure` plays.
+fn slot_reference<'a>(
+    structure: &'a InstrumentStructure,
+    node: &StructureNode,
+    index: usize,
+) -> Option<&'a ResourceEntry> {
+    let patch = &node.slots.get(index)?.patch;
+    (structure.resources.iter()).find(|entry| entry.id == *patch)
+}
+
+/// The `channel` node address and slot index a slot's address, `<channel>/s<i>`, names.
+fn slot_address(address: &str) -> Option<(&str, usize)> {
+    let (node, index) = address.rsplit_once("/s")?;
+    let index: usize = index.parse().ok()?;
+    (index.to_string() == address[node.len() + 2..]).then_some((node, index))
 }
 
 /// One document of the tree.
@@ -51,11 +74,39 @@ impl Document {
     }
 
     /// The `resources` entry the node at `address` references its voice or its patch through,
-    /// when this document reads and has such a node.
+    /// when this document reads and has such a node. `address` may name a `channel` node's slot,
+    /// as `<channel>/s<i>`, for the processor it plays.
     pub fn reference(&self, address: &str) -> Option<&ResourceEntry> {
         let structure = self.read.as_ref().ok()?;
-        let node = structure.nodes.iter().find(|n| n.address == address)?;
-        reference(structure, node)
+        let node = |address: &str| structure.nodes.iter().find(|n| n.address == address);
+        if let Some(node) = node(address) {
+            return reference(structure, node);
+        }
+        let (channel, index) = slot_address(address)?;
+        slot_reference(structure, node(channel)?, index)
+    }
+
+    /// What entering the node at `address` enters: a `channel` node's slot 0, which is where its
+    /// first processor's nodes are built, and any other node itself.
+    pub fn entry(&self, address: &str) -> String {
+        let channel = (self.read.as_ref().ok())
+            .and_then(|structure| structure.nodes.iter().find(|n| n.address == address))
+            .is_some_and(|node| node.type_name == CHANNEL);
+        match channel {
+            true => format!("{address}/s0"),
+            false => address.to_string(),
+        }
+    }
+
+    /// The interface inputs of the processor slot `index` of the `channel` node at `address` plays,
+    /// from `tree`'s read of it. Empty when it does not read.
+    pub fn slot_inputs(&self, tree: &Tree, address: &str, index: usize) -> Vec<PortInfo> {
+        let read = (self.reference(&format!("{address}/s{index}")))
+            .and_then(|entry| tree.document(&entry.canonical))
+            .and_then(|document| document.read.as_ref().ok());
+        (read.into_iter().flat_map(|r| r.inputs.iter()))
+            .map(|input| input.port.clone())
+            .collect()
     }
 
     /// Whether the node at `address` runs the document it references as a voice, a Plan of its

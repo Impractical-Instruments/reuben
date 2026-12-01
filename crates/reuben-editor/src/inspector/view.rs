@@ -2,11 +2,13 @@
 //! [`Step`]s and [`Edit`]s.
 
 use eframe::egui;
-use reuben_api::authoring::{Diag, InstrumentStructure, StructureNode};
+use reuben_api::authoring::{Diag, InstrumentStructure, PortInfo, StructureNode};
 use reuben_api::engine::Channel;
 
-use super::model::{drag_speed, fields, widget, Control, Field, Step, Typing, Widget};
-use super::{interface, resources, Edit, Inspector};
+use super::model::{
+    drag_speed, fields, slot_fields, widget, Control, Field, Step, Typing, Widget, CHANNEL,
+};
+use super::{interface, resources, Edit, Inspector, SlotEdit};
 use crate::canvas::Item;
 use crate::feedback::Feedback;
 use crate::sends::Live;
@@ -72,7 +74,16 @@ pub fn show(
                     match top.nodes.iter().find(|n| &n.address == address) {
                         Some(node) => {
                             self::node(ui, inspector, node, &top.hash, &problems, &mut asks);
-                            resources::slots(ui, node, top, &mut asks);
+                            if node.type_name == CHANNEL {
+                                let inputs = |index| {
+                                    session.viewed().slot_inputs(session.tree(), address, index)
+                                };
+                                let slots = (0..node.slots.len()).map(inputs).collect();
+                                let at = (node, top);
+                                channel_slots(ui, inspector, at, slots, &problems, &mut asks);
+                            } else {
+                                resources::slots(ui, node, top, &mut asks);
+                            }
                         }
                         None => {
                             ui.weak(format!("{address} is not in the document."));
@@ -223,6 +234,94 @@ fn node(
                 }
             });
     }
+}
+
+/// The slots of the `channel` node `at`, in the document it is read from: each a row naming its
+/// processor, dragged onto another row to move there, with its processor picked from the
+/// document's patches, opened or removed, and its knobs below it, `inputs` holding each slot's
+/// processor's interface inputs. Then a menu adding a slot at the end.
+fn channel_slots(
+    ui: &mut egui::Ui,
+    inspector: &mut Inspector,
+    at: (&StructureNode, &InstrumentStructure),
+    inputs: Vec<Vec<PortInfo>>,
+    problems: &[Problem<'_>],
+    asks: &mut Vec<Ask>,
+) {
+    let (node, top) = at;
+    let patches = resources::offered(top, "patch");
+    let slot = |edit| {
+        let edit = Edit::Slot {
+            channel: node.address.clone(),
+            edit,
+        };
+        Ask::Edit(edit, Some(top.hash.clone()))
+    };
+    ui.separator();
+    crate::theme::section(ui, "Slots");
+    for (index, (held, inputs)) in node.slots.iter().zip(&inputs).enumerate() {
+        let row = ui.horizontal(|ui| {
+            let id = egui::Id::new(("channel slot", &node.address, index));
+            ui.dnd_drag_source(id, index, |ui| {
+                ui.label(format!("slot {index}: {}", held.patch))
+                    .on_hover_text("Drag onto another slot to move it there.")
+            });
+            let mut picked = held.patch.clone();
+            egui::ComboBox::from_id_salt(("slot patch", &node.address, index))
+                .selected_text("replace")
+                .show_ui(ui, |ui| {
+                    for entry in &patches {
+                        ui.selectable_value(&mut picked, entry.id.clone(), &entry.id)
+                            .on_hover_text(&entry.source);
+                    }
+                });
+            if picked != held.patch {
+                asks.push(slot(SlotEdit::Replace {
+                    index,
+                    patch: picked,
+                }));
+            }
+            if ui.button(format!("Open slot {index}")).clicked() {
+                inspector.entered = Some(format!("{}/s{index}", node.address));
+            }
+            if ui.button(format!("Remove slot {index}")).clicked() {
+                asks.push(slot(SlotEdit::Remove(index)));
+            }
+        });
+        if let Some(from) = row.response.dnd_release_payload::<usize>() {
+            if *from != index {
+                asks.push(slot(SlotEdit::Move {
+                    from: *from,
+                    to: index,
+                }));
+            }
+        }
+        let knobs = slot_fields(node, index, inputs);
+        egui::Grid::new(("slot knobs", &node.address, index))
+            .num_columns(2)
+            .striped(true)
+            .show(ui, |ui| {
+                for field in &knobs {
+                    let label = format!("s{index} {}", field.target.name);
+                    labelled_row(ui, inspector, &label, field, &top.hash, problems, asks);
+                    ui.end_row();
+                }
+            });
+    }
+    ui.menu_button("Add slot", |ui| {
+        if patches.is_empty() {
+            ui.weak("Add a patch to the resources table first.");
+        }
+        for entry in &patches {
+            if ui.button(&entry.id).on_hover_text(&entry.source).clicked() {
+                asks.push(slot(SlotEdit::Insert {
+                    index: node.slots.len(),
+                    patch: entry.id.clone(),
+                }));
+                ui.close();
+            }
+        }
+    });
 }
 
 /// A button on a constant the node sets, to remove it so the operator's default applies again.
