@@ -130,8 +130,10 @@ jobs:
         run: |
           if [ "$REF_TYPE" = tag ]; then
             echo "VERSION=$REF_NAME" >> "$GITHUB_ENV"
+            echo "DOC_REF=$REF_NAME" >> "$GITHUB_ENV"
           else
             echo "VERSION=dev-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+            echo "DOC_REF=$GITHUB_SHA" >> "$GITHUB_ENV"
           fi
           echo "EXE=${{ runner.os == 'Windows' && '.exe' || '' }}" >> "$GITHUB_ENV"
 
@@ -166,13 +168,21 @@ jobs:
           if [ "$CLI" = true ]; then notices reuben reuben-native; fi
           notices reuben-editor reuben-editor
 
+      # The archives ship the README without the files it links to, so their copy links into the
+      # repo at the commit they were built from.
+      - name: Pin README links
+        shell: bash
+        run: >-
+          .github/scripts/pin-readme-links.sh
+          "$GITHUB_REPOSITORY" "$DOC_REF" README.md release-readme/README.md
+
       - name: Package reuben
         if: matrix.cli
         shell: bash
         run: >-
           .github/scripts/package-release.sh
           "reuben-$VERSION-${{ matrix.target }}" "${{ matrix.ext }}"
-          "target/release/reuben$EXE" LICENSE notices/reuben/THIRD-PARTY-NOTICES.txt README.md
+          "target/release/reuben$EXE" LICENSE notices/reuben/THIRD-PARTY-NOTICES.txt release-readme/README.md
 
       # Every font the editor embeds ships with its licence, as the OFL and the Ubuntu Font
       # Licence require: the two in the editor's assets, and the ones egui's `default_fonts`
@@ -198,7 +208,7 @@ jobs:
           .github/scripts/package-release.sh
           "reuben-editor-$VERSION-${{ matrix.target }}" "${{ matrix.ext }}"
           "target/release/reuben-editor$EXE" LICENSE notices/reuben-editor/THIRD-PARTY-NOTICES.txt
-          README.md font-licences instruments surfaces
+          release-readme/README.md font-licences instruments surfaces
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
