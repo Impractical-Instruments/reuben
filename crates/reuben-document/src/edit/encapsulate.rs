@@ -127,7 +127,7 @@ pub fn encapsulate_instrument_nodes(
     })?;
     result
         .notes
-        .extend(address_seeded(&before.graph, &cut.moved));
+        .extend(address_seeded(&before.graph, &after.graph, &cut.moved));
 
     match resolver
         .create_text(&child_id, &child_text)

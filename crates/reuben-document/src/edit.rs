@@ -22,7 +22,7 @@
 //! pipe's seed came to be written by two different verbs. The witness is a reader, or the consumer
 //! that had to guess which verb it wanted.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::Serialize;
@@ -39,7 +39,7 @@ use crate::introspect::{validate_faulted, Fault};
 use crate::projection::{Projector, Rebased, Scalar, Selection};
 use crate::resources::{Created, ResolveError, ResourceResolver};
 use crate::vocabulary::Section;
-use reuben_core::graph::Graph;
+use reuben_core::graph::{Graph, Node, NodeKey};
 use reuben_core::message::Arg;
 use reuben_core::Registry;
 
@@ -216,8 +216,9 @@ fn edit_existing(
     // The hash of what is persisted right now — returned unchanged when the edit is rejected.
     let current_hash = content_hash(&current);
     let mut doc = current.into_inner();
+    let had: BTreeSet<String> = doc.nodes.iter().map(|n| n.address.clone()).collect();
     let applied = mutate(&mut doc)?;
-    let moved = composed(&applied.renamed);
+    let moved = composed(&applied.renamed, &had);
     let mut result = finish(
         source,
         registry,
@@ -229,21 +230,26 @@ fn edit_existing(
     )?;
     if result.written && !moved.is_empty() {
         // Flattened, because a `pattern` under a renamed `subpatch` moves too.
-        if let Ok(before) = load_instrument(&json, registry, &Undecoded(resolver)) {
-            result.notes.extend(address_seeded(&before.graph, &moved));
+        let load = |text: &str| load_instrument(text, registry, &Undecoded(resolver)).ok();
+        let written = resolver.resolve_text(source).ok();
+        if let (Some(before), Some(after)) = (load(&json), written.as_deref().and_then(load)) {
+            (result.notes).extend(address_seeded(&before.graph, &after.graph, &moved));
         }
     }
     Ok(result)
 }
 
-/// The moves in `renamed`, each from an address the document had before the first of them to the
-/// one it ends at, so `/a → /b` then `/b → /c` is the one move `/a → /c`.
-fn composed(renamed: &[(String, String)]) -> Vec<(String, String)> {
+/// The moves in `renamed`, each from an address in `had`, the document's before the first of them,
+/// to the one it ends at, so `/a → /b` then `/b → /c` is the one move `/a → /c`. A move of an
+/// address no node had before, or of one whose node had already moved away, moves a node the
+/// edit made, which has no before to be moved from.
+fn composed(renamed: &[(String, String)], had: &BTreeSet<String>) -> Vec<(String, String)> {
     let mut moved: Vec<(String, String)> = Vec::new();
     for (from, to) in renamed {
-        match moved.iter_mut().find(|(_, now)| now == from) {
-            Some((_, now)) => now.clone_from(to),
-            None => moved.push((from.clone(), to.clone())),
+        if let Some((_, now)) = moved.iter_mut().find(|(_, now)| now == from) {
+            now.clone_from(to);
+        } else if had.contains(from) && !moved.iter().any(|(was, _)| was == from) {
+            moved.push((from.clone(), to.clone()));
         }
     }
     moved
@@ -1148,44 +1154,52 @@ fn rename_instrument_node_apply(
     })
 }
 
-/// A note for each `pattern` in the flattened `graph` whose address `moved` changes and whose
-/// choices may follow it: unseeded, the Operator seeds `?` and `|` from its full flattened address,
-/// so one spliced in under a moved `subpatch` changes seed too. A pattern's choices are fixed when
-/// it has a `seed`, or when nothing feeds its text and the text it holds draws nothing; a fed text
-/// can change live.
-fn address_seeded(graph: &Graph, moved: &[(String, String)]) -> Vec<String> {
+/// A note for each `pattern` in the flattened `before` graph whose address `moved` changes and
+/// whose choices follow it there and still do at its new address in `after`: unseeded, the Operator
+/// seeds `?` and `|` from its full flattened address, so one spliced in under a moved `subpatch`
+/// changes seed too. A pattern's choices are fixed when it has a `seed`, or when nothing feeds its
+/// text and the text it holds draws nothing; a fed text can change live.
+fn address_seeded(before: &Graph, after: &Graph, moved: &[(String, String)]) -> Vec<String> {
     let mut notes = Vec::new();
-    for (key, node) in &graph.nodes {
-        if node.descriptor.type_name != "pattern" {
-            continue;
-        }
-        let seeded = (node.descriptor.constant_index("seed"))
-            .is_some_and(|slot| node.constant_overrides.iter().any(|(s, _)| *s == slot));
-        if seeded {
+    for (key, node) in &before.nodes {
+        if !follows_address(before, key, node) {
             continue;
         }
         let to = renamed(&node.address, moved);
         if *to == *node.address {
             continue;
         }
-        let Some(pat) = node.descriptor.inputs.iter().position(|p| p.name == "pat") else {
-            continue;
-        };
-        let fed = (graph.connections.iter()).any(|c| c.dst == key && c.dst_port == pat);
-        let held = node.value_overrides.iter().find(|(port, _)| *port == pat);
-        let fixed = !fed
-            && match held {
-                None => true,
-                Some((_, Arg::Str(text))) => {
-                    !reuben_pattern::Pattern::new(text).is_ok_and(|p| p.is_random())
-                }
-                Some(_) => false,
-            };
-        if !fixed {
+        let still =
+            (after.nodes.iter()).any(|(k, n)| *n.address == *to && follows_address(after, k, n));
+        if still {
             notes.push(moved_seed_note(&node.address, &to));
         }
     }
     notes
+}
+
+/// Whether `node`, at `key` in `graph`, is a `pattern` whose `?` and `|` choices follow its
+/// address: it has no `seed`, and its text is fed or holds a choice.
+fn follows_address(graph: &Graph, key: NodeKey, node: &Node) -> bool {
+    if node.descriptor.type_name != "pattern" {
+        return false;
+    }
+    let seeded = (node.descriptor.constant_index("seed"))
+        .is_some_and(|slot| node.constant_overrides.iter().any(|(s, _)| *s == slot));
+    let Some(pat) = node.descriptor.inputs.iter().position(|p| p.name == "pat") else {
+        return false;
+    };
+    let fed = (graph.connections.iter()).any(|c| c.dst == key && c.dst_port == pat);
+    let held = node.value_overrides.iter().find(|(port, _)| *port == pat);
+    let fixed = !fed
+        && match held {
+            None => true,
+            Some((_, Arg::Str(text))) => {
+                !reuben_pattern::Pattern::new(text).is_ok_and(|p| p.is_random())
+            }
+            Some(_) => false,
+        };
+    !seeded && !fixed
 }
 
 /// `address` after the edit: a `moved` node's new address, carried to everything spliced under it.

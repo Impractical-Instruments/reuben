@@ -800,10 +800,30 @@ pub struct EditInstrumentBatch {
     /// The document to edit.
     pub source: String,
     /// The edits, applied in order; each may rely on the ones before it.
+    #[serde(deserialize_with = "indexed_steps")]
     #[schemars(length(min = 1))]
     pub steps: Vec<BatchStep>,
     #[serde(default)]
     pub expect: Option<String>,
+}
+
+/// `steps`, refusing one that describes no edit as "step <i> (<verb>): …", the form a step the
+/// edit itself refuses takes.
+fn indexed_steps<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<BatchStep>, D::Error> {
+    use serde::de::Error;
+    let steps = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    (steps.into_iter().enumerate())
+        .map(|(index, step)| {
+            let verb = step.get("verb").and_then(serde_json::Value::as_str);
+            let at = match verb {
+                Some(verb) => format!("step {index} ({verb})"),
+                None => format!("step {index}"),
+            };
+            serde_json::from_value(step).map_err(|e| D::Error::custom(format!("{at}: {e}")))
+        })
+        .collect()
 }
 
 /// One batch step per in-place edit verb: the variant, the arguments struct it carries, and the
@@ -867,7 +887,7 @@ macro_rules! batch_steps {
                     $($verb => serde_json::from_value(args).map(BatchStep::$variant),)*
                     other => return Err(D::Error::unknown_variant(other, Self::VERBS)),
                 };
-                step.map_err(|e| D::Error::custom(format!("`{verb}` step: {e}")))
+                step.map_err(D::Error::custom)
             }
         }
 

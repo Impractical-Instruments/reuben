@@ -229,6 +229,19 @@ pub fn names() -> Vec<&'static str> {
     CONTRACTS.iter().map(|c| c.name).collect()
 }
 
+/// The verbs a batch step may name when an agent sends the batch: the window's batchable verbs that
+/// the roster advertises to agents, in the window's order. A batchable [`ContractKind::Host`] verb
+/// is the editor's, so an agent neither sees it advertised nor has it run.
+pub fn agent_batch_verbs() -> Vec<&'static str> {
+    (reuben_api::authoring::BatchStep::VERBS.iter().copied())
+        .filter(|verb| {
+            CONTRACTS
+                .iter()
+                .any(|c| c.name == *verb && c.kind != ContractKind::Host)
+        })
+        .collect()
+}
+
 /// The `verb_` openings a roster name is built from — the first half of the
 /// `verb_instrument_object` convention, widened by the verbs that name something other than an
 /// instrument. What makes a token in prose *read* as a tool a model can call.
@@ -301,6 +314,22 @@ pub fn unserved_verbs(text: &str) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_batch_takes_every_batchable_verb_the_roster_advertises_and_no_host_verb() {
+        let agent = agent_batch_verbs();
+        for verb in reuben_api::authoring::BatchStep::VERBS {
+            let contract = CONTRACTS.iter().find(|c| c.name == *verb);
+            let contract = contract.unwrap_or_else(|| panic!("`{verb}` is not on the roster"));
+            assert_eq!(
+                agent.contains(verb),
+                contract.kind != ContractKind::Host,
+                "{verb}"
+            );
+        }
+        assert!(agent.contains(&names::SET_INSTRUMENT_INPUT));
+        assert!(!agent.contains(&names::SET_INSTRUMENT_LAYOUT));
+    }
 
     /// Parity: one token per entry is buildable — `stringify!` derives the spelling from the
     /// symbol — but only by naming the consts in the case of the wire, and a roster of

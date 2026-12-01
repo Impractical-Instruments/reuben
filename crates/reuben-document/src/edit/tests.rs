@@ -4612,3 +4612,98 @@ fn batch_renames_report_a_moved_pattern_seed_once_composed() {
         result.notes
     );
 }
+
+#[test]
+fn a_batch_that_renames_a_pattern_and_pins_its_seed_gives_no_seed_advice() {
+    use reuben_core::operators::pattern::address_seed;
+    let registry = Registry::builtin();
+    for pin in [
+        BatchOp::SetInstrumentConstant {
+            address: "/perc".into(),
+            name: "seed".into(),
+            value: json!(address_seed("/drums")),
+        },
+        BatchOp::RemoveInstrumentNode {
+            address: "/perc".into(),
+        },
+    ] {
+        let resolver = Counting::with(&seed_with_pattern(json!("[100|200]*8 500?"), json!({})));
+        let steps = [
+            BatchOp::RenameInstrumentNode {
+                from: "/drums".into(),
+                to: "/perc".into(),
+            },
+            pin,
+        ];
+
+        let result = edit_batch(SRC, &steps, &registry, &resolver).expect("the batch ran");
+
+        assert!(result.written, "{result:?}");
+        assert!(
+            !result.notes.iter().any(|n| n.contains("random choices")),
+            "{:?}",
+            result.notes
+        );
+    }
+}
+
+#[test]
+fn a_move_of_an_address_the_document_did_not_have_moves_nothing_it_had() {
+    let had: BTreeSet<String> = ["/a".to_string()].into();
+    let moves = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        (pairs.iter())
+            .map(|(f, t)| (f.to_string(), t.to_string()))
+            .collect()
+    };
+    assert_eq!(
+        composed(&moves(&[("/a", "/b"), ("/b", "/c")]), &had),
+        moves(&[("/a", "/c")])
+    );
+    // `/a` moves away, a new node takes `/a`, and that one moves on: the original went to `/b`.
+    assert_eq!(
+        composed(&moves(&[("/a", "/b"), ("/a", "/c")]), &had),
+        moves(&[("/a", "/b")])
+    );
+    assert_eq!(composed(&moves(&[("/new", "/x")]), &had), moves(&[]));
+}
+
+#[test]
+fn a_batch_reusing_a_moved_patterns_address_advises_only_the_moved_one() {
+    let registry = Registry::builtin();
+    let resolver = Counting::with(&seed_with_pattern(json!("[100|200]*8 500?"), json!({})));
+    let mut readd = BatchOp::AddInstrumentNode {
+        address: "/drums".into(),
+        type_name: "pattern".into(),
+        inputs: BTreeMap::from([("pat".to_string(), json!("[1|2] 3?"))]),
+        config: BTreeMap::new(),
+        description: None,
+        sample: None,
+        voice: None,
+        patch: None,
+        bind: BTreeMap::new(),
+    };
+    if let BatchOp::AddInstrumentNode { inputs, .. } = &mut readd {
+        inputs.insert("phase".into(), json!({ "from": "/clock.phase" }));
+        inputs.insert("beat".into(), json!({ "from": "/clock.beat" }));
+    }
+    let steps = [
+        BatchOp::RenameInstrumentNode {
+            from: "/drums".into(),
+            to: "/hats".into(),
+        },
+        readd,
+        BatchOp::RenameInstrumentNode {
+            from: "/drums".into(),
+            to: "/perc".into(),
+        },
+    ];
+
+    let result = edit_batch(SRC, &steps, &registry, &resolver).expect("the batch ran");
+
+    assert!(result.written, "{result:?}");
+    let seeds: Vec<&String> = (result.notes.iter())
+        .filter(|n| n.contains("random choices"))
+        .collect();
+    assert_eq!(seeds.len(), 1, "{:?}", result.notes);
+    assert!(seeds[0].starts_with("/drums will make different random choices (`?`, `|`) at /hats"));
+}

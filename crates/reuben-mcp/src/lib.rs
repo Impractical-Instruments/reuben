@@ -334,6 +334,7 @@ impl ReubenServer {
     pub fn with_engine(engine: EngineLink) -> Self {
         let mut tool_router = Self::tool_router();
         stamp_roster_prose(&mut tool_router);
+        narrow_batch_verbs(&mut tool_router);
         Self {
             tool_router,
             engine,
@@ -948,6 +949,9 @@ impl ReubenServer {
         &self,
         Parameters(p): Parameters<authoring::EditInstrumentBatch>,
     ) -> Result<CallToolResult, McpError> {
+        if let Some(refusal) = unserved_step(&p) {
+            return answered::<serde_json::Value>(Err(refusal));
+        }
         called(engine::call_tool(
             names::EDIT_INSTRUMENT_BATCH,
             &p,
@@ -1072,6 +1076,47 @@ fn stamp_roster_prose(router: &mut ToolRouter<ReubenServer>) {
         });
         route.attr.description = Some(contract.description.into());
     }
+}
+
+/// Narrow the batch tool's advertised step `verb` to [`reuben_agent_tools::agent_batch_verbs`]:
+/// the window's schema lists every batchable verb, the editor's host-only ones included.
+fn narrow_batch_verbs(router: &mut ToolRouter<ReubenServer>) {
+    fn narrow(value: &mut serde_json::Value, verbs: &serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                if let Some(verb) = (map.get_mut("properties"))
+                    .and_then(|p| p.get_mut("verb"))
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    if verb.contains_key("enum") {
+                        verb.insert("enum".into(), verbs.clone());
+                    }
+                }
+                map.values_mut().for_each(|v| narrow(v, verbs));
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(|v| narrow(v, verbs)),
+            _ => {}
+        }
+    }
+    let route = (router.map.get_mut(names::EDIT_INSTRUMENT_BATCH))
+        .expect("the roster names the batch tool");
+    let mut schema = serde_json::Value::Object((*route.attr.input_schema).clone());
+    narrow(&mut schema, &reuben_agent_tools::agent_batch_verbs().into());
+    let serde_json::Value::Object(schema) = schema else {
+        unreachable!("an object stays an object");
+    };
+    route.attr.input_schema = std::sync::Arc::new(schema);
+}
+
+/// The refusal for the first step of `batch` whose verb an agent's batch does not take, which the
+/// window would otherwise run: a host-only verb is the editor's.
+fn unserved_step(batch: &authoring::EditInstrumentBatch) -> Option<Refusal> {
+    let served = reuben_agent_tools::agent_batch_verbs();
+    let (index, verb) = (batch.steps.iter().map(|step| step.verb()).enumerate())
+        .find(|(_, verb)| !served.contains(verb))?;
+    Some(Refusal {
+        message: format!("step {index} ({verb}): not an edit a batch takes here"),
+    })
 }
 
 impl Default for ReubenServer {
@@ -2789,6 +2834,62 @@ mod tests {
             *requests.lock().expect("request log"),
             Vec::<Request>::new(),
             "listing operators touches no engine"
+        );
+    }
+
+    #[test]
+    fn the_batch_tool_advertises_only_the_verbs_an_agent_may_batch() {
+        let server = ReubenServer::new();
+        let batch = (server.tool_router.list_all().into_iter())
+            .find(|t| t.name == names::EDIT_INSTRUMENT_BATCH)
+            .expect("the batch tool is registered");
+        let schema = serde_json::to_value(&batch.input_schema).expect("input schema to value");
+        assert_eq!(schema["properties"]["steps"]["minItems"], 1, "{schema}");
+        let text = schema.to_string();
+        let verbs: Vec<serde_json::Value> = reuben_agent_tools::agent_batch_verbs()
+            .into_iter()
+            .map(serde_json::Value::from)
+            .collect();
+        assert!(
+            text.contains(&serde_json::Value::from(verbs).to_string()),
+            "the advertised step verbs are the agent's: {schema}"
+        );
+        for host in reuben_agent_tools::CONTRACTS
+            .iter()
+            .filter(|c| c.kind == reuben_agent_tools::ContractKind::Host)
+        {
+            assert!(
+                !text.contains(&format!("\"{}\"", host.name)),
+                "`{}` is advertised: {schema}",
+                host.name
+            );
+        }
+    }
+
+    #[test]
+    fn a_batch_step_naming_a_host_verb_is_refused_before_the_engine_is_asked() {
+        let transport = FakeTransport::reachable();
+        let log = transport.request_log();
+        let batch: authoring::EditInstrumentBatch = serde_json::from_value(serde_json::json!({
+            "source": "a.json",
+            "steps": [
+                { "verb": "set_instrument_name", "name": "x" },
+                { "verb": "set_instrument_layout",
+                  "positions": [{ "target": "/osc", "x": 1.0, "y": 2.0 }] }
+            ]
+        }))
+        .expect("the window takes the step");
+        let result = block_on(server_with(transport).edit_instrument_batch(Parameters(batch)))
+            .expect("the tool returns a result");
+        assert_eq!(result.is_error, Some(true), "{result:?}");
+        let text = serde_json::to_string(&result.content).expect("content");
+        assert!(
+            text.contains("step 1 (set_instrument_layout): not an edit a batch takes here"),
+            "{text}"
+        );
+        assert!(
+            !(log.lock().unwrap().iter()).any(|r| matches!(r, Request::Call { .. })),
+            "nothing reached the engine"
         );
     }
 }

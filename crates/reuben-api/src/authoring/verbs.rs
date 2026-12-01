@@ -3176,4 +3176,74 @@ mod tests {
             }
         }
     }
+
+    /// The window names a step by [`BatchStep::verb`] when it cannot convert it, and the engine by
+    /// its own [`core_edit::BatchOp::verb`] when it refuses it: the two must agree on every verb.
+    #[test]
+    fn every_batch_step_and_its_engine_edit_name_the_same_verb() {
+        let args = |verb: &str| -> serde_json::Value {
+            let a = serde_json::json!({ "address": "/n", "name": "n", "input": "i", "from": "/m",
+                "to": "/t", "id": "r", "resource_source": "r.wav", "channel": "/c", "index": 0,
+                "patch": "p", "value": 1.0, "word": "warmer", "type": "oscillator" });
+            let mut step = a.as_object().cloned().unwrap();
+            let keep: &[&str] = match verb {
+                "set_instrument_name" => &["name"],
+                "set_instrument_description" => &[],
+                "add_instrument_node" => &["address", "type"],
+                "remove_instrument_node" | "set_instrument_node_description" => &["address"],
+                "rename_instrument_node" => &["from", "to"],
+                "replace_instrument_node" => &["address", "type"],
+                "set_instrument_input" => &["address", "input", "value"],
+                "set_instrument_inputs_by_intent" => &["word"],
+                "wire_instrument_input" => &["address", "input", "from"],
+                "unwire_instrument_input" => &["address", "input"],
+                "set_instrument_constant" => &["address", "name", "value"],
+                "remove_instrument_constant" => &["address", "name"],
+                "add_instrument_interface_input" => &["name", "type"],
+                "add_instrument_interface_output" | "wire_instrument_interface_output" => {
+                    &["name", "from"]
+                }
+                "remove_instrument_interface_input"
+                | "remove_instrument_interface_output"
+                | "set_instrument_interface_input_meta"
+                | "set_instrument_interface_output_meta" => &["name"],
+                "clear_instrument_interface_meta" => &["name"],
+                "set_instrument_layout" => &[],
+                "add_instrument_resource" | "set_instrument_resource" => &["id", "resource_source"],
+                "remove_instrument_resource" => &["id"],
+                "add_instrument_channel" => &["address"],
+                "set_instrument_channel_slot" => &["channel", "index", "patch"],
+                "remove_instrument_channel_slot" => &["channel", "index"],
+                "move_instrument_channel_slot" => &["channel"],
+                "set_instrument_channel_slot_input" => &["channel", "index", "input", "value"],
+                other => panic!("no arguments for `{other}`"),
+            };
+            step.retain(|k, _| keep.contains(&k.as_str()));
+            match verb {
+                "clear_instrument_interface_meta" => {
+                    step.insert("direction".into(), "input".into());
+                    step.insert("fields".into(), serde_json::json!(["min"]));
+                }
+                "set_instrument_layout" => {
+                    step.insert("positions".into(), serde_json::json!([]));
+                }
+                "set_instrument_channel_slot" => {
+                    step.insert("mode".into(), "insert".into());
+                }
+                "move_instrument_channel_slot" => {
+                    step.insert("from".into(), 0.into());
+                    step.insert("to".into(), 1.into());
+                }
+                _ => {}
+            }
+            step.insert("verb".into(), verb.into());
+            serde_json::Value::Object(step)
+        };
+        for verb in BatchStep::VERBS {
+            let step: BatchStep =
+                serde_json::from_value(args(verb)).unwrap_or_else(|e| panic!("`{verb}`: {e}"));
+            assert_eq!(step.verb(), *verb);
+            assert_eq!(batch_op(&step).expect("converts").verb(), *verb);
+        }
+    }
 }

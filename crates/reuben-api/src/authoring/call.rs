@@ -100,14 +100,20 @@ pub fn named_sources(tool: &str, args: &Value) -> Option<Vec<Named>> {
             let steps = args.get("steps").and_then(Value::as_array);
             for step in steps.into_iter().flatten() {
                 let verb = step.get("verb").and_then(Value::as_str);
-                let reference = step.get("resource_source").and_then(Value::as_str);
-                if let (Some("add_instrument_resource" | "set_instrument_resource"), Some(name)) =
-                    (verb, reference)
+                let (Some(verb), Some(mut step)) = (verb, step.as_object().cloned()) else {
+                    continue;
+                };
+                step.remove("verb");
+                if let Some(source) = args.get("source") {
+                    step.insert("source".into(), source.clone());
+                }
+                for name in named_sources(verb, &Value::Object(step))
+                    .into_iter()
+                    .flatten()
                 {
-                    named.extend(text("source").map(|document| Named::Reference {
-                        document,
-                        name: name.to_string(),
-                    }));
+                    if !named.contains(&name) {
+                        named.push(name);
+                    }
                 }
             }
             named
@@ -553,6 +559,26 @@ mod tests {
                 "{refusal}"
             );
         }
+    }
+
+    #[test]
+    fn a_step_that_describes_no_edit_is_named_by_index_and_verb() {
+        let store = store_with_doc_at_a();
+        let refusal = call(
+            "edit_instrument_batch",
+            json!({"source": "a", "steps": [
+                {"verb": "wire_instrument_input", "address": "/x", "input": "i", "from": "/y"},
+                {"verb": "wire_instrument_input", "address": "/x", "input": "i"}
+            ]}),
+            &store,
+        )
+        .unwrap_err();
+        assert!(
+            refusal
+                .message
+                .starts_with("step 1 (wire_instrument_input): missing field `from`"),
+            "{refusal}"
+        );
     }
 
     #[test]
