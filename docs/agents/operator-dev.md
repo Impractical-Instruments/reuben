@@ -150,7 +150,7 @@ impl Operator for Filter {
   its unwired default (`Port::f32`), read once per slice. `"unit"` and the curve are each optional.
 - **`min`/`max` range sentinels** — anywhere a range endpoint or `default` takes a literal, `min`/`max`
   stand in for the type-wide `±1e6` bound (`reuben_contract::NUMBER_MIN`/`NUMBER_MAX`, the one
-  definition — issue #127): `{ min..=max, default 0.0 }` is an unbounded knob, `{ 0.0..=max, .. }`
+  definition): `{ min..=max, default 0.0 }` is an unbounded knob, `{ 0.0..=max, .. }`
   pins a real floor with an unbounded ceiling. In `default`, `max`/`min` resolve to the port's **own**
   declared range edge — `default max` parks an operand at its ceiling as a no-op (see `min`/`max`'s
   `b`) without repeating the number.
@@ -187,7 +187,7 @@ impl Operator for Filter {
   duty: clone it from the read (a refcount bump), and when it replaces or drops a held one on the
   render thread, hand the old value to `io.retire(Arg::Prepared(old))` rather than letting it drop
   there.
-- **`name: arg`** — a **type-agnostic pass-through** (issue #141): carries *any* `Arg` as a raw
+- **`name: arg`** — a **type-agnostic pass-through**: carries *any* `Arg` as a raw
   Event stream (`Port::arg`), read via its `In<Raw>` handle (`io.read(IN)` yields undecoded
   `&Arg` payloads) and re-emitted through the sink's local `Out<Raw>` tap handle
   (`io.write(OUT_TAP)` in `osc_out.rs`).
@@ -195,11 +195,11 @@ impl Operator for Filter {
   (forward, buffer, drop) and never interprets it; the wired *source* port is the type authority.
   Legality is capability-keyed: any Event or Value source whose type has an **external OSC form**
   wires in — primitives, vocab enums, and any struct vocab type the `OSC_FORMS` census in
-  `vocab/mod.rs` names a converter for (epic #146; `Note`'s flat form today);
-  a `Harmony` source (no OSC form — the census omits it; its wire form is deferred to issue #209)
+  `vocab/mod.rs` names a converter for (`Note`'s flat form today);
+  a `Harmony` source (the census omits it, so it has no OSC encoding at the boundary)
   and a Signal source are rejected at load/plan — audio never crosses the boundary. Inbound is
   asymmetric: external OSC addressed at an `arg` port crosses only as a **single atom**, numeric
-  or string (the string joined once `Arg::Str` went `Arc<str>`-backed, issues #206/#207), while
+  or string (the string joined once `Arg::Str` went `Arc<str>`-backed), while
   multi-arg lists drop — so the flat 2-arg Note form the sink *sends* does not round-trip back in
   through an `arg` port; a typed `note` port still decodes it. Today the form of `osc_out.in`,
   the outbound OSC sink.
