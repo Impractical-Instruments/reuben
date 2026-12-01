@@ -241,8 +241,9 @@ pub fn slot_fields(node: &StructureNode, index: usize, inputs: &[PortInfo]) -> V
     (inputs.iter())
         .filter(|port| !port.constant && (port.min.is_some() || !port.variants.is_empty()))
         .map(|port| {
-            // Slot 0's inputs are the channel's face, which the node's own inputs can wire.
-            let wired = (index == 0)
+            // Slot 0's inputs are the channel's face, which the node's own inputs can wire; a
+            // wire to a name the strip holds is the strip's.
+            let wired = (index == 0 && !on_strip(node, &port.name))
                 .then(|| node.inputs.iter().find(|i| i.name == port.name))
                 .flatten();
             let held =
@@ -918,7 +919,22 @@ mod tests {
                 },
             },
         });
+        // A wire into the channel's `gain` is the strip's, so slot 0's own `gain` stays free.
+        node.inputs.push(NodeInput {
+            name: "gain".to_string(),
+            value: InputValue::Wire {
+                from: WireSource::InterfaceInput {
+                    name: "fader".to_string(),
+                },
+            },
+        });
         let first = slot_fields(&node, 0, &node.ports.inputs);
+        let gain = first.iter().find(|f| f.target.name == "gain").unwrap();
+        assert!(
+            matches!(gain.control, Control::Number { .. }),
+            "{:?}",
+            gain.control
+        );
         let resonance = first.iter().find(|f| f.target.name == "resonance").unwrap();
         assert_eq!(
             resonance.control,

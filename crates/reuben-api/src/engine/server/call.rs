@@ -420,7 +420,9 @@ fn open_surfaces(state: &ChannelState) -> Result<Option<OpenSurfaces>, Poisoned>
     Ok(Some(OpenSurfaces { top, docs }))
 }
 
-const ONLY_THE_OPEN_SURFACES: &str =
+/// What the refusal of a surface verb naming an instrument other than the open one says: its surface
+/// docs, if it has any, are neither read nor edited.
+pub const ONLY_THE_OPEN_SURFACES: &str =
     "only the open instrument's surface docs can be read or edited";
 
 /// Why `tool` may not run against `named`, when it reaches a surface doc that is not the open

@@ -4337,3 +4337,32 @@ fn the_inspector_adds_a_library_processor_to_a_slot_in_one_step() {
     assert_eq!(slots_of(&harness, "/ch"), ["alpha", "beta"], "one step");
     harness.state_mut().engine.shutdown();
 }
+
+#[test]
+fn a_mixer_the_engine_does_not_have_open_is_read_only_with_why() {
+    let scratch = Scratch::new("ui_mixer_not_open");
+    let config = TempConfig::new();
+    let shown = mixer(&scratch, 1);
+    // The engine plays another file than the one shown.
+    let played = instrument(&scratch);
+    reuben_native::test_support::within(crate::engine::test_support::HANG_SECS, move || {
+        let mut harness = playing(&shown, played, &config);
+
+        assert!(harness.state().mixer.shown());
+        let why = "not the instrument the engine has open";
+        assert!(harness.query_by_label_contains(why).is_some(), "said why");
+        assert!(harness.query_by_label("Retry").is_some());
+        assert!(
+            harness.query_by_label("Add node").is_none(),
+            "not an editable graph"
+        );
+        harness.get_by_label("Graph").click();
+        harness.run_steps(4);
+        assert!(harness.state().canvas.draws(&Item::Node("/c0".to_string())));
+        assert!(
+            harness.query_by_label("Add node").is_none(),
+            "the graph is read-only"
+        );
+        harness.state_mut().engine.shutdown();
+    });
+}

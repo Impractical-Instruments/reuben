@@ -12,12 +12,15 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use reuben_agent_tools::names;
+use reuben_api::authoring::is_no_mixer_surface;
 use reuben_api::authoring::{
     AddMixerChannel, DescribeInstrumentMixerSurface, DescribeMixer, MixerNonconformance,
     MixerRouteTo, MixerSurfaceView, MixerView as Read, RemoveMixerChannel, ResourceEntry,
     SetMixerMainWidth, SetMixerRoute, UnwireMixerPorts, WireMixerPorts,
 };
-use reuben_api::engine::{call_tool, CallOutcome, Channel, Event, ListWhat};
+use reuben_api::engine::{
+    call_tool, CallOutcome, Channel, Event, ListWhat, ONLY_THE_OPEN_SURFACES,
+};
 use reuben_api::surface::SurfaceKind;
 use serde::de::DeserializeOwned;
 
@@ -76,12 +79,13 @@ impl MixerView {
             source: source.clone(),
         };
         let args = serde_json::to_value(args).expect("plain string arguments encode as JSON");
-        // A refusal is the server's answer that there is no surface to read; only a server that
-        // could not be asked leaves it unknown.
         let surface = match channel.call(names::DESCRIBE_INSTRUMENT_MIXER_SURFACE, args) {
             Ok(CallOutcome::Called { output, .. }) => serde_json::from_value(output)
                 .map_err(|e| Unread::Answer(format!("the surface answered otherwise: {e}"))),
-            Ok(CallOutcome::Refused(_)) => Err(Unread::Refused),
+            Ok(CallOutcome::Refused(why)) if why.contains(ONLY_THE_OPEN_SURFACES) => {
+                Err(Unread::NotOpen)
+            }
+            Ok(CallOutcome::Refused(why)) => Err(Unread::Answer(why)),
             Err(why) => Err(Unread::Answer(why.to_string())),
         };
         let library = || (channel.list(ListWhat::Instruments)).unwrap_or_default();
@@ -91,8 +95,10 @@ impl MixerView {
 
     /// Take in what the server answered for `top`: whether it has a mixer surface, then the
     /// library a slot can play from and the instrument read as a mixer, asked only when it does.
-    /// A surface that could not be read keeps whatever was shown, said with a retry, rather than
-    /// show a mixer as an ordinary graph.
+    /// Only an answer that there is no mixer surface shows `top` as an ordinary graph. A surface
+    /// that could not be read keeps whatever was shown, said with a retry. One the server reads
+    /// only for the open instrument is asked of `describe_mixer` instead, which reads any: a mixer
+    /// it reports is shown read-only, with why.
     fn settle(
         &mut self,
         top: &str,
@@ -102,14 +108,28 @@ impl MixerView {
     ) {
         let surface = match surface {
             Ok(surface) if surface.exists => surface,
-            Ok(_) | Err(Unread::Refused) => {
-                self.model = None;
-                self.surface = None;
-                self.unread = None;
+            Ok(_) => {
+                self.forget();
                 return;
             }
             Err(Unread::Answer(why)) => {
                 self.unread = Some(why);
+                return;
+            }
+            Err(Unread::NotOpen) => {
+                let read = read();
+                if matches!(&read, Err(why) if is_no_mixer_surface(why)) {
+                    self.forget();
+                    return;
+                }
+                self.surface = None;
+                self.unread = Some(match &read {
+                    Ok(_) => NOT_OPEN.to_string(),
+                    Err(why) => format!("{NOT_OPEN} It could not be read as a mixer: {why}"),
+                });
+                if let Ok(read) = read {
+                    self.model = Some(conformance(read));
+                }
                 return;
             }
         };
@@ -117,13 +137,19 @@ impl MixerView {
         self.surface = Some(surface.source);
         self.library = library();
         self.model = Some(match read() {
-            Ok(read) if read.nonconformance.is_empty() => Ok(read),
-            Ok(read) => Err(read.nonconformance),
+            Ok(read) => conformance(read),
             Err(why) => Err(vec![MixerNonconformance {
                 at: top.to_string(),
                 why,
             }]),
         });
+    }
+
+    /// Show no mixer: the instrument has no mixer surface.
+    fn forget(&mut self) {
+        self.model = None;
+        self.surface = None;
+        self.unread = None;
     }
 
     /// The address of each channel the mixer shows, in its order; empty while it shows none.
@@ -206,10 +232,22 @@ impl MixerView {
 
 /// Why the mixer surface was not read.
 enum Unread {
-    /// The server refused: the instrument has no surface it reads, so no mixer to show.
-    Refused,
-    /// No answer could be had, so whether there is a mixer is not known.
+    /// The server reads only the open instrument's surface docs, and this is another.
+    NotOpen,
+    /// No answer, or a refusal: whether there is a mixer is not known.
     Answer(String),
+}
+
+/// What a mixer shows while it is not the instrument the engine has open.
+const NOT_OPEN: &str = "This mixer is not the instrument the engine has open, so its mixer \
+                        surface cannot be read here and it is shown read-only. Open it to edit it.";
+
+/// `read`, or every reason it does not read as a mixer.
+fn conformance(read: Read) -> Result<Read, Vec<MixerNonconformance>> {
+    match read.nonconformance.is_empty() {
+        true => Ok(read),
+        false => Err(read.nonconformance),
+    }
 }
 
 /// The instruments of `library` a slot of the mixer `top` can be given that its resources table,
@@ -348,6 +386,8 @@ mod tests {
     use reuben_api::authoring::ResourceEntry;
     use serde_json::json;
 
+    use reuben_api::authoring::NO_MIXER_SURFACE;
+
     use super::*;
 
     fn surface(exists: bool) -> Result<MixerSurfaceView, Unread> {
@@ -370,14 +410,63 @@ mod tests {
         view.settle("/l/desk.json", surface(false), Vec::new, || unreachable!());
         assert!(!view.shown(), "read, and no mixer surface");
         assert_eq!(view.unread, None);
+    }
 
-        view.settle(
-            "/l/desk.json",
-            Err(Unread::Refused),
-            Vec::new,
-            || unreachable!(),
-        );
-        assert!(!view.shown(), "the server says it has no surface it reads");
+    /// A mixer `describe_mixer` reads with no channels.
+    fn desk() -> Result<Read, String> {
+        let view = json!({
+            "hash": "h", "surface_hash": "s", "width": 2, "advanced": false,
+            "channels": [], "sources": []
+        });
+        Ok(serde_json::from_value(view).expect("a mixer view"))
+    }
+
+    #[test]
+    fn a_surface_refused_for_any_other_reason_is_an_error_offering_a_retry() {
+        let mut view = MixerView::default();
+        let refused = Err(Unread::Answer(
+            "could not read `/l/s.json`: denied".to_string(),
+        ));
+        view.settle("/l/desk.json", refused, Vec::new, || unreachable!());
+        assert!(view.shown(), "not drawn as an ordinary, editable graph");
+        assert!(view.unread.as_deref().is_some_and(|w| w.contains("denied")));
+    }
+
+    #[test]
+    fn a_mixer_the_engine_does_not_have_open_is_shown_read_only() {
+        let mut view = MixerView::default();
+        view.settle("/l/desk.json", Err(Unread::NotOpen), Vec::new, desk);
+        assert!(view.shown(), "a mixer, read-only");
+        assert!(view.model.is_some());
+        assert!(view
+            .unread
+            .as_deref()
+            .is_some_and(|w| w.contains("not the instrument the engine has open")));
+        assert_eq!(view.surface, None, "no surface it can write");
+    }
+
+    #[test]
+    fn an_instrument_the_engine_does_not_have_open_and_with_no_mixer_surface_is_no_mixer() {
+        let mut view = MixerView::default();
+        let none = || {
+            Err(format!(
+                "`/l/x.json` {NO_MIXER_SURFACE}, so it is not read as a mixer"
+            ))
+        };
+        view.settle("/l/x.json", Err(Unread::NotOpen), Vec::new, none);
+        assert!(!view.shown());
+    }
+
+    #[test]
+    fn a_mixer_the_engine_does_not_have_open_and_cannot_read_is_read_only_with_why() {
+        let mut view = MixerView::default();
+        let down = || Err("`describe_mixer` could not be run: the engine stalled".to_string());
+        view.settle("/l/desk.json", Err(Unread::NotOpen), Vec::new, down);
+        assert!(view.shown(), "not drawn as an ordinary, editable graph");
+        assert!(view
+            .unread
+            .as_deref()
+            .is_some_and(|w| w.contains("stalled")));
     }
 
     #[test]

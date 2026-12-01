@@ -410,7 +410,7 @@ pub fn list(
         (Want::Add(_), Kind::Sample) => "Add which sample?".to_string(),
         (Want::Add(_), Kind::Document) => "Add which instrument?".to_string(),
         (Want::Repoint(id, _), _) => format!("Point {id} at which file?"),
-        (Want::Slot(_), _) => unreachable!("a slot's chooser is the slot section's"),
+        (Want::Slot(_), _) => "Play which instrument in a new slot?".to_string(),
     });
     let picked = match &choosing.offered {
         Offered::Listing(_) => {
