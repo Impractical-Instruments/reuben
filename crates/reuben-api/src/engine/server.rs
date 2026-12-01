@@ -70,7 +70,9 @@ use super::events::{Bus, Subscription};
 use super::messages::NOT_OFFERED;
 
 mod call;
+mod copy_on_edit;
 use call::{diag, handle_call, handle_library, read_tree};
+pub use copy_on_edit::BUILTIN_READ_ONLY;
 
 use super::send::{prepare_send, PreparedMessage};
 use super::wire::{

@@ -795,6 +795,36 @@ pub fn copy_instrument(
              paths would stop resolving there; choose a source beside the original"
         )));
     }
+    copy_to(from, &to_id, registry, resolver)
+}
+
+/// [`copy_instrument`] without its same-directory rule, for a copy between two library roots the
+/// resolver searches in order: `to` is at the same path under the earlier root as `from` is under
+/// the later one, so each relative reference the copy does not shadow still resolves where
+/// `from`'s does.
+pub fn copy_instrument_rooted(
+    from: &str,
+    to: &str,
+    registry: &Registry,
+    resolver: &dyn ResourceResolver,
+) -> Result<EditResult, EditError> {
+    let to_id = resolver.canonical(to, None);
+    if resolver.resolve_text(&to_id).is_ok() {
+        return Err(EditError::Target(format!(
+            "a document already exists at `{to_id}`; choose a new source for the copy"
+        )));
+    }
+    copy_to(from, &to_id, registry, resolver)
+}
+
+/// The copy of `from` written at the canonical id `to_id`, which is known to hold nothing.
+fn copy_to(
+    from: &str,
+    to_id: &str,
+    registry: &Registry,
+    resolver: &dyn ResourceResolver,
+) -> Result<EditResult, EditError> {
+    let to_id = to_id.to_string();
     let json = resolver.resolve_text(from).map_err(EditError::Read)?;
     let at_to = Rebased {
         inner: resolver,
