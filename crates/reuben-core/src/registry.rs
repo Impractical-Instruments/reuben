@@ -253,9 +253,6 @@ pub fn builtin_rust_path(type_name: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    // Churn-free invariants over whatever the census names, so adding an operator does not edit
-    // a test.
-
     #[test]
     fn mix_is_an_alias_of_mix16_that_enumeration_does_not_list() {
         let r = Registry::builtin();

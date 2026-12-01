@@ -54,15 +54,17 @@ These are **defects, not opinions** — they glitch or crash the audio thread. E
   syscalls, file I/O, logging.
 - **`unsafe`** → `benchmark-or-remove`. **Hard line.** Admissible *only* with a committed benchmark
   (the CI perf gate) proving it's a measured hot path and
-  safe Rust was the bottleneck. The core has **zero `unsafe`** today; keep it that way unless a number
-  says otherwise.
+  safe Rust was the bottleneck. The core's only render-path `unsafe` is `recycle` in `render.rs`
+  (re-lifetiming an empty scratch Vec); the rest is the Coordinator's lock-free mailbox and retire
+  ring. Add none unless a number says otherwise.
 - **Determinism** (one-line scan, not this skill's chapter — see
   [the guide's invariants](../../../docs/agents/authoring.md#invariants-you-must-not-break)):
   `HashMap`/`HashSet` iteration order, `Instant::now`, unseeded `rand`, threads racing on
   render output.
 
 **Defend, don't flag, RT-correct un-idiom.** `std::mem::take` buffer swaps, preallocated scratch
-`Vec`s reused via `drain(..)`, `SmallVec<[_; 8]>` inline capacity (all in `render.rs`) are *correct* —
+`Vec`s reused via `drain(..)`, view lists reserved at build and refilled per call (all in
+`render.rs`) are *correct* —
 a naive reviewer calls them un-idiomatic; you don't. **Stay silent on indexing style and
 iterator-vs-loop** — the optimizer handles it and the codebase mixes `for i in 0..n { buf[i] }` and
 `for x in buf.iter_mut()` freely.
