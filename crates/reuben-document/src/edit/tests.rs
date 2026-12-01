@@ -4433,3 +4433,182 @@ fn wiring_a_slot0_input_replaces_its_literal() {
     assert!(ch["slots"][0].get("inputs").is_none(), "{ch:#}");
     assert_eq!(ch["inputs"], json!({ "tone": { "from": "/osc" } }));
 }
+
+// --- the batch -----------------------------------------------------------------------------------
+
+/// A [`MemoryResolver`] that counts the writes made through it.
+#[derive(Default)]
+struct Counting {
+    inner: MemoryResolver,
+    writes: std::cell::Cell<usize>,
+}
+
+impl Counting {
+    fn with(json: &str) -> Self {
+        Counting {
+            inner: resolver_with(json),
+            writes: Default::default(),
+        }
+    }
+
+    fn readback(&self) -> serde_json::Value {
+        readback(&self.inner)
+    }
+}
+
+impl ResourceResolver for Counting {
+    fn resolve(&self, source: &str) -> Result<reuben_core::resources::SampleBuffer, ResolveError> {
+        self.inner.resolve(source)
+    }
+
+    fn resolve_text(&self, source: &str) -> Result<String, ResolveError> {
+        self.inner.resolve_text(source)
+    }
+
+    fn write_text(&self, source: &str, text: &str) -> Result<(), ResolveError> {
+        self.writes.set(self.writes.get() + 1);
+        self.inner.write_text(source, text)
+    }
+}
+
+fn add_oscillator(address: &str) -> BatchOp {
+    BatchOp::AddInstrumentNode {
+        address: address.into(),
+        type_name: "oscillator".into(),
+        inputs: BTreeMap::new(),
+        config: BTreeMap::new(),
+        description: None,
+        sample: None,
+        voice: None,
+        patch: None,
+        bind: BTreeMap::new(),
+    }
+}
+
+fn wire_amp_from(from: &str) -> BatchOp {
+    BatchOp::WireInstrumentInput {
+        address: "/amp".into(),
+        input: "a".into(),
+        from: from.into(),
+    }
+}
+
+#[test]
+fn batch_applies_steps_in_order_as_one_result() {
+    let registry = Registry::builtin();
+    let resolver = Counting::with(&seed());
+    let steps = [add_oscillator("/osc2"), wire_amp_from("/osc2")];
+
+    let result = edit_batch(SRC, &steps, &registry, &resolver).expect("the batch ran");
+
+    assert!(result.written, "{result:?}");
+    assert_eq!(resolver.writes.get(), 1, "one batch is one write");
+    let doc = resolver.readback();
+    assert_eq!(doc["nodes"][2]["address"], json!("/osc2"));
+    assert_eq!(doc["nodes"][1]["inputs"]["a"], json!({ "from": "/osc2" }));
+}
+
+#[test]
+fn batch_tolerates_invalid_intermediate_state() {
+    let registry = Registry::builtin();
+    let resolver = Counting::with(&seed());
+    // The wire reads a node the next step adds: alone, the first step would be rejected.
+    let steps = [wire_amp_from("/osc2"), add_oscillator("/osc2")];
+
+    let result = edit_batch(SRC, &steps, &registry, &resolver).expect("the batch ran");
+
+    assert!(result.written && result.report.ok, "{result:?}");
+    assert_eq!(resolver.writes.get(), 1);
+}
+
+#[test]
+fn batch_step_failure_writes_nothing() {
+    let registry = Registry::builtin();
+    let resolver = Counting::with(&seed());
+    let before = resolver.readback();
+    let steps = [
+        BatchOp::SetInstrumentName {
+            name: "renamed".into(),
+        },
+        BatchOp::SetInstrumentInput {
+            address: "/nope".into(),
+            input: "freq".into(),
+            value: json!(440.0),
+        },
+    ];
+
+    let err = edit_batch(SRC, &steps, &registry, &resolver).expect_err("step 1 fails");
+
+    let EditError::BatchStep { index, verb, inner } = &err else {
+        panic!("{err:?}");
+    };
+    assert_eq!((*index, *verb), (1, "set_instrument_input"));
+    assert!(matches!(**inner, EditError::Target(_)), "{inner:?}");
+    assert!(
+        err.to_string()
+            .starts_with("step 1 (set_instrument_input): "),
+        "{err}"
+    );
+    assert_eq!(resolver.writes.get(), 0);
+    assert_eq!(before, resolver.readback());
+}
+
+#[test]
+fn batch_with_an_invalid_final_document_is_rejected_and_writes_nothing() {
+    let registry = Registry::builtin();
+    let resolver = Counting::with(&seed());
+    let before = resolver.readback();
+    let steps = [
+        BatchOp::SetInstrumentName {
+            name: "renamed".into(),
+        },
+        wire_amp_from("/gone"),
+    ];
+
+    let result = edit_batch(SRC, &steps, &registry, &resolver).expect("the batch ran");
+
+    assert!(!result.written && !result.report.ok, "{result:?}");
+    assert_eq!(resolver.writes.get(), 0);
+    assert_eq!(before, resolver.readback());
+}
+
+#[test]
+fn empty_batch_is_refused() {
+    let registry = Registry::builtin();
+    let resolver = Counting::with(&seed());
+
+    let err = edit_batch(SRC, &[], &registry, &resolver).expect_err("refused");
+
+    assert_eq!(err.to_string(), "a batch needs at least one step");
+    assert_eq!(resolver.writes.get(), 0);
+}
+
+#[test]
+fn batch_renames_report_a_moved_pattern_seed_once_composed() {
+    use reuben_core::operators::pattern::address_seed;
+    let registry = Registry::builtin();
+    let resolver = Counting::with(&seed_with_pattern(json!("[100|200]*8 500?"), json!({})));
+    let steps = [
+        BatchOp::RenameInstrumentNode {
+            from: "/drums".into(),
+            to: "/hats".into(),
+        },
+        BatchOp::RenameInstrumentNode {
+            from: "/hats".into(),
+            to: "/perc".into(),
+        },
+    ];
+
+    let result = edit_batch(SRC, &steps, &registry, &resolver).expect("the batch ran");
+
+    assert!(result.written, "{result:?}");
+    let seed = address_seed("/drums");
+    assert!(
+        result.notes.contains(&format!(
+            "/drums will make different random choices (`?`, `|`) at /perc; set its `seed` to \
+             {seed} to keep them where this instrument plays on its own"
+        )),
+        "{:?}",
+        result.notes
+    );
+}

@@ -103,7 +103,7 @@ pub fn replace_instrument_nodes_with_subpatch(
         held: RefCell::new(None),
     };
     let applied = Applied {
-        renamed: None,
+        renamed: Vec::new(),
         echo: Echo::Nodes(Selection::names(subs)),
         notes,
     };
