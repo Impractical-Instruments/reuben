@@ -181,6 +181,7 @@ fn main() -> eframe::Result {
                 inspector,
                 session,
                 start: start_screen,
+                close_refused: None,
                 held,
                 learn: MidiLearn::new(wake.clone()),
                 meters: MeterStrip::new(wake),
@@ -288,6 +289,9 @@ struct Editor {
     inspector: Inspector,
     session: Option<Session>,
     start: Start,
+    /// Why the last close the engine refused did not happen, shown over the instrument view
+    /// until dismissed.
+    close_refused: Option<String>,
     held: HeldSwaps,
     learn: MidiLearn,
     meters: MeterStrip,
@@ -339,12 +343,13 @@ impl Editor {
         self.midi_map = MidiMap::open(Some(session.top()), &|| self.engine.channel());
         self.learn.reset();
         self.start.opened(session.top());
+        self.close_refused = None;
         self.session = Some(session);
     }
 
     /// Have the server close the open instrument, so the engine plays nothing, and show the start
-    /// screen in its place. A close the server did not make leaves the session as it is, and the
-    /// start screen says why.
+    /// screen in its place. A close the server did not make leaves the session and its view as
+    /// they are, and the top bar says why.
     fn close(&mut self) {
         let Some(session) = &self.session else {
             self.start.show_again();
@@ -352,13 +357,14 @@ impl Editor {
         };
         match start::close(session.top(), &self.engine) {
             Ok(()) => self.closed(),
-            Err(why) => self.start.refused(why),
+            Err(why) => self.close_refused = Some(why),
         }
     }
 
     /// Nothing is open on the server now: drop the session, put everything drawn for it back to
     /// how it is with no instrument, and show the start screen.
     fn closed(&mut self) {
+        self.close_refused = None;
         self.held.closed();
         self.session = None;
         self.canvas = Canvas::empty();
@@ -731,6 +737,7 @@ impl eframe::App for Editor {
         let start_screen = self.session.is_none() || self.start.shown();
         let mut clicked = None;
         let mut leave = false;
+        let mut dismiss = false;
         egui::Panel::top("audio").show(ui, |ui| {
             ui.horizontal(|ui| {
                 theme::logo(ui, 22.0);
@@ -744,6 +751,17 @@ impl eframe::App for Editor {
                     }
                     if let Some(notice) = self.appearance.notice() {
                         ui.colored_label(ui.visuals().warn_fg_color, notice);
+                    }
+                    if let (Some(why), false) = (&self.close_refused, start_screen) {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(ui.visuals().warn_fg_color, why);
+                            if ui.button("Dismiss").clicked() {
+                                dismiss = true;
+                            }
+                        });
+                    }
+                    if dismiss {
+                        self.close_refused = None;
                     }
                     if let (Some(session), false) = (&mut self.session, start_screen) {
                         clicked = session::bar(ui, session);

@@ -86,6 +86,7 @@ fn editor(top: &Path, config: &TempConfig) -> Editor {
         inspector,
         session: Some(session),
         start,
+        close_refused: None,
         held: HeldSwaps::new(|| {}),
         learn: MidiLearn::new(|| {}),
         meters: MeterStrip::new(|| {}),
@@ -427,6 +428,7 @@ fn attached_with(
         inspector: Inspector::default(),
         session,
         start: Start::new(config.dir()),
+        close_refused: None,
         held: HeldSwaps::new(|| {}),
         learn: MidiLearn::new(|| {}),
         meters: MeterStrip::new(|| {}),
@@ -3083,11 +3085,12 @@ fn a_close_by_another_client_shows_the_start_screen() {
 }
 
 #[test]
-fn a_close_that_does_not_reach_an_engine_keeps_the_session_and_says_why() {
+fn refused_close_keeps_the_instrument_view() {
     let scratch = Scratch::new("ui_close_refused");
     let config = TempConfig::new();
     let top = instrument(&scratch);
     let mut harness = harness(editor(&top, &config));
+    let name = harness.state().canvas.instrument().map(str::to_owned);
     harness.state_mut().engine.shutdown();
     harness.state_mut().engine = Engine::not_started("io-map does-not-exist.json: no such file");
     harness.run_steps(2);
@@ -3097,8 +3100,37 @@ fn a_close_that_does_not_reach_an_engine_keeps_the_session_and_says_why() {
 
     let editor = harness.state();
     assert!(editor.session.is_some());
-    assert!(editor.start.shown());
+    assert!(!editor.start.shown());
+    assert_eq!(editor.canvas.instrument(), name.as_deref());
     harness.get_by_label_contains("was not closed");
+
+    // Dismissing removes the warning and keeps the instrument view.
+    harness.get_by_label("Dismiss").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("was not closed").is_none());
+    assert!(harness.state().session.is_some());
+    assert!(!harness.state().start.shown());
+}
+
+#[test]
+fn a_successful_close_clears_a_refused_one_and_shows_the_start_screen() {
+    use reuben_native::test_support::within;
+
+    let scratch = Scratch::new("ui_close_refused_then_ok");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let mut harness = harness(editor(&top, &config));
+        harness.state_mut().close_refused = Some("x was not closed: stale".into());
+        harness.run_steps(2);
+        harness.get_by_label("Start screen").click();
+        harness.run_steps(4);
+        let editor = harness.state();
+        assert!(editor.session.is_none());
+        assert!(editor.start.shown());
+        assert!(editor.close_refused.is_none());
+        harness.state_mut().engine.shutdown();
+    });
 }
 
 #[test]
