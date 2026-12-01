@@ -1,6 +1,7 @@
 //! An open another client (`reuben-mcp`, say) asks the embedded engine for, of an instrument other
 //! than the one open here: held rather than installed, so a background agent does not replace what
-//! the user is working on, and put to the user to accept or decline.
+//! the user is working on, and put to the user to accept or decline. A close from a client is
+//! refused while an instrument is open.
 //!
 //! An open of the open top-level file is not held: it reinstalls what already plays. Any other
 //! source is, a voice or subpatch file inside the open instrument's tree included, since opening
@@ -34,7 +35,7 @@ struct Inner {
 #[derive(Default)]
 struct State {
     /// The open top-level file, [`canonical`]. `None` while nothing is open, when nothing
-    /// is held.
+    /// is held and a client's close is not refused.
     open: Option<PathBuf>,
     /// A later held open replaces it.
     pending: Option<Asked>,
@@ -401,6 +402,20 @@ mod tests {
                 other => panic!("expected a refusal, got {other:?}"),
             }
             assert_eq!(editor.playing(), acid);
+            editor.engine.shutdown();
+        });
+    }
+
+    #[test]
+    fn the_editors_own_close_is_not_refused_while_an_instrument_is_open() {
+        within(HANG_SECS, || {
+            let mut editor = Editor::open("held_own_close", "acid-techno.json");
+            assert!(editor.held.state().open.is_some());
+            let own = editor.engine.channel().expect("the engine runs");
+            match own.close(None) {
+                Ok(reuben_api::engine::SwapOutcome::Installed(report)) => assert!(report.report.ok),
+                other => panic!("expected the close to run, got {other:?}"),
+            }
             editor.engine.shutdown();
         });
     }

@@ -752,11 +752,10 @@ mod tests {
     use crate::surface::{render_surface, SurfaceDoc};
 
     /// Gives up reclaiming at once, so a swap whose retiree the test has not rendered home stays
-    /// in flight until a later reclaim finds it. Holds every client open when `hold` is set.
+    /// in flight until a later reclaim finds it. Holds every client open when `hold` is set and refuses every client close when `refuse_close` is.
     #[derive(Default)]
     struct Host {
         hold: bool,
-        /// Refuses every client close when set.
         refuse_close: bool,
         /// When set, only names starting with it are within what the host offers.
         only: Option<&'static str>,

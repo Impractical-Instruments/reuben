@@ -460,7 +460,8 @@ impl NativeHost {
         self.probes.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Hold the client opens `hold` says to. Without it none is held, as `reuben play` wants.
+    /// Hold the client opens `hold` says to, and refuse the client closes it says to. Without it
+    /// none is, as `reuben play` wants.
     pub fn with_swap_hold(mut self, hold: Option<SwapHold>) -> Self {
         self.hold = hold;
         self

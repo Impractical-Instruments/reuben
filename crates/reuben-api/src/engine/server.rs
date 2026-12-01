@@ -637,8 +637,8 @@ impl From<Poisoned> for Response {
 /// reports failure), so a malformed request still gets exactly one framed reply and the
 /// one-response-per-request invariant holds.
 ///
-/// This is a client's entry, so an open is offered to [`EngineHost::hold_swap`] first.
-/// [`InProcess`], the host's own transport, never is.
+/// This is a client's entry, so an open is offered to [`EngineHost::hold_swap`] first and a close
+/// to [`EngineHost::refuse_close`]. [`InProcess`], the host's own transport, never is.
 pub fn dispatch(state: &ChannelState, line: &str) -> Response {
     match Request::from_ndjson(line) {
         Ok(request) => dispatch_request(state, request),
@@ -658,7 +658,7 @@ fn unreadable(e: serde_json::Error) -> Response {
     }
 }
 
-/// Who sent a request: a client of the host's server, whose open the host may hold, or the host
+/// Who sent a request: a client of the host's server, whose open the host may hold and whose close it may refuse, or the host
 /// itself through [`InProcess`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Caller {
