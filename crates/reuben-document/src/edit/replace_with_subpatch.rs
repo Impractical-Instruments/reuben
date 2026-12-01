@@ -367,6 +367,30 @@ impl<'a> Swap<'a> {
                         ),
                     ));
                 }
+                if h.slots.len() != c.slots.len() {
+                    return Err(self.refuse(
+                        &set,
+                        format!(
+                            "{} chains {} slots, the child's {} {}",
+                            h.address,
+                            h.slots.len(),
+                            c.address,
+                            c.slots.len()
+                        ),
+                    ));
+                }
+                let differing =
+                    (h.slots.iter().zip(&c.slots)).position(|(a, b)| a.inputs != b.inputs);
+                if let Some(i) = differing {
+                    return Err(self.refuse(
+                        &set,
+                        format!(
+                            "{}'s slot {i}'s `inputs` differ from the child's {}'s; a slot's \
+                             literals cannot differ per subpatch",
+                            h.address, c.address
+                        ),
+                    ));
+                }
             }
             self.instances.push(Instance {
                 set,
@@ -725,6 +749,15 @@ impl<'a> Swap<'a> {
             keys.into_iter()
                 .map(|key| (format!("bind `{key}`"), h.bind.get(key), c.bind.get(key))),
         );
+        // The match already refused a slot count that differs.
+        for (i, (hs, cs)) in h.slots.iter().zip(&c.slots).enumerate() {
+            pairs.push((format!("slot {i}"), Some(&hs.patch), Some(&cs.patch)));
+            let keys: BTreeSet<&String> = hs.bind.keys().chain(cs.bind.keys()).collect();
+            pairs.extend(keys.into_iter().map(|key| {
+                let slot = format!("slot {i} bind `{key}`");
+                (slot, hs.bind.get(key), cs.bind.get(key))
+            }));
+        }
         for (slot, hr, cr) in pairs {
             let (hr, cr) = match (hr, cr) {
                 (None, None) => continue,

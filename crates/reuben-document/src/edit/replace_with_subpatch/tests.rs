@@ -635,3 +635,71 @@ fn a_replaced_nodes_description_is_reported_dropped() {
         result.notes
     );
 }
+
+/// A host whose `/k1_ch` channel holds `slots`, and a hand-written child whose `/ch` channel holds
+/// one `space` slot with no literals.
+fn channels(slots: Value) -> MemoryResolver {
+    let space = include_str!("../../../../../instruments/patches/space.json");
+    let child = json!({
+        "format_version": 4,
+        "instrument": "k0",
+        "resources": { "space": "space.json" },
+        "interface": { "outputs": { "main": { "from": "/ch.main1" } } },
+        "nodes": [ { "type": "channel", "address": "/ch", "slots": [ { "patch": "space" } ] } ]
+    });
+    let host = json!({
+        "format_version": 4,
+        "instrument": "host",
+        "resources": { "k0": CHILD, "verb": "space.json" },
+        "interface": { "outputs": { "main": { "from": "/mix" } } },
+        "nodes": [ { "type": "channel", "address": "/k1_ch", "slots": slots },
+                   { "type": "mix4", "address": "/mix",
+                     "inputs": { "in1": { "from": "/k1_ch.main1" } } } ]
+    });
+    let mut r = MemoryResolver::new();
+    r.insert_text(HOST, host.to_string());
+    r.insert_text(CHILD, child.to_string());
+    r.insert_text("space.json", space);
+    r
+}
+
+fn k1_channel() -> Vec<String> {
+    vec!["/k1_ch".to_string()]
+}
+
+#[test]
+fn a_channel_slot_count_mismatch_is_refused() {
+    let r = channels(json!([{ "patch": "verb" }, { "patch": "verb" }]));
+    let (host, child) = (
+        r.resolve_text(HOST).unwrap(),
+        r.resolve_text(CHILD).unwrap(),
+    );
+    let refused = replace(&r, &[k1_channel()]);
+    refused_writing_nothing(&r, refused, &host, &child, "2 slots");
+}
+
+#[test]
+fn a_channel_slot_literal_mismatch_is_refused() {
+    let r = channels(json!([{ "patch": "verb", "inputs": { "tone": 3000.0 } }]));
+    let (host, child) = (
+        r.resolve_text(HOST).unwrap(),
+        r.resolve_text(CHILD).unwrap(),
+    );
+    let refused = replace(&r, &[k1_channel()]);
+    refused_writing_nothing(&r, refused, &host, &child, "slot 0's `inputs`");
+}
+
+#[test]
+fn a_channel_slot_patch_is_bound_to_the_hosts() {
+    let r = channels(json!([{ "patch": "verb" }]));
+    let before = render(&r.resolve_text(HOST).unwrap(), &r);
+    let result = replace(&r, &[k1_channel()]).expect("the verb runs");
+    assert!(result.written, "{result:#?}");
+    let host = host_of(&r);
+    assert_eq!(
+        node(&host, "/k1")["bind"],
+        json!({ "space": "verb" }),
+        "{host:#}"
+    );
+    assert_eq!(render(&host.to_string(), &r), before);
+}
