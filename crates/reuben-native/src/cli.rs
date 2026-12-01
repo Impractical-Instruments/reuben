@@ -3,6 +3,7 @@
 //! embedding the engine takes these rather than its own copies, so `reuben play` and it read one
 //! set of flags and environment variables to one [`EngineConfig`].
 
+use std::ffi::OsString;
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -24,11 +25,12 @@ pub const LOG_OSC_ENV: &str = "REUBEN_LOG_OSC";
 /// The library root flag. `global`, so a binary with subcommands takes it before or after any.
 #[derive(clap::Args, Debug, Clone, Default)]
 pub struct InstrumentRoot {
-    /// Instrument library root: a sample or nested-patch reference that does not exist next
-    /// to the file referencing it is looked up under this directory instead (sibling-first
-    /// search). Falls back to the `REUBEN_INSTRUMENT_ROOT` env var; `reuben play` and the
-    /// editor's start screen then look for `instruments/` in the working directory, then beside
-    /// the binary.
+    /// Instrument library root, yours and writable: a sample or nested-patch reference that does
+    /// not exist next to the file referencing it is looked up under this directory, then under the
+    /// built-in library beside the binary (sibling-first search). Falls back to the
+    /// `REUBEN_INSTRUMENT_ROOT` env var; `reuben play` and the editor's start screen then take
+    /// `instruments/` in the working directory, then `reuben/instruments/` in your data directory.
+    /// An edit to a built-in instrument lands on a copy in this library.
     #[arg(long, global = true, value_name = "DIR")]
     pub instrument_root: Option<PathBuf>,
 }
@@ -40,31 +42,83 @@ impl InstrumentRoot {
             .or_else(|| std::env::var_os(INSTRUMENT_ROOT_ENV).map(PathBuf::from))
     }
 
-    /// [`resolve`](Self::resolve), else the [`default_library`].
-    pub fn resolve_or_default(self) -> Option<PathBuf> {
-        self.resolve().or_else(default_library)
+    /// The [`library_roots`] with [`resolve`](Self::resolve) as the explicit root.
+    pub fn roots(self) -> LibraryRoots {
+        library_roots(self.resolve())
     }
 }
 
-/// Where a library is looked for when no flag or environment variable names one, in order:
-/// `instruments/` in the working directory, then beside the executable. A release archive carries
-/// the library next to the binary, and a launch from a file manager (a double-click in Finder
-/// starts it in the home directory) has no say over the working directory.
-pub fn library_candidates() -> Vec<PathBuf> {
-    let beside_exe = std::env::current_exe()
-        .ok()
-        .and_then(|exe| Some(exe.parent()?.join("instruments")));
-    std::iter::once(PathBuf::from("instruments"))
-        .chain(beside_exe)
-        .collect()
+/// The two libraries a server searches, and which of them it may write.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibraryRoots {
+    /// The library shipped beside the executable. Read-only: an edit to a document here lands on a
+    /// copy under [`user`](Self::user).
+    pub builtin: Option<PathBuf>,
+    /// The writable library, searched before the built-in one: the explicit root, else a project's
+    /// own `instruments/` in the working directory, else `instruments/` in the user's data
+    /// directory. Surface docs of the documents it holds sit in a `surfaces/` beside it.
+    pub user: Option<PathBuf>,
 }
 
-/// The first of the [`library_candidates`] that is a directory, made absolute.
-pub fn default_library() -> Option<PathBuf> {
-    library_candidates()
-        .into_iter()
-        .find(|dir| dir.is_dir())
-        .map(|dir| std::path::absolute(&dir).unwrap_or(dir))
+/// The libraries a server started here searches. `explicit` is the `--instrument-root` or
+/// [`INSTRUMENT_ROOT_ENV`] root, if one is named.
+///
+/// The built-in library is `instruments/` beside the executable, where a release archive carries it:
+/// a launch from a file manager (a double-click in Finder starts it in the home directory) has no
+/// say over the working directory. `instruments/` in the working directory is the built-in one
+/// only when both resolve to one directory, as when the archive is launched from its own folder.
+pub fn library_roots(explicit: Option<PathBuf>) -> LibraryRoots {
+    let library = |dir: PathBuf| {
+        dir.is_dir()
+            .then(|| std::fs::canonicalize(&dir).ok())
+            .flatten()
+    };
+    let cwd_lib = library(PathBuf::from("instruments"));
+    let exe_lib = std::env::current_exe()
+        .ok()
+        .and_then(|exe| library(exe.parent()?.join("instruments")));
+    let user = user_root_from(
+        std::env::var_os("XDG_DATA_HOME"),
+        std::env::var_os("HOME"),
+        std::env::var_os("APPDATA"),
+    )
+    .map(|root| root.join("instruments"));
+    let absolute = |dir: PathBuf| std::path::absolute(&dir).unwrap_or(dir);
+    roots_from(cwd_lib, exe_lib, explicit.map(absolute), user)
+}
+
+/// [`library_roots`] from what it found: the working directory's library and the executable's,
+/// each canonical and only when it is a directory, the explicit root, and the user's data library.
+///
+/// The user's data library is a root only beside a built-in one: it exists to hold their copies.
+/// An explicit root that is the built-in library itself makes it writable, as its user asked.
+fn roots_from(
+    cwd_lib: Option<PathBuf>,
+    exe_lib: Option<PathBuf>,
+    explicit: Option<PathBuf>,
+    user: Option<PathBuf>,
+) -> LibraryRoots {
+    let builtin = exe_lib.filter(|exe| explicit.as_ref() != Some(exe));
+    let project = cwd_lib.filter(|cwd| builtin.as_ref() != Some(cwd));
+    let user = explicit.or(project).or_else(|| builtin.as_ref().and(user));
+    LibraryRoots { builtin, user }
+}
+
+/// The user's data directory for reuben, by the XDG base directory rule: `xdg_data_home/reuben`
+/// when that is absolute (the specification says to ignore a relative one), else
+/// `home/.local/share/reuben`, else `appdata/reuben` on Windows. A relative `home` names no
+/// directory either: it would follow the working directory. `appdata` is taken as it is, since only
+/// Windows sets it and a drive path has no root on any other platform.
+fn user_root_from(
+    xdg_data_home: Option<OsString>,
+    home: Option<OsString>,
+    appdata: Option<OsString>,
+) -> Option<PathBuf> {
+    let absolute = |dir: Option<OsString>| dir.map(PathBuf::from).filter(|p| p.has_root());
+    absolute(xdg_data_home)
+        .or_else(|| absolute(home).map(|h| h.join(".local").join("share")))
+        .or_else(|| appdata.map(PathBuf::from))
+        .map(|base| base.join("reuben"))
 }
 
 /// Whether [`LOG_OSC_ENV`] is set.
@@ -360,6 +414,96 @@ mod tests {
         Probe::try_parse_from(std::iter::once("probe").chain(args.iter().copied()))
             .expect("the flags parse")
             .flags
+    }
+
+    #[test]
+    fn user_root_follows_xdg_then_home_then_appdata() {
+        let os = |s: &str| Some(std::ffi::OsString::from(s));
+        assert_eq!(
+            user_root_from(os("/x"), os("/h"), os("C:\\a")),
+            Some(PathBuf::from("/x/reuben"))
+        );
+        assert_eq!(
+            user_root_from(os("relative"), os("/h"), None),
+            Some(PathBuf::from("/h/.local/share/reuben"))
+        );
+        assert_eq!(
+            user_root_from(None, None, os("C:\\a")),
+            Some(PathBuf::from("C:\\a").join("reuben"))
+        );
+        assert_eq!(user_root_from(None, None, None), None);
+    }
+
+    #[test]
+    fn cwd_instruments_is_builtin_only_when_it_is_the_exe_library() {
+        let cwd = PathBuf::from("/project/instruments");
+        let exe = PathBuf::from("/opt/reuben/instruments");
+        let user = PathBuf::from("/data/reuben/instruments");
+        assert_eq!(
+            roots_from(
+                Some(cwd.clone()),
+                Some(exe.clone()),
+                None,
+                Some(user.clone())
+            ),
+            LibraryRoots {
+                builtin: Some(exe.clone()),
+                user: Some(cwd),
+            }
+        );
+        assert_eq!(
+            roots_from(
+                Some(exe.clone()),
+                Some(exe.clone()),
+                None,
+                Some(user.clone())
+            ),
+            LibraryRoots {
+                builtin: Some(exe.clone()),
+                user: Some(user.clone()),
+            }
+        );
+        assert_eq!(
+            roots_from(None, Some(exe.clone()), None, Some(user.clone())),
+            LibraryRoots {
+                builtin: Some(exe),
+                user: Some(user),
+            }
+        );
+    }
+
+    #[test]
+    fn explicit_root_replaces_user_root() {
+        let exe = PathBuf::from("/opt/reuben/instruments");
+        let explicit = PathBuf::from("/mine");
+        assert_eq!(
+            roots_from(
+                Some(PathBuf::from("/project/instruments")),
+                Some(exe.clone()),
+                Some(explicit.clone()),
+                Some(PathBuf::from("/data/reuben/instruments")),
+            ),
+            LibraryRoots {
+                builtin: Some(exe),
+                user: Some(explicit),
+            }
+        );
+    }
+
+    #[test]
+    fn with_no_builtin_library_there_is_no_user_library_either() {
+        assert_eq!(
+            roots_from(
+                None,
+                None,
+                None,
+                Some(PathBuf::from("/data/reuben/instruments"))
+            ),
+            LibraryRoots {
+                builtin: None,
+                user: None,
+            }
+        );
     }
 
     #[test]

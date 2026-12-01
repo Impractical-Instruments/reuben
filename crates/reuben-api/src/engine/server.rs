@@ -133,6 +133,22 @@ pub trait EngineHost: Send + Sync {
         Vec::new()
     }
 
+    /// The read-only library, as the store spells a source: no document under it is ever written.
+    /// A [`call`](Request::Call) that would write one first copies it, with the open instrument and
+    /// every document between them, to the same place under [`user_root`](Self::user_root), and
+    /// edits the copy. Defaults to none.
+    fn builtin_root(&self) -> Option<String> {
+        None
+    }
+
+    /// The writable library an edit to a [built-in](Self::builtin_root) document is copied into, as
+    /// the store spells a source. A surface doc is copied to the same place relative to this root's
+    /// parent as the original is relative to the built-in root's parent. Without one, such an edit
+    /// is refused. Defaults to none.
+    fn user_root(&self) -> Option<String> {
+        None
+    }
+
     /// Whether a client may name `name`, a source as the store reads it, in `open` or in a `call`
     /// that reads or creates it. `open` is the source of the instrument now playing, when there is
     /// one. A document in the open instrument's own tree is always nameable, one it references and
