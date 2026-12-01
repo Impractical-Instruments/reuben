@@ -49,6 +49,7 @@ mod replace_with_subpatch;
 pub use channel::{
     add_instrument_channel, move_instrument_channel_slot, remove_instrument_channel_slot,
     set_instrument_channel_slot, set_instrument_channel_slot_input, SlotMode,
+    SLOT_INDEX_OUT_OF_RANGE,
 };
 pub use encapsulate::encapsulate_instrument_nodes;
 use encapsulate::Undecoded;

@@ -76,6 +76,26 @@ pub const REPLACE_INSTRUMENT_NODES_WITH_SUBPATCH: &str =
      a child input pipe defaulting to the child's value; a differing resource is bound. Refused \
      unless the patch is unchanged apart from addresses; reports every moved address.";
 
+pub const ADD_INSTRUMENT_CHANNEL: &str =
+    "Add an empty `channel` node: a channel strip with `gain`, `pan` and `channels` main outputs \
+     (1-16, default 2), whose slots hold processor instruments chained in order.";
+
+pub const SET_INSTRUMENT_CHANNEL_SLOT: &str =
+    "Put a processor (`patch`, a resource id already in the document) into a channel's slots at \
+     `index`: mode `insert` adds it there (index = slot count appends), `replace` swaps the one \
+     there.";
+
+pub const REMOVE_INSTRUMENT_CHANNEL_SLOT: &str =
+    "Remove the slot at `index` from a channel; later slots move down one, and its resource stays.";
+
+pub const MOVE_INSTRUMENT_CHANNEL_SLOT: &str =
+    "Move a channel's slot from `from` to `to`, with its input values. Slot 0's inputs are the \
+     channel's own, so a move that breaks a wire into the channel is refused.";
+
+pub const SET_INSTRUMENT_CHANNEL_SLOT_INPUT: &str =
+    "Set a literal on an interface input of the processor in a channel's slot `index`. The \
+     channel's own inputs (`gain`, `pan`, slot 0's) take set_instrument_input.";
+
 pub const SET_INSTRUMENT_NODE_DESCRIPTION: &str =
     "Set (or, omitting `description`, clear) a node's note.";
 

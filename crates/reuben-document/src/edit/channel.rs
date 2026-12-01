@@ -8,6 +8,9 @@
 use super::*;
 use crate::format::{SlotDoc, CHANNEL};
 
+/// What every refusal of a slot index past a channel's slot list says.
+pub const SLOT_INDEX_OUT_OF_RANGE: &str = "slots; index must be";
+
 /// Whether [`set_instrument_channel_slot`] adds a slot or takes the place of one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotMode {
@@ -238,7 +241,7 @@ fn in_range(channel: &str, slots: &[SlotDoc], index: usize, end: bool) -> Result
         return Ok(());
     }
     Err(EditError::Target(format!(
-        "channel {channel} has {n} slots; index must be {range}"
+        "channel {channel} has {n} {SLOT_INDEX_OUT_OF_RANGE} {range}"
     )))
 }
 

@@ -4046,6 +4046,26 @@ fn replace_slot_keeps_neighbours() {
     let ch = node_at(&resolver, "/ch");
     assert_eq!(ch["slots"][0]["inputs"], json!({ "tone": 3000.0 }));
     assert_eq!(ch["slots"][2]["inputs"], json!({ "space": 0.5 }));
+    assert!(result.notes.is_empty(), "{:?}", result.notes);
+
+    let dropping = set_instrument_channel_slot(
+        SRC,
+        "/ch",
+        0,
+        "verb",
+        SlotMode::Replace,
+        &registry,
+        &resolver,
+    )
+    .expect("replaces");
+    assert!(dropping.written, "{dropping:?}");
+    assert_eq!(
+        dropping.notes,
+        ["dropped /ch slot 0's inputs.tone with its `space` patch"]
+    );
+    assert!(node_at(&resolver, "/ch")["slots"][0]
+        .get("inputs")
+        .is_none());
 }
 
 #[test]

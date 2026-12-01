@@ -291,6 +291,104 @@ pub struct ReplaceInstrumentNodesWithSubpatch {
     pub expect: Option<String>,
 }
 
+/// Arguments for `add_instrument_channel`: an empty `channel` node.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddInstrumentChannel {
+    /// The document to edit.
+    pub source: String,
+    /// The channel node's OSC address (e.g. `/ch1`), unique within the instrument.
+    pub address: String,
+    /// How many main outputs the channel spreads across, 1 to 16; omit for 2 (stereo).
+    #[serde(default)]
+    pub channels: Option<i32>,
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
+/// Whether `set_instrument_channel_slot` adds a slot or takes the place of one.
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SlotMode {
+    /// Add the slot at `index`; the slot there and every later one move up by one.
+    #[default]
+    Insert,
+    /// Put the slot in place of the one at `index`, dropping that slot's input values and
+    /// bindings.
+    Replace,
+}
+
+/// Arguments for `set_instrument_channel_slot`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetInstrumentChannelSlot {
+    /// The document to edit.
+    pub source: String,
+    /// The address of the `channel` node.
+    pub channel: String,
+    /// The slot position, counted from 0 at the channel's input. To insert, it may equal the slot
+    /// count, which appends.
+    pub index: usize,
+    /// The resource id of the processor instrument the slot plays; it must already be in the
+    /// document's resources.
+    pub patch: String,
+    /// `insert` adds a slot at `index`; `replace` swaps the processor at `index`.
+    pub mode: SlotMode,
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
+/// Arguments for `remove_instrument_channel_slot`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveInstrumentChannelSlot {
+    /// The document to edit.
+    pub source: String,
+    /// The address of the `channel` node.
+    pub channel: String,
+    /// The position of the slot to remove, counted from 0.
+    pub index: usize,
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
+/// Arguments for `move_instrument_channel_slot`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveInstrumentChannelSlot {
+    /// The document to edit.
+    pub source: String,
+    /// The address of the `channel` node.
+    pub channel: String,
+    /// The slot's position now, counted from 0.
+    pub from: usize,
+    /// The position it moves to, counted from 0 in the reordered list.
+    pub to: usize,
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
+/// Arguments for `set_instrument_channel_slot_input`: a literal on one slot's processor.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetInstrumentChannelSlotInput {
+    /// The document to edit.
+    pub source: String,
+    /// The address of the `channel` node.
+    pub channel: String,
+    /// The slot position, counted from 0.
+    pub index: usize,
+    /// The name of one of the slot processor's interface inputs.
+    pub input: String,
+    /// The literal value: a number, an enum symbol, or a `str` input's text.
+    #[schemars(with = "crate::schema::Literal")]
+    pub value: serde_json::Value,
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
 /// Arguments for `set_instrument_node_description`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]

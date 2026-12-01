@@ -424,3 +424,32 @@ fn each_place_refusal_is_told_its_next_step() {
         assert!(told.contains(advice), "{told}");
     }
 }
+
+#[test]
+fn a_slot_index_out_of_range_is_told_to_read_the_slots() {
+    let store = DocumentHistory::new(MemoryStore::default());
+    call(
+        names::NEW_INSTRUMENT,
+        json!({ "source": "a", "name": "t" }),
+        &store,
+    )
+    .expect("a seed document");
+    let added = call(
+        names::ADD_INSTRUMENT_CHANNEL,
+        json!({ "source": "a", "address": "/ch" }),
+        &store,
+    )
+    .expect("adds a channel");
+    assert_eq!(added.output["written"], true, "{:?}", added.output);
+    let refusal = call(
+        names::REMOVE_INSTRUMENT_CHANNEL_SLOT,
+        json!({ "source": "a", "channel": "/ch", "index": 0 }),
+        &store,
+    )
+    .expect_err("a channel with no slots has no slot 0");
+    assert_eq!(
+        guide_refusal(refusal).message,
+        "channel /ch has 0 slots; index must be 0..0. Read the channel's slots with \
+         `describe_instrument` (view `nodes`, `select` the channel)."
+    );
+}

@@ -127,6 +127,27 @@ fn advertises_the_roster_prose() {
     }
 }
 
+#[test]
+fn channel_verbs_are_served() {
+    let out = drive(&[TOOLS_LIST]);
+    let response = response_with_id(&out, 2);
+    let tools = response["result"]["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("tools/list result missing a tools array:\n{response}"));
+    for name in [
+        "add_instrument_channel",
+        "set_instrument_channel_slot",
+        "remove_instrument_channel_slot",
+        "move_instrument_channel_slot",
+        "set_instrument_channel_slot_input",
+    ] {
+        assert!(
+            tools.iter().any(|t| t["name"] == serde_json::json!(name)),
+            "tools/list missing `{name}`"
+        );
+    }
+}
+
 /// A node input and an interface pipe's seed are one concept, so exactly one verb writes it. The
 /// meta verb is the pipe's *quantity* contract and nothing else; the value verb owns the seed and
 /// says how a pipe is addressed. Asserted on the wire because that is where a model reads it, and

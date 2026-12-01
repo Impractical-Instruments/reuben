@@ -626,6 +626,81 @@ impl ReubenServer {
     }
 
     #[tool(
+        name = "add_instrument_channel",
+        output_schema = edit_result_schema()
+    )]
+    async fn add_instrument_channel(
+        &self,
+        Parameters(p): Parameters<authoring::AddInstrumentChannel>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::ADD_INSTRUMENT_CHANNEL,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(
+        name = "set_instrument_channel_slot",
+        output_schema = edit_result_schema()
+    )]
+    async fn set_instrument_channel_slot(
+        &self,
+        Parameters(p): Parameters<authoring::SetInstrumentChannelSlot>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::SET_INSTRUMENT_CHANNEL_SLOT,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(
+        name = "remove_instrument_channel_slot",
+        output_schema = edit_result_schema()
+    )]
+    async fn remove_instrument_channel_slot(
+        &self,
+        Parameters(p): Parameters<authoring::RemoveInstrumentChannelSlot>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::REMOVE_INSTRUMENT_CHANNEL_SLOT,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(
+        name = "move_instrument_channel_slot",
+        output_schema = edit_result_schema()
+    )]
+    async fn move_instrument_channel_slot(
+        &self,
+        Parameters(p): Parameters<authoring::MoveInstrumentChannelSlot>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::MOVE_INSTRUMENT_CHANNEL_SLOT,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(
+        name = "set_instrument_channel_slot_input",
+        output_schema = edit_result_schema()
+    )]
+    async fn set_instrument_channel_slot_input(
+        &self,
+        Parameters(p): Parameters<authoring::SetInstrumentChannelSlotInput>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::SET_INSTRUMENT_CHANNEL_SLOT_INPUT,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(
         name = "set_instrument_node_description",
         output_schema = edit_result_schema()
     )]
