@@ -316,7 +316,22 @@ fn run_answer(
                 .and_then(|open| open.kind_of(&canonical));
             match surface {
                 Some(surface) => commit_surface(state, output, summary, surface, &canonical),
-                None => edit_or_refuse(state, coordinator, output, summary, &source),
+                None => {
+                    // A mixer edit writes the open instrument's mixer surface beside it.
+                    let beside: Vec<(SurfaceKind, String)> = (writes.iter())
+                        .filter(|(key, _)| *key != canonical)
+                        .filter_map(|(key, _)| {
+                            let kind = open.as_ref()?.kind_of(key)?;
+                            Some((kind, key.clone()))
+                        })
+                        .collect();
+                    let answer = edit_or_refuse(state, coordinator, output, summary, &source);
+                    if matches!(&answer, Response::Called { output, .. } if output["written"] == true)
+                    {
+                        surfaces_changed(state, &beside);
+                    }
+                    answer
+                }
             }
         }
     }
@@ -349,6 +364,8 @@ fn reaches_surfaces(tool: &str) -> bool {
             | "set_instrument_surface_cols"
             | "describe_instrument_mixer_surface"
             | "set_instrument_mixer_surface"
+            | "add_mixer_channel"
+            | "remove_mixer_channel"
             | "restore_instrument"
     )
 }
@@ -507,6 +524,22 @@ fn commit_surface(
     Response::Called {
         output: edit_output(&result),
         summary,
+    }
+}
+
+/// Tell subscribers and the host that each surface doc in `written` changed with an edit to its
+/// instrument.
+fn surfaces_changed(state: &ChannelState, written: &[(SurfaceKind, String)]) {
+    for (surface, source) in written {
+        let held =
+            (state.store.read_text(source).ok()).and_then(|text| surface_view(&text, *surface));
+        if let Some((hash, _)) = held {
+            state.events.publish(Event::SurfaceChanged {
+                surface: *surface,
+                hash,
+            });
+            state.host.surface_written(*surface);
+        }
     }
 }
 

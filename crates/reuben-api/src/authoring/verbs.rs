@@ -1222,7 +1222,7 @@ pub fn read_instrument_tree(
 /// Run one document verb: apply the `expect` guard, invoke the engine's verb, and map its outcome.
 /// Every mutating verb above is one call to this, so the guard and the
 /// rejected-edit-versus-refusal split cannot drift verb to verb.
-fn run_edit(
+pub(super) fn run_edit(
     source: &str,
     expect: &Option<String>,
     resources: &dyn Resources,
@@ -1331,7 +1331,7 @@ fn hash_document(
 
 /// Read a document's text through the host's store, naming the source the caller used when it is
 /// not there to read.
-fn read_document(source: &str, resources: &dyn Resources) -> Result<String, Refusal> {
+pub(super) fn read_document(source: &str, resources: &dyn Resources) -> Result<String, Refusal> {
     resources
         .read_text(source)
         .map_err(|e| Refusal::new(format!("could not read instrument source `{source}`: {e}")))

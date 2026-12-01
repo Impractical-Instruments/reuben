@@ -187,13 +187,17 @@ fn removing_a_routed_target_sends_its_routes_nowhere() {
 fn strip_audio_routes_to_a_channel_nowhere_and_back_to_main() {
     let store = store(TWO);
     let model = planned(&store, |d| {
-        plan_set_route(d, "/a", "main", Target::Channel("/b"))
+        plan_set_route(d, "/a", "main", &MixerRouteTo::Channel("/b".into()))
     });
     assert_eq!(route(&model, "/a", "main"), to("/b"));
     assert_eq!(route(&model, "/b", "main"), RouteTarget::Main);
-    let model = planned(&store, |d| plan_set_route(d, "/a", "main", Target::Nowhere));
+    let model = planned(&store, |d| {
+        plan_set_route(d, "/a", "main", &MixerRouteTo::Nowhere)
+    });
     assert_eq!(route(&model, "/a", "main"), RouteTarget::Nowhere);
-    let model = planned(&store, |d| plan_set_route(d, "/a", "main", Target::Main));
+    let model = planned(&store, |d| {
+        plan_set_route(d, "/a", "main", &MixerRouteTo::Main)
+    });
     assert_eq!(route(&model, "/a", "main"), RouteTarget::Main);
     assert_eq!(desk(&store).feeders(0), ["/b", "/a"]);
 }
@@ -206,7 +210,9 @@ fn a_custom_route_set_to_main_loses_its_other_wires() {
         route(&model, "/a", "main"),
         RouteTarget::Custom(_)
     ));
-    let model = planned(&store, |d| plan_set_route(d, "/a", "main", Target::Main));
+    let model = planned(&store, |d| {
+        plan_set_route(d, "/a", "main", &MixerRouteTo::Main)
+    });
     assert_eq!(route(&model, "/a", "main"), RouteTarget::Main);
     assert_eq!(desk(&store).feeders(0), ["/a", "/b"], "it keeps its place");
 }
@@ -215,11 +221,11 @@ fn a_custom_route_set_to_main_loses_its_other_wires() {
 fn a_non_audio_output_routes_to_a_channel_and_nowhere() {
     let store = metered();
     let model = planned(&store, |d| {
-        plan_set_route(d, "/c1", "meter", Target::Channel("/c2"))
+        plan_set_route(d, "/c1", "meter", &MixerRouteTo::Channel("/c2".into()))
     });
     assert_eq!(route(&model, "/c1", "meter"), to("/c2"));
     let model = planned(&store, |d| {
-        plan_set_route(d, "/c1", "meter", Target::Nowhere)
+        plan_set_route(d, "/c1", "meter", &MixerRouteTo::Nowhere)
     });
     assert_eq!(route(&model, "/c1", "meter"), RouteTarget::Nowhere);
 }
@@ -288,7 +294,7 @@ fn a_notes_source_feeds_the_first_input_of_its_kind() {
 #[test]
 fn a_channel_cannot_route_to_itself() {
     let refusal = refused(TWO, |d| {
-        plan_set_route(d, "/a", "main", Target::Channel("/a"))
+        plan_set_route(d, "/a", "main", &MixerRouteTo::Channel("/a".into()))
     });
     assert_eq!(refusal, "a channel can't route to itself");
     let refusal = refused(TWO, |d| plan_wire_ports(d, "/a.post_l", "/a.in_l"));
@@ -298,7 +304,7 @@ fn a_channel_cannot_route_to_itself() {
 #[test]
 fn a_route_closing_a_loop_is_refused() {
     let refusal = refused(ROUTED, |d| {
-        plan_set_route(d, "/bus", "main", Target::Channel("/a"))
+        plan_set_route(d, "/bus", "main", &MixerRouteTo::Channel("/a".into()))
     });
     assert_eq!(
         refusal,
@@ -314,11 +320,16 @@ fn a_route_closing_a_loop_is_refused() {
 fn a_second_route_into_a_fed_non_audio_input_is_refused() {
     let store = metered();
     planned(&store, |d| {
-        plan_set_route(d, "/c1", "meter", Target::Channel("/c3"))
+        plan_set_route(d, "/c1", "meter", &MixerRouteTo::Channel("/c3".into()))
     });
-    let refusal = plan_set_route(&desk(&store), "/c2", "meter", Target::Channel("/c3"))
-        .unwrap_err()
-        .message;
+    let refusal = plan_set_route(
+        &desk(&store),
+        "/c2",
+        "meter",
+        &MixerRouteTo::Channel("/c3".into()),
+    )
+    .unwrap_err()
+    .message;
     assert_eq!(
         refusal,
         "/c3's amount is already fed; notes, values and text can't be summed"

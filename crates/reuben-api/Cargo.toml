@@ -65,3 +65,8 @@ required-features = ["fs-resolver", "render"]
 [[test]]
 name = "mixer_lock"
 required-features = ["fs-resolver", "render"]
+
+# The mixer edits are served through the engine channel over a directory, and played.
+[[test]]
+name = "mixer_edits"
+required-features = ["fs-resolver", "render"]

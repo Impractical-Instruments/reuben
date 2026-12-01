@@ -1,0 +1,457 @@
+//! The mixer edits through the engine channel: each is one batch, so one write, one Swap and one
+//! state to restore from, and each leaves the instrument a mixer.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::sync::Arc;
+
+use reuben_api::authoring::{Diag, DocumentHistory, Resources};
+use reuben_api::engine::{
+    dispatch, ChannelState, DiagnosticsReport, EngineHost, Event, IngressClosed, PreparedMessage,
+    Request, Response, SILENCE,
+};
+use reuben_api::render::{AudioConfig, RenderSlot};
+use reuben_api::staged::Staged;
+use reuben_api::surface::SurfaceKind;
+use reuben_api::FsResolver;
+use serde_json::{json, Value};
+
+const BLOCK: usize = 128;
+
+/// A slot that plays a sine at `freq` and takes no audio in.
+const TONE: &str = r#"{"format_version":4,"instrument":"tone",
+    "interface":{"inputs":{"freq":{"type":"f32","default":220.0,"min":20.0,"max":4000.0}},
+                 "outputs":{"out":{"from":"/osc"}}},
+    "nodes":[{"type":"oscillator","address":"/osc","inputs":{"freq":{"from":"/freq"}}}]}"#;
+
+/// Two channels, `/a` routed into `/bus` and `/bus` to main.
+const ROUTED: &str = include_str!("../../reuben-document/tests/fixtures/mixer/channel-route.json");
+
+/// Offers every document in its directory.
+struct Host(PathBuf);
+
+impl EngineHost for Host {
+    fn library(&self, _open: Option<&str>) -> Vec<String> {
+        (std::fs::read_dir(&self.0).unwrap())
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            .map(|p| name(&p))
+            .collect()
+    }
+    fn deliver_control(&self, _: Vec<PreparedMessage>) -> Result<(), IngressClosed> {
+        Ok(())
+    }
+    fn diagnostics(&self) -> DiagnosticsReport {
+        DiagnosticsReport::default()
+    }
+    fn publish_render_config(&self, _: usize, _: usize) -> Vec<Diag> {
+        Vec::new()
+    }
+    fn retire_poll(&self) -> Box<dyn FnMut() -> bool + Send + '_> {
+        Box::new(|| true)
+    }
+}
+
+/// The temp directory of one test, removed on drop: `tone.json`, a `surfaces/`, and whatever the
+/// test writes.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(case: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("reuben_mixer_edits_{case}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("surfaces")).unwrap();
+        std::fs::write(dir.join("tone.json"), TONE).unwrap();
+        Self(dir)
+    }
+
+    fn doc(&self) -> PathBuf {
+        self.0.join("mix.json")
+    }
+
+    fn surface(&self) -> PathBuf {
+        self.0.join("surfaces/mix.mixer.json")
+    }
+
+    fn source(&self) -> String {
+        name(&self.doc())
+    }
+
+    fn read(&self) -> String {
+        std::fs::read_to_string(self.doc()).unwrap()
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn name(path: &Path) -> String {
+    path.display().to_string()
+}
+
+struct Served {
+    state: ChannelState,
+    slot: RenderSlot,
+}
+
+impl Served {
+    /// A server over `dir` with nothing open.
+    fn new(dir: &Dir) -> Self {
+        let store: Staged<Box<dyn Resources + Send + Sync>> =
+            Staged::new(Box::new(FsResolver::new(&dir.0)));
+        let (coordinator, side, _) = reuben_api::engine::install_initial(
+            SILENCE,
+            store.clone(),
+            AudioConfig::new(48e3, BLOCK),
+        )
+        .expect("install");
+        let state = ChannelState::new(
+            coordinator,
+            Arc::new(Host(dir.0.clone())),
+            Arc::new(DocumentHistory::new(store)),
+        )
+        .with_nothing_open();
+        Self {
+            state,
+            slot: RenderSlot::new(side),
+        }
+    }
+
+    /// A server over `dir` playing a new mixer at `mix.json`.
+    fn mixer(dir: &Dir) -> Self {
+        let mut served = Self::new(dir);
+        let made = served.call("new_mixer", json!({"source": dir.source()}));
+        assert_eq!(made["written"], true, "{made}");
+        served.open(dir);
+        served
+    }
+
+    /// A server over `dir` playing `text`, written to `mix.json` with an empty mixer surface.
+    fn playing(dir: &Dir, text: &str) -> Self {
+        std::fs::write(dir.doc(), text).unwrap();
+        std::fs::write(
+            dir.surface(),
+            r#"{"template":"mixer","surface_version":1,"instrument":"mix"}"#,
+        )
+        .unwrap();
+        let mut served = Self::new(dir);
+        served.open(dir);
+        served
+    }
+
+    fn open(&mut self, dir: &Dir) {
+        let line = Request::Open {
+            name: dir.source(),
+            expect: None,
+        }
+        .to_ndjson();
+        match dispatch(&self.state, &line) {
+            Response::SwapReport(report) => assert!(report.report.ok, "{:?}", report.report.errors),
+            other => panic!("expected a swap report, got {other:?}"),
+        }
+        self.render();
+    }
+
+    /// Enough blocks for the render side to finish any pending Swap.
+    fn render(&mut self) {
+        self.capture(64);
+    }
+
+    /// `blocks` blocks of what plays, interleaved. Each block is as wide as what plays when it
+    /// starts, which a Swap to another main width changes.
+    fn capture(&mut self, blocks: usize) -> Vec<f32> {
+        let mut out = Vec::new();
+        for _ in 0..blocks {
+            let mut block = vec![0.0f32; BLOCK * self.slot.channels().max(1)];
+            self.slot.fill(&mut block);
+            out.extend(block);
+        }
+        out
+    }
+
+    fn answer(&mut self, tool: &str, args: Value) -> Response {
+        let line = Request::Call {
+            tool: tool.to_string(),
+            args,
+        }
+        .to_ndjson();
+        let answer = dispatch(&self.state, &line);
+        self.render();
+        answer
+    }
+
+    fn call(&mut self, tool: &str, args: Value) -> Value {
+        match self.answer(tool, args) {
+            Response::Called { output, .. } => output,
+            other => panic!("expected a called answer, got {other:?}"),
+        }
+    }
+
+    fn edit(&mut self, dir: &Dir, tool: &str, mut args: Value) -> Value {
+        args["source"] = json!(dir.source());
+        let output = self.call(tool, args.clone());
+        assert_eq!(output["written"], true, "{tool} {args}: {output}");
+        output
+    }
+
+    fn mixer_view(&mut self, dir: &Dir) -> Value {
+        let view = self.call("describe_mixer", json!({"source": dir.source()}));
+        assert!(view.get("nonconformance").is_none(), "{view}");
+        view
+    }
+}
+
+fn changes(events: &Receiver<Event>) -> (usize, usize) {
+    let events: Vec<Event> = events.try_iter().collect();
+    let swaps = events
+        .iter()
+        .filter(|e| matches!(e, Event::Changed { .. }))
+        .count();
+    let surfaces = (events.iter())
+        .filter(|e| {
+            matches!(
+                e,
+                Event::SurfaceChanged {
+                    surface: SurfaceKind::Mixer,
+                    ..
+                }
+            )
+        })
+        .count();
+    (swaps, surfaces)
+}
+
+/// `channels` tone channels `/c1 …`, each at its own pitch, added to the mixer at `dir`.
+fn tones(s: &mut Served, dir: &Dir, channels: usize) {
+    s.edit(
+        dir,
+        "add_instrument_resource",
+        json!({"id": "tone", "resource_source": "tone.json"}),
+    );
+    for i in 1..=channels {
+        let channel = format!("/c{i}");
+        s.edit(dir, "add_mixer_channel", json!({"address": channel}));
+        s.edit(
+            dir,
+            "edit_instrument_batch",
+            json!({"steps": [
+                {"verb": "set_instrument_channel_slot", "channel": channel, "index": 0,
+                 "patch": "tone", "mode": "insert"},
+                {"verb": "set_instrument_channel_slot_input", "channel": channel, "index": 0,
+                 "input": "freq", "value": 110.0 * i as f64}]}),
+        );
+    }
+}
+
+fn route(view: &Value, channel: &str) -> Value {
+    let channels = view["channels"].as_array().unwrap();
+    let channel = channels.iter().find(|c| c["address"] == channel).unwrap();
+    channel["routes"][0]["to"].clone()
+}
+
+#[test]
+fn new_mixer_then_two_channels_plays() {
+    let dir = Dir::new("plays");
+    let mut s = Served::mixer(&dir);
+    assert!(
+        s.capture(4).iter().all(|x| *x == 0.0),
+        "a new mixer is silent"
+    );
+
+    tones(&mut s, &dir, 2);
+
+    let view = s.mixer_view(&dir);
+    assert_eq!(view["width"], 2, "{view}");
+    let order: Vec<&str> = (view["channels"].as_array().unwrap().iter())
+        .map(|c| c["address"].as_str().unwrap())
+        .collect();
+    assert_eq!(order, ["/c1", "/c2"]);
+    let surface: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.surface()).unwrap()).unwrap();
+    assert_eq!(surface["order"], json!(["/c1", "/c2"]));
+    let played = s.capture(8);
+    for side in 0..2 {
+        let peak = (played.iter().skip(side).step_by(2)).fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(peak > 0.1, "main {side} plays: peak {peak}");
+    }
+}
+
+#[test]
+fn new_mixer_refuses_an_existing_instrument_or_surface() {
+    let dir = Dir::new("new_twice");
+    let mut s = Served::mixer(&dir);
+    let before = dir.read();
+    let again = s.answer("new_mixer", json!({"source": dir.source()}));
+    assert!(matches!(again, Response::Refused { .. }), "{again:?}");
+    assert_eq!(dir.read(), before);
+
+    std::fs::write(
+        dir.0.join("surfaces/other.mixer.json"),
+        r#"{"template":"mixer","surface_version":1,"instrument":"other"}"#,
+    )
+    .unwrap();
+    let taken = s.answer(
+        "new_mixer",
+        json!({"source": name(&dir.0.join("other.json"))}),
+    );
+    match taken {
+        Response::Refused { message } => assert!(message.contains("already exists"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(!dir.0.join("other.json").exists());
+}
+
+#[test]
+fn seventeenth_channel_grows_summing_tree() {
+    let dir = Dir::new("seventeen");
+    let mut s = Served::mixer(&dir);
+    tones(&mut s, &dir, 16);
+    let before = dir.read();
+
+    s.edit(&dir, "add_mixer_channel", json!({"address": "/c17"}));
+
+    let after = dir.read();
+    assert!(after.contains("/sum0_1"), "{after}");
+    let view = s.mixer_view(&dir);
+    assert_eq!(view["channels"].as_array().unwrap().len(), 17);
+    // The first 16 sound exactly as they did: the 17th is silent, and each sum is the same sum.
+    let render = |text: &str, case: &str| {
+        let dir = Dir::new(case);
+        Served::playing(&dir, text).capture(16)
+    };
+    let (was, is) = (
+        render(&before, "seventeen_was"),
+        render(&after, "seventeen_is"),
+    );
+    assert!(was.iter().any(|x| *x != 0.0));
+    assert_eq!(was, is);
+}
+
+#[test]
+fn shrinking_width_drops_main_routes() {
+    let dir = Dir::new("shrink");
+    let mut s = Served::mixer(&dir);
+    tones(&mut s, &dir, 2);
+    s.edit(&dir, "add_mixer_channel", json!({"address": "/bus"}));
+    s.edit(&dir, "set_mixer_main_width", json!({"width": 4}));
+    s.edit(
+        &dir,
+        "wire_mixer_ports",
+        json!({"from": "/c1.main3", "to": "/bus.in_l"}),
+    );
+
+    s.edit(&dir, "set_mixer_main_width", json!({"width": 2}));
+
+    let view = s.mixer_view(&dir);
+    assert_eq!(view["width"], 2, "{view}");
+    for channel in ["/c1", "/c2", "/bus"] {
+        assert_eq!(route(&view, channel), json!({"kind": "main"}), "{view}");
+    }
+    let doc: Value = serde_json::from_str(&dir.read()).unwrap();
+    assert!(doc["interface"]["outputs"].get("main_2").is_none(), "{doc}");
+    let text = dir.read();
+    for gone in ["/master2", "/sum3_0", "main3"] {
+        assert!(!text.contains(gone), "{gone} in {text}");
+    }
+}
+
+#[test]
+fn removing_routed_target_sets_nowhere() {
+    let dir = Dir::new("remove_target");
+    let mut s = Served::playing(&dir, ROUTED);
+    s.call(
+        "set_instrument_mixer_surface",
+        json!({"source": dir.source(), "order": ["/bus", "/a"],
+               "channels": {"/bus": {"label": "Bus"}}}),
+    );
+
+    s.edit(&dir, "remove_mixer_channel", json!({"channel": "/bus"}));
+
+    let view = s.mixer_view(&dir);
+    assert_eq!(route(&view, "/a"), json!({"kind": "nowhere"}), "{view}");
+    let surface: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.surface()).unwrap()).unwrap();
+    assert_eq!(surface["order"], json!(["/a"]));
+    assert_eq!(surface["channels"], json!({}));
+}
+
+#[test]
+fn each_mixer_verb_is_one_undo_step() {
+    let dir = Dir::new("undo");
+    let mut s = Served::mixer(&dir);
+    tones(&mut s, &dir, 2);
+    s.edit(&dir, "add_mixer_channel", json!({"address": "/bus"}));
+    let verbs = [
+        (
+            "add_mixer_channel",
+            json!({"address": "/c3", "index": 0}),
+            true,
+        ),
+        ("remove_mixer_channel", json!({"channel": "/c2"}), true),
+        (
+            "set_mixer_route",
+            json!({"channel": "/c1", "output": "main", "to": {"channel": "/bus"}}),
+            false,
+        ),
+        (
+            "set_mixer_route",
+            json!({"channel": "/c1", "output": "main", "to": "nowhere"}),
+            false,
+        ),
+        (
+            "wire_mixer_ports",
+            json!({"from": "/c1.post_l", "to": "/bus.in_l"}),
+            false,
+        ),
+        ("set_mixer_main_width", json!({"width": 3}), false),
+        (
+            "add_mixer_source",
+            json!({"name": "mic", "type": "f32_buffer", "channel": 0}),
+            false,
+        ),
+    ];
+    for (verb, args, writes_surface) in verbs {
+        // Taken as the state to return to, after a write so the text on disk is canonical.
+        let before = s.edit(&dir, "set_instrument_name", json!({"name": verb}));
+        let text = dir.read();
+        let events = s.state.subscribe();
+
+        let done = s.edit(&dir, verb, args);
+
+        let surfaces = usize::from(writes_surface);
+        assert_eq!(changes(&events), (1, surfaces), "{verb}: one Swap");
+        let undone = s.call(
+            "restore_instrument",
+            json!({"source": dir.source(), "to": before["hash"], "expect": done["hash"]}),
+        );
+        assert_eq!(undone["written"], true, "{verb}: {undone}");
+        assert_eq!(dir.read(), text, "{verb}: one restore undoes it");
+    }
+}
+
+#[test]
+fn route_cycle_is_refused() {
+    let dir = Dir::new("cycle");
+    let mut s = Served::playing(&dir, ROUTED);
+    let before = dir.read();
+
+    let refused = s.answer(
+        "set_mixer_route",
+        json!({"source": dir.source(), "channel": "/bus", "output": "main",
+               "to": {"channel": "/a"}}),
+    );
+
+    match refused {
+        Response::Refused { message } => assert_eq!(
+            message,
+            "routing /bus to /a would make a loop through /a → /bus"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(dir.read(), before);
+}

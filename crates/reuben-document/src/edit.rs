@@ -911,6 +911,110 @@ pub fn copy_instrument_rooted(
     copy_to(from, &to_id, registry, resolver)
 }
 
+/// Write the document at `from` to the new source `to`, wherever `to` is: each relative resource
+/// path is rewritten to name, from `to`, the file it names from `from`, so the copy references
+/// what the original does. Refuses to overwrite a document at `to`, and a resource no spelling
+/// from `to` reaches.
+pub fn copy_instrument_to(
+    from: &str,
+    to: &str,
+    registry: &Registry,
+    resolver: &dyn ResourceResolver,
+) -> Result<EditResult, EditError> {
+    let from_id = resolver.canonical(from, None);
+    let to_id = resolver.canonical(to, None);
+    if resolver.resolve_text(&to_id).is_ok() {
+        return Err(EditError::Target(format!(
+            "a document already exists at `{to_id}`; choose a new source for the copy"
+        )));
+    }
+    let json = resolver.resolve_text(from).map_err(EditError::Read)?;
+    let at_from = Rebased {
+        inner: resolver,
+        referrer: from_id.clone(),
+    };
+    let mut doc = NormalizedDoc::from_json(&json, registry, Some(&at_from))
+        .map_err(|e| EditError::Parse(e.to_string()))?
+        .into_inner();
+    for (id, source) in &mut doc.resources {
+        *source = rebased(source, &from_id, &to_id, resolver).ok_or_else(|| {
+            EditError::Target(format!(
+                "the resource `{id}` (`{source}`) cannot be named from `{to}`; choose a \
+                 destination it can be"
+            ))
+        })?;
+    }
+    if let Some((id, _)) = doc
+        .resources
+        .iter()
+        .find(|(_, source)| resolver.canonical(source, Some(&to_id)) == to_id)
+    {
+        return Err(EditError::Target(format!(
+            "the document's resource `{id}` references `{to_id}`, so the copy would nest itself; \
+             choose another source for the copy"
+        )));
+    }
+    let at_to = Rebased {
+        inner: resolver,
+        referrer: to_id.clone(),
+    };
+    finish_at(
+        &to_id,
+        registry,
+        &at_to,
+        None,
+        doc,
+        Applied::clean(Echo::Nodes(Selection::names(["/"]))),
+        String::new(),
+        Place::Create,
+    )
+}
+
+/// `source`, a reference in the document at `from_id`, spelled to name the same file from the
+/// document at `to_id`: as it is when it already does, else relative to `to_id`'s directory, else
+/// as the file's canonical id. `None` when no spelling reaches it.
+fn rebased(
+    source: &str,
+    from_id: &str,
+    to_id: &str,
+    resolver: &dyn ResourceResolver,
+) -> Option<String> {
+    let target = resolver.canonical(source, Some(from_id));
+    let reaches = |spelling: &str| resolver.canonical(spelling, Some(to_id)) == target;
+    if reaches(source) {
+        return Some(source.to_string());
+    }
+    let dir = resolver.canonical(DIRECTORY_PROBE, Some(to_id));
+    let relative = relative_path(&dir, &target);
+    [relative, Some(target.clone())]
+        .into_iter()
+        .flatten()
+        .find(|spelling| reaches(spelling))
+}
+
+/// The `/`-separated path from directory `dir` to `target`, both spelled from the same root.
+fn relative_path(dir: &str, target: &str) -> Option<String> {
+    let dir: Vec<&str> = dir
+        .split('/')
+        .filter(|c| !c.is_empty() && *c != ".")
+        .collect();
+    let target: Vec<&str> = (target.split('/'))
+        .filter(|c| !c.is_empty() && *c != ".")
+        .collect();
+    let shared = (dir.iter().zip(&target))
+        .take_while(|(a, b)| a == b)
+        .count();
+    if shared == 0 {
+        return None;
+    }
+    let ups = std::iter::repeat_n("..", dir.len() - shared);
+    Some(
+        ups.chain(target[shared..].iter().copied())
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
 /// The copy of `from` written at the canonical id `to_id`, which is known to hold nothing.
 fn copy_to(
     from: &str,

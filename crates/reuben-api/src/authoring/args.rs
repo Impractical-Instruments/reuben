@@ -1216,6 +1216,158 @@ pub struct SetInstrumentMixerSurface {
     pub expect: Option<String>,
 }
 
+// --- mixer edits ----------------------------------------------------------------------------------
+
+/// Arguments for `new_mixer`: a new instrument that is an empty mixer, and its mixer surface.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewMixer {
+    /// Where to create the instrument (a path for this door). Refuses one that exists, or whose
+    /// mixer surface does.
+    pub source: String,
+    /// The `instrument` name; `mixer` when omitted.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// Arguments for `add_mixer_channel`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddMixerChannel {
+    /// The mixer to edit.
+    pub source: String,
+    /// The new channel's address (e.g. `/vox`).
+    pub address: String,
+    /// Where the mixer shows it, from 0; last when omitted.
+    #[serde(default)]
+    pub index: Option<usize>,
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
+/// Arguments for `remove_mixer_channel`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveMixerChannel {
+    /// The mixer to edit.
+    pub source: String,
+    /// The channel's address.
+    pub channel: String,
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
+/// Where `set_mixer_route` sends an output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MixerRouteTo {
+    /// Every main channel, through the summing (audio only).
+    Main,
+    /// Nothing.
+    Nowhere,
+    /// The first matching input of the channel at this address.
+    Channel(String),
+}
+
+/// Arguments for `set_mixer_route`.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetMixerRoute {
+    /// The mixer to edit.
+    pub source: String,
+    /// The routed channel's address.
+    pub channel: String,
+    /// `main` for the channel's audio, or the name of one of its other outputs.
+    pub output: String,
+    /// `"main"`, `"nowhere"`, or `{"channel": "/bus"}`.
+    pub to: MixerRouteTo,
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
+/// Arguments for `wire_mixer_ports`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WireMixerPorts {
+    /// The mixer to edit.
+    pub source: String,
+    /// A channel output, `<channel>.<output>` (e.g. `/vox.post_l`).
+    pub from: String,
+    /// Another channel's input, `<channel>.<input>` (e.g. `/bus.in_l`).
+    pub to: String,
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
+/// Arguments for `unwire_mixer_ports`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnwireMixerPorts {
+    /// The mixer to edit.
+    pub source: String,
+    /// The channel input to unwire, `<channel>.<input>`.
+    pub to: String,
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
+/// Arguments for `set_mixer_main_width`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetMixerMainWidth {
+    /// The mixer to edit.
+    pub source: String,
+    /// How many main channels, 1 to 16.
+    pub width: usize,
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
+/// Arguments for `add_mixer_source`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddMixerSource {
+    /// The mixer to edit.
+    pub source: String,
+    /// The interface input's name.
+    pub name: String,
+    /// Its type: `f32_buffer` for audio, `note` for notes, or any other interface input type.
+    #[serde(rename = "type")]
+    pub type_name: String,
+    /// The audio input channel it reads (audio only).
+    #[serde(default)]
+    pub channel: Option<usize>,
+    /// The channel it feeds: its first audio input for audio, else its first input of the same
+    /// kind. Omit to feed nothing yet.
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
+/// Arguments for `remove_mixer_source`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveMixerSource {
+    /// The mixer to edit.
+    pub source: String,
+    /// The source's interface input name.
+    pub name: String,
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
+/// Arguments for `copy_instrument_to_editable`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CopyInstrumentToEditable {
+    /// The instrument to copy. It is not changed.
+    pub source: String,
+    /// Where to write the copy, in any directory instruments may be created in. Refuses one that
+    /// exists.
+    pub to: String,
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::string::ToString;

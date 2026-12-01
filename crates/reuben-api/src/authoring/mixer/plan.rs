@@ -51,13 +51,6 @@ pub(crate) struct Desk {
     pub(crate) read: Structure,
 }
 
-/// Where `set_mixer_route` sends an output.
-pub(crate) enum Target<'a> {
-    Main,
-    Nowhere,
-    Channel(&'a str),
-}
-
 impl Desk {
     /// `doc` read as a mixer, or every reason it is not one.
     pub(crate) fn read(
@@ -423,7 +416,7 @@ pub(crate) fn plan_set_route(
     desk: &Desk,
     channel: &str,
     output: &str,
-    to: Target<'_>,
+    to: &MixerRouteTo,
 ) -> Result<Vec<BatchStep>, Refusal> {
     let node = desk.channel(channel)?;
     if output == STRIP_AUDIO {
@@ -447,13 +440,13 @@ pub(crate) fn plan_set_route(
         })?;
     let consumers = desk.consumers(channel, output);
     let target = match to {
-        Target::Main => {
+        MixerRouteTo::Main => {
             return Err(Refusal::new(format!(
                 "only a channel's audio routes to main; `{output}` routes to a channel or nowhere"
             )))
         }
-        Target::Nowhere => None,
-        Target::Channel(to) => {
+        MixerRouteTo::Nowhere => None,
+        MixerRouteTo::Channel(to) => {
             desk.refuse_loop(channel, to, |p| p == output)?;
             let into = desk.channel(to)?;
             let input = route_input(&into.ports.inputs, &port.kind).ok_or_else(|| {
@@ -489,7 +482,7 @@ pub(crate) fn plan_set_route(
 
 /// The route of `channel`'s strip audio: into every tree, into another channel's first audio
 /// unit, or nowhere. Every wire its `post_*` and `main*` outputs had outside the trees is removed.
-fn strip_route(desk: &Desk, channel: &str, to: Target<'_>) -> Result<Vec<BatchStep>, Refusal> {
+fn strip_route(desk: &Desk, channel: &str, to: &MixerRouteTo) -> Result<Vec<BatchStep>, Refusal> {
     let outputs: Vec<String> = ["post_l".to_string(), "post_r".to_string()]
         .into_iter()
         .chain((0..desk.width()).map(channel_main))
@@ -500,7 +493,7 @@ fn strip_route(desk: &Desk, channel: &str, to: Target<'_>) -> Result<Vec<BatchSt
         tree.retain(|c| c != channel);
     }
     match to {
-        Target::Main => {
+        MixerRouteTo::Main => {
             for (k, tree) in trees.iter_mut().enumerate() {
                 match desk.feeders(k).iter().position(|c| c == channel) {
                     Some(at) => tree.insert(at, channel.to_string()),
@@ -508,8 +501,8 @@ fn strip_route(desk: &Desk, channel: &str, to: Target<'_>) -> Result<Vec<BatchSt
                 }
             }
         }
-        Target::Nowhere => {}
-        Target::Channel(to) => {
+        MixerRouteTo::Nowhere => {}
+        MixerRouteTo::Channel(to) => {
             desk.refuse_loop(channel, to, |p| outputs.iter().any(|o| o == p))?;
             let into = desk.channel(to)?;
             let (l, r) = strip_route_inputs(&into.ports.inputs)
