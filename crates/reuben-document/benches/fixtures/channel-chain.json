@@ -1,0 +1,54 @@
+{
+  "format_version": 4,
+  "instrument": "channel-chain",
+  "doc": "An oscillator through a channel of two `space` processors into a stereo strip. Frozen with its patch under `benches/fixtures/`, so a library edit cannot move it.",
+  "resources": {
+    "space": "patches/space.json"
+  },
+  "interface": {
+    "outputs": {
+      "main_0": {
+        "from": "/ch.main1",
+        "channel": 0
+      },
+      "main_1": {
+        "from": "/ch.main2",
+        "channel": 1
+      }
+    }
+  },
+  "nodes": [
+    {
+      "type": "oscillator",
+      "address": "/osc",
+      "inputs": {
+        "freq": 220.0
+      }
+    },
+    {
+      "type": "channel",
+      "address": "/ch",
+      "slots": [
+        {
+          "patch": "space"
+        },
+        {
+          "patch": "space",
+          "inputs": {
+            "tone": 3000.0
+          }
+        }
+      ],
+      "inputs": {
+        "gain": 0.8,
+        "in": {
+          "from": "/osc.audio"
+        },
+        "pan": 0.3
+      },
+      "config": {
+        "channels": 2.0
+      }
+    }
+  ]
+}

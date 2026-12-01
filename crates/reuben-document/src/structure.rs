@@ -10,11 +10,15 @@ use std::collections::BTreeMap;
 
 use crate::contract::{content_hash, Diag, Report};
 use crate::format::{
-    parse_wire, ConfigValue, DocValue, InputValue, Layout, LoadWarning, NodeDoc, NormalizedDoc,
+    channel_width, parse_wire, ConfigValue, DocValue, InputValue, Layout, LoadWarning, NodeDoc,
+    NormalizedDoc, CHANNEL,
 };
-use crate::introspect::{curve, describe, describe_patch, validate_doc_with, PortInfo};
+use crate::introspect::{
+    channel_boundary, curve, describe, describe_patch, validate_doc_with, PatchBoundary, PortInfo,
+};
 use crate::projection::Rebased;
 use crate::resources::ResourceResolver;
+use reuben_core::descriptor::Descriptor;
 use reuben_core::registry::Registry;
 
 /// Everything [`read`] answers about one document.
@@ -47,10 +51,13 @@ pub struct Node {
     pub constants: Vec<(String, DocValue)>,
     /// The `inputs` entries as written.
     pub inputs: Vec<(String, Input)>,
-    /// `(slot, resource id)` for each resource reference the node carries.
+    /// `(slot, resource id)` for each resource reference the node carries; a `channel` node's
+    /// slots each read through `patch`.
     pub resources: Vec<(&'static str, String)>,
     /// A `subpatch` node's `bind` as written: `(child resource id, resource id here)`.
     pub bind: Vec<(String, String)>,
+    /// A `channel` node's processors as written, in chain order.
+    pub slots: Vec<Slot>,
     /// The ports a wire can name on this node: the registry's for an operator, the child's
     /// interface for a `subpatch`, and for a Voicer the registry's plus the Value inputs it
     /// forwards from its voice patch. Empty for a type the registry lacks and for a `subpatch`
@@ -61,6 +68,17 @@ pub struct Node {
     /// interface, of which only the forwarded inputs are in `ports`: the Voicer drives `freq`/`gate`
     /// per voice, and a Signal input keeps its default.
     pub child: Option<Ports>,
+}
+
+/// One processor of a `channel` node, as written.
+#[derive(Debug, Clone)]
+pub struct Slot {
+    /// The resource id of the patch it inlines.
+    pub patch: String,
+    /// The slot's `inputs` as written.
+    pub inputs: Vec<(String, Input)>,
+    /// The slot's `bind`: `(child resource id, resource id here)`.
+    pub bind: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -157,6 +175,11 @@ pub fn read(
         .map(|(i, n)| (n.address.as_str(), i))
         .collect();
     let source = |reference: &str| wire_source(doc, &faces, &index, reference);
+    let input = |v: &InputValue| match v {
+        InputValue::Wire { from } => Input::Wire(source(from)),
+        InputValue::Number(x) => Input::Literal(DocValue::Number(*x)),
+        InputValue::Symbol(s) => Input::Literal(DocValue::Symbol(s.clone())),
+    };
     let nodes = doc
         .nodes
         .iter()
@@ -180,24 +203,29 @@ pub fn read(
             inputs: n
                 .inputs
                 .iter()
-                .map(|(name, v)| {
-                    let input = match v {
-                        InputValue::Wire { from } => Input::Wire(source(from)),
-                        InputValue::Number(x) => Input::Literal(DocValue::Number(*x)),
-                        InputValue::Symbol(s) => Input::Literal(DocValue::Symbol(s.clone())),
-                    };
-                    (name.clone(), input)
-                })
+                .map(|(name, v)| (name.clone(), input(v)))
                 .collect(),
             resources: n
                 .resource_refs()
                 .into_iter()
                 .filter_map(|(slot, id)| id.clone().map(|id| (slot, id)))
+                .chain(n.slot_refs().map(|id| ("patch", id.to_string())))
                 .collect(),
             bind: n
                 .bind
                 .iter()
                 .map(|(child, id)| (child.clone(), id.clone()))
+                .collect(),
+            slots: (n.slots.iter())
+                .map(|slot| Slot {
+                    patch: slot.patch.clone(),
+                    inputs: (slot.inputs.iter())
+                        .map(|(name, v)| (name.clone(), input(v)))
+                        .collect(),
+                    bind: (slot.bind.iter())
+                        .map(|(child, id)| (child.clone(), id.clone()))
+                        .collect(),
+                })
                 .collect(),
             ports: face.ports.clone(),
             child: face.child.clone(),
@@ -302,38 +330,10 @@ impl Children<'_> {
             let (_, id) = n.resource_refs().into_iter().find(|(s, _)| *s == slot)?;
             id.as_ref().filter(|_| descriptor.has_resource(slot))
         });
-        let child = nested.and_then(|id| match self.describe(id) {
-            Ok(described) => Some(described),
-            Err(failure) => {
-                let (unavailable, message) = match failure {
-                    ChildFailure::Unavailable(why) => (true, why),
-                    ChildFailure::Broken(why) => (false, why),
-                };
-                let diag = Diag {
-                    node: Some(n.address.clone()),
-                    port: None,
-                    message,
-                };
-                // A load that succeeded has already warned about an unavailable child — but once
-                // per source, on the first node referencing it. One that failed reports no
-                // warnings at all.
-                let said =
-                    report.ok && unavailable && report.warnings.iter().any(|w| w.node == diag.node);
-                if !report.ok && !unavailable {
-                    // The loader reports a broken child's own errors on the node referencing it,
-                    // each led by that node; one it did not get to load the child for gets this.
-                    let nested = format!("in {:?}: ", n.address);
-                    let reported = (report.errors.iter())
-                        .any(|d| d.node == diag.node && d.message.starts_with(&nested));
-                    if !reported {
-                        report.errors.push(diag);
-                    }
-                } else if !said {
-                    report.warnings.push(diag);
-                }
-                None
-            }
-        });
+        if n.type_name == CHANNEL {
+            return self.channel_face(n, descriptor, report);
+        }
+        let child = nested.and_then(|id| self.described(n, id, report));
         if descriptor.has_resource("patch") {
             return match child {
                 Some((ports, dark_outputs, _)) => Face {
@@ -367,6 +367,77 @@ impl Children<'_> {
             ports,
             child: child.map(|(ports, _, _)| ports),
             dark_outputs: 0,
+        }
+    }
+
+    /// The child `n` references through `id`, described; when it does not describe, `None`, with
+    /// why reported against `n`.
+    fn described(&mut self, n: &NodeDoc, id: &str, report: &mut Report) -> Option<Described> {
+        let failure = match self.describe(id) {
+            Ok(described) => return Some(described),
+            Err(failure) => failure,
+        };
+        let (unavailable, message) = match failure {
+            ChildFailure::Unavailable(why) => (true, why),
+            ChildFailure::Broken(why) => (false, why),
+        };
+        let diag = Diag {
+            node: Some(n.address.clone()),
+            port: None,
+            message,
+        };
+        // A load that succeeded has already warned about an unavailable child — but once
+        // per source, on the first node referencing it. One that failed reports no
+        // warnings at all.
+        let said = report.ok && unavailable && report.warnings.iter().any(|w| w.node == diag.node);
+        if !report.ok && !unavailable {
+            // The loader reports a broken child's own errors on the node referencing it,
+            // each led by that node; one it did not get to load the child for gets this.
+            let nested = format!("in {:?}: ", n.address);
+            let reported = (report.errors.iter())
+                .any(|d| d.node == diag.node && d.message.starts_with(&nested));
+            if !reported {
+                report.errors.push(diag);
+            }
+        } else if !said {
+            report.warnings.push(diag);
+        }
+        None
+    }
+
+    /// A `channel` node's face, synthesized from its slots as the loader synthesizes it, then
+    /// its `channels` constant; empty when a slot did not describe.
+    fn channel_face(&mut self, n: &NodeDoc, descriptor: &Descriptor, report: &mut Report) -> Face {
+        let slots: Vec<Option<Described>> = (n.slots.iter())
+            .map(|slot| self.described(n, &slot.patch, report))
+            .collect();
+        let Some(slots) = slots.into_iter().collect::<Option<Vec<_>>>() else {
+            return Face::default();
+        };
+        let boundaries: Vec<PatchBoundary> = (slots.into_iter())
+            .map(|(ports, dark_outputs, _)| PatchBoundary {
+                inputs: ports.inputs,
+                outputs: ports.outputs,
+                // Only the count is known here, which is all the sole-output sugar reads.
+                dark_outputs: vec![String::new(); dark_outputs],
+                ..PatchBoundary::default()
+            })
+            .collect();
+        let face = channel_boundary(self.registry, &boundaries, channel_width(n, descriptor));
+        let mut inputs = face.inputs;
+        if let Some(op) = describe(self.registry, Some(&n.type_name))
+            .ok()
+            .and_then(|mut found| found.pop())
+        {
+            inputs.extend(op.inputs.into_iter().filter(|p| p.constant));
+        }
+        Face {
+            ports: Ports {
+                inputs,
+                outputs: face.outputs,
+            },
+            child: None,
+            dark_outputs: face.dark_outputs.len(),
         }
     }
 

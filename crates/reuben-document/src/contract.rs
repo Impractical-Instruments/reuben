@@ -99,6 +99,7 @@ impl Diag {
             LoadError::ForwardedInputTaken { node, input, .. } => {
                 (Some(node.clone()), Some(input.clone()))
             }
+            LoadError::ChannelFaceClash { node, .. } => (Some(node.clone()), None),
             // A boundary-named problem: the offending "node" is the interface entry itself.
             LoadError::InterfaceOverride { name, .. }
             | LoadError::InterfacePipe { name, .. }
