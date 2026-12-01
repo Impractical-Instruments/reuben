@@ -33,11 +33,13 @@ fn desk(store: &MemoryResolver) -> Desk {
     Desk::read(&doc, &registry, store).expect("the document reads as a mixer")
 }
 
-/// Apply `steps` to [`DOC`] as one batch, asserting it is written.
+/// Apply `steps` to [`DOC`] as one batch, asserting it is written with nothing to note: a plan
+/// never unwires what is not wired.
 fn apply(store: &MemoryResolver, steps: &[BatchStep]) {
     let ops: Vec<_> = steps.iter().map(|s| batch_op(s).unwrap()).collect();
     let result = core_edit::edit_batch(DOC, &ops, &Registry::builtin(), store).unwrap();
     assert!(result.written, "{:?}\n{steps:#?}", result.report.errors);
+    assert_eq!(result.notes, Vec::<String>::new(), "{steps:#?}");
 }
 
 /// Plan against what [`DOC`] holds, apply it, and read the mixer it leaves.

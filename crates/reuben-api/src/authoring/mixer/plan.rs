@@ -101,11 +101,16 @@ impl Desk {
         })
     }
 
-    /// Whether `node`'s output `port` is something main channel `k`'s tree takes in.
+    /// Whether `node` is one of main channel `k`'s summing nodes.
     fn is_tree(&self, k: usize, node: &str) -> bool {
         self.tree_nodes(k)
             .iter()
             .any(|(_, address)| address == node)
+    }
+
+    /// Whether `node` is a summing node of any main channel's tree.
+    fn is_summing(&self, node: &str) -> bool {
+        (0..self.width()).any(|k| self.is_tree(k, node))
     }
 
     /// The summing nodes of main channel `k`'s tree, `(j, address)`, in `j` order.
@@ -191,7 +196,8 @@ impl Desk {
                 }
             }
         }
-        removes.into_iter().chain(adds).chain(wires).collect()
+        // Removed last, so no removal finds a wire left to cascade.
+        adds.into_iter().chain(wires).chain(removes).collect()
     }
 
     /// The loop routing `from` to `to` would close, as the channels it runs through from `to` back
@@ -400,12 +406,19 @@ pub(crate) fn plan_add_channel(desk: &Desk, address: &str) -> Result<Vec<BatchSt
 
 /// The channel at `channel` removed. Every route into it goes nowhere with it.
 pub(crate) fn plan_remove_channel(desk: &Desk, channel: &str) -> Result<Vec<BatchStep>, Refusal> {
-    desk.channel(channel)?;
+    let node = desk.channel(channel)?;
     let mut trees = desk.trees();
     for tree in &mut trees {
         tree.retain(|c| c != channel);
     }
     let mut steps = desk.summing_steps(&trees);
+    for output in &node.ports.outputs {
+        for (consumer, input) in desk.consumers(channel, &output.name) {
+            if !desk.is_summing(&consumer) {
+                steps.push(unwire(&consumer, &input));
+            }
+        }
+    }
     steps.push(remove_node(channel));
     Ok(steps)
 }
@@ -526,7 +539,7 @@ fn strip_route(desk: &Desk, channel: &str, to: &MixerRouteTo) -> Result<Vec<Batc
     let mut steps = Vec::new();
     for output in &outputs {
         for (node, input) in desk.consumers(channel, output) {
-            let is_tree = (0..desk.width()).any(|k| desk.is_tree(k, &node));
+            let is_tree = desk.is_summing(&node);
             let rewired = wires.iter().any(|(n, i, _)| *n == node && *i == input);
             if !is_tree && !rewired {
                 steps.push(unwire(&node, &input));
@@ -686,17 +699,20 @@ pub(crate) fn plan_add_source(
 
 /// The source `name` removed, and every wire it fed with it.
 pub(crate) fn plan_remove_source(desk: &Desk, name: &str) -> Result<Vec<BatchStep>, Refusal> {
-    if !desk.model.sources.iter().any(|s| s.pipe == name) {
-        return Err(Refusal::new(format!(
-            "`{name}` is not a source of this mixer"
-        )));
-    }
-    Ok(vec![BatchStep::RemoveInstrumentInterfaceInput(
+    let source = (desk.model.sources.iter())
+        .find(|s| s.pipe == name)
+        .ok_or_else(|| Refusal::new(format!("`{name}` is not a source of this mixer")))?;
+    let mut steps: Vec<BatchStep> = (source.to.iter())
+        .filter_map(|fed| fed.rsplit_once('.'))
+        .map(|(node, input)| unwire(node, input))
+        .collect();
+    steps.push(BatchStep::RemoveInstrumentInterfaceInput(
         RemoveInstrumentInterfacePipe {
             name: name.into(),
             ..Default::default()
         },
-    )])
+    ));
+    Ok(steps)
 }
 
 #[cfg(test)]

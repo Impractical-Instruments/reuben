@@ -149,14 +149,33 @@ fn read_the_slots() -> String {
 
 /// The advice for an edit that would leave a mixer unreadable as one.
 fn keep_it_a_mixer() -> String {
-    format!(
-        "Edit this instrument through the channel slot verbs (`{}`, `{}`, `{}`, `{}`), or with \
-         edits that leave its top level a mixer, as `{}` describes it.",
+    let quoted = |verbs: &[&str]| {
+        (verbs.iter().map(|v| format!("`{v}`")))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mixer = quoted(&[
+        names::ADD_MIXER_CHANNEL,
+        names::REMOVE_MIXER_CHANNEL,
+        names::SET_MIXER_ROUTE,
+        names::WIRE_MIXER_PORTS,
+        names::UNWIRE_MIXER_PORTS,
+        names::SET_MIXER_MAIN_WIDTH,
+        names::ADD_MIXER_SOURCE,
+        names::REMOVE_MIXER_SOURCE,
+    ]);
+    let slots = quoted(&[
         names::SET_INSTRUMENT_CHANNEL_SLOT,
         names::REMOVE_INSTRUMENT_CHANNEL_SLOT,
         names::MOVE_INSTRUMENT_CHANNEL_SLOT,
         names::SET_INSTRUMENT_CHANNEL_SLOT_INPUT,
-        names::DESCRIBE_MIXER
+    ]);
+    format!(
+        "Edit this instrument through the mixer verbs ({mixer}) and the channel slot verbs \
+         ({slots}), or with edits that leave its top level a mixer, as `{}` describes it. To edit \
+         it as an ordinary instrument, `{}` makes a copy without the mixer surface.",
+        names::DESCRIBE_MIXER,
+        names::COPY_INSTRUMENT_TO_EDITABLE
     )
 }
 

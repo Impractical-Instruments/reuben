@@ -455,3 +455,76 @@ fn route_cycle_is_refused() {
     }
     assert_eq!(dir.read(), before);
 }
+
+/// Where the copy's surface doc of `suffix` is, wherever the store put it.
+fn copied_surface(dir: &Dir, file: &str) -> Option<PathBuf> {
+    ["surfaces", "edit/surfaces"]
+        .into_iter()
+        .map(|at| dir.0.join(at).join(file))
+        .find(|path| path.exists())
+}
+
+#[test]
+fn copy_to_editable_drops_mixer_surface_and_unlocks() {
+    let dir = Dir::new("copy_unlocks");
+    let mut s = Served::mixer(&dir);
+    tones(&mut s, &dir, 1);
+    let screen = r#"{"surface_version":1,"instrument":"mix","controls":[{"bind":"master"}]}"#;
+    std::fs::write(dir.0.join("surfaces/mix.json"), screen).unwrap();
+    std::fs::write(
+        dir.0.join("surfaces/mix.midi.json"),
+        r#"{"surface_version":1,"instrument":"mix","controls":[]}"#,
+    )
+    .unwrap();
+    let copy = dir.0.join("copy.json");
+
+    let copied = s.call(
+        "copy_instrument_to_editable",
+        json!({"source": dir.source(), "to": name(&copy)}),
+    );
+
+    assert_eq!(copied["written"], true, "{copied}");
+    let screen_copy = copied_surface(&dir, "copy.json").expect("the screen surface is copied");
+    assert_eq!(std::fs::read_to_string(screen_copy).unwrap(), screen);
+    assert!(copied_surface(&dir, "copy.midi.json").is_some());
+    assert!(copied_surface(&dir, "copy.mixer.json").is_none());
+
+    let line = Request::Open {
+        name: name(&copy),
+        expect: None,
+    }
+    .to_ndjson();
+    assert!(matches!(
+        dispatch(&s.state, &line),
+        Response::SwapReport(report) if report.report.ok
+    ));
+    s.render();
+    let added = s.call(
+        "add_instrument_node",
+        json!({"source": name(&copy), "address": "/lfo", "type": "lfo"}),
+    );
+    assert_eq!(added["written"], true, "no mixer surface, no lock: {added}");
+}
+
+#[test]
+fn copy_to_other_directory_rebases_resources() {
+    let dir = Dir::new("copy_rebases");
+    let mut s = Served::mixer(&dir);
+    tones(&mut s, &dir, 1);
+    std::fs::create_dir_all(dir.0.join("edit")).unwrap();
+    let copy = dir.0.join("edit/copy.json");
+
+    let copied = s.call(
+        "copy_instrument_to_editable",
+        json!({"source": dir.source(), "to": name(&copy)}),
+    );
+
+    assert_eq!(copied["written"], true, "{copied}");
+    let doc: Value = serde_json::from_str(&std::fs::read_to_string(&copy).unwrap()).unwrap();
+    assert_eq!(doc["resources"]["tone"], "../tone.json", "{doc}");
+    let refused = s.answer(
+        "copy_instrument_to_editable",
+        json!({"source": dir.source(), "to": name(&copy)}),
+    );
+    assert!(matches!(refused, Response::Refused { .. }), "{refused:?}");
+}

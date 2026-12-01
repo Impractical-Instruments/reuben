@@ -27,7 +27,7 @@ use super::verbs::{
     batch_op, edit_instrument_batch, edit_summary, expect_conflict, read_document, run_edit,
     Answer, Refusal,
 };
-use crate::resources::{has_mixer_surface, Adapter, Resources};
+use crate::resources::{has_mixer_surface, Adapter, Created, Resources};
 use crate::surface::{mixer_surface_hash, ChannelLook, MixerSurface, SurfaceKind, MIXER_TEMPLATE};
 use plan::Desk;
 
@@ -162,7 +162,7 @@ fn target(to: RouteTarget) -> MixerRouteTarget {
 
 // --- the mixer edits ------------------------------------------------------------------------------
 
-/// Make `source` an empty mixer, [`plan::NEW_WIDTH`] main channels wide, and give it a mixer
+/// Make `source` an empty mixer, two main channels wide, and give it a mixer
 /// surface. The instrument is written first, while no surface holds it to the mixer shape, and
 /// then the surface; one that cannot be written is reported, and the instrument stays.
 pub fn new_mixer(
@@ -187,8 +187,8 @@ pub fn new_mixer(
             .create_text(&surface_at, &MixerSurface::new(name).to_file_text())
             .map_err(|e| e.to_string())
             .and_then(|created| match created {
-                reuben_document::Created::Written => Ok(()),
-                reuben_document::Created::Taken => Err("something is already there".to_string()),
+                Created::Written => Ok(()),
+                Created::Taken => Err("something is already there".to_string()),
             });
         if let Err(why) = created {
             unsurfaced(&mut answer, &surface_at, &why);

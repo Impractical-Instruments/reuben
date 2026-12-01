@@ -499,10 +499,17 @@ fn a_mixer_refusal_is_told_the_slot_verbs_wherever_it_is_listed() {
         assert!(told.starts_with(&message), "{told}");
         assert!(
             told.contains(
-                "Edit this instrument through the channel slot verbs \
+                "Edit this instrument through the mixer verbs (`add_mixer_channel`, \
+                 `remove_mixer_channel`, `set_mixer_route`, `wire_mixer_ports`, \
+                 `unwire_mixer_ports`, `set_mixer_main_width`, `add_mixer_source`, \
+                 `remove_mixer_source`) and the channel slot verbs \
                  (`set_instrument_channel_slot`, `remove_instrument_channel_slot`, \
                  `move_instrument_channel_slot`, `set_instrument_channel_slot_input`)"
             ),
+            "{told}"
+        );
+        assert!(
+            told.contains("`copy_instrument_to_editable` makes a copy"),
             "{told}"
         );
     }
