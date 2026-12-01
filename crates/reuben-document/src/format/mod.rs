@@ -8,9 +8,14 @@
 //! single authority on what a legal document is, and [`NormalizedDoc::from_graph`] goes the
 //! other way.
 
+mod channel;
 mod normalize;
 mod wiring;
 
+pub(crate) use channel::{
+    channel_face_rule, channel_width, is_chain_audio, ChannelPort, SlotPorts, STRIP,
+};
+use channel::{splice_channel, Splice};
 pub use normalize::NormalizedDoc;
 pub use wiring::{NodePorts, WirePorts, WireSource, WireTarget};
 
@@ -3611,14 +3616,34 @@ struct BoundaryFace {
 /// Refuse a host node setting one of `face`'s inputs under both its renamed and its current name.
 /// Renames are one-to-one, so those are the only two keys that can reach one pipe.
 fn check_renamed_once(n: &NodeDoc, face: &BoundaryFace, site: Site, found: &mut Found) {
+    check_renamed_once_in(
+        &n.address,
+        &n.inputs,
+        |name| name.to_string(),
+        face,
+        site,
+        found,
+    );
+}
+
+/// [`check_renamed_once`] over any map of literals set on `face`, each name reported as `label`
+/// spells it on `node`.
+fn check_renamed_once_in(
+    node: &str,
+    inputs: &BTreeMap<String, InputValue>,
+    label: impl Fn(&str) -> String,
+    face: &BoundaryFace,
+    site: Site,
+    found: &mut Found,
+) {
     for (from, to) in &face.renamed_inputs {
-        if n.inputs.contains_key(from) && n.inputs.contains_key(to) {
+        if inputs.contains_key(from) && inputs.contains_key(to) {
             found.push(
                 site,
                 LoadError::InputSetTwice {
-                    node: n.address.clone(),
-                    from: from.clone(),
-                    to: to.clone(),
+                    node: node.to_string(),
+                    from: label(from),
+                    to: label(to),
                 },
             );
         }
@@ -3749,322 +3774,6 @@ fn warn_unfed_face(
             });
         }
     }
-}
-
-/// The operator a `channel` node ends in, placed at `<channel>/strip`.
-const STRIP: &str = "channel_strip";
-
-/// The build state a splice writes into besides the graph.
-struct Splice<'a> {
-    addresses: &'a mut BTreeSet<Arc<str>>,
-    table: &'a mut AddressTable,
-    warnings: &'a mut Vec<LoadWarning>,
-    bindings: &'a mut Bindings,
-}
-
-/// Inline a `channel` node: splice each built slot in `children` under `<channel>/s<i>`, set its
-/// slot literals, place the strip at `<channel>/strip`, connect the default chain, and return the
-/// node's face. Every error goes to `found`; `None` when the node has no face to resolve against.
-fn splice_channel(
-    graph: &mut Graph,
-    n: &NodeDoc,
-    children: Vec<Loaded>,
-    registry: &Registry,
-    out: Splice<'_>,
-    site: Site,
-    found: &mut Found,
-) -> Option<BoundaryFace> {
-    let Splice {
-        addresses,
-        table,
-        warnings,
-        bindings,
-    } = out;
-    let mut faces = Vec::with_capacity(children.len());
-    for (i, (loaded, slot)) in children.into_iter().zip(&n.slots).enumerate() {
-        let prefix = format!("{}/s{i}", n.address);
-        let renamed_inputs = renamed_pipes(&loaded.warnings);
-        warnings.extend(loaded.warnings.into_iter().map(|w| w.nested_in(&n.address)));
-        for pipe in loaded.graph.interface.input_channels.keys() {
-            warnings.push(
-                LoadWarning::InertChannelBinding { name: pipe.clone() }.nested_in(&n.address),
-            );
-        }
-        let mut face = match splice_subpatch(graph, loaded.graph, &prefix, addresses, table) {
-            Ok(face) => face,
-            Err(e) => {
-                found.push(site, e);
-                return None;
-            }
-        };
-        bindings.splice(loaded.bindings, &prefix);
-        face.renamed_inputs = renamed_inputs;
-        // A slot literal is a `subpatch` boundary literal on that slot's face, named `s<i>/<pipe>`
-        // on the channel so the error says which slot. A wire has no place here.
-        for (name, value) in &slot.inputs {
-            let label = format!("s{i}/{name}");
-            let Some(fp) = face.input(name) else {
-                if !face.dark_input(name) {
-                    found.push(
-                        site,
-                        LoadError::UnknownInput {
-                            node: n.address.clone(),
-                            input: label,
-                        },
-                    );
-                }
-                continue;
-            };
-            let port = &graph.nodes[fp.node].descriptor.inputs[fp.port];
-            let set = coerce_literal(
-                port,
-                value,
-                ValueSurface::Input,
-                &n.address,
-                &label,
-                NO_INPUT_LITERAL,
-            );
-            match set {
-                Ok(arg) => {
-                    let inner = port.name;
-                    graph.set_value(fp.node, inner, &arg);
-                }
-                Err(e) => found.push(site, e),
-            }
-        }
-        faces.push(face);
-    }
-
-    let address = table.intern_joined(&n.address, "/strip");
-    let Some(entry) = registry.get(STRIP) else {
-        found.push(
-            site,
-            LoadError::UnknownType {
-                address: address.to_string(),
-                type_name: STRIP.to_string(),
-            },
-        );
-        return None;
-    };
-    if !addresses.insert(Arc::clone(&address)) {
-        found.push(site, LoadError::DuplicateAddress(address.to_string()));
-        return None;
-    }
-    let desc = Arc::clone(&entry.descriptor);
-    let strip = graph.add_boxed(address, (entry.make)(), Arc::clone(&desc));
-    // Pass 1 reported a `config` value the anchor refuses; the strip keeps its default for it.
-    for (name, value) in &n.config {
-        if let Ok(arg) = config_literal(&desc, name, value, &n.address) {
-            graph.set_constant(strip, name, &arg);
-        }
-    }
-    for c in chain_edges(&faces, strip, &desc) {
-        graph.connect(c.src, c.src_port, c.dst, c.dst_port);
-    }
-    match channel_face(&n.address, &faces, strip, &desc, channel_width(n, &desc)) {
-        Ok(face) => Some(face),
-        Err(e) => {
-            found.push(site, e);
-            None
-        }
-    }
-}
-
-/// The main width a `channel` node's `config` gives its strip: `channels` as the strip reads it,
-/// clamped into range, or the strip's default when unset or unreadable. `desc` is the strip's or
-/// the anchor's descriptor; both declare the one `channels` constant.
-pub(crate) fn channel_width(n: &NodeDoc, desc: &Descriptor) -> usize {
-    let set = (n.config.get("channels"))
-        .and_then(|v| config_literal(desc, "channels", v, &n.address).ok());
-    match (set, desc.constant("channels").map(|p| &p.ty)) {
-        (Some(Arg::I32(w)), _) => w as usize,
-        (_, Some(PortType::I32 { meta: Some(m) })) => m.default as usize,
-        _ => unreachable!("a channel's descriptor declares a bounded `channels` constant"),
-    }
-}
-
-/// One audio unit of a face's signal ports, in name order: a `<x>_l`/`<x>_r` pair, or a mono port.
-enum Audio<'a> {
-    Pair(&'a FacePort, &'a FacePort),
-    Mono(&'a FacePort),
-}
-
-/// Whether `p` is chain audio: a signal with no declared range. A ranged signal is a control.
-fn is_audio(p: &FacePort) -> bool {
-    p.ty.is_buffer() && !p.ranged
-}
-
-fn audio_units(ports: &[FacePort]) -> Vec<Audio<'_>> {
-    let signal: Vec<&FacePort> = ports.iter().filter(|p| is_audio(p)).collect();
-    let partner = |p: &FacePort, from: &str, to: &str| {
-        let stem = p.name.strip_suffix(from)?;
-        (signal.iter().copied()).find(|q| q.name.strip_suffix(to) == Some(stem))
-    };
-    let mut units = Vec::new();
-    for &p in &signal {
-        if let Some(r) = partner(p, "_l", "_r") {
-            units.push(Audio::Pair(p, r));
-        } else if partner(p, "_r", "_l").is_none() {
-            units.push(Audio::Mono(p));
-        }
-    }
-    units
-}
-
-/// The ports the per-type chain rule takes: every one that is not a signal.
-fn non_signal(ports: &[FacePort]) -> Vec<&FacePort> {
-    ports.iter().filter(|p| !p.ty.is_buffer()).collect()
-}
-
-/// The port of the strip named `name`.
-fn port_index(ports: &[Port], name: &str) -> usize {
-    (ports.iter().position(|p| p.name == name))
-        .unwrap_or_else(|| unreachable!("`channel_strip` declares `{name}`"))
-}
-
-/// The default chain of a `channel` node whose slot faces are `faces`, in slot order, ending in
-/// `strip`. Between two slots, the k-th audio unit out feeds the k-th audio unit in (a mono output
-/// feeds both sides of a pair; a pair feeds a mono input from its left), and for every non-signal
-/// type the k-th output of that type feeds the k-th input of it. A ranged signal port is in neither
-/// rule. The last slot's first audio unit feeds the strip's `l`/`r`.
-fn chain_edges(
-    faces: &[BoundaryFace],
-    strip: NodeKey,
-    desc: &Descriptor,
-) -> Vec<reuben_core::graph::Connection> {
-    let mut edges = Vec::new();
-    let mut link = |from: &FacePort, to: (NodeKey, usize)| {
-        edges.push(reuben_core::graph::Connection {
-            src: from.node,
-            src_port: from.port,
-            dst: to.0,
-            dst_port: to.1,
-        });
-    };
-    let at = |p: &FacePort| (p.node, p.port);
-    for pair in faces.windows(2) {
-        let (from, to) = (&pair[0], &pair[1]);
-        for units in audio_units(&from.outputs)
-            .into_iter()
-            .zip(audio_units(&to.inputs))
-        {
-            match units {
-                (Audio::Pair(l, r), Audio::Pair(dl, dr)) => {
-                    link(l, at(dl));
-                    link(r, at(dr));
-                }
-                (Audio::Mono(m), Audio::Pair(dl, dr)) => {
-                    link(m, at(dl));
-                    link(m, at(dr));
-                }
-                (Audio::Pair(l, _), Audio::Mono(d)) | (Audio::Mono(l), Audio::Mono(d)) => {
-                    link(l, at(d));
-                }
-            }
-        }
-        let (outs, ins) = (non_signal(&from.outputs), non_signal(&to.inputs));
-        for (k, out) in outs.iter().enumerate() {
-            let nth = outs[..k]
-                .iter()
-                .filter(|o| same_wire_type(&o.ty, &out.ty))
-                .count();
-            let input = (ins.iter())
-                .filter(|i| same_wire_type(&out.ty, &i.ty))
-                .nth(nth);
-            if let Some(input) = input {
-                link(out, at(input));
-            }
-        }
-    }
-    let (l, r) = (port_index(&desc.inputs, "l"), port_index(&desc.inputs, "r"));
-    match faces.last().map(|f| audio_units(&f.outputs)).as_deref() {
-        Some([Audio::Pair(pl, pr), ..]) => {
-            link(pl, (strip, l));
-            link(pr, (strip, r));
-        }
-        Some([Audio::Mono(m), ..]) => {
-            link(m, (strip, l));
-            link(m, (strip, r));
-        }
-        _ => {}
-    }
-    edges
-}
-
-/// Whether `name` is one the strip holds on a channel's face.
-fn strip_face_name(name: &str) -> bool {
-    name == "gain" || name == "pan" || name.starts_with("post_") || name.starts_with("main")
-}
-
-/// The face of a `channel` node at `node` whose slot faces are `faces` and whose strip is `strip`,
-/// `channels` wide: slot 0's inputs (the strip's `l`/`r` as `in_l`/`in_r` with no slots) plus
-/// `gain` and `pan`; then `post_l`, `post_r`, `main1..main{channels}` and the last slot's
-/// non-audio outputs, ranged signals among them. A slot face name the strip holds is [`LoadError::ChannelFaceClash`].
-fn channel_face(
-    node: &str,
-    faces: &[BoundaryFace],
-    strip: NodeKey,
-    desc: &Descriptor,
-    channels: usize,
-) -> Result<BoundaryFace, LoadError> {
-    let strip_port = |ports: &[Port], port: &str, name: &str| {
-        let i = port_index(ports, port);
-        FacePort {
-            name: name.to_string(),
-            ty: ports[i].ty.clone(),
-            node: strip,
-            port: i,
-            ranged: ports[i].meta.is_some(),
-        }
-    };
-    let clash =
-        |slot: usize, ports: &[FacePort]| match ports.iter().find(|p| strip_face_name(&p.name)) {
-            Some(p) => Err(LoadError::ChannelFaceClash {
-                node: node.to_string(),
-                slot,
-                pipe: p.name.clone(),
-            }),
-            None => Ok(()),
-        };
-    let mut face = BoundaryFace {
-        inputs: Vec::new(),
-        outputs: Vec::new(),
-        dark_inputs: BTreeSet::new(),
-        dark_outputs: BTreeSet::new(),
-        renamed_inputs: BTreeMap::new(),
-    };
-    match faces.first() {
-        Some(first) => {
-            clash(0, &first.inputs)?;
-            face.inputs.extend(first.inputs.iter().cloned());
-            face.dark_inputs = first.dark_inputs.clone();
-            face.renamed_inputs = first.renamed_inputs.clone();
-        }
-        None => {
-            face.inputs.push(strip_port(&desc.inputs, "l", "in_l"));
-            face.inputs.push(strip_port(&desc.inputs, "r", "in_r"));
-        }
-    }
-    for name in ["gain", "pan"] {
-        face.inputs.push(strip_port(&desc.inputs, name, name));
-    }
-    for name in ["post_l", "post_r"] {
-        face.outputs.push(strip_port(&desc.outputs, name, name));
-    }
-    for k in 1..=channels {
-        let name = format!("main{k}");
-        face.outputs.push(strip_port(&desc.outputs, &name, &name));
-    }
-    if let Some(last) = faces.last() {
-        let others: Vec<FacePort> = (last.outputs.iter())
-            .filter(|p| !is_audio(p))
-            .cloned()
-            .collect();
-        clash(faces.len() - 1, &others)?;
-        face.outputs.extend(others);
-        face.dark_outputs = last.dark_outputs.clone();
-    }
-    Ok(face)
 }
 
 /// What form of literal `port` takes, phrased to complete "…, but it takes {}". Asked through

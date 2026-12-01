@@ -62,4 +62,16 @@ mod tests {
         assert!(d.is_constant("channels"));
         assert!(!d.has_resource("patch"), "slots are not a resource slot");
     }
+
+    /// The loader checks `channels` against this anchor and sets it on the strip, so the two
+    /// declarations must not drift.
+    #[test]
+    fn channels_is_the_strips_constant() {
+        use crate::operators::channel_strip::ChannelStrip;
+        let anchor = Channel::descriptor();
+        let strip = ChannelStrip::descriptor();
+        let (a, s) = (anchor.constant("channels"), strip.constant("channels"));
+        assert!(a.is_some(), "the anchor declares `channels`");
+        assert_eq!(a, s);
+    }
 }

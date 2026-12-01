@@ -677,15 +677,19 @@ is the main width, 1..=16, default 2. `slots` on any other node is a fatal `Unkn
 
 At build the node dissolves like a `subpatch`. Slot `i` inlines under **`/<channel>/s<i>`**
 (`/vox/s1/verb`; a send reaches a slot knob at `/vox/s1/tone/in`), and the strip is
-**`/<channel>/strip`**. The slots are chained by default, taking ports in name order:
+**`/<channel>/strip`**. The slots are chained by default, taking ports in name order. The chain
+carries **streams, never settings**:
 
 - **Audio** is a signal pipe with no declared range (`{ "type": "f32_buffer" }`). A ranged signal
   pipe (`tone` in `space.json`, with `min`/`max`) is a control: the chain never feeds or reads it.
 - Audio output k of slot i feeds audio input k of slot i+1. Signal pipes named `<x>_l` and `<x>_r`
   are one stereo pair, and pairs count as one: a mono output into a pair feeds both sides, and a
   pair into a mono input feeds it from `_l`.
-- For every non-signal type (`f32`, notes, text…), output k of that type on slot i feeds input k
-  of that type on slot i+1. Two slots that share no type are simply not connected.
+- For every stream type (notes, and any other event type), output k of that type on slot i feeds
+  input k of that type on slot i+1.
+- A setting (`f32`, `i32`, an enum, `str`) is never chained: `space`'s `space` mix keeps its
+  literal or default whatever the slot before it outputs. Two slots that share no chained type are
+  simply not connected.
 - The last slot's first audio output feeds the strip: a pair feeds `l`/`r`, a mono output feeds
   both. A last slot with no audio output leaves the strip silent.
 - A slot input the chain does not feed keeps its literal or its declared default, an output
@@ -696,11 +700,12 @@ The node's **face** is what a wire can name:
 - inputs: every interface input of slot 0 under its own name (with no slots, `in_l` and `in_r`,
   straight into the strip), then `gain` and `pan`;
 - outputs: `post_l`/`post_r` (post-fader, before the spread), `main1` .. `main{channels}`, then
-  every non-audio output of the last slot under its own name (`notes` from a note-making slot, or
-  a ranged signal output).
+  every non-audio output of the last slot under its own name (`notes` from a note-making slot, a
+  value output, or a ranged signal output).
 
 The ports between slots are not on the face. A slot 0 input or last-slot output named `gain`,
-`pan`, `post_*` or `main*` is a fatal `ChannelFaceClash` naming the slot and the pipe. A slot
+`pan`, `post_*` or `main*` is a fatal `ChannelFaceClash` naming the slot and the pipe, one per
+clashing name. The match is by prefix: `post_fx` and `mainly` clash too. A slot
 whose patch is missing or unreadable darkens the whole channel (a warning; nothing of it is
 spliced); a malformed one is fatal; a slot patch that reaches itself is a fatal `CyclicResource`.
 

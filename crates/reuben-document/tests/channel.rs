@@ -10,7 +10,8 @@ use reuben_document::introspect::PortInfo;
 use reuben_document::projection::{Projector, Selection};
 use reuben_document::structure;
 use reuben_document::{
-    load_instrument, LoadError, LoadErrors, LoadWarning, Loaded, MemoryResolver, NormalizedDoc,
+    load_instrument, DocValue, LoadError, LoadErrors, LoadWarning, Loaded, MemoryResolver,
+    NormalizedDoc,
 };
 
 /// A two-slot channel with per-slot literals and a binding, strip controls, and a width.
@@ -93,7 +94,8 @@ const CLASH: &str = r#"{
     "interface": {
         "inputs": {
             "in": { "type": "f32_buffer" },
-            "gain": { "type": "f32_buffer", "default": 1.0, "min": 0.0, "max": 2.0 }
+            "gain": { "type": "f32_buffer", "default": 1.0, "min": 0.0, "max": 2.0 },
+            "pan": { "type": "f32", "default": 0.5, "min": 0.0, "max": 1.0 }
         },
         "outputs": { "out": { "from": "/vca.out" } }
     },
@@ -145,9 +147,45 @@ const METERED: &str = r#"{
     ]
 }"#;
 
+/// A processor with an `f32` Value output, `meter`, beside its audio.
+const METER: &str = r#"{
+    "format_version": 4,
+    "instrument": "meter",
+    "interface": {
+        "inputs": {
+            "in": { "type": "f32_buffer" },
+            "amount": { "type": "f32", "default": 0.5, "min": 0.0, "max": 1.0 }
+        },
+        "outputs": { "meter": { "from": "/amount" }, "out": { "from": "/vca.out" } }
+    },
+    "nodes": [
+        { "type": "mul_f32_signal", "address": "/vca",
+          "inputs": { "a": { "from": "/in" }, "b": { "from": "/amount" } } }
+    ]
+}"#;
+
+/// A processor that takes a note stream and passes it on.
+const NOTE_THRU: &str = r#"{
+    "format_version": 4,
+    "instrument": "note-thru",
+    "interface": {
+        "inputs": { "notes": { "type": "note" } },
+        "outputs": { "played": { "from": "/notes" } }
+    },
+    "nodes": []
+}"#;
+
+/// A pre-v4 processor whose pipe `a b` its parse renames to `a_b_2`, beside an `a_b` of its own.
+const RENAMED: &str = r#"{"format_version":3,"instrument":"r","interface":{"inputs":{
+    "a b":{"type":"f32","default":0.5},"a_b":{"type":"f32","default":0.5}}},"nodes":[]}"#;
+
 fn library() -> MemoryResolver {
     let mut r = MemoryResolver::new();
     r.insert_text("space.json", SPACE)
+        .insert_text("meter.json", METER)
+        .insert_text("note-thru.json", NOTE_THRU)
+        .insert_text("broken.json", "{ \"instrument\": ")
+        .insert_text("renamed.json", RENAMED)
         .insert_text("drive.json", DRIVE)
         .insert_text("metered.json", METERED)
         .insert_text("notes.json", NOTES)
@@ -158,7 +196,8 @@ fn library() -> MemoryResolver {
 }
 
 const RESOURCES: &str = r#"{ "space": "space.json", "notes": "notes.json", "widen": "widen.json",
-    "drive": "drive.json", "metered": "metered.json",
+    "drive": "drive.json", "metered": "metered.json", "meter": "meter.json",
+    "note-thru": "note-thru.json", "broken": "broken.json", "renamed": "renamed.json",
     "clash": "clash.json", "loop": "loop.json", "gone": "gone.json" }"#;
 
 /// A document holding `nodes` and `outputs`, with every library patch in its resources.
@@ -274,7 +313,7 @@ fn inner_addresses_are_slot_prefixed() {
         !g.nodes.values().any(|n| &*n.address == "/ch"),
         "the channel node dissolves"
     );
-    // The chain: slot 0's `out` feeds slot 1's `in`, and slot 1's `out` both strip inputs.
+    // The chain: slot 0's `out` feeds slot 1's `in`.
     assert_eq!(
         feeders(&g, "/ch/s1/in", 0),
         [("/ch/s0/verb".to_string(), 0)]
@@ -373,6 +412,7 @@ fn slots_without_shared_types_load_unchained() {
     .graph;
     let from_slot0 = (g.connections.iter())
         .filter(|c| g.nodes[c.src].address.starts_with("/ch/s0/"))
+        .filter(|c| !g.nodes[c.dst].address.starts_with("/ch/s0/"))
         .count();
     assert_eq!(from_slot0, 0, "nothing in slot 0 feeds slot 1");
 }
@@ -439,6 +479,13 @@ fn face_name_collision_is_a_load_error() {
         message.contains("slot 0") && message.contains("\"gain\""),
         "{message}"
     );
+    let clashes: Vec<&str> = (errors.iter())
+        .filter_map(|e| match e {
+            LoadError::ChannelFaceClash { slot: 0, pipe, .. } => Some(pipe.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(clashes, ["gain", "pan"], "every clash is reported");
 }
 
 #[test]
@@ -587,4 +634,87 @@ fn a_ranged_signal_output_is_not_fed_to_the_strip() {
         .map(|p| p.name.as_str())
         .collect();
     assert_eq!(outputs, ["post_l", "post_r", "main1", "main2", "a_level"]);
+}
+
+#[test]
+fn a_value_output_never_feeds_the_next_slots_value_input() {
+    let g = loaded(&fed_channel(
+        r#""in": { "from": "/osc.audio" }"#,
+        r#""slots": [ { "patch": "meter" }, { "patch": "space" } ]"#,
+    ))
+    .graph;
+    assert!(
+        feeders(&g, "/ch/s1/space", 0).is_empty(),
+        "the chain fed `space`"
+    );
+    assert_eq!(feeders(&g, "/ch/s1/in", 0), [("/ch/s0/vca".to_string(), 0)]);
+}
+
+#[test]
+fn a_note_stream_chains_into_the_next_slot() {
+    let g = loaded(&doc(
+        r#"{ "type": "channel", "address": "/ch",
+             "slots": [ { "patch": "notes" }, { "patch": "note-thru" } ] }"#,
+        "{}",
+    ))
+    .graph;
+    assert_eq!(
+        feeders(&g, "/ch/s1/notes", 0),
+        [("/ch/s0/seq".to_string(), 0)]
+    );
+}
+
+#[test]
+fn a_malformed_slot_patch_is_fatal() {
+    let errors = load_errors(&doc(
+        r#"{ "type": "channel", "address": "/ch", "slots": [ { "patch": "broken" } ] }"#,
+        "{}",
+    ));
+    assert!(
+        errors.iter().any(|e| matches!(
+            e,
+            LoadError::Nested { node, error } if node == "/ch" && matches!(**error, LoadError::Json(_))
+        )),
+        "{errors}"
+    );
+}
+
+#[test]
+fn a_slot_literal_set_under_a_renamed_pipes_two_names_is_refused() {
+    let errors = load_errors(&doc(
+        r#"{ "type": "channel", "address": "/ch",
+             "slots": [ { "patch": "renamed", "inputs": { "a b": 0.2, "a_b_2": 0.9 } } ] }"#,
+        "{}",
+    ));
+    assert!(
+        errors.iter().any(|e| matches!(
+            e,
+            LoadError::InputSetTwice { node, from, to }
+                if node == "/ch" && from == "s0/a b" && to == "s0/a_b_2"
+        )),
+        "{errors}"
+    );
+}
+
+#[test]
+fn a_structure_read_shows_each_slots_patch_literals_and_bind() {
+    let json = doc(
+        r#"{ "type": "channel", "address": "/ch",
+             "slots": [ { "patch": "space" },
+                        { "patch": "space", "inputs": { "tone": 3000.0 },
+                          "bind": { "ir": "notes" } } ] }"#,
+        "{}",
+    );
+    let reg = Registry::builtin();
+    let normalized = NormalizedDoc::from_json(&json, &reg, None).expect("parse");
+    let read = structure::read(&normalized, &reg, &library());
+    let slots = &read.nodes[0].slots;
+    assert_eq!(slots.len(), 2);
+    assert_eq!(slots[1].patch, "space");
+    assert!(matches!(
+        slots[1].inputs.as_slice(),
+        [(name, structure::Input::Literal(DocValue::Number(v)))] if name == "tone" && *v == 3000.0
+    ));
+    assert_eq!(slots[1].bind, [("ir".to_string(), "notes".to_string())]);
+    assert!(slots[0].inputs.is_empty() && slots[0].bind.is_empty());
 }

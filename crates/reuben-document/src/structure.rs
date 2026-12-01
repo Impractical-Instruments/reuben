@@ -56,6 +56,8 @@ pub struct Node {
     pub resources: Vec<(&'static str, String)>,
     /// A `subpatch` node's `bind` as written: `(child resource id, resource id here)`.
     pub bind: Vec<(String, String)>,
+    /// A `channel` node's processors as written, in chain order.
+    pub slots: Vec<Slot>,
     /// The ports a wire can name on this node: the registry's for an operator, the child's
     /// interface for a `subpatch`, and for a Voicer the registry's plus the Value inputs it
     /// forwards from its voice patch. Empty for a type the registry lacks and for a `subpatch`
@@ -66,6 +68,17 @@ pub struct Node {
     /// interface, of which only the forwarded inputs are in `ports`: the Voicer drives `freq`/`gate`
     /// per voice, and a Signal input keeps its default.
     pub child: Option<Ports>,
+}
+
+/// One processor of a `channel` node, as written.
+#[derive(Debug, Clone)]
+pub struct Slot {
+    /// The resource id of the patch it inlines.
+    pub patch: String,
+    /// The slot's `inputs` as written.
+    pub inputs: Vec<(String, Input)>,
+    /// The slot's `bind`: `(child resource id, resource id here)`.
+    pub bind: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -162,6 +175,11 @@ pub fn read(
         .map(|(i, n)| (n.address.as_str(), i))
         .collect();
     let source = |reference: &str| wire_source(doc, &faces, &index, reference);
+    let input = |v: &InputValue| match v {
+        InputValue::Wire { from } => Input::Wire(source(from)),
+        InputValue::Number(x) => Input::Literal(DocValue::Number(*x)),
+        InputValue::Symbol(s) => Input::Literal(DocValue::Symbol(s.clone())),
+    };
     let nodes = doc
         .nodes
         .iter()
@@ -185,14 +203,7 @@ pub fn read(
             inputs: n
                 .inputs
                 .iter()
-                .map(|(name, v)| {
-                    let input = match v {
-                        InputValue::Wire { from } => Input::Wire(source(from)),
-                        InputValue::Number(x) => Input::Literal(DocValue::Number(*x)),
-                        InputValue::Symbol(s) => Input::Literal(DocValue::Symbol(s.clone())),
-                    };
-                    (name.clone(), input)
-                })
+                .map(|(name, v)| (name.clone(), input(v)))
                 .collect(),
             resources: n
                 .resource_refs()
@@ -204,6 +215,17 @@ pub fn read(
                 .bind
                 .iter()
                 .map(|(child, id)| (child.clone(), id.clone()))
+                .collect(),
+            slots: (n.slots.iter())
+                .map(|slot| Slot {
+                    patch: slot.patch.clone(),
+                    inputs: (slot.inputs.iter())
+                        .map(|(name, v)| (name.clone(), input(v)))
+                        .collect(),
+                    bind: (slot.bind.iter())
+                        .map(|(child, id)| (child.clone(), id.clone()))
+                        .collect(),
+                })
                 .collect(),
             ports: face.ports.clone(),
             child: face.child.clone(),

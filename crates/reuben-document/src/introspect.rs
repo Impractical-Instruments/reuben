@@ -7,8 +7,9 @@
 use crate::contract::{Diag, Report};
 use crate::describe::{describe_boundary, BoundaryPortDesc};
 use crate::format::{
-    doc_value, load_instrument, load_instrument_doc, pipe_descriptor, DocValue, InputPipeDoc,
-    LoadError, LoadErrors, LoadWarning, Loaded, NormalizedDoc, PipeDefault,
+    channel_face_rule, doc_value, is_chain_audio, load_instrument, load_instrument_doc,
+    pipe_descriptor, ChannelPort, DocValue, InputPipeDoc, LoadError, LoadErrors, LoadWarning,
+    Loaded, NormalizedDoc, PipeDefault, SlotPorts, CHANNEL, STRIP,
 };
 use crate::resources::ResourceResolver;
 use reuben_core::descriptor::{Curve, Descriptor, Port, PortType};
@@ -438,64 +439,60 @@ pub fn describe_patch(
     })
 }
 
-/// The face a `channel` node shows, from its slots' boundaries in slot order and its main width
-/// `channels` — the face the loader synthesizes, for a view that describes slots one by one.
-/// Inputs are slot 0's, or `in_l`/`in_r` with no slots, then `gain` and `pan`; outputs are
-/// `post_l`, `post_r`, `main1..main{channels}`, then the last slot's non-audio outputs (ranged
-/// signals among them).
+impl ChannelPort for PortInfo {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    /// Only a port with a numeric range carries `min`: an input pipe that declares one, or an
+    /// output fed from such a port.
+    fn is_audio(&self) -> bool {
+        is_chain_audio(
+            self.kind == port_kind(&PortType::F32Buffer),
+            self.min.is_some(),
+        )
+    }
+}
+
+/// The face a `channel` node shows, by the loader's [`channel_face_rule`], from its slots'
+/// boundaries in slot order and its main width `channels` — for a view that describes slots one by
+/// one. A name the strip holds is left on the face; the load reports it.
 pub(crate) fn channel_boundary(
     registry: &Registry,
     slots: &[PatchBoundary],
     channels: usize,
 ) -> PatchBoundary {
-    let strip = registry
-        .get("channel_strip")
-        .map(|e| OperatorInfo::from_descriptor(&e.descriptor));
-    let port = |ports: &[PortInfo], port: &str, name: &str| {
-        let mut p = (ports.iter().find(|p| p.name == port))
-            .unwrap_or_else(|| unreachable!("`channel_strip` declares `{port}`"))
+    let mut face = PatchBoundary {
+        instrument: CHANNEL.to_string(),
+        ..PatchBoundary::default()
+    };
+    let Some(strip) = registry
+        .get(STRIP)
+        .map(|e| OperatorInfo::from_descriptor(&e.descriptor))
+    else {
+        return face;
+    };
+    let ports: Vec<SlotPorts<'_, PortInfo>> = (slots.iter())
+        .map(|b| SlotPorts {
+            inputs: &b.inputs,
+            outputs: &b.outputs,
+            dark_inputs: b.dark_inputs.iter().map(String::as_str).collect(),
+            dark_outputs: b.dark_outputs.iter().map(String::as_str).collect(),
+        })
+        .collect();
+    let rule = channel_face_rule(&ports, channels, |port, name| {
+        let mut p = (strip.inputs.iter().chain(&strip.outputs))
+            .find(|p| p.name == port)
+            .unwrap_or_else(|| unreachable!("`{STRIP}` declares `{port}`"))
             .clone();
         p.name = name.to_string();
         p
-    };
-    let mut face = PatchBoundary {
-        instrument: "channel".to_string(),
-        inputs: Vec::new(),
-        outputs: Vec::new(),
-        dark_inputs: Vec::new(),
-        dark_outputs: Vec::new(),
-        warnings: Vec::new(),
-        forwarded: Vec::new(),
-    };
-    let Some(strip) = strip else {
-        return face;
-    };
-    match slots.first() {
-        Some(first) => {
-            face.inputs.extend(first.inputs.iter().cloned());
-            face.dark_inputs = first.dark_inputs.clone();
-        }
-        None => {
-            face.inputs.push(port(&strip.inputs, "l", "in_l"));
-            face.inputs.push(port(&strip.inputs, "r", "in_r"));
-        }
-    }
-    for name in ["gain", "pan"] {
-        face.inputs.push(port(&strip.inputs, name, name));
-    }
-    for name in ["post_l", "post_r"] {
-        face.outputs.push(port(&strip.outputs, name, name));
-    }
-    for k in 1..=channels {
-        let name = format!("main{k}");
-        face.outputs.push(port(&strip.outputs, &name, &name));
+    });
+    face.inputs = rule.inputs;
+    face.outputs = rule.outputs;
+    if let Some(first) = slots.first() {
+        face.dark_inputs = first.dark_inputs.clone();
     }
     if let Some(last) = slots.last() {
-        // A ranged signal is a control, not audio; only an output fed from a ranged port can
-        // declare a range, so `min` is set exactly on those.
-        let signal = port_kind(&PortType::F32Buffer);
-        let audio = |p: &PortInfo| p.kind == signal && p.min.is_none();
-        (face.outputs).extend(last.outputs.iter().filter(|p| !audio(p)).cloned());
         face.dark_outputs = last.dark_outputs.clone();
     }
     face
