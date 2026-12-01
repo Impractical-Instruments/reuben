@@ -55,8 +55,9 @@ core · single-writer Coordinator. Details + enforcing tests:
 - **Restatement** — anything `hover`, `goToDefinition`, `findReferences`, or a grep would answer →
   don't write it. It is a second copy that can go stale while the build stays green.
 
-Never cite an issue number in a comment: it dates the code to a conversation a reader cannot open,
-and the comment outlives the thread. Say the thing itself, or say nothing.
+Never cite an issue number in the files contained in the repository: it dates the file to a
+conversation a reader cannot open, and the file outlives the thread. Say the thing itself, or say
+nothing. Issues themselves may cite each other freely.
 
 ## Language
 
