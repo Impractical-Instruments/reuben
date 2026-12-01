@@ -1,8 +1,8 @@
 # `eval/` — what authoring an instrument costs a model
 
 The perf gate watches what the engine costs the CPU. This watches what the **agent surface** costs a
-model: grounding tokens, repair rounds, and freehand JSON. Built so that
-authoring a small, local model can drive cheaply through every door.
+model: grounding tokens, repair rounds, and freehand JSON. Built to make
+authoring cheap enough for a small, local model to drive.
 
 Every prototype claims a win against one of three numbers, and none can be *judged*
 until they exist:
