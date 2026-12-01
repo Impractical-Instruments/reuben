@@ -38,6 +38,16 @@ pub fn show(
     if let Some(notice) = &mixer.notice {
         ui.colored_label(ui.visuals().error_fg_color, notice);
     }
+    if let Some(why) = &mixer.unread {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            format!("The mixer surface could not be read: {why}"),
+        );
+        if ui.button("Retry").clicked() {
+            asks.push(Ask::Retry);
+        }
+        return asks;
+    }
     let read = match &mixer.model {
         None => return asks,
         Some(Err(reasons)) => {
@@ -461,11 +471,10 @@ fn slots(
     let top_source = session.top();
     let dir = Path::new(top_source).parent().unwrap_or(Path::new(""));
     // The library's instruments the table does not name yet, each by its source from here.
-    let held = |name: &str| (at.top.resources.iter()).any(|e| e.canonical == name);
-    let library: Vec<(&String, String)> = (mixer.library.iter())
-        .filter(|name| name.as_str() != top_source && !held(name))
-        .filter_map(|name| Some((name, inspector::relative_source(dir, Path::new(name)).ok()?)))
-        .collect();
+    let library: Vec<(&String, String)> =
+        (super::unheld(&mixer.library, top_source, &at.top.resources).into_iter())
+            .filter_map(|name| Some((name, inspector::relative_source(dir, Path::new(name)).ok()?)))
+            .collect();
     let add = ui.menu_button("+ slot", |ui| {
         for entry in &patches {
             if ui.button(&entry.id).on_hover_text(&entry.source).clicked() {
@@ -488,12 +497,9 @@ fn slots(
                     }
                     ui.close();
                     match inspector::new_entry(at.top, dir, Path::new(name)) {
-                        Ok((id, patch)) => asks.push(Ask::Edit(MixerEdit::AddProcessor {
-                            channel: address.clone(),
-                            index,
-                            id,
-                            patch,
-                        })),
+                        Ok((id, patch)) => {
+                            asks.push(slot(SlotEdit::AddProcessor { index, id, patch }))
+                        }
                         Err(why) => mixer.notice = Some(why),
                     }
                 }

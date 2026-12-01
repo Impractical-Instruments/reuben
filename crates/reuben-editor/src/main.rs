@@ -530,7 +530,8 @@ impl Editor {
                     let result =
                         edit::write(session, &channel, &top, |expect| edit.verb(&top, expect));
                     self.mixer.answered(surface_edit::not_written(&result));
-                    self.mixer.reload(&top, &channel);
+                    // After the write: one to a built-in moved the instrument to its copy.
+                    self.mixer.reload(session.top(), &channel);
                 }
                 mixer::Ask::Looks { channels, expect } => {
                     let Some(surface) = self.mixer.surface().map(str::to_string) else {
@@ -550,22 +551,22 @@ impl Editor {
                     };
                     let result = edit::write_to(session, &channel, &surface, Some(expect), verb);
                     self.mixer.answered(surface_edit::not_written(&result));
-                    self.mixer.reload(&top, &channel);
+                    self.mixer.reload(session.top(), &channel);
                 }
                 mixer::Ask::Enter(address) => match session.enter(&address) {
                     Ok(()) => view(&mut self.canvas, &mut self.inspector, session),
                     Err(why) => self.mixer.answered(Some(why)),
                 },
                 mixer::Ask::CopyToEditable => self.copy_to_editable(ctx),
+                mixer::Ask::Retry => self.mixer.reload(&top, &channel),
             }
             ctx.request_repaint();
         }
     }
 
     /// Copy the open instrument, a mixer, to an ordinary instrument and open that: beside it, or
-    /// when that directory takes no new instrument (a built-in's), in the first directory the
-    /// server creates instruments in. Named the first of `<stem>-graph.json`,
-    /// `<stem>-graph-2.json`, … not already taken.
+    /// when the copy is refused there (a built-in's directory takes no new instrument), in the
+    /// first directory the server creates instruments in.
     fn copy_to_editable(&mut self, ctx: &egui::Context) {
         let Some(session) = &self.session else {
             return;
@@ -579,7 +580,7 @@ impl Editor {
             .to_path_buf();
         let channel = || self.engine.channel();
         let made = match copy_into(&top, &stem, &beside, &channel) {
-            Err(why) if !why.contains(TAKEN) => {
+            Err(why) => {
                 let created = (channel().and_then(|channel| channel.library().ok()))
                     .and_then(|library| library.dirs.into_iter().next());
                 match created {
@@ -667,6 +668,7 @@ impl Editor {
         };
         let sender = self.engine.live();
         let learn = &self.learn;
+        let read_only = self.mixer_level();
         let (clicked, midi_ask) = egui::Panel::right("side_area")
             .resizable(true)
             .default_size(SIDE_AREA_WIDTH)
@@ -686,6 +688,7 @@ impl Editor {
                                 &channel,
                                 &live,
                                 self.canvas.selection(),
+                                read_only,
                             );
                         }
                     }
@@ -835,40 +838,49 @@ fn report_lines(ui: &mut egui::Ui, engine: &Engine, bounded: bool) {
 /// How many names "Copy to editable graph" tries for the copy before it gives up.
 const COPY_NAMES: usize = 20;
 
-/// What the server's refusal of a copy onto a document that exists says.
-const TAKEN: &str = "already exists";
-
 /// Have `channel`'s server copy the mixer `top` to an ordinary instrument in `dir`, under the first
-/// of `<stem>-graph.json`, `<stem>-graph-2.json`, … not already taken. The copy's name, or why it
-/// was not made.
+/// of `<stem>-graph.json`, `<stem>-graph-2.json`, … that the server does not list as an instrument
+/// already. The copy's name, or why it was not made.
 fn copy_into(
     top: &str,
     stem: &str,
     dir: &std::path::Path,
     channel: &dyn Fn() -> Option<Channel>,
 ) -> Result<String, String> {
-    let mut why = String::new();
-    for n in 1..=COPY_NAMES {
-        let name = match n {
+    let listed = (channel())
+        .ok_or_else(|| "no engine is running to copy it".to_string())?
+        .list(reuben_api::engine::ListWhat::Instruments)
+        .map_err(|e| e.to_string())?;
+    let listed: Vec<PathBuf> = (listed.iter())
+        .map(|name| names::lexical(std::path::Path::new(name)))
+        .collect();
+    let to = (1..=COPY_NAMES)
+        .map(|n| match n {
             1 => format!("{stem}-graph.json"),
             n => format!("{stem}-graph-{n}.json"),
-        };
-        let to = dir.join(name).display().to_string();
-        let args = reuben_api::authoring::CopyInstrumentToEditable {
-            source: top.to_string(),
-            to: to.clone(),
-        };
-        let verb = edit::Verb::of(
-            reuben_agent_tools::names::COPY_INSTRUMENT_TO_EDITABLE,
-            &args,
-        );
-        match surface_edit::not_written(&edit::call(channel, verb)) {
-            None => return Ok(to),
-            Some(said) if said.contains(TAKEN) => why = said,
-            Some(said) => return Err(said),
-        }
+        })
+        .map(|name| dir.join(name))
+        .find(|to| !listed.contains(&names::lexical(to)))
+        .ok_or_else(|| {
+            format!(
+                "{COPY_NAMES} names for the copy are taken in {}",
+                dir.display()
+            )
+        })?
+        .display()
+        .to_string();
+    let args = reuben_api::authoring::CopyInstrumentToEditable {
+        source: top.to_string(),
+        to: to.clone(),
+    };
+    let verb = edit::Verb::of(
+        reuben_agent_tools::names::COPY_INSTRUMENT_TO_EDITABLE,
+        &args,
+    );
+    match surface_edit::not_written(&edit::call(channel, verb)) {
+        None => Ok(to),
+        Some(said) => Err(said),
     }
-    Err(why)
 }
 
 /// The side area's opening width. One panel holds every tab, so the width is shared; the MIDI map

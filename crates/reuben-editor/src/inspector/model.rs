@@ -234,16 +234,20 @@ fn field(node: &StructureNode, port: &PortInfo) -> Field {
 }
 
 /// The knobs of slot `index` of the `channel` node `node`, whose processor's interface inputs are
-/// `inputs`: each value input it holds a literal for, or its default. Audio and streams are the
-/// chain's, never a knob.
+/// `inputs`: each value input it holds a literal for, or its default, and slot 0's that the node
+/// wires as fed. Audio and streams are the chain's, never a knob.
 pub fn slot_fields(node: &StructureNode, index: usize, inputs: &[PortInfo]) -> Vec<Field> {
     let slot = node.slots.get(index);
     (inputs.iter())
         .filter(|port| !port.constant && (port.min.is_some() || !port.variants.is_empty()))
         .map(|port| {
-            let held = (slot.into_iter().flat_map(|s| s.inputs.iter()))
-                .find(|i| i.name == port.name)
-                .map(|i| i.value.clone());
+            // Slot 0's inputs are the channel's face, which the node's own inputs can wire.
+            let wired = (index == 0)
+                .then(|| node.inputs.iter().find(|i| i.name == port.name))
+                .flatten();
+            let held =
+                (slot.into_iter().flat_map(|s| s.inputs.iter())).find(|i| i.name == port.name);
+            let held = wired.or(held).map(|i| i.value.clone());
             port_field(node, port, Reach::Slot(index), held)
         })
         .collect()
@@ -903,6 +907,24 @@ mod tests {
             matches!(cutoff.control, Control::Number { value, .. } if value == 90.0),
             "slot 0's literal is its face input's: {:?}",
             cutoff.control
+        );
+
+        // Slot 0's inputs are the face's: one the channel wires is fed, not a knob to turn.
+        node.inputs.push(NodeInput {
+            name: "resonance".to_string(),
+            value: InputValue::Wire {
+                from: WireSource::InterfaceInput {
+                    name: "q".to_string(),
+                },
+            },
+        });
+        let first = slot_fields(&node, 0, &node.ports.inputs);
+        let resonance = first.iter().find(|f| f.target.name == "resonance").unwrap();
+        assert_eq!(
+            resonance.control,
+            Control::Wired {
+                from: "/q".to_string()
+            }
         );
 
         let knobs = slot_fields(&node, 1, &node.ports.inputs);

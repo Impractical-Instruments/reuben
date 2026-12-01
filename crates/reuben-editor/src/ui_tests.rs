@@ -3709,6 +3709,13 @@ fn fader_drag_sends_then_commits_on_release() {
         inspector.sent
     );
     assert_eq!(top_hash(&harness), before, "nothing is written while held");
+    harness.run_steps(4);
+    let inspector = &harness.state().inspector;
+    assert_eq!(
+        inspector.live_error(),
+        None,
+        "the engine took the live send"
+    );
 
     harness.drop_at(to);
     harness.run_steps(4);
@@ -3824,11 +3831,52 @@ fn relabel_writes_surface_only() {
     harness.state_mut().engine.shutdown();
 }
 
+/// Give `/c0` of the mixer `top` a slot playing `patches/alpha.json`, written beside it. Returns the
+/// patch's path.
+fn slotted(top: &Path) -> PathBuf {
+    use reuben_api::authoring::{
+        add_instrument_resource, set_instrument_channel_slot, AddInstrumentResource,
+        SetInstrumentChannelSlot,
+    };
+
+    let lib = top.parent().expect("in the library");
+    std::fs::create_dir_all(lib.join("patches")).expect("create the patch directory");
+    let patch = lib.join("patches/alpha.json");
+    std::fs::write(&patch, processor("alpha")).expect("write the patch");
+    let source = top.display().to_string();
+    let store = FsResolver::for_document(&source);
+    let added = add_instrument_resource(
+        &AddInstrumentResource {
+            source: source.clone(),
+            id: "alpha".to_string(),
+            resource_source: "patches/alpha.json".to_string(),
+            expect: None,
+        },
+        &store,
+    )
+    .expect("the resource is added");
+    assert!(added.output.written, "{:?}", added.output.report);
+    let set = set_instrument_channel_slot(
+        &SetInstrumentChannelSlot {
+            source,
+            channel: "/c0".to_string(),
+            index: 0,
+            patch: "alpha".to_string(),
+            ..Default::default()
+        },
+        &store,
+    )
+    .expect("the slot is set");
+    assert!(set.output.written, "{:?}", set.output.report);
+    patch
+}
+
 #[test]
 fn graph_toggle_on_mixer_is_read_only() {
     let scratch = Scratch::new("ui_mixer_graph");
     let config = TempConfig::new();
     let top = mixer(&scratch, 1);
+    slotted(&top);
     let mut harness = harness(editor(&top, &config));
     let before = top_hash(&harness);
 
@@ -3854,9 +3902,28 @@ fn graph_toggle_on_mixer_is_read_only() {
         harness.state().canvas.selection(),
         Some(&Item::Node("/c0".to_string()))
     );
+    // The inspector beside it shows the channel and offers no edit of it, only to open a slot.
+    assert!(harness.query_by_label("Open slot 0").is_some());
+    for label in ["Remove slot 0", "Add slot", "s0 amount"] {
+        assert!(harness.query_by_label(label).is_none(), "{label} offered");
+    }
+    harness.get_by_label("Description").focus();
+    harness.run_steps(2);
+    harness.get_by_label("Description").type_text("mine");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(4);
     // Neither a delete nor a drag of it is made.
+    harness.drag_at(meter.center());
+    harness.run_steps(1);
+    harness.drop_at(meter.center());
+    harness.run_steps(2);
     harness.key_press(egui::Key::Delete);
     harness.run_steps(4);
+    assert!(harness.state().canvas.selection().is_some());
+    // Escape still lets go of the selection.
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert_eq!(harness.state().canvas.selection(), None);
     drag(
         &mut harness,
         meter.center(),
@@ -3944,44 +4011,14 @@ fn copy_to_editable_opens_unlocked_graph() {
 #[test]
 fn opening_builtin_slot_follows_copy() {
     use reuben_agent_tools::names;
-    use reuben_api::authoring::{
-        add_instrument_resource, set_instrument_channel_slot, AddInstrumentResource,
-        SetInstrumentChannelSlot, SetInstrumentDescription,
-    };
+    use reuben_api::authoring::SetInstrumentDescription;
     use reuben_native::test_support::within;
 
     let scratch = Scratch::new("ui_mixer_builtin_slot");
     let config = TempConfig::new();
     let top = mixer(&scratch, 1);
     let lib = top.parent().expect("in the library").to_path_buf();
-    std::fs::create_dir_all(lib.join("patches")).expect("create the patch directory");
-    let patch = lib.join("patches/alpha.json");
-    std::fs::write(&patch, processor("alpha")).expect("write the patch");
-    let source = top.display().to_string();
-    let store = FsResolver::for_document(&source);
-    let added = add_instrument_resource(
-        &AddInstrumentResource {
-            source: source.clone(),
-            id: "alpha".to_string(),
-            resource_source: "patches/alpha.json".to_string(),
-            expect: None,
-        },
-        &store,
-    )
-    .expect("the resource is added");
-    assert!(added.output.written, "{:?}", added.output.report);
-    let slotted = set_instrument_channel_slot(
-        &SetInstrumentChannelSlot {
-            source: source.clone(),
-            channel: "/c0".to_string(),
-            index: 0,
-            patch: "alpha".to_string(),
-            ..Default::default()
-        },
-        &store,
-    )
-    .expect("the slot is set");
-    assert!(slotted.output.written, "{:?}", slotted.output.report);
+    let patch = slotted(&top);
     let built_in = std::fs::read(&patch).expect("read the patch");
     let user = scratch.path("user");
     within(crate::engine::test_support::HANG_SECS, move || {
@@ -4149,5 +4186,154 @@ fn recolour_writes_surface_only() {
     assert_eq!(top_hash(&harness), before, "the instrument is not written");
     let read = described(&top);
     assert_eq!(read.channels[0].colour.as_deref(), Some("#d04a3c"));
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn an_edit_that_copies_a_builtin_mixer_shows_the_copy_at_once() {
+    use reuben_native::test_support::within;
+
+    let scratch = Scratch::new("ui_mixer_builtin_edit");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    let lib = top.parent().expect("in the library").to_path_buf();
+    let user = scratch.path("user");
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let mut harness = harness(editor_with(&top, &config, |config| EngineConfig {
+            instrument_root: Some(user.clone()),
+            builtin_root: Some(lib.clone()),
+            ..config
+        }));
+
+        harness.get_by_label("new channel address").focus();
+        harness.run_steps(2);
+        harness
+            .get_by_label("new channel address")
+            .type_text("/vox");
+        harness.run_steps(1);
+        harness.get_by_label("Add channel").click();
+        // The frame the click lands on, before any event from the server is followed.
+        harness.run_steps(1);
+
+        let editor = harness.state();
+        let session = editor.session.as_ref().expect("a session");
+        assert!(
+            session.top().starts_with(&user.display().to_string()),
+            "{}",
+            session.top()
+        );
+        assert_eq!(
+            editor.mixer.channels(),
+            ["/c0", "/vox"],
+            "the copy, not the built-in"
+        );
+        harness.state_mut().engine.shutdown();
+    });
+}
+
+#[test]
+fn the_mixer_follows_an_outside_surface_write_and_an_undo_that_leaves_its_order_stale() {
+    use reuben_agent_tools::names;
+    use reuben_api::authoring::SetInstrumentMixerSurface;
+    use reuben_api::engine::call_tool;
+    use reuben_api::surface::ChannelLook;
+
+    let scratch = Scratch::new("ui_mixer_reload");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    let mut harness = harness(editor(&top, &config));
+
+    // Another client relabels a channel: the server says so, and the strip follows.
+    let channel = harness.state().engine.channel().expect("the engine runs");
+    let looks = [(
+        "/c0".to_string(),
+        ChannelLook {
+            label: Some("Outside".to_string()),
+            colour: None,
+        },
+    )];
+    let args = SetInstrumentMixerSurface {
+        source: top.display().to_string(),
+        order: None,
+        channels: Some(looks.into_iter().collect()),
+        advanced: None,
+        expect: None,
+    };
+    let answer = call_tool(names::SET_INSTRUMENT_MIXER_SURFACE, &args, &channel).expect("ran");
+    assert_eq!(answer.output["written"], true, "{}", answer.output);
+    let labelled = |editor: &Editor| editor.mixer.labels() == ["Outside"];
+    step_until(&mut harness, "showed the outside label", labelled);
+    assert_eq!(
+        harness.get_by_label("label /c0").value().as_deref(),
+        Some("Outside")
+    );
+
+    // Adding a channel writes the instrument and the surface's order; undoing it restores the
+    // instrument alone, so the order names a channel that is gone.
+    harness.get_by_label("new channel address").focus();
+    harness.run_steps(2);
+    harness.get_by_label("new channel address").type_text("/c9");
+    harness.run_steps(1);
+    harness.get_by_label("Add channel").click();
+    harness.run_steps(4);
+    assert!(harness.query_by_label("gain /c9").is_some());
+    undo(&mut harness, "Undo");
+    step_until(&mut harness, "dropped the undone channel", |editor| {
+        editor.mixer.channels() == ["/c0"]
+    });
+    harness.run_steps(2);
+    assert!(harness.query_by_label("gain /c9").is_none());
+    assert!(
+        (harness.query_by_label_contains("orders `/c9`, which is no channel")).is_some(),
+        "the stale order is a warning"
+    );
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn the_inspector_adds_a_library_processor_to_a_slot_in_one_step() {
+    let scratch = Scratch::new("ui_inspector_library_slot");
+    let config = TempConfig::new();
+    let top = channelled(&scratch);
+    let lib = top.parent().expect("in the library").to_path_buf();
+    std::fs::write(lib.join("patches/gamma.json"), processor("gamma")).expect("write the patch");
+    let mut editor = editor(&top, &config);
+    editor.canvas.select(Some(Item::Node("/ch".to_string())));
+    let mut harness = harness(editor);
+
+    harness
+        .get_by_label("Add slot from the library…")
+        .scroll_to_me();
+    harness.run_steps(20);
+    harness.get_by_label("Add slot from the library…").click();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while harness.query_by_label("patches/gamma.json").is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never listed the patch"
+        );
+        harness.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // The chooser's list ends below the side area's fold, where a pointer cannot reach.
+    harness.get_by_label("patches/gamma.json").click_accesskit();
+    harness.run_steps(4);
+
+    let session = harness.state().session.as_ref().expect("a session");
+    assert_eq!(session.feedback(), None);
+    assert_eq!(slots_of(&harness, "/ch"), ["alpha", "beta", "gamma"]);
+    let editor = harness.state_mut();
+    let session = editor.session.as_mut().expect("a session");
+    let engine = &editor.engine;
+    let undone = crate::edit::restore(
+        session,
+        &|| engine.channel(),
+        crate::session::Direction::Undo,
+    );
+    assert!(
+        matches!(undone, crate::edit::Restored::Landed),
+        "{undone:?}"
+    );
+    assert_eq!(slots_of(&harness, "/ch"), ["alpha", "beta"], "one step");
     harness.state_mut().engine.shutdown();
 }

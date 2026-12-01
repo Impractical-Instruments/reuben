@@ -28,7 +28,8 @@ pub(super) enum Ask {
 }
 
 /// Draw the inspector into `ui`, the side area, for `selection` in the document the session views,
-/// and carry out what was done to it.
+/// and carry out what was done to it. A `read_only` inspector shows the values and offers no edit,
+/// only to open a channel's slots.
 pub fn show(
     ui: &mut egui::Ui,
     inspector: &mut Inspector,
@@ -36,6 +37,7 @@ pub fn show(
     channel: &dyn Fn() -> Option<Channel>,
     live: &dyn Fn() -> Option<Live>,
     selection: Option<&Item>,
+    read_only: bool,
 ) {
     inspector.heard();
     let mut asks = Vec::new();
@@ -63,7 +65,10 @@ pub fn show(
             let problems = problems(top, rejected, selection);
             inspector.holds.begin();
             inspector.drafts.begin();
-            match selection {
+            if read_only {
+                ui.weak("Read-only: a mixer is edited in the Mixer view.");
+            }
+            ui.add_enabled_ui(!read_only, |ui| match selection {
                 None => {
                     instrument(ui, inspector, top, &problems, &mut asks);
                     interface::list(ui, inspector, top, &mut asks);
@@ -74,14 +79,19 @@ pub fn show(
                     match top.nodes.iter().find(|n| &n.address == address) {
                         Some(node) => {
                             self::node(ui, inspector, node, &top.hash, &problems, &mut asks);
-                            if node.type_name == CHANNEL {
+                            // A read-only channel's slots are drawn below, out of the disabled
+                            // part, so that they can still be opened.
+                            if node.type_name == CHANNEL && !read_only {
                                 let inputs = |index| {
                                     session.viewed().slot_inputs(session.tree(), address, index)
                                 };
                                 let slots = (0..node.slots.len()).map(inputs).collect();
                                 let at = (node, top);
                                 channel_slots(ui, inspector, at, slots, &problems, &mut asks);
-                            } else {
+                                let document = std::path::Path::new(&session.viewed().source);
+                                let at = (node, top, document);
+                                resources::library_slot(ui, inspector, at, channel, &mut asks);
+                            } else if node.type_name != CHANNEL {
                                 resources::slots(ui, node, top, &mut asks);
                             }
                         }
@@ -96,10 +106,21 @@ pub fn show(
                 Some(Item::Output(name)) => {
                     interface::output(ui, inspector, top, name, &problems, &mut asks)
                 }
+            });
+            let channel_node = |address: &str| {
+                (top.nodes.iter()).find(|n| n.address == address && n.type_name == CHANNEL)
+            };
+            if let (true, Some(Item::Node(address))) = (read_only, selection) {
+                if let Some(node) = channel_node(address) {
+                    opened_slots(ui, inspector, node);
+                }
             }
             asks.extend(inspector.holds.end().map(Ask::Step));
             inspector.drafts.end();
         });
+    if read_only {
+        asks.clear();
+    }
     for ask in asks {
         match ask {
             Ask::Step(step) => inspector.step(step, session, channel, live),
@@ -233,6 +254,21 @@ fn node(
                     ui.end_row();
                 }
             });
+    }
+}
+
+/// The slots of the `channel` node `node`, each with a button opening its processor and nothing
+/// that edits them.
+fn opened_slots(ui: &mut egui::Ui, inspector: &mut Inspector, node: &StructureNode) {
+    ui.separator();
+    crate::theme::section(ui, "Slots");
+    for (index, held) in node.slots.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(format!("slot {index}: {}", held.patch));
+            if ui.button(format!("Open slot {index}")).clicked() {
+                inspector.entered = Some(format!("{}/s{index}", node.address));
+            }
+        });
     }
 }
 

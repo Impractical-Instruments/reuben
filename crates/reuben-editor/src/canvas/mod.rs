@@ -713,23 +713,24 @@ impl Canvas {
                 gestures.push(edit);
             }
         });
-        if response.has_focus() && !read_only {
-            let (delete, rename, escape) = ui.input(|i| {
-                (
-                    i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
-                    i.key_pressed(egui::Key::F2),
-                    i.key_pressed(egui::Key::Escape),
-                )
-            });
-            if delete {
-                gestures.extend(self.delete());
-            }
-            if rename {
-                self.rename_selected();
-            }
-            if escape {
-                self.select(None);
-            }
+        let (delete, rename, escape) = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
+                i.key_pressed(egui::Key::F2),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        let editing = response.has_focus() && !read_only;
+        if editing && delete {
+            gestures.extend(self.delete());
+        }
+        if editing && rename {
+            self.rename_selected();
+        }
+        // egui lets go of the focused widget on Escape before the frame is drawn, so the canvas
+        // sees the Escape that lost it its focus rather than holding focus.
+        if escape && (response.has_focus() || response.lost_focus()) {
+            self.select(None);
         }
 
         // A rejected edit's report is the whole document's, so it repeats any load error already

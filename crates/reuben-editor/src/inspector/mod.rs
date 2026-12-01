@@ -15,10 +15,11 @@ mod view;
 
 use reuben_agent_tools::names;
 use reuben_api::authoring::{
-    InstrumentStructure, MoveInstrumentChannelSlot, RemoveInstrumentChannelSlot,
-    RemoveInstrumentConstant, ReplaceInstrumentNode, ResourceEntry, SetInstrumentChannelSlot,
-    SetInstrumentChannelSlotInput, SetInstrumentConstant, SetInstrumentDescription,
-    SetInstrumentInput, SetInstrumentName, SetInstrumentNodeDescription, SlotMode,
+    AddInstrumentResource, BatchStep, EditInstrumentBatch, InstrumentStructure,
+    MoveInstrumentChannelSlot, RemoveInstrumentChannelSlot, RemoveInstrumentConstant,
+    ReplaceInstrumentNode, ResourceEntry, SetInstrumentChannelSlot, SetInstrumentChannelSlotInput,
+    SetInstrumentConstant, SetInstrumentDescription, SetInstrumentInput, SetInstrumentName,
+    SetInstrumentNodeDescription, SlotMode,
 };
 use reuben_api::engine::{Channel, ControlSendMessage};
 use serde_json::Value;
@@ -92,6 +93,13 @@ pub enum SlotEdit {
         from: usize,
         to: usize,
     },
+    /// A resource `id` naming the document `patch` added, and a slot playing it put at `index`:
+    /// one batch, so one write and one undo step.
+    AddProcessor {
+        index: usize,
+        id: String,
+        patch: String,
+    },
 }
 
 impl SlotEdit {
@@ -132,6 +140,32 @@ impl SlotEdit {
                     expect,
                 },
             ),
+            SlotEdit::AddProcessor { index, id, patch } => {
+                let steps = vec![
+                    BatchStep::AddInstrumentResource(AddInstrumentResource {
+                        source: source.clone(),
+                        id: id.clone(),
+                        resource_source: patch,
+                        expect: None,
+                    }),
+                    BatchStep::SetInstrumentChannelSlot(SetInstrumentChannelSlot {
+                        source: source.clone(),
+                        channel,
+                        index,
+                        patch: id,
+                        mode: SlotMode::Insert,
+                        expect: None,
+                    }),
+                ];
+                Verb::of(
+                    names::EDIT_INSTRUMENT_BATCH,
+                    &EditInstrumentBatch {
+                        source,
+                        steps,
+                        expect,
+                    },
+                )
+            }
         }
     }
 }
@@ -257,6 +291,12 @@ pub struct Inspector {
 }
 
 impl Inspector {
+    /// Why the last live send did not reach the engine, while that is what it last heard.
+    #[cfg(test)]
+    pub(crate) fn live_error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     /// The slot whose processor was asked to be opened since the last call, as
     /// [`Session::enter`] takes it.
     pub fn take_entered(&mut self) -> Option<String> {
