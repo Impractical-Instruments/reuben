@@ -488,32 +488,21 @@ pub fn set_instrument_channel_slot_input(
     args: &SetInstrumentChannelSlotInput,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
-    let value = match &args.value {
-        serde_json::Value::Number(n) => n.as_f64().map(core_format::InputValue::Number),
-        serde_json::Value::String(s) => Some(core_format::InputValue::Symbol(s.clone())),
-        _ => None,
-    }
-    .ok_or_else(|| Refusal::new("a slot input value must be a finite number or a string"))?;
     run_edit(&args.source, &args.expect, resources, |src, reg, res| {
         core_edit::set_instrument_channel_slot_input(
             src,
             &args.channel,
             args.index,
             &args.input,
-            value,
+            args.value.clone(),
             reg,
             res,
         )
     })
 }
 
-/// What every refusal of a slot index past a channel's slot list says.
-pub const SLOT_INDEX_OUT_OF_RANGE: &str = core_edit::SLOT_INDEX_OUT_OF_RANGE;
-
 /// Whether `message` refuses a slot index past a channel's slot list.
-pub fn is_slot_index_out_of_range(message: &str) -> bool {
-    message.contains(SLOT_INDEX_OUT_OF_RANGE)
-}
+pub use core_edit::is_slot_index_out_of_range;
 
 /// Set (or clear) a node's description.
 pub fn set_instrument_node_description(

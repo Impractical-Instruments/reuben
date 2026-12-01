@@ -299,7 +299,8 @@ pub struct AddInstrumentChannel {
     pub source: String,
     /// The channel node's OSC address (e.g. `/ch1`), unique within the instrument.
     pub address: String,
-    /// How many main outputs the channel spreads across, 1 to 16; omit for 2 (stereo).
+    /// How many main outputs the channel spreads across, 1 to 16 (a width outside is clamped into
+    /// it); omit for 2 (stereo).
     #[serde(default)]
     pub channels: Option<i32>,
     #[serde(default)]

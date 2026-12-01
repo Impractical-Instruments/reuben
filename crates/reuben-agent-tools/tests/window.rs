@@ -449,7 +449,7 @@ fn a_slot_index_out_of_range_is_told_to_read_the_slots() {
     .expect_err("a channel with no slots has no slot 0");
     assert_eq!(
         guide_refusal(refusal).message,
-        "channel /ch has 0 slots; index must be 0..0. Read the channel's slots with \
+        "channel /ch has no slots to remove. Read the channel's slots with \
          `describe_instrument` (view `nodes`, `select` the channel)."
     );
 }

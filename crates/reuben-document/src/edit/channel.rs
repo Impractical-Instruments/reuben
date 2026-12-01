@@ -8,8 +8,16 @@
 use super::*;
 use crate::format::{SlotDoc, CHANNEL};
 
-/// What every refusal of a slot index past a channel's slot list says.
-pub const SLOT_INDEX_OUT_OF_RANGE: &str = "slots; index must be";
+/// Whether `message` refuses a slot index past a channel's slot list.
+pub fn is_slot_index_out_of_range(message: &str) -> bool {
+    message.contains(INDEX_MUST_BE) || message.contains(NO_SLOTS_TO)
+}
+
+/// What a refusal of an index past a channel's slots says, when there is an index to give.
+const INDEX_MUST_BE: &str = "; index must be 0";
+
+/// What a refusal of an edit to a slot of a channel with none says.
+const NO_SLOTS_TO: &str = " has no slots to ";
 
 /// Whether [`set_instrument_channel_slot`] adds a slot or takes the place of one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,29 +46,21 @@ fn add_instrument_channel_apply(
     address: &str,
     channels: Option<i32>,
 ) -> Result<Applied, EditError> {
-    if doc.nodes.iter().any(|n| n.address == address) {
-        return Err(EditError::Target(format!(
-            "a node already exists at address `{address}`"
-        )));
-    }
     let config = (channels.into_iter())
-        .map(|w| ("channels".to_string(), ConfigValue::Number(f64::from(w))))
+        .map(|w| ("channels".to_string(), Value::from(w)))
         .collect();
-    doc.nodes.push(NodeDoc {
-        type_name: CHANNEL.to_string(),
-        address: address.to_string(),
-        doc: None,
+    add_instrument_node_apply(
+        doc,
+        address,
+        CHANNEL,
+        BTreeMap::new(),
         config,
-        inputs: BTreeMap::new(),
-        sample: None,
-        voice: None,
-        patch: None,
-        bind: BTreeMap::new(),
-        slots: Vec::new(),
-        layout: None,
-        control: None,
-    });
-    Ok(Applied::clean(Echo::Nodes(Selection::names([address]))))
+        None,
+        None,
+        None,
+        None,
+        BTreeMap::new(),
+    )
 }
 
 /// Put a slot reading the resource `patch` at `index` of the channel at `channel`: before the slot
@@ -99,11 +99,11 @@ fn set_instrument_channel_slot_apply(
     let mut notes = Vec::new();
     match mode {
         SlotMode::Insert => {
-            in_range(channel, slots, index, true)?;
+            in_range(channel, slots, index, true, "insert")?;
             slots.insert(index, slot);
         }
         SlotMode::Replace => {
-            in_range(channel, slots, index, false)?;
+            in_range(channel, slots, index, false, "replace")?;
             let old = std::mem::replace(&mut slots[index], slot);
             notes.extend(dropped(channel, index, &old));
         }
@@ -135,7 +135,7 @@ fn remove_instrument_channel_slot_apply(
     index: usize,
 ) -> Result<Applied, EditError> {
     let slots = slots_mut(doc, channel)?;
-    in_range(channel, slots, index, false)?;
+    in_range(channel, slots, index, false, "remove")?;
     slots.remove(index);
     Ok(Applied::clean(Echo::Nodes(Selection::names([channel]))))
 }
@@ -162,21 +162,22 @@ fn move_instrument_channel_slot_apply(
     to: usize,
 ) -> Result<Applied, EditError> {
     let slots = slots_mut(doc, channel)?;
-    in_range(channel, slots, from, false)?;
-    in_range(channel, slots, to, false)?;
+    in_range(channel, slots, from, false, "move")?;
+    in_range(channel, slots, to, false, "move")?;
     let slot = slots.remove(from);
     slots.insert(to, slot);
     Ok(Applied::clean(Echo::Nodes(Selection::names([channel]))))
 }
 
 /// Set the literal on the interface input `input` of the processor in slot `index` of the channel
-/// at `channel`. A wire has no place inside a channel, so `value` must be a literal.
+/// at `channel`: a number, an enum symbol, or a `str` input's text. A wire has no place inside a
+/// channel, so a wire-ref is refused.
 pub fn set_instrument_channel_slot_input(
     source: &str,
     channel: &str,
     index: usize,
     input: &str,
-    value: InputValue,
+    value: Value,
     registry: &Registry,
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
@@ -190,16 +191,17 @@ fn set_instrument_channel_slot_input_apply(
     channel: &str,
     index: usize,
     input: &str,
-    value: InputValue,
+    value: Value,
 ) -> Result<Applied, EditError> {
-    let Some(to) = input_scalar(&value) else {
-        return Err(EditError::Target(format!(
-            "a slot input takes a literal, not a wire: only the channel's own inputs are wired \
-             from outside `{channel}`"
-        )));
-    };
+    let value = literal(value, || {
+        format!(
+            "a slot input takes a literal, not a wire: a wire into a processor reaches it through \
+             slot 0's inputs on `{channel}`'s face"
+        )
+    })?;
+    let to = input_scalar(&value).expect("a literal input has a literal to report");
     let slots = slots_mut(doc, channel)?;
-    in_range(channel, slots, index, false)?;
+    in_range(channel, slots, index, false, "set an input on")?;
     let inputs = &mut slots[index].inputs;
     let from = inputs.insert(input.to_string(), value);
     Ok(Applied::clean(Echo::Change(ValueChange {
@@ -229,19 +231,36 @@ fn slots_mut<'a>(
     Ok(&mut node.slots)
 }
 
-/// Refuse an `index` past the slot list: one past the end is in range only where a slot can be
-/// added (`end`).
-fn in_range(channel: &str, slots: &[SlotDoc], index: usize, end: bool) -> Result<(), EditError> {
+/// Refuse an `index` past the slot list for the edit `verb`: one past the end is in range only
+/// where a slot can be added (`end`).
+fn in_range(
+    channel: &str,
+    slots: &[SlotDoc],
+    index: usize,
+    end: bool,
+    verb: &str,
+) -> Result<(), EditError> {
     let n = slots.len();
-    let (ok, range) = match end {
-        true => (index <= n, format!("0..={n}")),
-        false => (index < n, format!("0..{n}")),
-    };
-    if ok {
+    if index < n || (end && index == n) {
         return Ok(());
     }
+    let has = match n {
+        0 if !end => {
+            return Err(EditError::Target(format!(
+                "channel {channel}{NO_SLOTS_TO}{verb}"
+            )))
+        }
+        0 => "no slots".to_string(),
+        1 => "1 slot".to_string(),
+        n => format!("{n} slots"),
+    };
+    let range = match (end, n) {
+        (true, 0) => String::new(),
+        (true, n) => format!("..={n}"),
+        (false, n) => format!("..{n}"),
+    };
     Err(EditError::Target(format!(
-        "channel {channel} has {n} {SLOT_INDEX_OUT_OF_RANGE} {range}"
+        "channel {channel} has {has}{INDEX_MUST_BE}{range}"
     )))
 }
 

@@ -718,3 +718,23 @@ fn a_structure_read_shows_each_slots_patch_literals_and_bind() {
     assert_eq!(slots[1].bind, [("ir".to_string(), "notes".to_string())]);
     assert!(slots[0].inputs.is_empty() && slots[0].bind.is_empty());
 }
+
+#[test]
+fn a_channel_literal_on_a_slot_input_is_a_load_error() {
+    let errors = load_errors(&fed_channel(
+        r#""in": { "from": "/osc.audio" }, "tone": 3000.0"#,
+        r#""slots": [ { "patch": "space" } ]"#,
+    ));
+    assert!(
+        errors.iter().any(|e| matches!(
+            e,
+            LoadError::SlotLiteralOnChannel { node, slot: 0, input }
+                if node == "/ch" && input == "tone"
+        )),
+        "{errors}"
+    );
+    assert!(
+        errors.to_string().contains("slot 0's inputs"),
+        "the error says where the literal belongs: {errors}"
+    );
+}

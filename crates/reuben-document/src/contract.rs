@@ -96,7 +96,8 @@ impl Diag {
             | LoadError::UnknownResource { node, .. }
             | LoadError::UnknownBinding { node, .. }
             | LoadError::TooManyForwardedInputs { node, .. } => (Some(node.clone()), None),
-            LoadError::ForwardedInputTaken { node, input, .. } => {
+            LoadError::ForwardedInputTaken { node, input, .. }
+            | LoadError::SlotLiteralOnChannel { node, input, .. } => {
                 (Some(node.clone()), Some(input.clone()))
             }
             LoadError::ChannelFaceClash { node, .. } => (Some(node.clone()), None),

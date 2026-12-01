@@ -671,9 +671,12 @@ fixed `channel_strip` (gain, pan, and a spread across `channels` main outputs):
 
 Each slot is `{ "patch", "inputs"?, "bind"? }`: `patch` is an id in `resources`, `inputs` holds
 literals on that processor's interface inputs (checked and clamped as a `subpatch` literal is; a
-wire there is refused), and `bind` is a `subpatch`'s `bind`. The node's own `inputs` set the
-strip's `gain` (0..4) and `pan` (0..1) and slot 0's inputs, as literals or wires; `config.channels`
-is the main width, 1..=16, default 2. `slots` on any other node is a fatal `UnknownResource`.
+wire there is refused), and `bind` is a `subpatch`'s `bind`. A slot's `inputs` are the one home
+of its literals, so they move with the processor when the slots change. The node's own `inputs`
+take literals only for the strip's controls, `gain` (0..4) and `pan` (0..1) (and `in_l`/`in_r`
+with no slots), and wires to any face input, slot 0's included. A literal there on one of slot 0's
+inputs is a fatal `SlotLiteralOnChannel` naming the slot and the input. `config.channels` is the
+main width, 1..=16, default 2. `slots` on any other node is a fatal `UnknownResource`.
 
 At build the node dissolves like a `subpatch`. Slot `i` inlines under **`/<channel>/s<i>`**
 (`/vox/s1/verb`; a send reaches a slot knob at `/vox/s1/tone/in`), and the strip is

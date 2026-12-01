@@ -290,6 +290,13 @@ fn strip_face_name(name: &str) -> bool {
     name == "gain" || name == "pan" || name.starts_with("post_") || name.starts_with("main")
 }
 
+/// Whether the face input `name` of the `channel` node `n` is the strip's, by
+/// [`channel_face_rule`]: `gain` and `pan`, and `in_l`/`in_r` when there are no slots. Every other
+/// face input is slot 0's.
+pub(crate) fn on_strip(n: &NodeDoc, name: &str) -> bool {
+    matches!(name, "gain" | "pan") || (n.slots.is_empty() && matches!(name, "in_l" | "in_r"))
+}
+
 /// The face of a channel whose slots, in order, show `slots`, `channels` wide: slot 0's inputs (the
 /// strip's `l`/`r` as `in_l`/`in_r` with no slots), then `gain` and `pan`; `post_l`, `post_r`,
 /// `main1..main{channels}`, then the last slot's non-audio outputs. `strip(port, name)` is the
@@ -402,4 +409,28 @@ fn channel_face(
             .map(|f| f.renamed_inputs.clone())
             .unwrap_or_default(),
     })
+}
+
+/// Refuse each literal in the `channel` node `n`'s own `inputs` on a face input of slot 0's
+/// processor: its one home is slot 0's `inputs`. A wire there is the face's and stays.
+pub(super) fn refuse_slot_literals(
+    n: &NodeDoc,
+    face: &BoundaryFace,
+    site: Site,
+    found: &mut Found,
+) {
+    for (name, value) in &n.inputs {
+        let literal = !matches!(value, InputValue::Wire { .. });
+        let on_slot = face.input(name).is_some() || face.dark_input(name);
+        if literal && on_slot && !on_strip(n, name) {
+            found.push(
+                site,
+                LoadError::SlotLiteralOnChannel {
+                    node: n.address.clone(),
+                    slot: 0,
+                    input: name.clone(),
+                },
+            );
+        }
+    }
 }

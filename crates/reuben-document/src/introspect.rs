@@ -700,38 +700,40 @@ impl Fault {
                 inner: Some(Box::new(inner)),
             });
         }
-        let field =
-            match e {
-                LoadError::UnknownNode { at: None, .. }
-                | LoadError::UnknownPort { at: None, .. }
-                | LoadError::AmbiguousWire { at: None, .. }
-                | LoadError::InterfaceOverride { .. }
-                | LoadError::InterfacePipe { .. }
-                | LoadError::Json(_)
-                | LoadError::UnsupportedVersion { .. }
-                | LoadError::CyclicResource { .. }
-                | LoadError::AnonymousOutputs => return None,
-                LoadError::UnknownConfig { name, .. }
-                | LoadError::ConstantInInputs { name, .. } => Some(name.clone()),
-                LoadError::BadInputValue { surface, .. }
-                | LoadError::BadInputLiteral { surface, .. } => Some(surface.noun().to_string()),
-                LoadError::UnknownResource { slot, .. } => Some(slot.clone()),
-                LoadError::UnknownBinding { key, .. } => Some(key.clone()),
-                LoadError::TooManyForwardedInputs { voice, .. } => Some(voice.clone()),
-                LoadError::ForwardedInputTaken { input, .. } => Some(input.clone()),
-                LoadError::ChannelFaceClash { slot, pipe, .. } => Some(format!("s{slot}/{pipe}")),
-                LoadError::InvalidAddress { rule, .. }
-                | LoadError::InvalidPipeName { rule, .. } => Some((*rule).to_string()),
-                LoadError::InputSetTwice { to, .. } => Some(to.clone()),
-                LoadError::UnknownNode { .. }
-                | LoadError::UnknownPort { .. }
-                | LoadError::AmbiguousWire { .. }
-                | LoadError::UnknownType { .. }
-                | LoadError::DuplicateAddress(_)
-                | LoadError::UnknownInput { .. }
-                | LoadError::TypeMismatch { .. }
-                | LoadError::Nested { .. } => None,
-            };
+        let field = match e {
+            LoadError::UnknownNode { at: None, .. }
+            | LoadError::UnknownPort { at: None, .. }
+            | LoadError::AmbiguousWire { at: None, .. }
+            | LoadError::InterfaceOverride { .. }
+            | LoadError::InterfacePipe { .. }
+            | LoadError::Json(_)
+            | LoadError::UnsupportedVersion { .. }
+            | LoadError::CyclicResource { .. }
+            | LoadError::AnonymousOutputs => return None,
+            LoadError::UnknownConfig { name, .. } | LoadError::ConstantInInputs { name, .. } => {
+                Some(name.clone())
+            }
+            LoadError::BadInputValue { surface, .. }
+            | LoadError::BadInputLiteral { surface, .. } => Some(surface.noun().to_string()),
+            LoadError::UnknownResource { slot, .. } => Some(slot.clone()),
+            LoadError::UnknownBinding { key, .. } => Some(key.clone()),
+            LoadError::TooManyForwardedInputs { voice, .. } => Some(voice.clone()),
+            LoadError::ForwardedInputTaken { input, .. } => Some(input.clone()),
+            LoadError::ChannelFaceClash { slot, pipe, .. } => Some(format!("s{slot}/{pipe}")),
+            LoadError::SlotLiteralOnChannel { slot, input, .. } => Some(format!("s{slot}/{input}")),
+            LoadError::InvalidAddress { rule, .. } | LoadError::InvalidPipeName { rule, .. } => {
+                Some((*rule).to_string())
+            }
+            LoadError::InputSetTwice { to, .. } => Some(to.clone()),
+            LoadError::UnknownNode { .. }
+            | LoadError::UnknownPort { .. }
+            | LoadError::AmbiguousWire { .. }
+            | LoadError::UnknownType { .. }
+            | LoadError::DuplicateAddress(_)
+            | LoadError::UnknownInput { .. }
+            | LoadError::TypeMismatch { .. }
+            | LoadError::Nested { .. } => None,
+        };
         Some(Fault {
             kind: std::mem::discriminant(e),
             node: diag.node.clone(),
