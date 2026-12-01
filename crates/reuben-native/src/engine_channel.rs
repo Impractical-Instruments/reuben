@@ -300,17 +300,26 @@ pub struct NativeHost {
     midi_map_generation: Arc<AtomicU64>,
 }
 
-/// What decides whether a client's open is held for the host's user rather than installed:
-/// [`EngineHost::hold_swap`], as a value an [`EngineConfig`](crate::engine::EngineConfig) can
-/// carry. Called with the name the client opened, made absolute against the working directory
-/// with `..` folded; `true` holds it. Runs under the Coordinator lock, so it must not wait on the
-/// user.
+/// What decides whether a client's open is held for the host's user rather than installed
+/// ([`EngineHost::hold_swap`]) and whether its close is refused ([`EngineHost::refuse_close`]), as
+/// a value an [`EngineConfig`](crate::engine::EngineConfig) can carry. The open decision is called
+/// with the name the client opened, made absolute against the working directory with `..` folded;
+/// `true` holds it. Both run under the Coordinator lock, so neither may wait on the user.
 #[derive(Clone)]
-pub struct SwapHold(Arc<dyn Fn(&str) -> bool + Send + Sync>);
+pub struct SwapHold {
+    hold: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    refuse_close: Arc<dyn Fn() -> bool + Send + Sync>,
+}
 
 impl SwapHold {
-    pub fn new(hold: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
-        Self(Arc::new(hold))
+    pub fn new(
+        hold: impl Fn(&str) -> bool + Send + Sync + 'static,
+        refuse_close: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            hold: Arc::new(hold),
+            refuse_close: Arc::new(refuse_close),
+        }
     }
 }
 
@@ -451,7 +460,8 @@ impl NativeHost {
         self.probes.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Hold the client opens `hold` says to. Without it none is held, as `reuben play` wants.
+    /// Hold the client opens `hold` says to, and refuse the client closes it says to. Without it
+    /// none is, as `reuben play` wants.
     pub fn with_swap_hold(mut self, hold: Option<SwapHold>) -> Self {
         self.hold = hold;
         self
@@ -690,7 +700,11 @@ impl EngineHost for NativeHost {
     }
 
     fn hold_swap(&self, path: &str) -> bool {
-        self.hold.as_ref().is_some_and(|hold| (hold.0)(path))
+        self.hold.as_ref().is_some_and(|hold| (hold.hold)(path))
+    }
+
+    fn refuse_close(&self) -> bool {
+        self.hold.as_ref().is_some_and(|hold| (hold.refuse_close)())
     }
 
     /// Polls the retire slot with a 1ms back-off (the window is OS-free; the clock is ours),

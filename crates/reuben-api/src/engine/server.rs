@@ -112,6 +112,16 @@ pub trait EngineHost: Send + Sync {
         false
     }
 
+    /// Whether to refuse a close a client sent through [`dispatch`], so a background client cannot
+    /// silence what the host's user is working on. Called under the Coordinator lock once the
+    /// `expect` guard passed; `true` answers [`Response::Refused`] and changes nothing. Nothing is
+    /// offered to the user: a close only silences what they are working on.
+    ///
+    /// Never consulted for a close made through [`InProcess`]. Defaults to never refusing.
+    fn refuse_close(&self) -> bool {
+        false
+    }
+
     /// The names this host offers under `what`, for [`Request::List`]: instruments a
     /// [`Request::Open`] accepts, or samples a document can reference. `open` is the source of the
     /// instrument now playing, when there is one, so a host can offer what sits beside it.
@@ -627,8 +637,8 @@ impl From<Poisoned> for Response {
 /// reports failure), so a malformed request still gets exactly one framed reply and the
 /// one-response-per-request invariant holds.
 ///
-/// This is a client's entry, so an open is offered to [`EngineHost::hold_swap`] first.
-/// [`InProcess`], the host's own transport, never is.
+/// This is a client's entry, so an open is offered to [`EngineHost::hold_swap`] first and a close
+/// to [`EngineHost::refuse_close`]. [`InProcess`], the host's own transport, never is.
 pub fn dispatch(state: &ChannelState, line: &str) -> Response {
     match Request::from_ndjson(line) {
         Ok(request) => dispatch_request(state, request),
@@ -648,7 +658,7 @@ fn unreadable(e: serde_json::Error) -> Response {
     }
 }
 
-/// Who sent a request: a client of the host's server, whose open the host may hold, or the host
+/// Who sent a request: a client of the host's server, whose open the host may hold and whose close it may refuse, or the host
 /// itself through [`InProcess`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Caller {
@@ -685,7 +695,7 @@ fn serve(state: &ChannelState, request: Request, caller: Caller) -> Response {
         }
         Request::Call { tool, args } => handle_call(state, &tool, args),
         Request::Open { name, expect } => handle_open(state, name, expect, caller),
-        Request::Close { expect } => handle_close(state, expect),
+        Request::Close { expect } => handle_close(state, expect, caller),
         Request::List { what } => handle_list(state, what),
         Request::Library => handle_library(state),
         Request::Subscribe => Response::Error {
@@ -1033,11 +1043,12 @@ fn handle_open(
 /// ([`EngineHost::instrument_closed`]), and [`Event::Closed`] is published. While nothing is open
 /// it changes nothing and publishes nothing.
 ///
-/// Never offered to [`EngineHost::hold_swap`], which asks about a document to open.
+/// A client's close is first offered to [`EngineHost::refuse_close`]; it is never offered to
+/// [`EngineHost::hold_swap`], which asks about a document to open.
 ///
 /// Under the Coordinator lock from the guard on, so the `expect`-compare and the swap are one
 /// critical section, and the `discard` cannot drop another request's pending write.
-fn handle_close(state: &ChannelState, expect: Option<String>) -> Response {
+fn handle_close(state: &ChannelState, expect: Option<String>, caller: Caller) -> Response {
     let mut coordinator = match state.coordinator() {
         Ok(coordinator) => coordinator,
         Err(poisoned) => return poisoned.into(),
@@ -1047,6 +1058,11 @@ fn handle_close(state: &ChannelState, expect: Option<String>) -> Response {
         if expected != actual {
             return Response::Conflict(Conflict { expected, actual });
         }
+    }
+    if caller == Caller::Client && state.host.refuse_close() {
+        return Response::Refused {
+            message: "the instrument is open in an editor; its user closes it there".to_string(),
+        };
     }
     let open = match state.installed_source() {
         Ok(source) => source.clone(),

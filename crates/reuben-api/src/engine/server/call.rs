@@ -752,10 +752,11 @@ mod tests {
     use crate::surface::{render_surface, SurfaceDoc};
 
     /// Gives up reclaiming at once, so a swap whose retiree the test has not rendered home stays
-    /// in flight until a later reclaim finds it. Holds every client open when `hold` is set.
+    /// in flight until a later reclaim finds it. Holds every client open when `hold` is set and refuses every client close when `refuse_close` is.
     #[derive(Default)]
     struct Host {
         hold: bool,
+        refuse_close: bool,
         /// When set, only names starting with it are within what the host offers.
         only: Option<&'static str>,
         /// Each surface doc the server said it wrote, in order.
@@ -765,6 +766,9 @@ mod tests {
     impl EngineHost for Host {
         fn hold_swap(&self, _path: &str) -> bool {
             self.hold
+        }
+        fn refuse_close(&self) -> bool {
+            self.refuse_close
         }
         fn within(&self, name: &str, _open: Option<&str>) -> bool {
             self.only.is_none_or(|prefix| name.starts_with(prefix))
@@ -2776,6 +2780,45 @@ mod tests {
         assert!(again.output.report.report.ok, "{:?}", again.output);
         assert_eq!(again.output.report.content_hash, "");
         assert_eq!(events.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    #[test]
+    fn a_client_close_the_host_refuses_changes_nothing_and_publishes_nothing() {
+        let s = serving_with(Host {
+            refuse_close: true,
+            ..Host::default()
+        });
+        let events = s.state.subscribe();
+        let before = snapshot(&s);
+        match dispatch(&s.state, &close_line(None)) {
+            Response::Refused { message } => assert_eq!(
+                message,
+                "the instrument is open in an editor; its user closes it there"
+            ),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        s.render();
+        assert!(s.peak() > 0.0, "the instrument still plays");
+        assert_eq!(snapshot(&s).source, before.source);
+        assert_eq!(snapshot(&s).content_hash, before.content_hash);
+        assert_eq!(events.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    #[test]
+    fn a_close_through_in_process_is_never_refused() {
+        let s = serving_with(Host {
+            refuse_close: true,
+            ..Host::default()
+        });
+        let channel = crate::engine::Channel::new(InProcess::new(s.state.clone()));
+        let events = s.state.subscribe();
+        let closed = crate::engine::close_instrument(
+            &crate::engine::CloseInstrument { expect: None },
+            &channel,
+        )
+        .expect("an answer");
+        assert!(closed.output.report.report.ok, "{:?}", closed.output);
+        assert_eq!(events.try_recv(), Ok(Event::Closed));
     }
 
     #[test]

@@ -959,6 +959,14 @@ mod tests {
     }
 
     #[test]
+    fn close_instrument_carries_the_servers_refusal() {
+        let (channel, _) = scripted(&[r#"{"reply":"refused","message":"not yours to close"}"#]);
+        let refusal = close_instrument(&CloseInstrument::default(), &channel)
+            .expect_err("a refused close is a refusal");
+        assert_eq!(refusal.message, "not yours to close");
+    }
+
+    #[test]
     fn close_instrument_conflict_names_both_hashes() {
         let (channel, _) = scripted(&[r#"{"reply":"conflict","expected":"e","actual":"a"}"#]);
         let answer = close_instrument(

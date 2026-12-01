@@ -2133,8 +2133,7 @@ fn check_wire_forms(graph: &Graph) -> Result<(), PlanError> {
                 format!(
                     "{ty}→Arg: {ty} has no external OSC form (the boundary opt-out), \
                      so a pass-through wire could never send anything; \
-                     the type registers no boundary converter — Harmony's wire form \
-                     is tracked in issue #209"
+                     the type registers no boundary converter"
                 )
             }
             // A Signal source never emits Messages (its data lives in arena buffers), so
@@ -2604,8 +2603,8 @@ mod wire_forms {
 
     /// J — Value→Event is a hard error: a held scalar (a gate, a knob echo) is not a note stream, and
     /// wiring one into a vocab Event input (`voicer.notes`) must be rejected, not silently latched.
-    /// The sink is `Port::note` — a *vocab* Event, not the `Arg` pass-through — so the issue-#141
-    /// passthrough exception must not swallow this wire.
+    /// The sink is `Port::note` — a *vocab* Event, not the `Arg` pass-through — so the pass-through
+    /// exception must not swallow this wire.
     #[test]
     fn value_into_event_input_is_a_hard_error() {
         match wire(value("o"), event("i")).err() {
@@ -2834,7 +2833,7 @@ mod transplant_tests {
 
     /// A mispaired, out-of-bounds table trips the bounds guard in debug builds — the one thing the
     /// (bounds-only) `debug_assert!` can catch. (A wrong-but-in-bounds pairing is not caught; a
-    /// per-pair type check is the deferred follow-up, #495.)
+    /// per-pair type check is the deferred follow-up.)
     #[test]
     #[should_panic(expected = "out of range")]
     #[cfg(debug_assertions)]

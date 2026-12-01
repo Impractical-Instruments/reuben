@@ -30,7 +30,7 @@ before. The profile only changes behavior where you say so.
   },
 
   // Input device selection + channel map, applied when the played instrument binds input
-  // channels (P5, #182) — an instrument without input pipes never opens an input device.
+  // channels — an instrument without input pipes never opens an input device.
   "input": {
     "device": "Scarlett",
     "map": { "0": 0, "1": 1 }   // device channel -> logical channel (the reverse direction)
@@ -75,8 +75,7 @@ therefore always selects that device, even when another device's name contains i
 
 ## Input mapping, applied by the input stream
 
-`input.device`/`input.map` are applied by the input stream (P5,
-[#182](https://github.com/Impractical-Instruments/reuben/issues/182)), which opens **only when
+`input.device`/`input.map` are applied by the input stream, which opens **only when
 the played instrument binds input channels** — an instrument without input pipes never touches
 an input device. `input.map` runs device→logical (the reverse direction of `output.map`), and
 the same warn+degrade policy applies at stream startup: out-of-range pairs are dropped with a
