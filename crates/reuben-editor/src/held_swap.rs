@@ -65,7 +65,11 @@ impl HeldSwaps {
     /// The decision to start the engine with.
     pub fn swap_hold(&self) -> SwapHold {
         let held = self.clone();
-        SwapHold::new(move |path| held.hold(Path::new(path)))
+        let open = self.clone();
+        SwapHold::new(
+            move |path| held.hold(Path::new(path)),
+            move || open.state().open.is_some(),
+        )
     }
 
     /// `top` is the open instrument now. A prompt for that same file has nothing left to ask.
@@ -79,9 +83,11 @@ impl HeldSwaps {
     }
 
     /// Nothing is open now, as after an open the server refused with nothing open before it: no
-    /// open is held.
+    /// open is held, and a prompt asked against the instrument that closed is dropped.
     pub fn closed(&self) {
-        self.state().open = None;
+        let mut state = self.state();
+        state.open = None;
+        state.pending = None;
     }
 
     /// The open the user is being asked about, if any.
@@ -380,6 +386,46 @@ mod tests {
             assert_eq!(editor.mcp_opens(&groovebox).held, None);
             editor.engine.shutdown();
         });
+    }
+
+    #[test]
+    fn a_close_from_another_client_is_refused_while_an_instrument_is_open() {
+        within(HANG_SECS, || {
+            let mut editor = Editor::open("held_close_refused", "acid-techno.json");
+            let acid = editor.spelled("acid-techno.json");
+            match editor.link.channel().close(None) {
+                Ok(reuben_api::engine::SwapOutcome::Refused(message)) => assert_eq!(
+                    message,
+                    "the instrument is open in an editor; its user closes it there"
+                ),
+                other => panic!("expected a refusal, got {other:?}"),
+            }
+            assert_eq!(editor.playing(), acid);
+            editor.engine.shutdown();
+        });
+    }
+
+    #[test]
+    fn a_close_from_another_client_is_not_refused_once_nothing_is_open() {
+        within(HANG_SECS, || {
+            let mut editor = Editor::open("held_close_nothing_open", "acid-techno.json");
+            editor.held.closed();
+            match editor.link.channel().close(None) {
+                Ok(reuben_api::engine::SwapOutcome::Installed(report)) => assert!(report.report.ok),
+                other => panic!("expected the close to run, got {other:?}"),
+            }
+            editor.engine.shutdown();
+        });
+    }
+
+    #[test]
+    fn closing_clears_a_held_open_prompt() {
+        let held = HeldSwaps::new(|| {});
+        held.opened(Path::new("/lib/a.json"));
+        assert!(held.hold(Path::new("/lib/b.json")));
+        assert!(held.pending().is_some());
+        held.closed();
+        assert_eq!(held.pending(), None);
     }
 
     #[test]

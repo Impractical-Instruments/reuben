@@ -281,13 +281,15 @@ impl Channel {
     }
 
     /// Unload the open instrument and play nothing, leaving nothing open. An optional `expect`
-    /// content-hash guard rejects the close on mismatch.
+    /// content-hash guard rejects the close on mismatch, and a host whose user is working on the
+    /// instrument can refuse it ([`SwapOutcome::Refused`]).
     pub fn close(&self, expect: Option<String>) -> Result<SwapOutcome, ChannelError> {
         match self.exchange_with(&Request::Close { expect }, self.work_read_timeout)? {
             Response::SwapReport(report) => Ok(SwapOutcome::Installed(report)),
             Response::Conflict(conflict) => Ok(SwapOutcome::Conflict(conflict)),
+            Response::Refused { message } => Ok(SwapOutcome::Refused(message)),
             Response::Error { message } => Err(ChannelError::Channel(message)),
-            other => Err(unexpected("close", "swap_report/conflict", &other)),
+            other => Err(unexpected("close", "swap_report/conflict/refused", &other)),
         }
     }
 
