@@ -204,9 +204,9 @@ The deterministic tier of the eval harness: each task's **reference solution** (
 | `intent_word` | fixed grounding | 33,638 | ±0.0% | **+79.2%** | 2026-07-28 |
 | `nudge` | grounding tokens | 19,324 | ±0.0% | **+207.6%** | 2026-07-22 |
 | `nudge` | fixed grounding | 17,808 | ±0.0% | **+273.6%** | 2026-07-22 |
-| `repair` | grounding tokens | 33,987 | ±0.0% | **+604.8%** | 2026-07-22 |
+| `repair` | grounding tokens | 33,989 | ±0.0% | **+604.9%** | 2026-07-22 |
 | `repair` | fixed grounding | 33,638 | ±0.0% | **+605.6%** | 2026-07-22 |
-| `repair_and_note` | grounding tokens | 34,062 | ±0.0% | **+58.9%** | 2026-11-19 |
+| `repair_and_note` | grounding tokens | 34,064 | ±0.0% | **+58.9%** | 2026-11-19 |
 | `repair_and_note` | fixed grounding | 33,638 | ±0.0% | **+59.1%** | 2026-11-19 |
 | `tweak` | grounding tokens | 33,795 | ±0.0% | **+607.0%** | 2026-07-22 |
 | `tweak` | fixed grounding | 33,638 | ±0.0% | **+605.6%** | 2026-07-22 |
