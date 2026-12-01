@@ -164,6 +164,18 @@ pub fn call_scoped<R: Resources>(
     store: &DocumentHistory<R>,
     scope: Option<Scope<'_>>,
 ) -> Result<Called, Refusal> {
+    call_across(tool, args, store, scope, false)
+}
+
+/// [`call_scoped`], where `across_roots` makes a `copy_instrument` one between two library roots
+/// the store searches in order, which need not keep the copy beside the original.
+pub(crate) fn call_across<R: Resources>(
+    tool: &str,
+    args: Value,
+    store: &DocumentHistory<R>,
+    scope: Option<Scope<'_>>,
+    across_roots: bool,
+) -> Result<Called, Refusal> {
     let history: &dyn Resources = store;
     let scoped = scope.map(|scope| ScopedTo {
         store: history,
@@ -230,7 +242,10 @@ pub fn call_scoped<R: Resources>(
             |a| CallKind::Create {
                 source: a.to.clone(),
             },
-            |a| copy_instrument(a, res),
+            |a| match across_roots {
+                true => copy_instrument_rooted(a, res),
+                false => copy_instrument(a, res),
+            },
         ),
         "restore_instrument" => run::<RestoreInstrument, _>(
             args,

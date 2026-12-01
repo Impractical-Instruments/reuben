@@ -57,12 +57,21 @@ fn instrument(scratch: &Scratch) -> PathBuf {
 /// The editor open on `top`, with an embedded headless engine playing it that binds no port:
 /// `main`'s construction, repeated with test stand-ins.
 fn editor(top: &Path, config: &TempConfig) -> Editor {
+    editor_with(top, config, |config| config)
+}
+
+/// [`editor`], its engine started on the config `adjust` makes of the plain one.
+fn editor_with(
+    top: &Path,
+    config: &TempConfig,
+    adjust: impl FnOnce(EngineConfig) -> EngineConfig,
+) -> Editor {
     let engine = Engine::start_with(
-        EngineConfig {
+        adjust(EngineConfig {
             engine_addr: None,
             osc_in: None,
             ..EngineConfig::new(Instrument::Path(top.to_path_buf()))
-        },
+        }),
         reuben_native::engine::start_headless,
     );
     let session = Session::open(&top.display().to_string(), &|| engine.channel());
@@ -1256,6 +1265,61 @@ fn an_open_by_another_client_reopens_the_embedded_session_on_it() {
         });
         let editor = harness.state();
         assert_eq!(editor.canvas.instrument(), Some(name.as_str()));
+        harness.state_mut().engine.shutdown();
+    });
+}
+
+/// Another client's edit to the open built-in moves what plays to its copy in the user library, and
+/// the editor follows it there, so its own next edit lands on the copy rather than being turned
+/// away by the `expect` guard of a document it no longer has open.
+#[test]
+fn an_edit_by_another_client_that_copies_the_open_built_in_is_followed() {
+    use reuben_agent_tools::names;
+    use reuben_api::authoring::{SetInstrumentDescription, SetInstrumentName};
+    use reuben_api::engine::call_tool;
+    use reuben_native::test_support::within;
+
+    let scratch = Scratch::new("ui_follows_builtin_copy");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let lib = top.parent().expect("in the library").to_path_buf();
+    let user = scratch.path("user");
+    let copy = user.join("ui.json").display().to_string();
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let built_in = Some(lib.clone());
+        let mut harness = harness(editor_with(&top, &config, |config| EngineConfig {
+            instrument_root: Some(user.clone()),
+            builtin_root: built_in,
+            ..config
+        }));
+        let channel = harness.state().engine.channel().expect("the engine runs");
+        let renamed = SetInstrumentName {
+            source: top.display().to_string(),
+            name: "elsewhere".to_string(),
+            expect: None,
+        };
+        let answer = call_tool(names::SET_INSTRUMENT_NAME, &renamed, &channel).expect("ran");
+        assert_eq!(answer.output["written"], true, "{}", answer.output);
+        step_until(&mut harness, "followed the copy", |editor| {
+            editor.session.as_ref().is_some_and(|s| s.top() == copy)
+        });
+
+        let editor = harness.state_mut();
+        let session = editor.session.as_mut().expect("a session");
+        let engine = &editor.engine;
+        let source = copy.clone();
+        let edited = crate::edit::write(session, &|| engine.channel(), &source, |expect| {
+            crate::edit::Verb::of(
+                names::SET_INSTRUMENT_DESCRIPTION,
+                &SetInstrumentDescription {
+                    source: source.clone(),
+                    description: Some("mine".to_string()),
+                    expect,
+                },
+            )
+        })
+        .expect("the verb ran");
+        assert!(edited.written, "{:?}", edited.report);
         harness.state_mut().engine.shutdown();
     });
 }

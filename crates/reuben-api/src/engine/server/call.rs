@@ -153,14 +153,15 @@ pub(super) fn handle_call(state: &ChannelState, tool: &str, args: Value) -> Resp
         Ok(moved) => moved,
         Err(stop) => return stop.into(),
     };
+    let across_roots = copy_on_edit::copies_across_roots(state, tool, &args, &moved);
     // Each round copies at least one more document, so a verb whose writes a copy cannot redirect
     // is refused after a few.
     for _ in 0..MAX_COPY_ROUNDS {
-        match run(state, &mut coordinator, tool, args.clone()) {
-            Ran::Answered(answer) => return moved.settle(state, answer),
+        match run(state, &mut coordinator, tool, args.clone(), across_roots) {
+            Ran::Answered(answer) => return moved.settle(state, &coordinator, answer),
             Ran::WritesBuiltin(sources) => {
                 if let Err(stop) = copy_on_edit::copy_written(state, &sources, &mut moved) {
-                    return moved.settle(state, stop.into());
+                    return moved.settle(state, &coordinator, stop.into());
                 }
             }
         }
@@ -170,7 +171,7 @@ pub(super) fn handle_call(state: &ChannelState, tool: &str, args: Value) -> Resp
                   nothing was written"
             .to_string(),
     };
-    moved.settle(state, refused)
+    moved.settle(state, &coordinator, refused)
 }
 
 /// How many times [`handle_call`] copies what a verb tried to write in the built-in library and
@@ -184,9 +185,15 @@ enum Ran {
     WritesBuiltin(Vec<String>),
 }
 
-fn run(state: &ChannelState, coordinator: &mut Coordinator, tool: &str, args: Value) -> Ran {
+fn run(
+    state: &ChannelState,
+    coordinator: &mut Coordinator,
+    tool: &str,
+    args: Value,
+    across_roots: bool,
+) -> Ran {
     let mut builtin = Vec::new();
-    let answer = run_answer(state, coordinator, tool, args, &mut builtin);
+    let answer = run_answer(state, coordinator, tool, args, across_roots, &mut builtin);
     if builtin.is_empty() {
         Ran::Answered(answer)
     } else {
@@ -201,6 +208,7 @@ fn run_answer(
     coordinator: &mut Coordinator,
     tool: &str,
     args: Value,
+    across_roots: bool,
     builtin: &mut Vec<String>,
 ) -> Response {
     let named = resolved_names(state, tool, &args);
@@ -243,7 +251,7 @@ fn run_answer(
         output,
         summary,
         kind,
-    } = match authoring::call_scoped(tool, args, &*state.store, scope) {
+    } = match authoring::call_across(tool, args, &*state.store, scope, across_roots) {
         Ok(called) => called,
         Err(refusal) => {
             staged.discard();

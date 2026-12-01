@@ -190,6 +190,13 @@ impl<S: Resources> Resources for Staged<S> {
         Ok(())
     }
 
+    /// Drops a pending write to `source` and removes what the inner store holds there.
+    fn remove_text(&self, source: &str) -> Result<(), ResolveError> {
+        let key = self.key(source);
+        lock(&self.shared.pending).remove(&key);
+        self.shared.inner.remove_text(&key)
+    }
+
     fn create_text(&self, source: &str, text: &str) -> Result<Created, ResolveError> {
         let key = self.key(source);
         let pending = lock(&self.shared.pending).contains_key(&key);

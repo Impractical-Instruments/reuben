@@ -58,14 +58,16 @@ directories that engine offers: its library (`reuben play --instrument-root <dir
 directory of the instrument it plays (`reuben play <file>`). The built-in library beside the binary
 is offered too, but never created in.
 
-**Built-in instruments are never written.** An edit to one, or to a document it nests, first
-copies it to the same path in the user library, with the open instrument and every built-in
-between the two and their surface docs; the edit lands on the copy, which then plays. The answer
-lists each move under `moved` (`from`, `to`): name the `to` path from then on. An undo right after
-restores the built-in's content into the copy, and a `new_instrument` aimed at the built-in library
-lands in the user library. A reference from a document in directory `d` resolves beside it first,
-then in `d` under the user library, then in `d` under the built-in one, then at the top of each,
-so a copy still finds every built-in it did not shadow. Delete the copy to get the built-in back.
+**Built-in instruments are never written.** An edit to one, or to a document it nests, first copies
+it to the same path in the user library, with the open instrument and every built-in on a route
+between the two, and their surface docs; the edit lands on the copy, which then plays. The answer
+lists each move under `moved` (`from`, `to`, and `created` for a document that was new rather than
+copied): name the `to` path from then on. An edit that is refused leaves no copy. An undo right
+after restores the built-in's content into the copy, and a `new_instrument` aimed at the built-in
+library lands in the user library. A reference from a document in directory `d` resolves beside it
+first, then in `d` under the user library, then in `d` under the built-in one, then at the top of
+each, so a copy still finds every built-in it did not shadow. Delete the copy to get the built-in
+back.
 
 Why the steps are what they are:
 

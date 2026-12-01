@@ -253,6 +253,22 @@ fn an_edit_that_moved_a_built_in_says_where_later_edits_go() {
 }
 
 #[test]
+fn a_document_created_outside_the_built_in_library_is_not_called_a_copy() {
+    use reuben_agent_tools::guidance::guide_edit;
+    let mut answer = Answer {
+        output: json!({ "written": true,
+                        "moved": [{ "from": "/lib/new.json", "to": "/user/new.json",
+                                    "created": true }] }),
+        summary: "written".to_string(),
+    };
+    guide_edit(&mut answer);
+    let told = "The built-in library is read-only, so this was created at /user/new.json; later \
+                edits go there.";
+    assert_eq!(answer.output["notes"], json!([told]));
+    assert_eq!(answer.summary, format!("written — {told}"));
+}
+
+#[test]
 fn a_set_refused_for_moving_a_control_is_told_to_leave_its_place_out() {
     use reuben_api::authoring::LAYOUT_IS_NOT_SET;
     let told = guide_message(&format!(

@@ -309,6 +309,18 @@ pub fn copy_instrument(
     })
 }
 
+/// [`copy_instrument`] between two library roots the store searches in order, so the copy need not
+/// sit beside the original: each relative reference it does not shadow still resolves where the
+/// original's does.
+pub(crate) fn copy_instrument_rooted(
+    args: &CopyInstrument,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    run_edit(&args.to, &None, resources, |to, reg, res| {
+        core_edit::copy_instrument_rooted(&args.from, to, reg, res)
+    })
+}
+
 /// Rename the instrument (its top-level `instrument` name).
 pub fn set_instrument_name(
     args: &SetInstrumentName,

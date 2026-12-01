@@ -203,15 +203,29 @@ fn copied_to(to: &str) -> String {
     format!("This built-in was copied to {to}; later edits go there.")
 }
 
+/// Where a document a verb created landed, having been aimed at the built-in library, which is
+/// never written.
+fn created_at(to: &str) -> String {
+    format!("The built-in library is read-only, so this was created at {to}; later edits go there.")
+}
+
 /// A document verb's answer, whose rejected edit may say there was nothing open to edit: the
-/// advice goes onto each error of its report. An edit that moved a built-in to its copy says where
-/// later edits go, in its notes and its summary.
+/// advice goes onto each error of its report. An edit that moved a built-in to its copy, or created
+/// in the user library a document aimed at the built-in one, says where later edits go, in its
+/// notes and its summary.
 pub fn guide_edit(answer: &mut Answer<serde_json::Value>) {
     let copies: Vec<String> = (answer.output.get("moved"))
         .and_then(serde_json::Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|pair| pair.get("to")?.as_str().map(copied_to))
+        .filter_map(|pair| {
+            let to = pair.get("to")?.as_str()?;
+            let created = pair.get("created").and_then(serde_json::Value::as_bool);
+            Some(match created {
+                Some(true) => created_at(to),
+                _ => copied_to(to),
+            })
+        })
         .collect();
     for told in copies {
         if let Some(notes) = answer.output.as_object_mut().map(|fields| {

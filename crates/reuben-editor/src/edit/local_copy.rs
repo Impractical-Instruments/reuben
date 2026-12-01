@@ -12,7 +12,7 @@ use reuben_agent_tools::names;
 use reuben_api::authoring::{CopyInstrument, EditResult, Refusal, SetInstrumentResource};
 use reuben_api::engine::{Channel, ListWhat};
 
-use super::{call, write, Verb};
+use super::{call_moving, write, Verb};
 use crate::feedback::Feedback;
 use crate::names::lexical;
 use crate::session::Session;
@@ -70,11 +70,21 @@ pub fn make(session: &mut Session, channel: &dyn Fn() -> Option<Channel>) -> Opt
             from: crumb.source.clone(),
             to: to.to_string(),
         };
-        call(channel, Verb::of(names::COPY_INSTRUMENT, &verb))
+        call_moving(channel, Verb::of(names::COPY_INSTRUMENT, &verb))
     });
     let Some((to, copied)) = copied else {
         refuse(session, &crumb.source, "no free name beside it for a copy");
         return None;
+    };
+    // A copy of a built-in lands in the user library, never beside its original.
+    let (to, copied) = match copied {
+        Ok((edit, moved)) => {
+            let landed = (moved.into_iter())
+                .find(|(from, _)| *from == to)
+                .map_or(to, |(_, landed)| landed);
+            (landed, Ok(edit))
+        }
+        Err(refusal) => (to, Err(refusal)),
     };
     if let Some(feedback) = Feedback::of(&to, None, &copied) {
         *session.feedback_mut() = Some(feedback);
@@ -202,7 +212,7 @@ mod tests {
     use reuben_native::test_support::within;
 
     use super::*;
-    use crate::edit::restore;
+    use crate::edit::{call, restore};
     use crate::session::test_support::Rig;
     use crate::session::{Direction, Status};
 
@@ -402,6 +412,38 @@ mod tests {
 
     /// Undo takes back the repoint, not the copy: the entry names the original again and the copy
     /// is left on disk. Redo points it at the copy again.
+    #[test]
+    fn a_local_copy_of_a_built_in_voice_lands_in_the_user_library() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::builtin("local_copy_builtin", "acid-techno.json");
+            rig.session
+                .enter("/kick_v")
+                .expect("/kick_v voices kick-voice");
+            let original = rig.lib.join("voices").join("kick-voice.json");
+            let before = std::fs::read(&original).unwrap();
+            let top_before = std::fs::read(&rig.top).unwrap();
+
+            let channel = rig.channel_source();
+            let copy = make(&mut rig.session, &channel).expect("the copy is made");
+            assert_eq!(rig.session.feedback(), None);
+            let user = rig.lib.parent().unwrap().join("user");
+            let copy_path = user.join("voices").join("kick-voice-acid-techno.json");
+            assert_eq!(copy, copy_path.display().to_string());
+            assert!(
+                crate::session::test_support::names(&rig.session.viewed().source, &copy_path),
+                "the view is on the copy"
+            );
+            let top_copy = user.join("acid-techno.json");
+            assert_eq!(rig.session.top(), top_copy.display().to_string());
+            assert_eq!(
+                kick_entry(&rig, &top_copy),
+                "voices/kick-voice-acid-techno.json"
+            );
+            assert_eq!(std::fs::read(&original).unwrap(), before);
+            assert_eq!(std::fs::read(&rig.top).unwrap(), top_before);
+        });
+    }
+
     #[test]
     fn undo_puts_the_entry_back_and_leaves_the_copy_on_disk() {
         within(HANG_SECS, || {

@@ -1,6 +1,6 @@
 //! No document under the host's built-in library is ever written. A call that would write one
 //! first copies it to the same place under the user library, with the open instrument and every
-//! built-in document between the two, and their surface docs, and then runs against the copy; the
+//! built-in document on a route between the two, and their surface docs, and then runs against the copy; the
 //! session's open instrument moves to its copy, so what the edit changes is what plays.
 
 use alloc::collections::{BTreeMap, VecDeque};
@@ -16,10 +16,12 @@ use reuben_document::edit as core_edit;
 use serde_json::{json, Value};
 
 use crate::authoring::{self, ReadInstrument};
-use crate::resources::{Adapter, Anchored, Resources};
+use crate::resources::{Adapter, Anchored, Created, Resources};
 use crate::surface::SurfaceKind;
 
-use super::super::wire::{LibraryOrigin, Response};
+use reuben_document::coordinator::Coordinator;
+
+use super::super::wire::{Event, LibraryOrigin, Response};
 use super::call::NoSamples;
 use super::{read_tree, ChannelState, Poisoned, Tree};
 
@@ -51,11 +53,14 @@ impl From<Stop> for Response {
 /// The surface doc kinds a copy carries along.
 const SURFACES: [SurfaceKind; 2] = [SurfaceKind::Screen, SurfaceKind::Midi];
 
-/// What a call's redirect did: each `(built-in, copy)` pair the call's documents moved to, and, when
-/// the open instrument moved, what it was before, so a call that writes nothing can put it back.
+/// What a call's redirect did: each `(built-in, copy)` pair the call's documents moved to, which of
+/// them name a document the call creates rather than a copy, the files the redirect wrote, and,
+/// when the open instrument moved, what it was before, so a call that writes nothing can be undone.
 #[derive(Default)]
 pub(crate) struct Moved {
     pub moved: Vec<(String, String)>,
+    created: Vec<String>,
+    made: Vec<String>,
     previous: Option<(Option<String>, Tree)>,
 }
 
@@ -66,11 +71,19 @@ impl Moved {
         }
     }
 
-    /// `answer` with the moves in its output when the call wrote, under `moved`. A call that wrote
-    /// nothing puts the open instrument back where it was; a copy already made stays, and the next
-    /// edit lands on it.
-    pub(crate) fn settle(self, state: &ChannelState, answer: Response) -> Response {
-        if self.moved.is_empty() {
+    /// `answer` with the moves in its output when the call wrote, under `moved`; a move to a
+    /// document the call created is marked `created`. When the open instrument moved,
+    /// subscribers hear it as [`Event::Opened`] of the copy.
+    ///
+    /// A call that wrote nothing removes every copy it made and puts the open instrument back where
+    /// it was, so a refused edit leaves no copy to shadow its built-in.
+    pub(crate) fn settle(
+        self,
+        state: &ChannelState,
+        coordinator: &Coordinator,
+        answer: Response,
+    ) -> Response {
+        if self.moved.is_empty() && self.made.is_empty() {
             return answer;
         }
         match answer {
@@ -79,15 +92,29 @@ impl Moved {
                 summary,
             } if output.get("written") == Some(&Value::Bool(true)) => {
                 if let Value::Object(fields) = &mut output {
-                    let moved = self
-                        .moved
-                        .iter()
-                        .map(|(from, to)| json!({"from": from, "to": to}));
+                    let moved =
+                        self.moved
+                            .iter()
+                            .map(|(from, to)| match self.created.contains(from) {
+                                true => json!({"from": from, "to": to, "created": true}),
+                                false => json!({"from": from, "to": to}),
+                            });
                     fields.insert("moved".to_string(), Value::Array(moved.collect()));
+                }
+                if self.previous.is_some() {
+                    let name = match state.installed_source() {
+                        Ok(source) => source.clone().unwrap_or_default(),
+                        Err(poisoned) => return poisoned.into(),
+                    };
+                    state.events.publish(Event::Opened {
+                        name,
+                        hash: state.playing_hash(coordinator),
+                    });
                 }
                 Response::Called { output, summary }
             }
             answer => {
+                remove_made(state, &self.made);
                 if let Some((source, tree)) = self.previous {
                     let restored = state
                         .installed_source()
@@ -103,17 +130,30 @@ impl Moved {
     }
 }
 
-/// The host's two libraries, as the store spells a source.
+/// Remove the files a redirect wrote, last first. One that will not go is left: it holds what its
+/// built-in holds, and the next edit lands on it.
+fn remove_made(state: &ChannelState, made: &[String]) {
+    for source in made.iter().rev() {
+        let _ = state.store.remove_text(source);
+    }
+}
+
+/// The host's two libraries: the user library as the store spells a source, and the built-in one
+/// as a real path, so that no spelling of a built-in (a symlink, a `\\?\` prefix, another case on a
+/// volume that ignores it) passes for a writable document.
 struct Libraries {
     builtin: PathBuf,
+    surfaces: Option<PathBuf>,
     user: Option<PathBuf>,
 }
 
 impl Libraries {
     /// `None` when the host has no built-in library, which leaves every document writable.
     fn of(state: &ChannelState) -> Option<Self> {
+        let builtin = real(Path::new(&state.host.builtin_root()?));
         Some(Self {
-            builtin: PathBuf::from(state.host.builtin_root()?),
+            surfaces: builtin.parent().map(|parent| parent.join(SURFACES_DIR)),
+            builtin,
             user: state.host.user_root().map(PathBuf::from),
         })
     }
@@ -124,10 +164,10 @@ impl Libraries {
     /// user library. Either way the search that found a surface doc beside the original finds its
     /// copy beside the copy.
     fn copy_of(&self, source: &str) -> Option<Result<String, Stop>> {
-        let source = Path::new(source);
+        let source = real(Path::new(source));
         let (relative, in_surfaces) = match source.strip_prefix(&self.builtin) {
             Ok(relative) => (relative, false),
-            Err(_) => (source.strip_prefix(self.builtin_surfaces()?).ok()?, true),
+            Err(_) => (source.strip_prefix(self.surfaces.as_ref()?).ok()?, true),
         };
         let Some(user) = &self.user else {
             return Some(Err(Stop::Refused(BUILTIN_READ_ONLY.to_string())));
@@ -139,16 +179,27 @@ impl Libraries {
         Some(Ok(base.join(relative).display().to_string()))
     }
 
-    fn builtin_surfaces(&self) -> Option<PathBuf> {
-        Some(self.builtin.parent()?.join(SURFACES_DIR))
-    }
-
     /// Whether `source` is built-in, and so never written.
     fn holds(&self, source: &str) -> bool {
-        let source = Path::new(source);
+        let source = real(Path::new(source));
         source.starts_with(&self.builtin)
-            || (self.builtin_surfaces()).is_some_and(|surfaces| source.starts_with(surfaces))
+            || (self.surfaces.as_ref()).is_some_and(|surfaces| source.starts_with(surfaces))
     }
+}
+
+/// `path` with its longest existing ancestor resolved to the real path the filesystem knows it by,
+/// and the rest, which does not exist yet, kept as spelled. `path` itself where nothing of it
+/// resolves, as in a store that is no filesystem.
+fn real(path: &Path) -> PathBuf {
+    for ancestor in path.ancestors() {
+        if let Ok(resolved) = std::fs::canonicalize(ancestor) {
+            return match path.strip_prefix(ancestor) {
+                Ok(rest) if !rest.as_os_str().is_empty() => resolved.join(rest),
+                _ => resolved,
+            };
+        }
+    }
+    path.to_path_buf()
 }
 
 /// The directory beside a library that holds its documents' surface docs.
@@ -174,8 +225,8 @@ fn written_keys(tool: &str) -> &'static [&'static str] {
 /// Point each document `tool` writes that is under the built-in library at its copy under the user
 /// library, copying what must be copied first. Runs under the Coordinator lock, before the verb.
 ///
-/// A document that exists is copied with the open instrument and every built-in document on the
-/// reference path between them, unless a copy is already there, which wins. One that does not exist
+/// A document that exists is copied with the open instrument and every built-in document on any
+/// route of references between them, unless a copy is already there, which wins. One that does not exist
 /// is one the verb creates, and is pointed at the user library with nothing copied. A built-in
 /// document the open instrument does not reach is left as it is named, so the verb's own refusal of
 /// an edit outside the open instrument answers for it.
@@ -203,12 +254,32 @@ pub(crate) fn redirect(state: &ChannelState, tool: &str, args: &mut Value) -> Re
                 None => continue,
             }
         } else {
+            moved.created.push(source.clone());
             moved.note(source, copy.clone());
             copy
         };
         args[*key] = Value::String(to);
     }
     Ok(moved)
+}
+
+/// Whether `tool` is a copy between the two libraries: one from a built-in, or one the redirect
+/// sent into the user library, which then cannot sit beside its original.
+pub(crate) fn copies_across_roots(
+    state: &ChannelState,
+    tool: &str,
+    args: &Value,
+    moved: &Moved,
+) -> bool {
+    if tool != "copy_instrument" {
+        return false;
+    }
+    let Some(libraries) = Libraries::of(state) else {
+        return false;
+    };
+    let from = (args.get("from").and_then(Value::as_str))
+        .is_some_and(|from| libraries.holds(&state.store.canonical(from, None)));
+    from || !moved.moved.is_empty()
 }
 
 /// Copy the built-in documents `sources`, which a verb tried to write though its arguments did not
@@ -278,7 +349,7 @@ fn copy_into_user(
         .find(|kind| state.store.surface_source(&top, *kind).as_deref() == Some(target));
     let path = match surface {
         Some(_) => vec![top.clone()],
-        None => match reference_path(state, &top, target) {
+        None => match routes(state, &top, target) {
             Some(path) => path,
             None => return Ok(None),
         },
@@ -290,7 +361,7 @@ fn copy_into_user(
         };
         copies.push((document.clone(), copy?));
     }
-    stage_copies(state, libraries, &copies)?;
+    stage_copies(state, libraries, &copies, moved)?;
     if let Some(user_top) = (copies.iter())
         .find(|(document, _)| *document == top)
         .map(|(_, copy)| copy.clone())
@@ -320,14 +391,15 @@ fn copy_into_user(
     Ok(to)
 }
 
-/// The documents from `top` to `target` along their references, both included, or `None` when
-/// `top` does not reach `target`.
-fn reference_path(state: &ChannelState, top: &str, target: &str) -> Option<Vec<String>> {
+/// Every document of the tree `top` reaches from which `target` can be reached, `top` and `target`
+/// included, `top` first: each one whose copy must read the copy of the next, whatever route the
+/// load takes. `None` when `top` does not reach `target`.
+fn routes(state: &ChannelState, top: &str, target: &str) -> Option<Vec<String>> {
     let store = NoSamples(&*state.store);
-    let mut parent: BTreeMap<String, String> = BTreeMap::new();
+    let mut order = vec![top.to_string()];
+    let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut queue = VecDeque::from([top.to_string()]);
-    let mut found = top == target;
-    while let Some(document) = queue.pop_front().filter(|_| !found) {
+    while let Some(document) = queue.pop_front() {
         let anchored = Anchored {
             store: &store,
             referrer: document.clone(),
@@ -341,35 +413,44 @@ fn reference_path(state: &ChannelState, top: &str, target: &str) -> Option<Vec<S
         let Ok(read) = read else {
             continue;
         };
-        for entry in read.output.resources {
-            if entry.canonical == top || parent.contains_key(&entry.canonical) {
-                continue;
+        let references: Vec<String> = (read.output.resources.into_iter())
+            .map(|entry| entry.canonical)
+            .collect();
+        for reference in &references {
+            if !order.contains(reference) {
+                order.push(reference.clone());
+                queue.push_back(reference.clone());
             }
-            parent.insert(entry.canonical.clone(), document.clone());
-            if entry.canonical == target {
-                found = true;
-                break;
-            }
-            queue.push_back(entry.canonical);
         }
+        children.insert(document, references);
     }
-    if !found {
+    if !order.iter().any(|document| document == target) {
         return None;
     }
-    let mut path = vec![target.to_string()];
-    while let Some(up) = parent.get(path.last()?) {
-        path.push(up.clone());
+    // Grown until no document outside it references one inside it.
+    let mut reaching = vec![target.to_string()];
+    loop {
+        let more: Vec<String> = (children.iter())
+            .filter(|(document, _)| !reaching.contains(document))
+            .filter(|(_, references)| references.iter().any(|r| reaching.contains(r)))
+            .map(|(document, _)| document.clone())
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        reaching.extend(more);
     }
-    path.reverse();
-    Some(path)
+    Some(order.into_iter().filter(|d| reaching.contains(d)).collect())
 }
 
 /// Write each `(built-in, copy)` copy that is not already there, with the built-in's surface docs,
-/// as one commit. Nothing is written when any of them fails.
+/// as one commit, and add what it wrote to `moved`. Nothing is left written when any of them fails:
+/// a commit that stops part-way removes what it had written.
 fn stage_copies(
     state: &ChannelState,
     libraries: &Libraries,
     copies: &[(String, String)],
+    moved: &mut Moved,
 ) -> Result<(), Stop> {
     let staged = state.store.inner();
     let resolver = Adapter(&*state.store);
@@ -378,12 +459,13 @@ fn stage_copies(
         staged.discard();
         Stop::Refused(step)
     };
+    let mut made = Vec::new();
     for (document, copy) in copies {
         if state.store.read_text(copy).is_ok() {
             continue;
         }
         match core_edit::copy_instrument_rooted(document, copy, &registry, &resolver) {
-            Ok(result) if result.written => {}
+            Ok(result) if result.written => made.push(state.store.canonical(copy, None)),
             Ok(result) => {
                 let why: Vec<String> = (result.report.errors.iter())
                     .map(|e| e.message.clone())
@@ -411,19 +493,26 @@ fn stage_copies(
             let Some(to) = libraries.copy_of(&surface).and_then(Result::ok) else {
                 continue;
             };
-            if let Err(e) = state.store.create_text(&to, &text) {
-                return Err(refuse(format!(
-                    "copying the built-in surface doc `{surface}` to `{to}` failed, so nothing \
-                     was written: {e}"
-                )));
+            match state.store.create_text(&to, &text) {
+                Ok(Created::Written) => made.push(state.store.canonical(&to, None)),
+                Ok(Created::Taken) => {}
+                Err(e) => {
+                    return Err(refuse(format!(
+                        "copying the built-in surface doc `{surface}` to `{to}` failed, so \
+                         nothing was written: {e}"
+                    )))
+                }
             }
         }
     }
-    staged.commit().map_err(|e| {
-        Stop::Refused(format!(
-            "copying a built-in into the user library failed: {e}"
-        ))
-    })
+    if let Err(e) = staged.commit() {
+        remove_made(state, &made);
+        return Err(Stop::Refused(format!(
+            "copying a built-in into the user library failed, so nothing was written: {e}"
+        )));
+    }
+    moved.made.extend(made);
+    Ok(())
 }
 
 /// Make `copy` the open instrument, as an open of it would name it, keeping what was open before in

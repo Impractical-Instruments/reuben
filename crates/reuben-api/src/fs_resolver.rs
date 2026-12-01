@@ -272,6 +272,12 @@ impl Resources for FsResolver {
         }
     }
 
+    fn remove_text(&self, source: &str) -> Result<(), ResolveError> {
+        let path = self.locate(source);
+        std::fs::remove_file(&path)
+            .map_err(|e| ResolveError::Write(format!("{}: {e}", path.display())))
+    }
+
     /// Canonical identity = the winning absolute path, lexically normalized. Sibling-first:
     /// resolve relative to the referencing document's directory (`referrer` is that document's
     /// canonical id; the top level uses `base_dir`). If nothing exists there, the

@@ -76,6 +76,13 @@ pub trait Resources {
         self.write_text(source, text).map(|()| Created::Written)
     }
 
+    /// Remove the document at `source`: only ever one this store was just asked to create, and
+    /// that nothing was then made from, so a write that went nowhere leaves nothing behind.
+    /// Defaults to refusing, so a read-only store stays read-only.
+    fn remove_text(&self, source: &str) -> Result<(), ResolveError> {
+        Err(ResolveError::Write(format!("read-only store: {source}")))
+    }
+
     /// The canonical identity of `source` — the key that decides whether two spellings are one
     /// resource, for the cycle guard and the per-load dedup caches. `referrer` is the canonical id
     /// of the document the reference appears in (`None` at the top level), so a nested child's own
@@ -304,6 +311,10 @@ impl<R: Resources + ?Sized> Resources for alloc::sync::Arc<R> {
         (**self).create_text(source, text)
     }
 
+    fn remove_text(&self, source: &str) -> Result<(), ResolveError> {
+        (**self).remove_text(source)
+    }
+
     fn canonical(&self, source: &str, referrer: Option<&str>) -> String {
         (**self).canonical(source, referrer)
     }
@@ -332,6 +343,10 @@ impl<R: Resources + ?Sized> Resources for alloc::boxed::Box<R> {
 
     fn create_text(&self, source: &str, text: &str) -> Result<Created, ResolveError> {
         (**self).create_text(source, text)
+    }
+
+    fn remove_text(&self, source: &str) -> Result<(), ResolveError> {
+        (**self).remove_text(source)
     }
 
     fn canonical(&self, source: &str, referrer: Option<&str>) -> String {

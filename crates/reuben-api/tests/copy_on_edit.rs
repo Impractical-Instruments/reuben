@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use reuben_api::authoring::{Diag, DocumentHistory, Resources};
 use reuben_api::engine::{
-    dispatch, ChannelState, DiagnosticsReport, DocumentSnapshot, EngineHost, IngressClosed,
+    dispatch, ChannelState, DiagnosticsReport, DocumentSnapshot, EngineHost, Event, IngressClosed,
     LibraryEntry, LibraryOrigin, PreparedMessage, Request, Response, SILENCE,
 };
 use reuben_api::render::{AudioConfig, RenderSlot};
@@ -436,7 +436,11 @@ fn new_instrument_aimed_at_builtin_lands_in_user_root() {
     );
     assert_eq!(output["written"], true, "{output}");
     let landed = dirs.user().join("fresh.json");
-    assert_eq!(output["moved"], moved(&[(&aimed, &landed)]));
+    assert_eq!(
+        output["moved"],
+        json!([{"from": name(&aimed), "to": name(&landed), "created": true}]),
+        "nothing was copied: the document is new"
+    );
     assert_eq!(read(&landed)["instrument"], "fresh");
     assert_eq!(dirs.release_bytes(), before);
 }
@@ -513,7 +517,12 @@ fn an_edit_that_writes_nothing_leaves_the_open_instrument_where_it_was() {
     );
     assert_eq!(dirs.release_bytes(), before);
 
-    // The copy made stays, and the next edit lands on it.
+    assert!(
+        !dirs.user().join("a.json").exists()
+            && !dirs.data().join("surfaces").join("a.midi.json").exists(),
+        "a call that wrote nothing leaves no copy to shadow the built-in"
+    );
+
     let output = s.call("set_instrument_name", set_name(&builtin, "mine"));
     assert_eq!(output["written"], true, "{output}");
     let copy = dirs.user().join("a.json");
@@ -649,5 +658,167 @@ fn an_undo_naming_the_builtins_surface_doc_lands_on_the_copied_one() {
     let map = dirs.data().join("surfaces").join("a.midi.json");
     assert_eq!(undone["moved"], moved(&[(&builtin_map, &map)]));
     assert_eq!(read(&map), serde_json::from_str::<Value>(A_MAP).unwrap());
+    assert_eq!(dirs.release_bytes(), before);
+}
+
+const SONG: &str = r#"{"format_version":3,"instrument":"song",
+    "resources":{"h":"voices/hat.json","o":"voices/open.json"},
+    "interface":{"outputs":{"out":{"from":"/o.out"}}},
+    "nodes":[{"type":"subpatch","address":"/h","patch":"h"},
+             {"type":"subpatch","address":"/o","patch":"o"}]}"#;
+
+/// Plays its sibling `hat.json`.
+const OPEN: &str = r#"{"format_version":3,"instrument":"open",
+    "resources":{"h":"hat.json"},
+    "interface":{"outputs":{"out":{"from":"/h.out"}}},
+    "nodes":[{"type":"subpatch","address":"/h","patch":"h"}]}"#;
+
+#[test]
+fn an_edit_reaches_the_child_by_every_route_from_the_open_instrument() {
+    let dirs = Dirs::new("two_routes");
+    write(&dirs.builtin().join("song.json"), SONG);
+    write(&dirs.builtin().join("voices/open.json"), OPEN);
+    let before = dirs.release_bytes();
+    let s = Served::released(&dirs);
+    let song = dirs.builtin().join("song.json");
+    let hat = dirs.builtin().join("voices").join("hat.json");
+    let open = dirs.builtin().join("voices").join("open.json");
+    s.open(&song);
+    let loud = s.peak();
+    assert!(loud > 0.3, "the built-in plays at half gain: {loud}");
+
+    let output = s.call(
+        "set_instrument_input",
+        json!({"source": name(&hat), "address": "/gain", "input": "b", "value": 0.1}),
+    );
+    assert_eq!(output["written"], true, "{output}");
+    let user = |path: &Path| dirs.user().join(path.strip_prefix(dirs.builtin()).unwrap());
+    let mut pairs: Vec<(String, String)> = (output["moved"].as_array().unwrap().iter())
+        .map(|m| {
+            (
+                m["from"].as_str().unwrap().to_string(),
+                m["to"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    pairs.sort();
+    let mut expected: Vec<(String, String)> = [&song, &hat, &open]
+        .into_iter()
+        .map(|p| (name(p), name(&user(p))))
+        .collect();
+    expected.sort();
+    assert_eq!(pairs, expected, "the route through `open` is copied too");
+    let quiet = s.peak();
+    assert!(
+        (quiet - loud / 5.0).abs() < 0.02,
+        "the edit is heard through the only route that plays: {loud} then {quiet}"
+    );
+    assert_eq!(dirs.release_bytes(), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_spelling_of_the_builtin_library_is_redirected() {
+    let dirs = Dirs::new("symlinked");
+    let before = dirs.release_bytes();
+    let link = dirs.0.join("link");
+    std::os::unix::fs::symlink(dirs.release(), &link).unwrap();
+    let s = Served::released(&dirs);
+    let via = link.join("instruments").join("a.json");
+    s.open(&via);
+    let output = s.call("set_instrument_name", set_name(&via, "mine"));
+    assert_eq!(output["written"], true, "{output}");
+    let copy = dirs.user().join("a.json");
+    assert_eq!(output["moved"], moved(&[(&via, &copy)]));
+    assert_eq!(read(&copy)["instrument"], "mine");
+    assert_eq!(
+        dirs.release_bytes(),
+        before,
+        "the built-in is never written"
+    );
+}
+
+#[test]
+fn encapsulating_into_the_builtin_library_lands_in_the_user_library() {
+    let dirs = Dirs::new("encapsulate");
+    let before = dirs.release_bytes();
+    let s = Served::released(&dirs);
+    let a = dirs.builtin().join("a.json");
+    s.open(&a);
+    let output = s.call(
+        "encapsulate_instrument_nodes",
+        json!({"source": name(&a), "nodes": ["/osc"],
+               "patch_source": name(&dirs.builtin().join("sub.json")),
+               "patch_name": "sub", "address": "/k"}),
+    );
+    assert_eq!(output["written"], true, "{output}");
+    assert!(dirs.user().join("sub.json").is_file());
+    assert!(dirs.user().join("a.json").is_file());
+    assert_eq!(dirs.release_bytes(), before);
+}
+
+#[test]
+fn a_second_subscriber_hears_the_open_instrument_move() {
+    let dirs = Dirs::new("opened_event");
+    let s = Served::released(&dirs);
+    let builtin = dirs.builtin().join("a.json");
+    s.open(&builtin);
+    let events = s.state.subscribe();
+    let output = s.call("set_instrument_name", set_name(&builtin, "mine"));
+    assert_eq!(output["written"], true, "{output}");
+    let copy = name(&dirs.user().join("a.json"));
+    let heard: Vec<Event> = events.try_iter().collect();
+    assert!(
+        heard.contains(&Event::Opened {
+            name: copy,
+            hash: output["hash"].as_str().unwrap().to_string(),
+        }),
+        "{heard:?}"
+    );
+}
+
+#[test]
+fn a_copy_that_fails_part_way_leaves_nothing_behind() {
+    let dirs = Dirs::new("part_way");
+    // A file where the user library's `surfaces/` would go: the map's copy cannot be written.
+    write(&dirs.data().join("surfaces"), "");
+    let before = dirs.release_bytes();
+    let s = Served::released(&dirs);
+    let builtin = dirs.builtin().join("a.json");
+    s.open(&builtin);
+    match s.answer("set_instrument_name", set_name(&builtin, "mine")) {
+        Response::Refused { .. } => {}
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert!(
+        !dirs.user().join("a.json").exists(),
+        "the copy written first is removed"
+    );
+    assert_eq!(
+        s.document().source.as_deref(),
+        Some(name(&builtin).as_str())
+    );
+    assert_eq!(dirs.release_bytes(), before);
+}
+
+#[test]
+fn a_local_copy_of_a_builtin_child_lands_beside_its_copy() {
+    let dirs = Dirs::new("local_copy");
+    let before = dirs.release_bytes();
+    let s = Served::released(&dirs);
+    s.open(&dirs.builtin().join("mic.json"));
+    let hat = dirs.builtin().join("voices").join("hat.json");
+    let aimed = dirs.builtin().join("voices").join("hat-mic.json");
+    let output = s.call(
+        "copy_instrument",
+        json!({"from": name(&hat), "to": name(&aimed)}),
+    );
+    assert_eq!(output["written"], true, "{output}");
+    let landed = dirs.user().join("voices").join("hat-mic.json");
+    assert_eq!(
+        output["moved"],
+        json!([{"from": name(&aimed), "to": name(&landed), "created": true}])
+    );
+    assert_eq!(read(&landed)["instrument"], "hat");
     assert_eq!(dirs.release_bytes(), before);
 }

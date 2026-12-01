@@ -74,7 +74,7 @@ pub fn call(channel: &dyn Fn() -> Option<Channel>, verb: Verb) -> Result<EditRes
 
 /// [`call`], and each `(from, to)` the server moved a built-in document to before it wrote: the
 /// built-in library is never written, so its documents are copied into the user library first.
-fn call_moving(
+pub(crate) fn call_moving(
     channel: &dyn Fn() -> Option<Channel>,
     verb: Verb,
 ) -> Result<(EditResult, Vec<(String, String)>), Refusal> {
