@@ -250,3 +250,99 @@ fn partial_main_routing_reads_custom() {
     );
     assert!(model.channels[1].custom);
 }
+
+/// `channels` new channels `/r1 …`, each summed into `/bus`'s `in_l`/`in_r` by route sums
+/// laid out as a chain: a root holding 15 leaves and `in16` from the next node, past 16 leaves.
+fn routed_into_bus(channels: usize) -> Value {
+    let mut doc = fixture("channel-route");
+    doc["nodes"][1]["inputs"] = json!({});
+    let nodes = doc["nodes"].as_array_mut().unwrap();
+    // `/a` keeps its place as the first leaf.
+    let senders: Vec<String> = std::iter::once("/a".to_string())
+        .chain((1..=channels).map(|i| format!("/r{i}")))
+        .collect();
+    for sender in senders.iter().skip(1) {
+        nodes.push(json!({ "type": "channel", "address": sender,
+                           "config": { "channels": 2.0 } }));
+    }
+    for (side, input) in [("post_l", "in_l"), ("post_r", "in_r")] {
+        let mut rest: &[String] = &senders;
+        let mut j = 0;
+        loop {
+            let last = rest.len() <= 16;
+            let here = if last { rest.len() } else { 15 };
+            let mut inputs = serde_json::Map::new();
+            for (i, s) in rest[..here].iter().enumerate() {
+                inputs.insert(
+                    format!("in{}", i + 1),
+                    json!({ "from": format!("{s}.{side}") }),
+                );
+            }
+            if !last {
+                inputs.insert(
+                    "in16".into(),
+                    json!({ "from": format!("/sum_bus_{input}_{}.out", j + 1) }),
+                );
+            }
+            nodes.push(
+                json!({ "type": "mix16", "address": format!("/sum_bus_{input}_{j}"),
+                               "inputs": inputs }),
+            );
+            if last {
+                break;
+            }
+            rest = &rest[here..];
+            j += 1;
+        }
+    }
+    nodes[1]["inputs"] = json!({ "in_l": { "from": "/sum_bus_in_l_0.out" },
+                                 "in_r": { "from": "/sum_bus_in_r_0.out" } });
+    doc
+}
+
+#[test]
+fn a_route_sum_reads_each_leaf_as_routed_to_its_target() {
+    let model = conforming(&routed_into_bus(1));
+    for channel in ["/a", "/r1"] {
+        assert_eq!(
+            *route(&model, channel, "main"),
+            RouteTarget::Channel("/bus".into())
+        );
+    }
+    assert_eq!(*route(&model, "/bus", "main"), RouteTarget::Main);
+}
+
+#[test]
+fn a_misnamed_route_sum_is_nonconformant() {
+    let doc = routed_into_bus(1)
+        .to_string()
+        .replace("/sum_bus_in_r_0", "/sum_bux_in_r_0");
+    only_at(&serde_json::from_str(&doc).unwrap(), "/sum_bux_in_r_0");
+
+    let mut doc = fixture("seed");
+    (doc["nodes"].as_array_mut().unwrap()).push(json!({ "type": "mix16", "address": "/sum_x_0" }));
+    only_at(&doc, "/sum_x_0");
+}
+
+#[test]
+fn a_route_sum_cascaded_past_sixteen_conforms() {
+    let doc = routed_into_bus(17);
+    assert!(doc.to_string().contains("/sum_bus_in_l_1"));
+    let model = conforming(&doc);
+    for i in 1..=17 {
+        assert_eq!(
+            *route(&model, &format!("/r{i}"), "main"),
+            RouteTarget::Channel("/bus".into())
+        );
+    }
+}
+
+#[test]
+fn a_route_sum_fed_by_anything_but_channel_audio_is_nonconformant() {
+    let mut doc = routed_into_bus(1);
+    let at = (doc["nodes"].as_array().unwrap().iter())
+        .position(|n| n["address"] == "/sum_bus_in_l_0")
+        .unwrap();
+    doc["nodes"][at]["inputs"]["in3"] = json!({ "from": "/a.main1" });
+    only_at(&doc, "/sum_bus_in_l_0.in3");
+}

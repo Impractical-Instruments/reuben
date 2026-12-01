@@ -741,9 +741,9 @@ Each mixer edit is one verb, written as one batch: one write, one Swap, one stat
 - `set_mixer_route` sends a channel's audio (`output: "main"`) to `"main"`, `"nowhere"`, or
   `{"channel": "/bus"}`, and any other output it has to a channel or nowhere. A channel's audio
   enters another channel's first audio input, and any other output enters its first input of the
-  same kind. A route into the channel itself, or one that would close a loop, is refused. So is a
-  second route into an input already fed: notes, values and text can't be summed, and neither is a
-  second audio route.
+  same kind. A route into the channel itself, or one that would close a loop, is refused. Several
+  channels' audio routed into one channel is summed there; a second route of notes, values or text
+  into an input already fed is refused, since those can't be summed.
 - `wire_mixer_ports` and `unwire_mixer_ports` wire any channel output to any channel input, written
   `<channel>.<port>`, when the limited routes do not say it.
 - `set_mixer_main_width` sets the number of main channels, 1 to 16. Every channel spreads across the
@@ -752,8 +752,10 @@ Each mixer edit is one verb, written as one batch: one write, one Swap, one stat
   input type) and feeds it into channel `to`. `remove_mixer_source` removes one.
 
 The summing is hidden: per main channel `k`, `mix16` nodes `/sum<k>_0`, `/sum<k>_1`, … chained
-through their `in16` past 16 channels, under a `mul_f32_signal` `/master<k>` that `master` scales.
-The mixer verbs keep it laid out, so a mixer is never edited by those names.
+through their `in16` past 16 channels, under a `mul_f32_signal` `/master<k>` that `master` scales;
+and per channel input more than one channel's audio is routed into, a route sum chained the same
+way, `/sum_<channel>_<input>_0`, `_1`, … (`/sum_bus_in_l_0` into `/bus`'s `in_l`). The mixer verbs
+keep it laid out, so a mixer is never edited by those names.
 
 To work on a mixer as an ordinary graph, `copy_instrument_to_editable` copies it to any directory
 instruments can be created in. Its screen and MIDI surfaces come along; its mixer surface does

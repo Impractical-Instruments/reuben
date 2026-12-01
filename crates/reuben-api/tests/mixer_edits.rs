@@ -528,3 +528,44 @@ fn copy_to_other_directory_rebases_resources() {
     );
     assert!(matches!(refused, Response::Refused { .. }), "{refused:?}");
 }
+
+#[test]
+fn a_second_audio_route_into_a_channel_sums_and_plays() {
+    let dir = Dir::new("route_sum");
+    let mut s = Served::mixer(&dir);
+    tones(&mut s, &dir, 2);
+    s.edit(&dir, "add_mixer_channel", json!({"address": "/bus"}));
+
+    for channel in ["/c1", "/c2"] {
+        s.edit(
+            &dir,
+            "set_mixer_route",
+            json!({"channel": channel, "output": "main", "to": {"channel": "/bus"}}),
+        );
+    }
+
+    let view = s.mixer_view(&dir);
+    for channel in ["/c1", "/c2"] {
+        assert_eq!(
+            route(&view, channel),
+            json!({"kind": "channel", "address": "/bus"}),
+            "{view}"
+        );
+    }
+    assert!(dir.read().contains("/sum_bus_in_l_0"));
+    // Both tones reach main through `/bus`: each pitch's bin is well above the other's absence.
+    let played = s.capture(32);
+    let left: Vec<f32> = played.iter().step_by(2).copied().collect();
+    let power = |freq: f32| {
+        let (mut re, mut im) = (0.0f32, 0.0f32);
+        for (n, x) in left.iter().enumerate() {
+            let phase = 2.0 * std::f32::consts::PI * freq * n as f32 / 48e3;
+            re += x * phase.cos();
+            im += x * phase.sin();
+        }
+        (re * re + im * im).sqrt() / left.len() as f32
+    };
+    for freq in [110.0, 220.0] {
+        assert!(power(freq) > 0.05, "{freq} Hz: {}", power(freq));
+    }
+}

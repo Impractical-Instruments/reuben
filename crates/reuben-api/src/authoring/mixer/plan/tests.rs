@@ -345,3 +345,138 @@ fn a_width_outside_one_to_sixteen_is_refused() {
         assert!(refusal.contains("1 to 16"), "{refusal}");
     }
 }
+
+fn nodes_named(store: &MemoryResolver, prefix: &str) -> Vec<String> {
+    (desk(store).read.nodes.iter())
+        .map(|n| n.address.clone())
+        .filter(|a| a.starts_with(prefix))
+        .collect()
+}
+
+#[test]
+fn two_channels_routed_to_one_input_are_summed_then_one_removed() {
+    let store = with_channels(3);
+    for from in ["/c1", "/c2"] {
+        planned(&store, |d| {
+            plan_set_route(d, from, "main", &MixerRouteTo::Channel("/c3".into()))
+        });
+    }
+    let model = desk(&store).model;
+    assert_eq!(route(&model, "/c1", "main"), to("/c3"));
+    assert_eq!(route(&model, "/c2", "main"), to("/c3"));
+    assert_eq!(
+        nodes_named(&store, "/sum_"),
+        ["/sum_c3_in_l_0", "/sum_c3_in_r_0"]
+    );
+
+    let model = planned(&store, |d| plan_remove_channel(d, "/c2"));
+    assert_eq!(route(&model, "/c1", "main"), to("/c3"));
+    assert!(
+        nodes_named(&store, "/sum_").is_empty(),
+        "one leaf left: wired straight"
+    );
+    assert_eq!(
+        desk(&store).wired("/c3", "in_l").as_deref(),
+        Some("/c1.post_l")
+    );
+}
+
+#[test]
+fn a_route_sum_keeping_no_leaf_is_dropped() {
+    let store = with_channels(3);
+    for from in ["/c1", "/c2"] {
+        planned(&store, |d| {
+            plan_set_route(d, from, "main", &MixerRouteTo::Channel("/c3".into()))
+        });
+    }
+    for from in ["/c1", "/c2"] {
+        planned(&store, |d| {
+            plan_set_route(d, from, "main", &MixerRouteTo::Main)
+        });
+    }
+    assert!(nodes_named(&store, "/sum_").is_empty());
+    assert_eq!(desk(&store).wired("/c3", "in_l"), None);
+}
+
+#[test]
+fn removing_the_target_of_a_route_sum_drops_the_sum() {
+    let store = with_channels(3);
+    for from in ["/c1", "/c2"] {
+        planned(&store, |d| {
+            plan_set_route(d, from, "main", &MixerRouteTo::Channel("/c3".into()))
+        });
+    }
+    let model = planned(&store, |d| plan_remove_channel(d, "/c3"));
+    assert_eq!(route(&model, "/c1", "main"), RouteTarget::Nowhere);
+    assert!(nodes_named(&store, "/sum_").is_empty());
+}
+
+#[test]
+fn seventeen_routes_into_one_input_cascade_the_route_sum() {
+    let store = with_channels(18);
+    for i in 1..=17 {
+        planned(&store, |d| {
+            plan_set_route(
+                d,
+                &format!("/c{i}"),
+                "main",
+                &MixerRouteTo::Channel("/c18".into()),
+            )
+        });
+    }
+    let model = desk(&store).model;
+    assert_eq!(route(&model, "/c17", "main"), to("/c18"));
+    assert!(nodes_named(&store, "/sum_c18_in_l_").contains(&"/sum_c18_in_l_1".to_string()));
+}
+
+#[test]
+fn a_route_sum_whose_name_is_taken_by_another_input_is_refused() {
+    // `/a` with a mono `in_l_in_l` and `/a_in_l` with `in_l` both derive `/sum_a_in_l_in_l_0`.
+    const MONO: &str = r#"{"format_version":4,"instrument":"mono",
+        "interface":{"inputs":{"in_l_in_l":{"type":"f32_buffer"}},
+                     "outputs":{"out":{"from":"/in_l_in_l"}}},"nodes":[]}"#;
+    let mut store = with_channels(2);
+    store.insert_text("mono.json", MONO);
+    for address in ["/a", "/a_in_l"] {
+        planned(&store, |d| plan_add_channel(d, address));
+    }
+    apply(
+        &store,
+        &[
+            BatchStep::AddInstrumentResource(AddInstrumentResource {
+                id: "mono".into(),
+                resource_source: "mono.json".into(),
+                ..Default::default()
+            }),
+            BatchStep::SetInstrumentChannelSlot(SetInstrumentChannelSlot {
+                channel: "/a".into(),
+                patch: "mono".into(),
+                ..Default::default()
+            }),
+        ],
+    );
+    for from in ["/c1", "/c2"] {
+        planned(&store, |d| {
+            plan_set_route(d, from, "main", &MixerRouteTo::Channel("/a".into()))
+        });
+    }
+    assert_eq!(nodes_named(&store, "/sum_"), ["/sum_a_in_l_in_l_0"]);
+    planned(&store, |d| plan_add_channel(d, "/c3"));
+    planned(&store, |d| plan_add_channel(d, "/c4"));
+    planned(&store, |d| {
+        plan_set_route(d, "/c3", "main", &MixerRouteTo::Channel("/a_in_l".into()))
+    });
+    let refusal = plan_set_route(
+        &desk(&store),
+        "/c4",
+        "main",
+        &MixerRouteTo::Channel("/a_in_l".into()),
+    )
+    .unwrap_err()
+    .message;
+    assert_eq!(
+        refusal,
+        "summing into /a_in_l's in_l needs the node /sum_a_in_l_in_l_0, which already sums into \
+         /a's in_l_in_l"
+    );
+}

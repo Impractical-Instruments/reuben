@@ -6,6 +6,10 @@
 //! `in16` takes `/sum<k>_1.out`, which sums the next 15 and so on, the last node up to 16. A tree
 //! is laid out again from its list of channels after every edit that changes that list, so the
 //! channels keep their order and the chain never holds a gap.
+//!
+//! A channel input that more than one channel's audio is routed into is fed by a route sum, a chain
+//! of the same shape named `/sum_<target>_<input>_<j>`. It is laid out the same way, and dissolves
+//! when one leaf is left (that leaf is wired straight in) or none.
 
 use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::format;
@@ -17,9 +21,9 @@ use reuben_core::Registry;
 use reuben_document::format::NormalizedDoc;
 use reuben_document::introspect::PortInfo;
 use reuben_document::mixer::{
-    channel_main, is_audio, main_pipe, master_address, read_mixer, route_input, source_port,
-    strip_route_inputs, sum_address, MixerModel, Nonconformance, RouteTarget, MASTER_GAIN,
-    MASTER_PIPE, STRIP_AUDIO, SUM,
+    channel_main, is_audio, main_pipe, master_address, read_mixer, route_input, route_sum_address,
+    source_port, strip_route_inputs, sum_address, MixerModel, Nonconformance, RouteTarget,
+    MASTER_GAIN, MASTER_PIPE, ROUTE_SUM_PREFIX, STRIP_AUDIO, SUM,
 };
 use reuben_document::resources::ResourceResolver;
 use reuben_document::structure::{self, Input, Node, Source, Structure};
@@ -41,8 +45,8 @@ const SUM_INPUTS: usize = 16;
 /// sum.
 const NOT_SUMMABLE: &str = "notes, values and text can't be summed";
 
-/// Why a second audio route into one input is refused.
-const AUDIO_NOT_SUMMED: &str = "a second audio route into it is not summed";
+/// Why an audio route into an input something other than channel audio feeds is refused.
+const AUDIO_SUMMED: &str = "only channels' audio is summed into an input";
 
 /// A mixer as the planners read it: the reader's model, and the document's structure beside it for
 /// the wires and faces the model does not carry.
@@ -127,10 +131,11 @@ impl Desk {
         nodes
     }
 
-    /// The channels main channel `k`'s tree sums, in the order its chain takes them in.
-    fn feeders(&self, k: usize) -> Vec<String> {
+    /// The leaves of the summing chain rooted at `root`, as wire-refs, in the order its chain takes
+    /// them in. `is_link` says which nodes are links of the same chain.
+    fn leaves(&self, root: &str, is_link: impl Fn(&str) -> bool) -> Vec<String> {
         let mut found = Vec::new();
-        let mut at = Some(sum_address(k, 0));
+        let mut at = Some(root.to_string());
         let mut seen = BTreeSet::new();
         while let Some(address) = at.take() {
             let Some(node) = self.node(&address).filter(|_| seen.insert(address.clone())) else {
@@ -147,17 +152,22 @@ impl Desk {
                 .collect();
             wires.sort_by_key(|(n, _)| *n);
             for (_, source) in wires {
-                let Source::Output { node, .. } = source else {
-                    continue;
-                };
-                if self.is_tree(k, node) {
-                    at = Some(node.clone());
-                } else {
-                    found.push(node.clone());
+                match source {
+                    Source::Output { node, .. } if is_link(node) => at = Some(node.clone()),
+                    _ => found.push(render(source)),
                 }
             }
         }
         found
+    }
+
+    /// The channels main channel `k`'s tree sums, in the order its chain takes them in.
+    fn feeders(&self, k: usize) -> Vec<String> {
+        (self
+            .leaves(&sum_address(k, 0), |n| self.is_tree(k, n))
+            .into_iter())
+        .filter_map(|leaf| leaf.split_once('.').map(|(c, _)| c.to_string()))
+        .collect()
     }
 
     /// Every main channel's tree, as [`feeders`](Self::feeders) reads it.
@@ -166,38 +176,148 @@ impl Desk {
     }
 
     /// The steps that leave main channel `k`'s tree summing `feeders[k]`, for each `k` from 0 up to
-    /// `feeders.len()`: it adds what the tree lacks, removes what it no longer needs, and rewires
-    /// only the inputs that change. A tree that does not exist yet is made whole.
+    /// `feeders.len()`. A tree that does not exist yet is made whole.
     pub(crate) fn summing_steps(&self, feeders: &[Vec<String>]) -> Vec<BatchStep> {
-        let mut removes = Vec::new();
-        let mut adds = Vec::new();
-        let mut wires = Vec::new();
+        let mut steps = Steps::default();
         for (k, channels) in feeders.iter().enumerate() {
-            let wanted = layout(k, channels);
-            for (_, address) in self.tree_nodes(k) {
-                if !wanted.contains_key(&address) {
-                    removes.push(remove_node(&address));
+            let leaves: Vec<String> = (channels.iter())
+                .map(|c| format!("{c}.{}", channel_main(k)))
+                .collect();
+            let wanted = chain(|j| sum_address(k, j), &leaves);
+            let existing = self.tree_nodes(k).into_iter().map(|(_, a)| a).collect();
+            self.chain_steps(existing, &wanted, &mut steps);
+        }
+        steps.into_steps()
+    }
+
+    /// Into `steps`, what turns the summing nodes `existing` into `wanted`: it adds what is missing,
+    /// removes what is no longer wanted, and rewires only the inputs that change.
+    fn chain_steps(
+        &self,
+        existing: Vec<String>,
+        wanted: &BTreeMap<String, BTreeMap<String, String>>,
+        steps: &mut Steps,
+    ) {
+        for address in existing {
+            if !wanted.contains_key(&address) {
+                steps.removes.push(remove_node(&address));
+            }
+        }
+        for (address, inputs) in wanted {
+            let Some(node) = self.node(address) else {
+                steps.adds.push(add_node(address, SUM, inputs));
+                continue;
+            };
+            for (input, _) in &node.inputs {
+                if !inputs.contains_key(input) {
+                    steps.wires.push(unwire(address, input));
                 }
             }
-            for (address, inputs) in &wanted {
-                let Some(node) = self.node(address) else {
-                    adds.push(add_node(address, SUM, inputs));
-                    continue;
-                };
-                for (input, _) in &node.inputs {
-                    if !inputs.contains_key(input) {
-                        wires.push(unwire(address, input));
-                    }
-                }
-                for (input, from) in inputs {
-                    if self.wired(address, input).as_deref() != Some(from.as_str()) {
-                        wires.push(wire(address, input, from));
-                    }
+            for (input, from) in inputs {
+                if self.wired(address, input).as_deref() != Some(from.as_str()) {
+                    steps.wires.push(wire(address, input, from));
                 }
             }
         }
-        // Removed last, so no removal finds a wire left to cascade.
-        adds.into_iter().chain(wires).chain(removes).collect()
+    }
+
+    /// Whether `node` is a route sum.
+    fn is_route_sum(&self, node: &str) -> bool {
+        node.starts_with(ROUTE_SUM_PREFIX) && self.node(node).is_some_and(|n| n.type_name == SUM)
+    }
+
+    /// The channel input the route sum `node` sums into, `(channel, input)`, found by following its
+    /// `out` to the root's.
+    fn sum_target(&self, node: &str) -> Option<(String, String)> {
+        let mut at = node.to_string();
+        for _ in 0..self.read.nodes.len() {
+            let [(consumer, input)] = &self.consumers(&at, "out")[..] else {
+                return None;
+            };
+            if !self.is_route_sum(consumer) {
+                return Some((consumer.clone(), input.clone()));
+            }
+            at = consumer.clone();
+        }
+        None
+    }
+
+    /// The route sum nodes that sum into `target`'s `input`, root first: each is removed before
+    /// the node it takes in, so no removal finds a wire to cascade.
+    fn route_sum_nodes(&self, target: &str, input: &str) -> Vec<String> {
+        let mut nodes: Vec<(usize, String)> = (self.read.nodes.iter())
+            .filter(|n| self.is_route_sum(&n.address))
+            .filter(|n| {
+                self.sum_target(&n.address)
+                    .is_some_and(|(t, i)| t == target && i == input)
+            })
+            .map(|n| {
+                let j = (n.address.rsplit_once('_')).and_then(|(_, j)| j.parse().ok());
+                (j.unwrap_or(usize::MAX), n.address.clone())
+            })
+            .collect();
+        nodes.sort();
+        nodes.into_iter().map(|(_, a)| a).collect()
+    }
+
+    /// The channel audio summed into `target`'s `input`, as wire-refs: none when it is unwired,
+    /// one when a channel's `post_*` feeds it straight, every leaf of the route sum that feeds it.
+    /// `Err` with what feeds it when that is anything else.
+    fn audio_feeders(&self, target: &str, input: &str) -> Result<Vec<String>, String> {
+        let Some(fed) = self.wired(target, input) else {
+            return Ok(Vec::new());
+        };
+        match fed.split_once('.') {
+            Some((node, "out")) if self.is_route_sum(node) => {
+                Ok(self.leaves(node, |n| self.is_route_sum(n)))
+            }
+            Some((node, "post_l" | "post_r")) if self.channel(node).is_ok() => Ok(vec![fed]),
+            _ => Err(fed),
+        }
+    }
+
+    /// Into `steps`, what leaves `target`'s `input` summing `feeders`, each a channel's `post_*`:
+    /// unwired for none, wired straight for one, through a route sum for more.
+    fn route_steps(
+        &self,
+        target: &str,
+        input: &str,
+        feeders: &[String],
+        steps: &mut Steps,
+    ) -> Result<(), Refusal> {
+        let existing = self.route_sum_nodes(target, input);
+        let feed = match feeders {
+            [] => None,
+            [one] => Some(one.clone()),
+            _ => {
+                let wanted = chain(|j| route_sum_address(target, input, j), feeders);
+                for name in wanted.keys() {
+                    if self.node(name).is_some() && !existing.contains(name) {
+                        let (t, i) = self.sum_target(name).unwrap_or_default();
+                        return Err(Refusal::new(format!(
+                            "summing into {target}'s {input} needs the node {name}, which already \
+                             sums into {t}'s {i}"
+                        )));
+                    }
+                }
+                let root = format!("{}.out", route_sum_address(target, input, 0));
+                self.chain_steps(existing, &wanted, steps);
+                steps.wires.push(wire(target, input, &root));
+                return Ok(());
+            }
+        };
+        match feed {
+            Some(from) if self.wired(target, input).as_deref() != Some(from.as_str()) => {
+                steps.wires.push(wire(target, input, &from))
+            }
+            Some(_) => {}
+            None if self.wired(target, input).is_some() => steps.wires.push(unwire(target, input)),
+            None => {}
+        }
+        steps
+            .removes
+            .extend(existing.iter().map(|a| remove_node(a)));
+        Ok(())
     }
 
     /// The loop routing `from` to `to` would close, as the channels it runs through from `to` back
@@ -208,14 +328,31 @@ impl Desk {
             .map(|c| c.address.as_str())
             .collect();
         let mut next: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        for node in (self.read.nodes.iter()).filter(|n| channels.contains(n.address.as_str())) {
+        let targets: BTreeMap<&str, String> = (self.read.nodes.iter())
+            .filter_map(|n| {
+                if channels.contains(n.address.as_str()) {
+                    return Some((n.address.as_str(), n.address.clone()));
+                }
+                let (target, _) = self
+                    .sum_target(&n.address)
+                    .filter(|_| self.is_route_sum(&n.address))?;
+                Some((n.address.as_str(), target))
+            })
+            .collect();
+        for node in &self.read.nodes {
+            let Some(target) = targets.get(node.address.as_str()) else {
+                continue;
+            };
+            let Some(target) = channels.get(target.as_str()) else {
+                continue;
+            };
             for (_, value) in &node.inputs {
                 let Input::Wire(Source::Output { node: source, port }) = value else {
                     continue;
                 };
                 let taken_over = source == from && port.as_deref().is_some_and(&leaving);
                 if channels.contains(source.as_str()) && !taken_over {
-                    (next.entry(source.as_str()).or_default()).push(node.address.as_str());
+                    (next.entry(source.as_str()).or_default()).push(*target);
                 }
             }
         }
@@ -261,30 +398,45 @@ impl Desk {
     }
 }
 
-/// The wiring of main channel `k`'s tree summing `channels`: each summing node's address, with
-/// what each of its inputs is wired from.
-fn layout(k: usize, channels: &[String]) -> BTreeMap<String, BTreeMap<String, String>> {
+/// The wiring of a summing chain over `leaves`, wire-refs, whose node `j` is named `name(j)`:
+/// each node's address, with what each of its inputs is wired from.
+fn chain(
+    name: impl Fn(usize) -> String,
+    leaves: &[String],
+) -> BTreeMap<String, BTreeMap<String, String>> {
     let mut nodes = BTreeMap::new();
-    let mut rest = channels;
+    let mut rest = leaves;
     let mut j = 0;
     loop {
         let last = rest.len() <= SUM_INPUTS;
         let here = if last { rest.len() } else { SUM_INPUTS - 1 };
         let mut inputs: BTreeMap<String, String> = (rest[..here].iter().enumerate())
-            .map(|(i, c)| (format!("in{}", i + 1), format!("{c}.{}", channel_main(k))))
+            .map(|(i, leaf)| (format!("in{}", i + 1), leaf.clone()))
             .collect();
         if !last {
-            inputs.insert(
-                format!("in{SUM_INPUTS}"),
-                format!("{}.out", sum_address(k, j + 1)),
-            );
+            inputs.insert(format!("in{SUM_INPUTS}"), format!("{}.out", name(j + 1)));
         }
-        nodes.insert(sum_address(k, j), inputs);
+        nodes.insert(name(j), inputs);
         if last {
             return nodes;
         }
         rest = &rest[here..];
         j += 1;
+    }
+}
+
+/// A plan's steps by kind, put in the order that never leaves a removal a wire to cascade: adds,
+/// then wires, then removals.
+#[derive(Default)]
+struct Steps {
+    adds: Vec<BatchStep>,
+    wires: Vec<BatchStep>,
+    removes: Vec<BatchStep>,
+}
+
+impl Steps {
+    fn into_steps(self) -> Vec<BatchStep> {
+        (self.adds.into_iter().chain(self.wires).chain(self.removes)).collect()
     }
 }
 
@@ -404,23 +556,28 @@ pub(crate) fn plan_add_channel(desk: &Desk, address: &str) -> Result<Vec<BatchSt
     Ok(steps)
 }
 
-/// The channel at `channel` removed. Every route into it goes nowhere with it.
+/// The channel at `channel` removed. Every route into it goes nowhere with it, and every route
+/// out of it is taken out of what it fed.
 pub(crate) fn plan_remove_channel(desk: &Desk, channel: &str) -> Result<Vec<BatchStep>, Refusal> {
     let node = desk.channel(channel)?;
-    let mut trees = desk.trees();
-    for tree in &mut trees {
-        tree.retain(|c| c != channel);
-    }
-    let mut steps = desk.summing_steps(&trees);
-    for output in &node.ports.outputs {
+    let mut steps = strip_steps(desk, channel, &MixerRouteTo::Nowhere)?;
+    for output in (node.ports.outputs.iter()).filter(|p| !is_strip_audio(&p.name)) {
         for (consumer, input) in desk.consumers(channel, &output.name) {
-            if !desk.is_summing(&consumer) {
-                steps.push(unwire(&consumer, &input));
-            }
+            steps.wires.push(unwire(&consumer, &input));
         }
     }
-    steps.push(remove_node(channel));
-    Ok(steps)
+    // The channel goes before the route sums into it, so removing them finds no wire to cascade.
+    steps.removes.push(remove_node(channel));
+    for input in &node.ports.inputs {
+        let sums = desk.route_sum_nodes(channel, &input.name);
+        steps.removes.extend(sums.iter().map(|a| remove_node(a)));
+    }
+    Ok(steps.into_steps())
+}
+
+/// Whether `port` is one of a channel's strip audio outputs, `post_*` or `main*`.
+fn is_strip_audio(port: &str) -> bool {
+    port.starts_with("post_") || port.starts_with("main")
 }
 
 /// `channel`'s `output` sent to `to`: its strip audio when `output` is `main`, else one of its
@@ -433,7 +590,7 @@ pub(crate) fn plan_set_route(
 ) -> Result<Vec<BatchStep>, Refusal> {
     let node = desk.channel(channel)?;
     if output == STRIP_AUDIO {
-        return strip_route(desk, channel, to);
+        return strip_steps(desk, channel, to).map(Steps::into_steps);
     }
     let routed = (desk.model.channels.iter())
         .find(|c| c.address == channel)
@@ -494,16 +651,37 @@ pub(crate) fn plan_set_route(
 }
 
 /// The route of `channel`'s strip audio: into every tree, into another channel's first audio
-/// unit, or nowhere. Every wire its `post_*` and `main*` outputs had outside the trees is removed.
-fn strip_route(desk: &Desk, channel: &str, to: &MixerRouteTo) -> Result<Vec<BatchStep>, Refusal> {
-    let outputs: Vec<String> = ["post_l".to_string(), "post_r".to_string()]
-        .into_iter()
-        .chain((0..desk.width()).map(channel_main))
-        .collect();
-    let mut wires: Vec<(String, String, String)> = Vec::new();
+/// unit, or nowhere. Every input its `post_*` fed, straight or through a route sum, no longer
+/// sums it, and every wire its `main*` had outside the trees is removed. A second route into an
+/// input is summed there by a route sum.
+fn strip_steps(desk: &Desk, channel: &str, to: &MixerRouteTo) -> Result<Steps, Refusal> {
+    let posts = [format!("{channel}.post_l"), format!("{channel}.post_r")];
     let mut trees = desk.trees();
     for tree in &mut trees {
         tree.retain(|c| c != channel);
+    }
+    let mut steps = Steps::default();
+    // Every input this channel's audio feeds now, with what it sums less this channel.
+    let mut inputs: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for post in ["post_l", "post_r"] {
+        for (consumer, input) in desk.consumers(channel, post) {
+            let at = match desk.sum_target(&consumer) {
+                Some(target) if desk.is_route_sum(&consumer) => target,
+                _ => (consumer, input),
+            };
+            let feeders = (desk.audio_feeders(&at.0, &at.1)).unwrap_or_default();
+            inputs.insert(
+                at,
+                feeders.into_iter().filter(|f| !posts.contains(f)).collect(),
+            );
+        }
+    }
+    for k in 0..desk.width() {
+        for (consumer, input) in desk.consumers(channel, &channel_main(k)) {
+            if !desk.is_summing(&consumer) {
+                steps.wires.push(unwire(&consumer, &input));
+            }
+        }
     }
     match to {
         MixerRouteTo::Main => {
@@ -516,42 +694,32 @@ fn strip_route(desk: &Desk, channel: &str, to: &MixerRouteTo) -> Result<Vec<Batc
         }
         MixerRouteTo::Nowhere => {}
         MixerRouteTo::Channel(to) => {
-            desk.refuse_loop(channel, to, |p| outputs.iter().any(|o| o == p))?;
+            desk.refuse_loop(channel, to, is_strip_audio)?;
             let into = desk.channel(to)?;
             let (l, r) = strip_route_inputs(&into.ports.inputs)
                 .ok_or_else(|| Refusal::new(format!("`{to}` has no audio input")))?;
-            wires.push((to.to_string(), l.to_string(), format!("{channel}.post_l")));
-            if let Some(r) = r {
-                wires.push((to.to_string(), r.to_string(), format!("{channel}.post_r")));
-            }
-            for (node, input, from) in &wires {
-                match desk.wired(node, input) {
-                    Some(fed) if fed != *from => {
-                        return Err(Refusal::new(format!(
-                            "{node}'s {input} is already fed; {AUDIO_NOT_SUMMED}"
-                        )))
+            for (input, post) in [Some(l), r].into_iter().flatten().zip(&posts) {
+                let at = (to.to_string(), input.to_string());
+                let feeders = match inputs.get_mut(&at) {
+                    Some(feeders) => feeders,
+                    None => {
+                        let now = desk.audio_feeders(to, input).map_err(|fed| {
+                            Refusal::new(format!(
+                                "{to}'s {input} is already fed by {fed}; {AUDIO_SUMMED}"
+                            ))
+                        })?;
+                        inputs.entry(at).or_insert(now)
                     }
-                    _ => {}
-                }
+                };
+                feeders.push(post.clone());
             }
         }
     }
-    let mut steps = Vec::new();
-    for output in &outputs {
-        for (node, input) in desk.consumers(channel, output) {
-            let is_tree = desk.is_summing(&node);
-            let rewired = wires.iter().any(|(n, i, _)| *n == node && *i == input);
-            if !is_tree && !rewired {
-                steps.push(unwire(&node, &input));
-            }
-        }
+    for ((target, input), feeders) in &inputs {
+        desk.route_steps(target, input, feeders, &mut steps)?;
     }
-    steps.extend(desk.summing_steps(&trees));
-    for (node, input, from) in &wires {
-        if desk.wired(node, input).as_deref() != Some(from.as_str()) {
-            steps.push(wire(node, input, from));
-        }
-    }
+    let mut summing = desk.summing_steps(&trees);
+    steps.wires.append(&mut summing);
     Ok(steps)
 }
 
@@ -581,7 +749,13 @@ pub(crate) fn plan_wire_ports(
         return Err(Refusal::new(format!("`{target}` has no input `{input}`")));
     }
     desk.refuse_loop(source, target, |_| false)?;
-    Ok(vec![wire(target, input, from)])
+    let mut steps = vec![wire(target, input, from)];
+    steps.extend(
+        desk.route_sum_nodes(target, input)
+            .iter()
+            .map(|a| remove_node(a)),
+    );
+    Ok(steps)
 }
 
 /// The wire into one channel's input removed.
@@ -591,7 +765,13 @@ pub(crate) fn plan_unwire_ports(desk: &Desk, to: &str) -> Result<Vec<BatchStep>,
     if desk.wired(target, input).is_none() {
         return Err(Refusal::new(format!("`{to}` is not wired")));
     }
-    Ok(vec![unwire(target, input)])
+    let mut steps = vec![unwire(target, input)];
+    steps.extend(
+        desk.route_sum_nodes(target, input)
+            .iter()
+            .map(|a| remove_node(a)),
+    );
+    Ok(steps)
 }
 
 /// The mixer made `width` main channels wide: every channel spread across that many, a tree and
@@ -684,7 +864,7 @@ pub(crate) fn plan_add_source(
     for input in inputs {
         if desk.wired(to, input).is_some() {
             let why = if is_audio(&port) {
-                AUDIO_NOT_SUMMED
+                AUDIO_SUMMED
             } else {
                 NOT_SUMMABLE
             };
