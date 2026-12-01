@@ -69,14 +69,14 @@ impl core::ops::AddAssign for OperatorCounts {
 /// All dense slices are exactly [`Io::frames`] samples long; held values are constant for the
 /// call. The port lists are borrowed from render scratch reserved to the Plan's widest node, so
 /// building an `Io` never allocates.
-pub struct Io<'a> {
+pub struct Io<'a, 'o> {
     sample_rate: f32,
     frames: usize,
     /// Dense per-sample buffer per **input** port (a wired [`Buffer`](Arg::F32Buffer) source or a
     /// materialized [`F32`](crate::descriptor::PortType::F32) control), or `None` for a port with
     /// no buffer form. Read per-sample via [`Io::read`] on a Signal handle.
     inputs: &'a [Option<BlockView<'a>>],
-    outputs: &'a mut [BlockMut<'a>],
+    outputs: &'o mut [BlockMut<'a>],
     /// The held (ZOH) [`Arg`] per **input** port — the unified per-port latch,
     /// collapsing the former Harmony / enum / param lanes. In input-port order; `Copy`-normalized
     /// and constant for this (sub)block (the engine block-slices at held-value changes). Touched
@@ -105,7 +105,7 @@ pub struct Io<'a> {
     counts: OperatorCounts,
 }
 
-impl<'a> Io<'a> {
+impl<'a, 'o> Io<'a, 'o> {
     /// Internal constructor used by the Render loop; the engine attaches the latch, streams,
     /// varying hints, and emit sink via the builders. `inputs` is in input-port order, `outputs`
     /// in signal-output port order.
@@ -113,7 +113,7 @@ impl<'a> Io<'a> {
         sample_rate: f32,
         frames: usize,
         inputs: &'a [Option<BlockView<'a>>],
-        outputs: &'a mut [BlockMut<'a>],
+        outputs: &'o mut [BlockMut<'a>],
     ) -> Self {
         Self {
             sample_rate,
@@ -414,7 +414,7 @@ pub mod form {
         /// What `io.read(handle)` returns.
         type Read<'a>;
         /// Read port `index` from `io` in this form.
-        fn read<'a>(io: &Io<'a>, index: usize, default: Self::Default) -> Self::Read<'a>;
+        fn read<'a>(io: &Io<'a, '_>, index: usize, default: Self::Default) -> Self::Read<'a>;
     }
 
     /// The write half of a form marker: what [`Io::write`](super::Io::write) returns for a
@@ -425,13 +425,13 @@ pub mod form {
         where
             'a: 'io;
         /// Open port `index` of `io` for writing in this form.
-        fn write<'io, 'a>(io: &'io mut Io<'a>, index: usize) -> Self::Write<'io, 'a>;
+        fn write<'io, 'a>(io: &'io mut Io<'a, '_>, index: usize) -> Self::Write<'io, 'a>;
     }
 
     impl InForm for SignalF32 {
         type Default = f32;
         type Read<'a> = BlockView<'a>;
-        fn read<'a>(io: &Io<'a>, index: usize, _default: f32) -> BlockView<'a> {
+        fn read<'a>(io: &Io<'a, '_>, index: usize, _default: f32) -> BlockView<'a> {
             let buf = io.inputs.get(index).copied().flatten().unwrap_or(&[]);
             // The buffer-presence invariant: the engine hands every declared
             // f32_buffer input a dense buffer of exactly `frames` samples (unwired bare inputs
@@ -452,7 +452,7 @@ pub mod form {
     impl<T: for<'x> FromArg<'x> + Copy> InForm for Held<T> {
         type Default = T;
         type Read<'a> = T;
-        fn read<'a>(io: &Io<'a>, index: usize, default: T) -> T {
+        fn read<'a>(io: &Io<'a, '_>, index: usize, default: T) -> T {
             io.latch_arg(index).and_then(T::from_arg).unwrap_or(default)
         }
     }
@@ -464,7 +464,7 @@ pub mod form {
     impl InForm for Held<Prepared> {
         type Default = ();
         type Read<'a> = Option<&'a Prepared>;
-        fn read<'a>(io: &Io<'a>, index: usize, _default: ()) -> Option<&'a Prepared> {
+        fn read<'a>(io: &Io<'a, '_>, index: usize, _default: ()) -> Option<&'a Prepared> {
             match io.latch_arg(index) {
                 Some(Arg::Prepared(p)) => Some(p),
                 _ => None,
@@ -475,7 +475,7 @@ pub mod form {
     impl<T> InForm for Event<T> {
         type Default = ();
         type Read<'a> = EventStream<'a, T>;
-        fn read<'a>(io: &Io<'a>, index: usize, _default: ()) -> EventStream<'a, T> {
+        fn read<'a>(io: &Io<'a, '_>, index: usize, _default: ()) -> EventStream<'a, T> {
             EventStream::over(io.stream(index))
         }
     }
@@ -483,7 +483,7 @@ pub mod form {
     impl InForm for Raw {
         type Default = ();
         type Read<'a> = EventStream<'a, &'a Arg>;
-        fn read<'a>(io: &Io<'a>, index: usize, _default: ()) -> EventStream<'a, &'a Arg> {
+        fn read<'a>(io: &Io<'a, '_>, index: usize, _default: ()) -> EventStream<'a, &'a Arg> {
             EventStream::over(io.stream(index))
         }
     }
@@ -493,7 +493,7 @@ pub mod form {
             = BlockMut<'io>
         where
             'a: 'io;
-        fn write<'io, 'a>(io: &'io mut Io<'a>, index: usize) -> BlockMut<'io> {
+        fn write<'io, 'a>(io: &'io mut Io<'a, '_>, index: usize) -> BlockMut<'io> {
             &mut io.outputs[index][..]
         }
     }
@@ -505,7 +505,7 @@ pub mod form {
             = MsgWriter<'io>
         where
             'a: 'io;
-        fn write<'io, 'a>(io: &'io mut Io<'a>, index: usize) -> MsgWriter<'io> {
+        fn write<'io, 'a>(io: &'io mut Io<'a, '_>, index: usize) -> MsgWriter<'io> {
             MsgWriter::on(io, index)
         }
     }
@@ -515,7 +515,7 @@ pub mod form {
             = EventWriter<'io>
         where
             'a: 'io;
-        fn write<'io, 'a>(io: &'io mut Io<'a>, index: usize) -> EventWriter<'io> {
+        fn write<'io, 'a>(io: &'io mut Io<'a, '_>, index: usize) -> EventWriter<'io> {
             EventWriter::on(io, index)
         }
     }
@@ -525,7 +525,7 @@ pub mod form {
             = EventWriter<'io>
         where
             'a: 'io;
-        fn write<'io, 'a>(io: &'io mut Io<'a>, index: usize) -> EventWriter<'io> {
+        fn write<'io, 'a>(io: &'io mut Io<'a, '_>, index: usize) -> EventWriter<'io> {
             EventWriter::on(io, index)
         }
     }
@@ -550,7 +550,7 @@ impl<'io> MsgWriter<'io> {
     /// Open a writer on `io`'s output `port` — the shared lowering behind every held-Value
     /// write: [`Io::write`] via [`form::Held`], and the interface pipe's direct forward, whose
     /// dedup baseline is cross-block operator state.
-    pub(crate) fn on<'a>(io: &'io mut Io<'a>, port: usize) -> Self {
+    pub(crate) fn on<'a>(io: &'io mut Io<'a, '_>, port: usize) -> Self {
         MsgWriter {
             sink: io.emit.as_deref_mut(),
             port,
@@ -599,7 +599,7 @@ pub struct EventWriter<'io> {
 impl<'io> EventWriter<'io> {
     /// Open a writer on `io`'s output `port` — the shared lowering behind every Event write:
     /// [`Io::write`] via [`form::Event`]/[`form::Raw`], and the interface pipe's event re-emit.
-    pub(crate) fn on<'a>(io: &'io mut Io<'a>, port: usize) -> Self {
+    pub(crate) fn on<'a>(io: &'io mut Io<'a, '_>, port: usize) -> Self {
         EventWriter {
             sink: io.emit.as_deref_mut(),
             port,
@@ -911,7 +911,7 @@ mod typed_handles {
 
     /// Build an `Io` with only an emit sink attached — the fixture for the writer-semantics
     /// slices below.
-    fn emitting_io(sink: &mut Vec<Emit>, frame_offset: usize) -> Io<'_> {
+    fn emitting_io(sink: &mut Vec<Emit>, frame_offset: usize) -> Io<'_, '_> {
         Io::new(48_000.0, 8, &[], &mut []).with_emit(sink, frame_offset)
     }
 

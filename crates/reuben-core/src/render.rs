@@ -1199,6 +1199,20 @@ fn process_node(
         out_scratch.push(core::mem::take(&mut arena[bi]));
     }
     let n_inputs = node.descriptor.inputs.len();
+    // `RenderScratch::new` reserved each list to the Plan's widest node; a scratch sized to another
+    // Plan would grow one here, on the render thread.
+    debug_assert!(
+        views.inputs.capacity() >= n_inputs,
+        "input views undersized"
+    );
+    debug_assert!(
+        views.streams.capacity() >= n_inputs,
+        "stream views undersized"
+    );
+    debug_assert!(
+        views.outputs.capacity() >= node.outputs.len(),
+        "output views undersized"
+    );
 
     // A segment's events are a subset of this node's routed events, so after this reserve the
     // segment loop never grows `seg_events`. It allocates only when a block routes more events to
@@ -1288,20 +1302,9 @@ fn process_node(
                 .iter_mut()
                 .map(|buf| &mut buf[seg_start..seg_end]),
         );
-        // `Io` borrows the output list for as long as the views in it live, which a `&mut` borrow
-        // of a local Vec cannot outlast, so the list is lent as a raw slice and reclaimed below.
-        let mut outputs = core::mem::ManuallyDrop::new(outputs);
-        let (out_ptr, out_len, out_cap) = (outputs.as_mut_ptr(), outputs.len(), outputs.capacity());
-        // Cast to `'static` at once, so the pointer kept for the reclaim carries no borrow of this
-        // segment's views.
-        let out_base: *mut BlockMut<'static> = out_ptr.cast();
-        // SAFETY: `out_ptr` addresses the `out_len` initialized views of the allocation the
-        // `ManuallyDrop` above gave up, which nothing else touches until the reclaim below, and
-        // the slice and the `Io` holding it are last used before that reclaim.
-        let outputs = unsafe { core::slice::from_raw_parts_mut(out_ptr, out_len) };
 
         // Emitted frames are stamped block-absolute by adding this segment's start.
-        let mut io = Io::new(sample_rate, seg_end - seg_start, &inputs, outputs)
+        let mut io = Io::new(sample_rate, seg_end - seg_start, &inputs, &mut outputs)
             .with_latched(&node.latch)
             .with_streams(&stream_refs)
             .with_varying(&node.varying)
@@ -1310,12 +1313,7 @@ fn process_node(
         node.op.process(&mut io);
         *counts += io.take_counts();
 
-        // SAFETY: `out_base` and `out_cap` are the pointer and capacity of the Vec given up above,
-        // so the allocation is owned again exactly once, by this Vec. Length 0: the views are slice
-        // references with no destructor, so none is dropped or reinterpreted, and no borrow is
-        // extended. They differ from `BlockMut<'static>` only in lifetime, so the allocation's
-        // layout matches.
-        *views.outputs = unsafe { Vec::from_raw_parts(out_base, 0, out_cap) };
+        *views.outputs = recycle(outputs);
         *views.streams = recycle(stream_refs);
         *views.inputs = recycle(inputs);
     }
@@ -1336,23 +1334,24 @@ struct PortViews<'s> {
     streams: &'s mut Vec<&'static [Event<'static>]>,
 }
 
-/// Empty `v` and hand its allocation to a Vec of `To`, which is `From` at another lifetime. The
+/// Empty `v` and hand its allocation to a Vec of `B`. `A` and `B` must have the same size and
+/// alignment, checked at compile time; every caller passes one view type at two lifetimes. The
 /// per-segment views borrow this block's arena, Messages and emit pool, so the lists holding them
 /// cannot outlive one segment — but their capacity can, as an empty Vec, which carries no borrow.
-fn recycle<From, To>(mut v: Vec<From>) -> Vec<To> {
+fn recycle<A, B>(mut v: Vec<A>) -> Vec<B> {
     const {
-        assert!(size_of::<From>() == size_of::<To>());
-        assert!(align_of::<From>() == align_of::<To>());
+        assert!(size_of::<A>() == size_of::<B>());
+        assert!(align_of::<A>() == align_of::<B>());
     }
     v.clear();
     let mut v = core::mem::ManuallyDrop::new(v);
     let (ptr, cap) = (v.as_mut_ptr(), v.capacity());
     // SAFETY: `ptr`/`cap` come from a live Vec whose ownership `ManuallyDrop` gives up, so the
-    // allocation is freed exactly once, by the returned Vec. `From` and `To` have the same size and
+    // allocation is freed exactly once, by the returned Vec. `A` and `B` have the same size and
     // alignment (asserted above at compile time), so the allocation's layout is the one a
-    // `Vec<To>` of capacity `cap` frees. Length 0: no element is reinterpreted, so no borrow is
+    // `Vec<B>` of capacity `cap` frees. Length 0: no element is reinterpreted, so no borrow is
     // extended.
-    unsafe { Vec::from_raw_parts(ptr.cast::<To>(), 0, cap) }
+    unsafe { Vec::from_raw_parts(ptr.cast::<B>(), 0, cap) }
 }
 
 #[cfg(test)]
