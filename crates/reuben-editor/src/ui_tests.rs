@@ -83,12 +83,14 @@ fn editor_with(
     let (follow, latest) = follower(engine.channel(), || {});
     let controls = Controls::open(Some(&top.display().to_string()), &|| engine.channel());
     let midi_map = MidiMap::open(Some(&top.display().to_string()), &|| engine.channel());
+    let mixer = MixerView::load(&top.display().to_string(), &|| engine.channel());
     Editor {
         engine,
         audio: AudioSettings::load_with(config.dir(), two_devices),
         appearance: Appearance::load(config.dir()),
         controls,
         midi_map,
+        mixer,
         side: Side::default(),
         pattern: PatternPanel::new(config.dir()),
         canvas,
@@ -431,6 +433,7 @@ fn attached_with(
         appearance: Appearance::load(config.dir()),
         controls: Controls::open(None, &|| None),
         midi_map: MidiMap::default(),
+        mixer: MixerView::default(),
         side: Side::default(),
         pattern: PatternPanel::new(config.dir()),
         canvas: Canvas::empty(),
@@ -3585,5 +3588,236 @@ fn entering_a_slot_opens_its_patch() {
         Some("/ch/s1")
     );
     assert_eq!(session.probe_path("/sat"), ["/ch/s1/sat"]);
+    harness.state_mut().engine.shutdown();
+}
+
+/// `lib/desk.json`: a new mixer with `channels` channels, `/c0` onward, each routed to main.
+fn mixer(scratch: &Scratch, channels: usize) -> PathBuf {
+    use reuben_api::authoring::{add_mixer_channel, new_mixer, AddMixerChannel, NewMixer};
+
+    let lib = scratch.path("lib");
+    std::fs::create_dir_all(&lib).expect("create the library directory");
+    let top = lib.join("desk.json");
+    let source = top.display().to_string();
+    let store = FsResolver::for_document(&source);
+    let made = new_mixer(
+        &NewMixer {
+            source: source.clone(),
+            name: Some("desk".to_string()),
+        },
+        &store,
+    )
+    .expect("the mixer is made");
+    assert!(made.output.written, "{:?}", made.output.report);
+    for i in 0..channels {
+        let args = AddMixerChannel {
+            source: source.clone(),
+            address: format!("/c{i}"),
+            ..Default::default()
+        };
+        let added = add_mixer_channel(&args, &store).expect("the channel is added");
+        assert!(added.output.written, "{:?}", added.output.report);
+    }
+    top
+}
+
+/// `top` read as a mixer by the window, as the server would answer it.
+fn described(top: &Path) -> reuben_api::authoring::MixerView {
+    use reuben_api::authoring::{describe_mixer, DescribeMixer};
+
+    let source = top.display().to_string();
+    let args = DescribeMixer {
+        source: source.clone(),
+    };
+    describe_mixer(&args, &FsResolver::for_document(&source))
+        .expect("the mixer is described")
+        .output
+}
+
+/// The literal the viewed document sets on `input` of the node at `address`.
+fn literal_at(
+    harness: &Harness<'_, Editor>,
+    address: &str,
+    input: &str,
+) -> Option<serde_json::Value> {
+    use reuben_api::authoring::InputValue;
+
+    let session = harness.state().session.as_ref().expect("a session");
+    let top = session.viewed().read.as_ref().expect("the document reads");
+    let node = top.nodes.iter().find(|n| n.address == address)?;
+    node.inputs
+        .iter()
+        .find(|i| i.name == input)
+        .and_then(|i| match &i.value {
+            InputValue::Literal { value } => Some(value.clone()),
+            InputValue::Wire { .. } => None,
+        })
+}
+
+/// The content hash the session holds for the top-level document.
+fn top_hash(harness: &Harness<'_, Editor>) -> Option<String> {
+    let session = harness.state().session.as_ref().expect("a session");
+    session.tree().top().hash().map(str::to_string)
+}
+
+#[test]
+fn mixer_instrument_opens_in_mixer_view() {
+    let scratch = Scratch::new("ui_mixer_view");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 2);
+    let mut harness = harness(editor(&top, &config));
+
+    assert!(harness.state().mixer.shown());
+    assert!(
+        harness.query_by_label("Add node").is_none(),
+        "not the canvas"
+    );
+    for label in [
+        "gain /c0",
+        "gain /c1",
+        "pan /c0",
+        "master fader",
+        "main width",
+    ] {
+        assert!(harness.query_by_label(label).is_some(), "{label}");
+    }
+    assert!(harness.query_by_label("Advanced routing").is_some());
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn fader_drag_sends_then_commits_on_release() {
+    let scratch = Scratch::new("ui_mixer_fader");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    let mut harness = harness(editor(&top, &config));
+    let before = top_hash(&harness);
+
+    let fader = harness.get_by_label("gain /c0").rect();
+    let (from, to) = (
+        fader.center(),
+        fader.center() - egui::vec2(0.0, fader.height() / 4.0),
+    );
+    hold(&mut harness, from, to);
+    let inspector = &harness.state().inspector;
+    assert!(
+        inspector
+            .sent
+            .iter()
+            .any(|address| address == "/c0/strip/gain"),
+        "{:?}",
+        inspector.sent
+    );
+    assert_eq!(top_hash(&harness), before, "nothing is written while held");
+
+    harness.drop_at(to);
+    harness.run_steps(4);
+    let session = harness.state().session.as_ref().expect("a session");
+    assert_eq!(session.feedback(), None);
+    assert_ne!(top_hash(&harness), before, "letting go writes");
+    let gain = literal_at(&harness, "/c0", "gain").and_then(|v| v.as_f64());
+    assert!(gain.is_some_and(|g| g > 1.0), "{gain:?}");
+    assert_eq!(harness.state().inspector.writes, 1, "once");
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn route_selector_calls_set_mixer_route() {
+    use reuben_api::authoring::MixerRouteTarget;
+
+    let scratch = Scratch::new("ui_mixer_route");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 2);
+    let mut harness = harness(editor(&top, &config));
+
+    harness.get_by_label("route /c0 main").click();
+    harness.run_steps(2);
+    harness.get_by_label("→ /c1").click();
+    harness.run_steps(4);
+
+    let session = harness.state().session.as_ref().expect("a session");
+    assert_eq!(session.feedback(), None);
+    let read = described(&top);
+    let c0 = read.channels.iter().find(|c| c.address == "/c0").unwrap();
+    assert_eq!(
+        c0.routes[0].to,
+        MixerRouteTarget::Channel {
+            address: "/c1".to_string()
+        }
+    );
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn nonconforming_mixer_shows_reasons_and_copy_button() {
+    let scratch = Scratch::new("ui_mixer_nonconforming");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    // By hand, past the lock: a node no mixer holds.
+    let text = std::fs::read_to_string(&top).expect("read the mixer");
+    let mut doc: serde_json::Value = serde_json::from_str(&text).expect("the mixer parses");
+    let nodes = doc["nodes"].as_array_mut().expect("nodes");
+    nodes.push(json!({"type": "oscillator", "address": "/stray"}));
+    std::fs::write(&top, doc.to_string()).expect("write the mixer");
+    let mut harness = harness(editor(&top, &config));
+
+    assert!(harness.state().mixer.shown());
+    let reason = harness.query_by_label_contains("/stray: a mixer holds only channels");
+    assert!(reason.is_some(), "the reason is shown");
+    assert!(harness.query_by_label("Copy to editable graph").is_some());
+    assert!(
+        harness.query_by_label("gain /c0").is_none(),
+        "no half-drawn mixer"
+    );
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn thirty_two_channels_scroll_without_overflow() {
+    let scratch = Scratch::new("ui_mixer_wide");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 32);
+    let mut harness = harness(editor(&top, &config));
+    let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+
+    let first = harness.get_by_label("gain /c0").rect();
+    assert!(window.contains_rect(first), "{first:?}");
+    let side = harness.get_by_label("Inspector").rect();
+    assert!(
+        window.contains_rect(side),
+        "the side area keeps its place: {side:?}"
+    );
+    assert!(
+        harness.get_by_label("gain /c31").rect().min.x > side.min.x,
+        "the last strip is past the visible row"
+    );
+
+    harness.get_by_label("gain /c31").scroll_to_me();
+    harness.run_steps(20);
+    let last = harness.get_by_label("gain /c31").rect();
+    assert!(last.max.x <= side.min.x, "scrolled into view: {last:?}");
+    assert!(window.contains_rect(harness.get_by_label("Inspector").rect()));
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn relabel_writes_surface_only() {
+    let scratch = Scratch::new("ui_mixer_relabel");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    let mut harness = harness(editor(&top, &config));
+    let before = top_hash(&harness);
+
+    harness.get_by_label("label /c0").focus();
+    harness.run_steps(2);
+    replace_text(&mut harness, "label /c0", "Vox");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(4);
+
+    let session = harness.state().session.as_ref().expect("a session");
+    assert_eq!(session.feedback(), None);
+    assert_eq!(top_hash(&harness), before, "the instrument is not written");
+    let read = described(&top);
+    assert_eq!(read.channels[0].label.as_deref(), Some("Vox"));
     harness.state_mut().engine.shutdown();
 }

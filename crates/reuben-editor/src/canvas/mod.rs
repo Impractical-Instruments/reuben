@@ -41,7 +41,7 @@ use reuben_api::authoring::{
 use reuben_api::engine::{call_tool, Channel, PortLevel, ProbeLevels};
 
 use self::camera::Camera;
-pub use self::gesture::Gesture;
+pub use self::gesture::{typed_address, Gesture};
 pub use self::graph::Item;
 pub(crate) use self::graph::PortKind;
 use self::graph::{Graph, PortRef, Problem};

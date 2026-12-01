@@ -15,17 +15,17 @@ mod view;
 
 use reuben_agent_tools::names;
 use reuben_api::authoring::{
-    MoveInstrumentChannelSlot, RemoveInstrumentChannelSlot, RemoveInstrumentConstant,
-    ReplaceInstrumentNode, SetInstrumentChannelSlot, SetInstrumentChannelSlotInput,
-    SetInstrumentConstant, SetInstrumentDescription, SetInstrumentInput, SetInstrumentName,
-    SetInstrumentNodeDescription, SlotMode,
+    InstrumentStructure, MoveInstrumentChannelSlot, RemoveInstrumentChannelSlot,
+    RemoveInstrumentConstant, ReplaceInstrumentNode, ResourceEntry, SetInstrumentChannelSlot,
+    SetInstrumentChannelSlotInput, SetInstrumentConstant, SetInstrumentDescription,
+    SetInstrumentInput, SetInstrumentName, SetInstrumentNodeDescription, SlotMode,
 };
 use reuben_api::engine::{Channel, ControlSendMessage};
 use serde_json::Value;
 
 use self::interface::{Adding, PipeEdit};
-use self::model::{fields, pipe_field, slot_fields, Control, Drafts};
-pub(crate) use self::model::{Holds, Reach, Step, Target};
+pub(crate) use self::model::{fields, pipe_field, slot_fields, Control, Field, Holds, Step};
+use self::model::{Drafts, Reach, Target};
 use self::resources::ResourceEdit;
 use crate::canvas::palette::Palette;
 use crate::edit::{self, Verb};
@@ -35,6 +35,11 @@ use crate::session::Session;
 
 pub(crate) use self::resources::relative_source;
 pub use self::view::show;
+
+/// The entries of `top`'s resources table a slot can play: its documents.
+pub(crate) fn patches(top: &InstrumentStructure) -> Vec<&ResourceEntry> {
+    resources::offered(top, "patch")
+}
 
 /// One change to the document.
 #[derive(Debug, Clone, PartialEq)]
@@ -245,7 +250,10 @@ pub struct Inspector {
     entered: Option<String>,
     /// How many times a verb has been run to write the document.
     #[cfg(test)]
-    writes: usize,
+    pub(crate) writes: usize,
+    /// The address of every live control message sent, in order.
+    #[cfg(test)]
+    pub(crate) sent: Vec<String>,
 }
 
 impl Inspector {
@@ -337,6 +345,8 @@ impl Inspector {
     /// Send `message` to the running engine, when one is running.
     fn live(&mut self, message: ControlSendMessage, live: &dyn Fn() -> Option<Live>) {
         let Some(live) = live() else { return };
+        #[cfg(test)]
+        self.sent.push(message.address.clone());
         live.send(vec![message], &self.replies);
         self.heard();
     }

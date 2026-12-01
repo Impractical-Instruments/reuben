@@ -22,6 +22,7 @@ mod link;
 mod meter_strip;
 mod midi_learn;
 mod midi_map;
+mod mixer;
 mod names;
 mod pattern;
 mod pick;
@@ -62,6 +63,7 @@ use crate::inspector::Inspector;
 use crate::meter_strip::MeterStrip;
 use crate::midi_learn::{MidiLearn, Origin, Outcome};
 use crate::midi_map::MidiMap;
+use crate::mixer::MixerView;
 use crate::pattern::PatternPanel;
 use crate::session::{Session, Status, TrailAsk};
 use crate::side::{Side, Tab};
@@ -164,6 +166,8 @@ fn main() -> eframe::Result {
             let top = session.as_ref().map(Session::top);
             let controls = Controls::open(top, &|| engine.channel());
             let midi_map = MidiMap::open(top, &|| engine.channel());
+            let mixer =
+                (top.map(|top| MixerView::load(top, &|| engine.channel()))).unwrap_or_default();
             if let Some(session) = &session {
                 start_screen.opened(session.top());
                 view(&mut canvas, &mut inspector, session);
@@ -175,6 +179,7 @@ fn main() -> eframe::Result {
                 appearance,
                 controls,
                 midi_map,
+                mixer,
                 side: Side::default(),
                 pattern: PatternPanel::new(ConfigDir::user()),
                 canvas,
@@ -284,6 +289,9 @@ struct Editor {
     appearance: Appearance,
     controls: Controls,
     midi_map: MidiMap,
+    /// The open instrument read as a mixer, shown in place of the canvas while it has a mixer
+    /// surface.
+    mixer: MixerView,
     side: Side,
     pattern: PatternPanel,
     canvas: Canvas,
@@ -342,6 +350,7 @@ impl Editor {
         view(&mut self.canvas, &mut self.inspector, &session);
         self.controls = Controls::open(Some(session.top()), &|| self.engine.channel());
         self.midi_map = MidiMap::open(Some(session.top()), &|| self.engine.channel());
+        self.mixer = MixerView::load(session.top(), &|| self.engine.channel());
         self.learn.reset();
         self.start.opened(session.top());
         self.close_refused = None;
@@ -372,6 +381,7 @@ impl Editor {
         self.inspector = Inspector::default();
         self.controls = Controls::open(None, &|| self.engine.channel());
         self.midi_map = MidiMap::open(None, &|| self.engine.channel());
+        self.mixer = MixerView::default();
         self.learn.reset();
         self.start.show_again();
     }
@@ -470,6 +480,10 @@ impl Editor {
             self.controls.hear(event, session.top());
             self.midi_map.hear(event);
             self.pattern.hear(event);
+            self.mixer.hear(event);
+        }
+        if self.mixer.take_stale() {
+            self.mixer.reload(session.top(), &|| self.engine.channel());
         }
         if self.midi_map.take_stale() {
             self.midi_map
@@ -486,6 +500,102 @@ impl Editor {
             self.controls
                 .reload(Some(session.top()), &|| self.engine.channel());
         }
+    }
+
+    /// Whether the mixer's strips are what the central panel shows: the open instrument has a
+    /// mixer surface, and its top level is viewed.
+    fn strips(&self) -> bool {
+        self.mixer.shown() && (self.session.as_ref()).is_some_and(|s| s.trail().is_empty())
+    }
+
+    /// Do what the Mixer view asked for this frame, in order.
+    fn mixer_asks(&mut self, ctx: &egui::Context, asks: Vec<mixer::Ask>) {
+        for ask in asks {
+            let Some(session) = &mut self.session else {
+                return;
+            };
+            let channel = || self.engine.channel();
+            let live = || self.engine.live();
+            let top = session.top().to_string();
+            match ask {
+                mixer::Ask::Step(step) => {
+                    self.inspector.step(step, session, &channel, &live);
+                }
+                mixer::Ask::Edit(edit) => {
+                    let result =
+                        edit::write(session, &channel, &top, |expect| edit.verb(&top, expect));
+                    self.mixer.answered(surface_edit::not_written(&result));
+                    self.mixer.reload(&top, &channel);
+                }
+                mixer::Ask::Looks { channels, expect } => {
+                    let Some(surface) = self.mixer.surface().map(str::to_string) else {
+                        continue;
+                    };
+                    let verb = |expect| {
+                        edit::Verb::of(
+                            reuben_agent_tools::names::SET_INSTRUMENT_MIXER_SURFACE,
+                            &reuben_api::authoring::SetInstrumentMixerSurface {
+                                source: top.clone(),
+                                order: None,
+                                channels: Some(channels),
+                                advanced: None,
+                                expect,
+                            },
+                        )
+                    };
+                    let result = edit::write_to(session, &channel, &surface, Some(expect), verb);
+                    self.mixer.answered(surface_edit::not_written(&result));
+                    self.mixer.reload(&top, &channel);
+                }
+                mixer::Ask::Enter(address) => match session.enter(&address) {
+                    Ok(()) => view(&mut self.canvas, &mut self.inspector, session),
+                    Err(why) => self.mixer.answered(Some(why)),
+                },
+                mixer::Ask::CopyToEditable => self.copy_to_editable(ctx),
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// Copy the open instrument, a mixer, to an ordinary instrument beside it and open that: the
+    /// first of `<stem>-graph.json`, `<stem>-graph-2.json`, … not already taken.
+    fn copy_to_editable(&mut self, ctx: &egui::Context) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let top = session.top().to_string();
+        let at = std::path::Path::new(&top);
+        let stem = (at.file_stem()).map_or_else(|| "mixer".into(), |s| s.to_string_lossy());
+        let dir = at.parent().unwrap_or(std::path::Path::new(""));
+        let mut why = None;
+        for n in 1..=COPY_NAMES {
+            let name = match n {
+                1 => format!("{stem}-graph.json"),
+                n => format!("{stem}-graph-{n}.json"),
+            };
+            let to = dir.join(name).display().to_string();
+            let args = reuben_api::authoring::CopyInstrumentToEditable {
+                source: top.clone(),
+                to: to.clone(),
+            };
+            let verb = edit::Verb::of(
+                reuben_agent_tools::names::COPY_INSTRUMENT_TO_EDITABLE,
+                &args,
+            );
+            let result = edit::call(&|| self.engine.channel(), verb);
+            match surface_edit::not_written(&result) {
+                None => {
+                    self.open(&to, ctx);
+                    return;
+                }
+                Some(said) if said.contains("already exists") => why = Some(said),
+                Some(said) => {
+                    why = Some(said);
+                    break;
+                }
+            }
+        }
+        self.mixer.answered(why);
     }
 
     /// Write the edit the controls panel's edit mode asked for to the open instrument's surface doc.
@@ -725,6 +835,9 @@ fn report_lines(ui: &mut egui::Ui, engine: &Engine, bounded: bool) {
     }
 }
 
+/// How many names "Copy to editable graph" tries for the copy before it gives up.
+const COPY_NAMES: usize = 20;
+
 /// The side area's opening width. One panel holds every tab, so the width is shared; the MIDI map
 /// table is the widest of them.
 const SIDE_AREA_WIDTH: f32 = 520.0;
@@ -784,9 +897,11 @@ impl eframe::App for Editor {
             ui.ctx().request_repaint();
             return;
         }
-        let probes = match self.metered() && !start_screen {
-            true => self.canvas.probe_paths(),
-            false => &[],
+        let strips = self.strips();
+        let probes = match (self.metered() && !start_screen, strips) {
+            (true, true) => &self.mixer.probe_paths(),
+            (true, false) => self.canvas.probe_paths(),
+            (false, _) => &[][..],
         };
         self.meters
             .poll(Instant::now(), self.engine.channel(), probes);
@@ -823,6 +938,7 @@ impl eframe::App for Editor {
             true => None,
             false => self.side_area(ui),
         };
+        let mut mixer_asks = Vec::new();
         // The root `Ui` paints no background of its own, leaving eframe's clear color; the panel
         // frame paints the theme's fill instead.
         let gestures = egui::Frame::central_panel(ui.style()).show(ui, |ui| {
@@ -853,16 +969,20 @@ impl eframe::App for Editor {
                 }
             }
             let metered = self.metered();
+            let levels = match metered {
+                true => self.meters.node_levels(),
+                false => &[],
+            };
+            if let (true, Some(session)) = (self.strips(), &self.session) {
+                mixer_asks = mixer::show(ui, &mut self.mixer, session, levels);
+                return Vec::new();
+            }
             let rejected = (self.session.as_ref())
                 .and_then(|session| {
                     let viewed = &session.viewed().source;
                     session.feedback().map(|feedback| feedback.rejected(viewed))
                 })
                 .unwrap_or_default();
-            let levels = match metered {
-                true => self.meters.node_levels(),
-                false => &[],
-            };
             self.canvas
                 .show(ui, rejected, levels, &|| self.engine.channel())
         });
@@ -875,6 +995,7 @@ impl eframe::App for Editor {
             // The write is read back already; the next frame redraws from it.
             ui.ctx().request_repaint();
         }
+        self.mixer_asks(ui.ctx(), mixer_asks);
         // After the gestures, which were made on the document drawn this frame.
         let entered = (self.canvas.take_entered()).or_else(|| self.inspector.take_entered());
         if let (Some(address), Some(session)) = (entered, &mut self.session) {
