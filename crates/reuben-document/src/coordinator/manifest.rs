@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::format::{NodeDoc, NormalizedDoc, ResourceSource};
+use crate::format::{NodeDoc, NormalizedDoc, ResourceSource, CHANNEL};
 use crate::resources::ResourceResolver;
 use crate::DiffSummary;
 use reuben_core::coordinator::MigrationTable;
@@ -398,13 +398,39 @@ fn walk_document(
             continue;
         };
         let address = format!("{prefix}{}", node.address);
-        if descriptor.has_resource("patch") {
+        if node.type_name == CHANNEL {
+            // A channel dissolves into its slots, each spliced like a subpatch under
+            // `<address>/s<i>`, and its strip. A channel with a dark slot builds none of them, so
+            // it contributes no Plan nodes.
+            let slots: Option<Vec<(NormalizedDoc, String)>> = (node.slots.iter())
+                .map(|s| resolve_child_doc(doc, &s.patch, &s.bind, referrer, registry, resolver))
+                .collect();
+            if let Some(slots) = slots {
+                for (i, (child, canon)) in slots.iter().enumerate() {
+                    walk_document(
+                        child,
+                        &format!("{address}/s{i}"),
+                        Some(canon),
+                        registry,
+                        resolver,
+                        out,
+                        depth + 1,
+                    );
+                }
+                out.insert(
+                    format!("{address}/strip"),
+                    node_fingerprint(doc, node, descriptor, referrer, registry, resolver, depth),
+                );
+            }
+        } else if descriptor.has_resource("patch") {
             // A subpatch dissolves: its own address is not a Plan node, and its
             // child's nodes splice in under this address as a prefix. Recurse so those children
             // get their fully-qualified fingerprints; a dark (unavailable) child contributes no
             // Plan nodes, so it contributes none here either.
-            if let Some((child, canon)) = resolve_child_doc(doc, node, referrer, registry, resolver)
-            {
+            let child = (node.patch.as_ref()).and_then(|id| {
+                resolve_child_doc(doc, id, &node.bind, referrer, registry, resolver)
+            });
+            if let Some((child, canon)) = child {
                 walk_document(
                     &child,
                     &address,
@@ -507,12 +533,12 @@ fn buffer_identity(buffer: &SampleBuffer) -> u64 {
 /// The recursive content identity of a hosted document (a `voice` or `patch` source):
 /// the child's canonical JSON bytes **plus** the content identity of everything *it* resolves —
 /// samples, and its own hosted documents, recursively. This is what makes the parent's fingerprint
-/// sensitive to a change buried inside a hosted voice patch. `nest` is the `subpatch` node making
-/// the reference, whose `bind` the child is built under.
+/// sensitive to a change buried inside a hosted voice patch. `bind` is the `bind` of the `subpatch`
+/// node or `channel` slot making the reference, which the child is built under.
 fn hosted_doc_identity(
     doc: &NormalizedDoc,
     id: &str,
-    nest: Option<&NodeDoc>,
+    bind: Option<&BTreeMap<String, String>>,
     referrer: Option<&str>,
     registry: &Registry,
     resolver: &dyn ResourceResolver,
@@ -529,7 +555,7 @@ fn hosted_doc_identity(
     };
     match NormalizedDoc::from_json(&text, registry, Some(resolver)) {
         Ok(child) => {
-            let child = bound_child(doc, child, nest, referrer, resolver);
+            let child = bound_child(doc, child, bind, referrer, resolver);
             doc_content_identity(&child, &canon, registry, resolver, depth + 1)
         }
         // A resolved-but-malformed child: the build would have failed too, but the fingerprint
@@ -542,16 +568,16 @@ fn hosted_doc_identity(
     }
 }
 
-/// `child` as the loader builds it under `nest`'s `bind`, each value looked up in `host`.
+/// `child` as the loader builds it under `bind`, each value looked up in `host`.
 fn bound_child(
     host: &NormalizedDoc,
     child: NormalizedDoc,
-    nest: Option<&NodeDoc>,
+    bind: Option<&BTreeMap<String, String>>,
     referrer: Option<&str>,
     resolver: &dyn ResourceResolver,
 ) -> NormalizedDoc {
-    match nest.filter(|n| !n.bind.is_empty()) {
-        Some(n) => child.with_bound(host.bindings_of(n, resolver, referrer)),
+    match bind.filter(|b| !b.is_empty()) {
+        Some(b) => child.with_bound(host.bindings_of(b, resolver, referrer)),
         None => child,
     }
 }
@@ -600,7 +626,7 @@ fn doc_content_identity(
                 h.write_u64(hosted_doc_identity(
                     child,
                     id,
-                    Some(node),
+                    Some(&node.bind),
                     Some(canon),
                     registry,
                     resolver,
@@ -608,29 +634,41 @@ fn doc_content_identity(
                 ));
             }
         }
+        for slot in &node.slots {
+            h.tag(b"c");
+            h.write_u64(hosted_doc_identity(
+                child,
+                &slot.patch,
+                Some(&slot.bind),
+                Some(canon),
+                registry,
+                resolver,
+                depth,
+            ));
+        }
     }
     h.finish()
 }
 
-/// Resolve a subpatch node's child document (its `patch` source) to a parsed [`NormalizedDoc`]
-/// plus its canonical id, mirroring the loader's subpatch pass (resolve → canonicalize → parse).
-/// `None` on any availability failure (no patch ref, missing id, unreadable/malformed text) — a
-/// dark subpatch, which contributes no Plan nodes. The child comes back under `node`'s `bind`, as
-/// the loader builds it.
+/// Resolve the child document a nesting reference names — a subpatch's `patch`, a channel slot's
+/// patch — to a parsed [`NormalizedDoc`] plus its canonical id, mirroring the loader's subpatch
+/// pass (resolve → canonicalize → parse). `None` on any availability failure (missing id,
+/// unreadable/malformed text) — a dark nest, which contributes no Plan nodes. The child comes back
+/// under the reference's `bind`, as the loader builds it.
 fn resolve_child_doc(
     doc: &NormalizedDoc,
-    node: &NodeDoc,
+    id: &str,
+    bind: &BTreeMap<String, String>,
     referrer: Option<&str>,
     registry: &Registry,
     resolver: &dyn ResourceResolver,
 ) -> Option<(NormalizedDoc, String)> {
-    let id = node.patch.as_ref()?;
     let ResourceSource::Canonical(canon) = doc.source_of(id, resolver, referrer) else {
         return None;
     };
     let text = resolver.resolve_text(&canon).ok()?;
     let child = NormalizedDoc::from_json(&text, registry, Some(resolver)).ok()?;
-    let child = bound_child(doc, child, Some(node), referrer, resolver);
+    let child = bound_child(doc, child, Some(bind), referrer, resolver);
     Some((child, canon))
 }
 

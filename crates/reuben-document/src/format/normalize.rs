@@ -743,6 +743,17 @@ fn migrate_input_entry(
         return drop_entry(doc, detail);
     }
 
+    if doc.nodes[node_idx].type_name == CHANNEL {
+        // A channel's face is synthesized from its slots at build; there is no one child pipe
+        // whose declaration the entry could copy.
+        return drop_entry(
+            doc,
+            format!(
+                "entry dropped: its target {target:?} is on a `channel` node, whose face a v1 \
+                 entry cannot re-export — declare a pipe and wire it into the channel"
+            ),
+        );
+    }
     let mut pipe = if entry.descriptor.has_resource("patch") {
         // A re-export of a nested child's boundary port: the pipe declaration is the child's
         // own (migrated) pipe. Unavailable child → the `"f32"` fallback (degrades dark at

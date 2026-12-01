@@ -299,7 +299,7 @@ pub fn describe_compact(registry: &Registry, which: Option<&str>) -> Result<Vec<
 /// it plus optional min/max range overrides (a subset of that port's range). Both carry the entry's
 /// presentational fields (label/unit/widget). This is the introspection view of the boundary face a
 /// `subpatch` node presents.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct PatchBoundary {
     /// The document's `instrument` name.
     pub instrument: String,
@@ -436,6 +436,65 @@ pub fn describe_patch(
             .map(|f| f.name.to_string())
             .collect(),
     })
+}
+
+/// The face a `channel` node shows, from its slots' boundaries in slot order and its main width
+/// `channels` — the face the loader synthesizes, for a view that describes slots one by one.
+/// Inputs are slot 0's, or `in_l`/`in_r` with no slots, then `gain` and `pan`; outputs are
+/// `post_l`, `post_r`, `main1..main{channels}`, then the last slot's non-audio outputs.
+pub(crate) fn channel_boundary(
+    registry: &Registry,
+    slots: &[PatchBoundary],
+    channels: usize,
+) -> PatchBoundary {
+    let strip = registry
+        .get("channel_strip")
+        .map(|e| OperatorInfo::from_descriptor(&e.descriptor));
+    let port = |ports: &[PortInfo], port: &str, name: &str| {
+        let mut p = (ports.iter().find(|p| p.name == port))
+            .unwrap_or_else(|| unreachable!("`channel_strip` declares `{port}`"))
+            .clone();
+        p.name = name.to_string();
+        p
+    };
+    let mut face = PatchBoundary {
+        instrument: "channel".to_string(),
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        dark_inputs: Vec::new(),
+        dark_outputs: Vec::new(),
+        warnings: Vec::new(),
+        forwarded: Vec::new(),
+    };
+    let Some(strip) = strip else {
+        return face;
+    };
+    match slots.first() {
+        Some(first) => {
+            face.inputs.extend(first.inputs.iter().cloned());
+            face.dark_inputs = first.dark_inputs.clone();
+        }
+        None => {
+            face.inputs.push(port(&strip.inputs, "l", "in_l"));
+            face.inputs.push(port(&strip.inputs, "r", "in_r"));
+        }
+    }
+    for name in ["gain", "pan"] {
+        face.inputs.push(port(&strip.inputs, name, name));
+    }
+    for name in ["post_l", "post_r"] {
+        face.outputs.push(port(&strip.outputs, name, name));
+    }
+    for k in 1..=channels {
+        let name = format!("main{k}");
+        face.outputs.push(port(&strip.outputs, &name, &name));
+    }
+    if let Some(last) = slots.last() {
+        let audio = port_kind(&PortType::F32Buffer);
+        (face.outputs).extend(last.outputs.iter().filter(|p| p.kind != audio).cloned());
+        face.dark_outputs = last.dark_outputs.clone();
+    }
+    face
 }
 
 /// One instrument's **library-index signature line**: name, recipe-role line, and
@@ -659,6 +718,7 @@ impl Fault {
                 LoadError::UnknownBinding { key, .. } => Some(key.clone()),
                 LoadError::TooManyForwardedInputs { voice, .. } => Some(voice.clone()),
                 LoadError::ForwardedInputTaken { input, .. } => Some(input.clone()),
+                LoadError::ChannelFaceClash { slot, pipe, .. } => Some(format!("s{slot}/{pipe}")),
                 LoadError::InvalidAddress { rule, .. }
                 | LoadError::InvalidPipeName { rule, .. } => Some((*rule).to_string()),
                 LoadError::InputSetTwice { to, .. } => Some(to.clone()),
