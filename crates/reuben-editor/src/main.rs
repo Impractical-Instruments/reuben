@@ -502,10 +502,15 @@ impl Editor {
         }
     }
 
-    /// Whether the mixer's strips are what the central panel shows: the open instrument has a
-    /// mixer surface, and its top level is viewed.
-    fn strips(&self) -> bool {
+    /// Whether a mixer's top level is viewed: the open instrument has a mixer surface, and no
+    /// document below it is entered. Its graph is then read-only.
+    fn mixer_level(&self) -> bool {
         self.mixer.shown() && (self.session.as_ref()).is_some_and(|s| s.trail().is_empty())
+    }
+
+    /// Whether the mixer's strips are what the central panel shows, rather than its graph.
+    fn strips(&self) -> bool {
+        self.mixer_level() && !self.mixer.graph()
     }
 
     /// Do what the Mixer view asked for this frame, in order.
@@ -973,6 +978,18 @@ impl eframe::App for Editor {
                 true => self.meters.node_levels(),
                 false => &[],
             };
+            let read_only = self.mixer_level();
+            if read_only {
+                ui.horizontal(|ui| {
+                    let graph = self.mixer.graph();
+                    if ui.selectable_label(!graph, "Mixer").clicked() {
+                        self.mixer.show_graph(false);
+                    }
+                    if ui.selectable_label(graph, "Graph").clicked() {
+                        self.mixer.show_graph(true);
+                    }
+                });
+            }
             if let (true, Some(session)) = (self.strips(), &self.session) {
                 mixer_asks = mixer::show(ui, &mut self.mixer, session, levels);
                 return Vec::new();
@@ -984,7 +1001,7 @@ impl eframe::App for Editor {
                 })
                 .unwrap_or_default();
             self.canvas
-                .show(ui, rejected, levels, &|| self.engine.channel())
+                .show(ui, rejected, levels, &|| self.engine.channel(), read_only)
         });
         for gesture in gestures.inner {
             let Some(session) = &mut self.session else {

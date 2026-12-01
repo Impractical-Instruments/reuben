@@ -71,8 +71,10 @@ pub fn show(
                     top,
                 };
                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.set_width(STRIP_WIDTH);
-                    strip(ui, mixer, at, session, levels, &mut asks);
+                    ui.vertical(|ui| {
+                        ui.set_width(STRIP_WIDTH);
+                        strip(ui, mixer, at, session, levels, &mut asks);
+                    });
                 });
             }
         });

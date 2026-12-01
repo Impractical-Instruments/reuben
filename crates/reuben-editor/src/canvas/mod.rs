@@ -593,13 +593,15 @@ impl Canvas {
     /// `rejected` is what the last edit of the drawn document was turned away with, shown on the
     /// boxes and ports it names beside what the load report says. `levels` is the engine's latest
     /// reading of the probed nodes, drawn on the boxes that meter them. `channel` reaches the
-    /// server, which says which inputs take a wire being drawn.
+    /// server, which says which inputs take a wire being drawn. A `read_only` canvas makes no
+    /// edit: boxes are picked and opened, and a drag only pans.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         rejected: &[Diag],
         levels: &[ProbeLevels],
         channel: &dyn Fn() -> Option<Channel>,
+        read_only: bool,
     ) -> Vec<Gesture> {
         let doc = match &self.loaded {
             None => {
@@ -630,6 +632,13 @@ impl Canvas {
         let mut gestures = Vec::new();
         // Wrapped, so a narrow window or a wide face cannot push the canvas under the inspector.
         ui.horizontal_wrapped(|ui| {
+            if read_only {
+                ui.weak(
+                    "Read-only: a mixer is edited in the Mixer view, or copied to an editable \
+                     graph · double-click a channel to open its first slot",
+                );
+                return;
+            }
             ui.menu_button("Add node", |ui| {
                 if let Some(type_name) = self.palette.ui(ui) {
                     gestures.extend(self.add(&type_name));
@@ -654,7 +663,9 @@ impl Canvas {
         let shift = ui.input(|i| i.modifiers.shift);
 
         let primary = egui::PointerButton::Primary;
-        if response.drag_started_by(primary) {
+        if response.drag_started_by(primary) && read_only {
+            self.drag = Some(Drag::Pan);
+        } else if response.drag_started_by(primary) {
             if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
                 self.press(to_canvas(origin), shift, channel);
             }
@@ -698,11 +709,11 @@ impl Canvas {
             }
         }
         response.context_menu(|ui| {
-            if let Some(edit) = self.menu_ui(ui) {
+            if let Some(edit) = self.menu_ui(ui, read_only) {
                 gestures.push(edit);
             }
         });
-        if response.has_focus() {
+        if response.has_focus() && !read_only {
             let (delete, rename, escape) = ui.input(|i| {
                 (
                     i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
@@ -780,7 +791,12 @@ impl Canvas {
         })
     }
 
-    fn menu_ui(&mut self, ui: &mut egui::Ui) -> Option<Gesture> {
+    /// The context menu's contents; a `read_only` one offers only to open what a node references.
+    fn menu_ui(&mut self, ui: &mut egui::Ui, read_only: bool) -> Option<Gesture> {
+        if read_only && !matches!(self.menu, Some(Target::Box(Item::Node(_)))) {
+            ui.close();
+            return None;
+        }
         match self.menu.clone() {
             Some(Target::Box(Item::Input(_) | Item::Output(_))) => {
                 if ui.button("Delete").clicked() {
@@ -802,7 +818,14 @@ impl Canvas {
                         ui.close();
                         return None;
                     }
+                    if read_only {
+                        return None;
+                    }
                     ui.separator();
+                }
+                if read_only {
+                    ui.close();
+                    return None;
                 }
                 if ui.button("Rename…").clicked() {
                     self.rename_menu_target();

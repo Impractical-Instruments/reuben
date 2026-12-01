@@ -35,6 +35,8 @@ pub struct MixerView {
     surface: Option<String>,
     /// A change was heard that the model may not show yet.
     stale: bool,
+    /// Showing the instrument's graph, read-only, in place of the strips.
+    graph: bool,
     holds: Holds,
     /// The label typed into each channel's box, by address, while it is typed into.
     labels: HashMap<String, String>,
@@ -100,6 +102,16 @@ impl MixerView {
     /// Whether the open instrument has a mixer surface, so is shown in this view.
     pub fn shown(&self) -> bool {
         self.model.is_some()
+    }
+
+    /// Whether the instrument's graph is shown in place of the strips.
+    pub fn graph(&self) -> bool {
+        self.graph
+    }
+
+    /// Show the instrument's graph in place of the strips, or the strips again.
+    pub fn show_graph(&mut self, graph: bool) {
+        self.graph = graph;
     }
 
     /// Take in one of the engine's events: an edit of the instrument or of its mixer surface, or
