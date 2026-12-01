@@ -70,6 +70,9 @@
 #
 # Arg 1: baseline commit SHA (empty => no comparison, just run once).
 set -uo pipefail
+# The baseline loop exports this for its own builds; one inherited from the caller would reach every
+# HEAD build too, including the paths that never run a baseline (see checkout_swap_set).
+unset REUBEN_CODEGEN_SKIP_UNLOADABLE
 
 BASE_SHA="${1:-}"
 # The crate the bench *targets* live in. Not the crate they measure: every realistic workload is an
@@ -394,6 +397,24 @@ head_unrun=0
 declare -A BASE_STATE=()
 declare -A BASE_NOTE=()
 
+# The documents reuben-codegen-check's build script left out of the baseline build (see
+# checkout_swap_set), from a captured baseline log: each one once per gate run, as a notice and in the
+# summary. Every layer's build replays the same warning, so the ones already reported are remembered.
+# Leaving a document out is harmless only while no bench uses it, and this is the one place that
+# records which ones the baseline did not carry.
+declare -A CODEGEN_SKIPS=()
+surface_codegen_skips() {
+  local line esc
+  esc="$(printf '\033')"
+  while IFS= read -r line; do
+    [ -n "${CODEGEN_SKIPS[$line]:-}" ] && continue
+    CODEGEN_SKIPS[$line]=1
+    printf '::notice title=Baseline build left a document out::%s\n' "$line"
+    note "_Baseline build left out a document its engine cannot load: ${line}_"
+    note ""
+  done < <(sed "s/${esc}\[[0-9;]*m//g" "$1" | grep -o 'reuben-codegen-check@[^:]*: skipped .*' | sed 's/^[^:]*: //' | LC_ALL=C sort -u)
+}
+
 # Baseline run for one layer, over the already-swapped baseline tree: old src + fixtures, PR harness,
 # saved as gungraun baseline "base".
 #
@@ -407,14 +428,18 @@ declare -A BASE_NOTE=()
 #     classify on compile, not library-build, because a runtime crash (e.g. an operator missing from
 #     the baseline registry) leaves the library perfectly buildable yet must still fail, not skip.
 #     PR-new operators are removed from this failure mode upstream: REUBEN_MICRO_BENCH_SKIP excludes
-#     them so they never reach the baseline registry lookup.
+#     them so they never reach the baseline registry lookup. A workload the harness names directly
+#     (a macro fixture, the construct layer's codegen instrument) that the baseline engine cannot load
+#     lands here too, and is reported broken.
 #
 # The run compares against nothing, so its per-case output is noise: it is captured and surfaced only
-# on failure, where the compile errors or the panic matter.
+# on failure, where the compile errors or the panic matter. The one exception is the documents the
+# codegen left out of the baseline build, surfaced on success as well (see surface_codegen_skips).
 baseline_one() {
   local bench="$1" baselog probelog
   baselog="$(mktemp)"
   if run_bench "$bench" --save-baseline=base >"$baselog" 2>&1; then
+    surface_codegen_skips "$baselog"
     rm -f "$baselog"
     BASE_STATE[$bench]=ok
     return 0
