@@ -675,27 +675,13 @@ fn spell(
     also: &str,
 ) -> Option<String> {
     let dir = resolver.canonical(".", from);
-    [relative(&dir, target), also.to_string(), target.to_string()]
-        .into_iter()
-        .find(|c| resolver.canonical(c, from) == target)
-}
-
-/// The `/`-separated path from the directory `dir` to `target`.
-fn relative(dir: &str, target: &str) -> String {
-    let parts = |p: &'_ str| -> Vec<String> {
-        (p.split('/'))
-            .filter(|s| !s.is_empty() && *s != ".")
-            .map(str::to_string)
-            .collect()
-    };
-    let (dir, target) = (parts(dir), parts(target));
-    let shared = (dir.iter().zip(&target))
-        .take_while(|(a, b)| a == b)
-        .count();
-    let up = std::iter::repeat_n("..".to_string(), dir.len() - shared);
-    up.chain(target[shared..].iter().cloned())
-        .collect::<Vec<_>>()
-        .join("/")
+    [
+        relative_path(&dir, target),
+        also.to_string(),
+        target.to_string(),
+    ]
+    .into_iter()
+    .find(|c| resolver.canonical(c, from) == target)
 }
 
 /// `inner` with the child's text served at its source before it is written, and the host's write
