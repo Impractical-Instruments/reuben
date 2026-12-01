@@ -146,7 +146,9 @@ mod tests {
         let src = [0.5_f32, -0.25, 1.0];
         let mut out = [0.0_f32; 3];
         {
-            let mut io = Io::new(48_000.0, 3, [Some(&src[..])], [&mut out[..]]);
+            let inputs = [Some(&src[..])];
+            let mut outputs = [&mut out[..]];
+            let mut io = Io::new(48_000.0, 3, &inputs, &mut outputs);
             pipe.process(&mut io);
         }
         assert_eq!(out, src);
@@ -159,11 +161,10 @@ mod tests {
         let run = |pipe: &mut Pipe, v: f32| -> Vec<Emit> {
             let mut sink: Vec<Emit> = Vec::new();
             let latch = [Arg::F32(v)];
-            let mut io = Io::new(48_000.0, 8, [None], core::iter::empty::<&mut [f32]>())
+            let mut io = Io::new(48_000.0, 8, &[None], &mut [])
                 .with_latched(&latch)
                 .with_emit(&mut sink, 0);
             pipe.process(&mut io);
-            drop(io);
             sink
         };
         let first = run(&mut pipe, 440.0);
@@ -189,7 +190,7 @@ mod tests {
         let streams: [&[Event]; 1] = [&events];
         let mut sink: Vec<Emit> = Vec::new();
         {
-            let mut io = Io::new(48_000.0, 16, [None], core::iter::empty::<&mut [f32]>())
+            let mut io = Io::new(48_000.0, 16, &[None], &mut [])
                 .with_streams(&streams)
                 .with_emit(&mut sink, 0);
             pipe.process(&mut io);
@@ -206,11 +207,10 @@ mod tests {
         let run = |pipe: &mut dyn Operator, v: f32| -> Vec<Emit> {
             let mut sink: Vec<Emit> = Vec::new();
             let latch = [Arg::F32(v)];
-            let mut io = Io::new(48_000.0, 8, [None], core::iter::empty::<&mut [f32]>())
+            let mut io = Io::new(48_000.0, 8, &[None], &mut [])
                 .with_latched(&latch)
                 .with_emit(&mut sink, 0);
             pipe.process(&mut io);
-            drop(io);
             sink
         };
         let mut template = Pipe::new(PortKind::Value);
@@ -237,11 +237,10 @@ mod tests {
     fn forward(pipe: &mut dyn Operator, latch: Arg) -> Vec<Emit> {
         let mut sink: Vec<Emit> = Vec::new();
         let latch = [latch];
-        let mut io = Io::new(48_000.0, 8, [None], core::iter::empty::<&mut [f32]>())
+        let mut io = Io::new(48_000.0, 8, &[None], &mut [])
             .with_latched(&latch)
             .with_emit(&mut sink, 0);
         pipe.process(&mut io);
-        drop(io);
         sink
     }
 

@@ -509,9 +509,7 @@ mod tests {
         let streams: [&[Event]; 2] = [&evs, &[]];
         let mut emits: Vec<Emit> = Vec::new();
         {
-            let outs: Vec<&mut [f32]> = vec![];
-            let inputs: Vec<Option<&[f32]>> = vec![None, None];
-            let mut io = Io::new(SR, n, inputs, outs)
+            let mut io = Io::new(SR, n, &[None, None], &mut [])
                 .with_latched(&latched)
                 .with_streams(&streams)
                 .with_emit(&mut emits, 0);
