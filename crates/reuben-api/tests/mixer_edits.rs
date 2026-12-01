@@ -386,12 +386,32 @@ fn each_mixer_verb_is_one_undo_step() {
     let mut s = Served::mixer(&dir);
     tones(&mut s, &dir, 2);
     s.edit(&dir, "add_mixer_channel", json!({"address": "/bus"}));
+    s.edit(
+        &dir,
+        "add_mixer_source",
+        json!({"name": "keys", "type": "f32_buffer"}),
+    );
+    s.edit(
+        &dir,
+        "wire_mixer_ports",
+        json!({"from": "/c2.post_r", "to": "/bus.in_r"}),
+    );
+    // A create has no state before it to restore: it is one write of the instrument and one of
+    // its surface, and nothing plays it until it is opened.
+    let events = s.state.subscribe();
+    let other = dir.0.join("other.json");
+    let made = s.call("new_mixer", json!({"source": name(&other)}));
+    assert_eq!(made["written"], true, "{made}");
+    assert_eq!(changes(&events), (0, 0));
+    assert!(dir.0.join("surfaces/other.mixer.json").exists());
     let verbs = [
         (
             "add_mixer_channel",
             json!({"address": "/c3", "index": 0}),
             true,
         ),
+        ("unwire_mixer_ports", json!({"to": "/bus.in_r"}), false),
+        ("remove_mixer_source", json!({"name": "keys"}), false),
         ("remove_mixer_channel", json!({"channel": "/c2"}), true),
         (
             "set_mixer_route",
@@ -568,4 +588,82 @@ fn a_second_audio_route_into_a_channel_sums_and_plays() {
     for freq in [110.0, 220.0] {
         assert!(power(freq) > 0.05, "{freq} Hz: {}", power(freq));
     }
+}
+
+#[test]
+fn a_generic_wire_fanning_a_route_sum_out_is_refused() {
+    let dir = Dir::new("fan_out");
+    let mut s = Served::mixer(&dir);
+    for i in 1..=17 {
+        s.edit(
+            &dir,
+            "add_mixer_channel",
+            json!({"address": format!("/c{i}")}),
+        );
+    }
+    for address in ["/bus", "/d"] {
+        s.edit(&dir, "add_mixer_channel", json!({"address": address}));
+    }
+    for i in 1..=17 {
+        s.edit(
+            &dir,
+            "set_mixer_route",
+            json!({"channel": format!("/c{i}"), "output": "main", "to": {"channel": "/bus"}}),
+        );
+    }
+    assert!(dir.read().contains("/sum_bus_in_l_1"));
+    let before = dir.read();
+
+    let wired = s.call(
+        "wire_instrument_input",
+        json!({"source": dir.source(), "address": "/d", "input": "in_l",
+               "from": "/sum_bus_in_l_1.out"}),
+    );
+
+    assert_eq!(wired["written"], false, "{wired}");
+    assert!(
+        wired["report"]["errors"]
+            .to_string()
+            .contains("/sum_bus_in_l_1"),
+        "{wired}"
+    );
+    assert_eq!(dir.read(), before);
+}
+
+#[test]
+fn copy_to_editable_refuses_a_destination_with_any_surface_doc() {
+    let dir = Dir::new("copy_stale");
+    let mut s = Served::mixer(&dir);
+    for stale in ["copy.mixer.json", "copy.json"] {
+        let at = dir.0.join("surfaces").join(stale);
+        std::fs::write(&at, r#"{"surface_version":1,"instrument":"copy"}"#).unwrap();
+        let refused = s.answer(
+            "copy_instrument_to_editable",
+            json!({"source": dir.source(), "to": name(&dir.0.join("copy.json"))}),
+        );
+        match refused {
+            Response::Refused { message } => {
+                assert!(message.contains("already exists"), "{message}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!dir.0.join("copy.json").exists());
+        std::fs::remove_file(at).unwrap();
+    }
+}
+
+#[test]
+fn an_index_past_the_channels_is_refused() {
+    let dir = Dir::new("index");
+    let mut s = Served::mixer(&dir);
+    let before = dir.read();
+    let refused = s.answer(
+        "add_mixer_channel",
+        json!({"source": dir.source(), "address": "/c1", "index": 1}),
+    );
+    match refused {
+        Response::Refused { message } => assert!(message.contains("index 1"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(dir.read(), before);
 }

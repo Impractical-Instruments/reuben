@@ -8,6 +8,7 @@ use reuben_agent_tools::guidance::{
     engine_unreachable, guide_message, guide_refusal, guide_status, guide_swap, START_THE_ENGINE,
 };
 use reuben_agent_tools::{names, ContractKind, CONTRACTS};
+use reuben_api::authoring;
 use reuben_api::authoring::{
     call, named_sources, Answer, DocumentHistory, Refusal, ResolveError, Resources, SampleBuffer,
 };
@@ -529,6 +530,26 @@ fn a_control_verb_aimed_at_a_mixer_surface_is_told_its_own_verbs() {
         told.contains(
             "Read it with `describe_instrument_mixer_surface` and edit it with \
              `set_instrument_mixer_surface`."
+        ),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_mixer_edit_of_an_instrument_that_is_not_a_mixer_is_told_why_and_the_way_out() {
+    let message = format!(
+        "{}: /lfo: a mixer holds only channels",
+        authoring::NOT_A_MIXER
+    );
+    let told = guide_refusal(Refusal {
+        message: message.clone(),
+    })
+    .message;
+    assert!(told.starts_with(&message), "{told}");
+    assert!(
+        told.contains(
+            "Read every reason with `describe_mixer`. To edit it as an ordinary instrument, \
+             `copy_instrument_to_editable` makes a copy without the mixer surface."
         ),
         "{told}"
     );

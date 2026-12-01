@@ -7,7 +7,7 @@
 
 use reuben_api::authoring::{
     is_batch_step_refused, is_breaks_the_mixer, is_cols_at_least_one, is_layout_not_set,
-    is_mixer_holds_no_controls, is_names_no_control, is_no_doc_to_edit, is_no_grid,
+    is_mixer_holds_no_controls, is_names_no_control, is_no_doc_to_edit, is_no_grid, is_not_a_mixer,
     is_slot_index_out_of_range, is_too_narrow, Answer, Refusal,
 };
 use reuben_api::engine::{
@@ -179,6 +179,16 @@ fn keep_it_a_mixer() -> String {
     )
 }
 
+/// The advice for a mixer edit of an instrument that does not read as a mixer.
+fn see_why_or_copy() -> String {
+    format!(
+        "Read every reason with `{}`. To edit it as an ordinary instrument, `{}` makes a copy \
+         without the mixer surface.",
+        names::DESCRIBE_MIXER,
+        names::COPY_INSTRUMENT_TO_EDITABLE
+    )
+}
+
 /// The advice for a control verb aimed at a mixer surface.
 fn use_the_mixer_surface_verbs() -> String {
     format!(
@@ -245,6 +255,8 @@ fn advised(message: &str) -> String {
         format!("{message}. {}", create_the_doc())
     } else if is_breaks_the_mixer(message) {
         format!("{message}. {}", keep_it_a_mixer())
+    } else if is_not_a_mixer(message) {
+        format!("{message}. {}", see_why_or_copy())
     } else if is_mixer_holds_no_controls(message) {
         format!("{message}. {}", use_the_mixer_surface_verbs())
     } else {

@@ -480,3 +480,53 @@ fn a_route_sum_whose_name_is_taken_by_another_input_is_refused() {
          /a's in_l_in_l"
     );
 }
+
+#[test]
+fn a_route_already_in_place_is_refused_in_mixer_terms() {
+    let refusal = refused(TWO, |d| {
+        plan_set_route(d, "/a", "main", &MixerRouteTo::Main)
+    });
+    assert_eq!(refusal, "`/a`'s main already goes to main");
+    let refusal = refused(ROUTED, |d| {
+        plan_set_route(d, "/a", "main", &MixerRouteTo::Channel("/bus".into()))
+    });
+    assert_eq!(refusal, "`/a`'s main already goes to /bus");
+}
+
+#[test]
+fn a_channel_cannot_take_a_kept_name() {
+    for address in ["/sum0_1", "/master2", "/sum_bus_in_l_0"] {
+        let refusal = refused(SEED, |d| plan_add_channel(d, address));
+        assert!(refusal.contains("a name the mixer keeps"), "{refusal}");
+    }
+}
+
+#[test]
+fn shrinking_the_width_removes_a_cascaded_tree_whole() {
+    let store = with_channels(17);
+    let model = planned(&store, |d| plan_set_width(d, 1));
+    assert_eq!(model.width, 1);
+    assert!(nodes_named(&store, "/sum1_").is_empty());
+    assert_eq!(desk(&store).tree_nodes(0).len(), 2);
+}
+
+#[test]
+fn a_width_change_leaves_route_sums_as_they_are() {
+    let store = with_channels(3);
+    for from in ["/c1", "/c2"] {
+        planned(&store, |d| {
+            plan_set_route(d, from, "main", &MixerRouteTo::Channel("/c3".into()))
+        });
+    }
+    for width in [3, 1] {
+        let model = planned(&store, |d| plan_set_width(d, width));
+        assert_eq!(model.width, width);
+        for from in ["/c1", "/c2"] {
+            assert_eq!(route(&model, from, "main"), to("/c3"));
+        }
+        assert_eq!(
+            nodes_named(&store, "/sum_"),
+            ["/sum_c3_in_l_0", "/sum_c3_in_r_0"]
+        );
+    }
+}

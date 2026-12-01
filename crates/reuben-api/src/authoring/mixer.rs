@@ -10,7 +10,7 @@ mod plan;
 
 use reuben_core::Registry;
 use reuben_document::edit as core_edit;
-use reuben_document::mixer::{read_mixer, RouteTarget, NOT_A_MIXER};
+use reuben_document::mixer::{read_mixer, RouteTarget};
 use reuben_document::{content_hash, NormalizedDoc};
 
 use super::args::{
@@ -34,6 +34,15 @@ use plan::Desk;
 /// What the refusal of an edit that would leave a mixer unreadable as one says, before its
 /// reasons, each `<at>: <why>`.
 pub use reuben_document::mixer::BREAKS_THE_MIXER;
+
+/// What the refusal of a mixer edit of an instrument that does not read as a mixer says, before
+/// its reasons.
+pub use reuben_document::mixer::NOT_A_MIXER;
+
+/// Whether `message` refuses a mixer edit of an instrument that does not read as a mixer.
+pub fn is_not_a_mixer(message: &str) -> bool {
+    message.contains(NOT_A_MIXER)
+}
 
 /// Whether `message` refuses an edit that would leave a mixer unreadable as one.
 pub fn is_breaks_the_mixer(message: &str) -> bool {
@@ -208,10 +217,17 @@ pub fn add_mixer_channel(
         Err(conflict) => return Ok(conflict),
     };
     let mut order = shown(&desk, &args.source, resources);
+    if let Some(index) = args.index.filter(|i| *i > order.len()) {
+        return Err(Refusal::new(format!(
+            "index {index} is past the mixer's {} channel(s); give 0 to {} or omit it",
+            order.len(),
+            order.len()
+        )));
+    }
     let steps = plan::plan_add_channel(&desk, &args.address)?;
     let mut answer = batch(&args.source, &args.expect, steps, resources)?;
     if answer.output.written {
-        let at = args.index.unwrap_or(order.len()).min(order.len());
+        let at = args.index.unwrap_or(order.len());
         order.insert(at, args.address.clone());
         restyle(&mut answer, &args.source, resources, Some(order), None);
     }
@@ -319,6 +335,17 @@ pub fn copy_instrument_to_editable(
 ) -> Result<Answer<EditResult>, Refusal> {
     let from = resources.canonical(&args.source, None);
     let to = resources.canonical(&args.to, None);
+    // A surface doc already at `to`, of any kind, would bind to the copy: a mixer surface would lock
+    // it, and a screen or MIDI one would present it.
+    for kind in SurfaceKind::ALL {
+        if let Some(at) = resources.surface_source(&to, kind) {
+            if resources.read_text(&at).is_ok() {
+                return Err(Refusal::new(format!(
+                    "a surface doc already exists at `{at}`; choose another name for the copy"
+                )));
+            }
+        }
+    }
     let mut copies = Vec::new();
     for kind in [SurfaceKind::Screen, SurfaceKind::Midi] {
         let Some(text) =
@@ -329,11 +356,6 @@ pub fn copy_instrument_to_editable(
         let at = resources
             .surface_source(&to, kind)
             .ok_or_else(|| Refusal::new("this store keeps no surface docs"))?;
-        if resources.read_text(&at).is_ok() {
-            return Err(Refusal::new(format!(
-                "a surface doc already exists at `{at}`; choose another name for the copy"
-            )));
-        }
         copies.push((at, text));
     }
     let mut answer = run_edit(&args.to, &None, resources, |to, reg, res| {
@@ -402,6 +424,11 @@ fn batch(
     steps: Vec<BatchStep>,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
+    if steps.is_empty() {
+        return Err(Refusal::new(
+            "the mixer is already as asked; nothing changed",
+        ));
+    }
     let args = EditInstrumentBatch {
         source: source.to_string(),
         steps,

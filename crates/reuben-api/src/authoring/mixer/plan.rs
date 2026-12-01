@@ -21,9 +21,9 @@ use reuben_core::Registry;
 use reuben_document::format::NormalizedDoc;
 use reuben_document::introspect::PortInfo;
 use reuben_document::mixer::{
-    channel_main, is_audio, main_pipe, master_address, read_mixer, route_input, route_sum_address,
-    source_port, strip_route_inputs, sum_address, MixerModel, Nonconformance, RouteTarget,
-    MASTER_GAIN, MASTER_PIPE, ROUTE_SUM_PREFIX, STRIP_AUDIO, SUM,
+    channel_main, is_audio, is_kept_address, main_pipe, master_address, read_mixer, route_input,
+    route_sum_address, source_port, strip_route_inputs, sum_address, MixerModel, Nonconformance,
+    RouteTarget, MASTER_GAIN, MASTER_PIPE, ROUTE_SUM_PREFIX, STRIP_AUDIO, SUM,
 };
 use reuben_document::resources::ResourceResolver;
 use reuben_document::structure::{self, Input, Node, Source, Structure};
@@ -543,6 +543,12 @@ pub(crate) fn plan_new_mixer() -> Vec<BatchStep> {
 
 /// A new channel at `address`, as wide as the mixer and routed to main.
 pub(crate) fn plan_add_channel(desk: &Desk, address: &str) -> Result<Vec<BatchStep>, Refusal> {
+    if is_kept_address(address) {
+        return Err(Refusal::new(format!(
+            "`{address}` is a name the mixer keeps for its summing and master gains; choose \
+             another"
+        )));
+    }
     let mut trees = desk.trees();
     for tree in &mut trees {
         tree.push(address.to_string());
@@ -583,6 +589,26 @@ fn is_strip_audio(port: &str) -> bool {
 /// `channel`'s `output` sent to `to`: its strip audio when `output` is `main`, else one of its
 /// non-audio outputs. Whatever the output fed before is unwired.
 pub(crate) fn plan_set_route(
+    desk: &Desk,
+    channel: &str,
+    output: &str,
+    to: &MixerRouteTo,
+) -> Result<Vec<BatchStep>, Refusal> {
+    let steps = set_route(desk, channel, output, to)?;
+    if steps.is_empty() {
+        let goes = match to {
+            MixerRouteTo::Main => "to main".to_string(),
+            MixerRouteTo::Nowhere => "nowhere".to_string(),
+            MixerRouteTo::Channel(to) => format!("to {to}"),
+        };
+        return Err(Refusal::new(format!(
+            "`{channel}`'s {output} already goes {goes}"
+        )));
+    }
+    Ok(steps)
+}
+
+fn set_route(
     desk: &Desk,
     channel: &str,
     output: &str,

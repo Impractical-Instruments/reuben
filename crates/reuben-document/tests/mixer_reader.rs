@@ -346,3 +346,36 @@ fn a_route_sum_fed_by_anything_but_channel_audio_is_nonconformant() {
     doc["nodes"][at]["inputs"]["in3"] = json!({ "from": "/a.main1" });
     only_at(&doc, "/sum_bus_in_l_0.in3");
 }
+
+#[test]
+fn a_route_sum_node_feeding_a_second_input_is_nonconformant() {
+    let mut doc = routed_into_bus(17);
+    (doc["nodes"].as_array_mut().unwrap()).push(json!({
+        "type": "channel", "address": "/d", "config": { "channels": 2.0 },
+        "inputs": { "in_l": { "from": "/sum_bus_in_l_1.out" } } }));
+    let reasons = reasons(&doc);
+    assert!(
+        reasons.iter().any(|r| r.at == "/sum_bus_in_l_1"),
+        "{reasons:?}"
+    );
+}
+
+#[test]
+fn a_route_sum_of_one_leaf_is_nonconformant() {
+    let mut doc = routed_into_bus(1);
+    let at = (doc["nodes"].as_array().unwrap().iter())
+        .position(|n| n["address"] == "/sum_bus_in_l_0")
+        .unwrap();
+    doc["nodes"][at]["inputs"] = json!({ "in1": { "from": "/a.post_l" } });
+    only_at(&doc, "/sum_bus_in_l_0");
+}
+
+#[test]
+fn a_channel_named_as_a_kept_node_is_nonconformant() {
+    for address in ["/sum0_1", "/master3", "/sum_x_in_l_0"] {
+        let mut doc = fixture("seed");
+        (doc["nodes"].as_array_mut().unwrap()).push(json!({
+            "type": "channel", "address": address, "config": { "channels": 2.0 } }));
+        only_at(&doc, address);
+    }
+}

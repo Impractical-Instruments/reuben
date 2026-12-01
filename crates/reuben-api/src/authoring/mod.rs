@@ -28,8 +28,9 @@ pub(crate) use history::is_surface_doc;
 pub use history::{restore_instrument, DocumentHistory};
 pub use mixer::{
     add_mixer_channel, add_mixer_source, copy_instrument_to_editable, describe_mixer,
-    is_breaks_the_mixer, new_mixer, remove_mixer_channel, remove_mixer_source,
+    is_breaks_the_mixer, is_not_a_mixer, new_mixer, remove_mixer_channel, remove_mixer_source,
     set_mixer_main_width, set_mixer_route, unwire_mixer_ports, wire_mixer_ports, BREAKS_THE_MIXER,
+    NOT_A_MIXER,
 };
 pub use result::{
     Boundary, ControlView, DeclaredMeta, Diag, DocumentView, EditResult, InputValue,
