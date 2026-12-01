@@ -69,15 +69,49 @@ pub fn write(
 /// Call `verb` on the running engine's server and read its answer as an edit, recording no undo
 /// step and leaving the session as it is.
 pub fn call(channel: &dyn Fn() -> Option<Channel>, verb: Verb) -> Result<EditResult, Refusal> {
+    call_moving(channel, verb).map(|(edit, _)| edit)
+}
+
+/// [`call`], and each `(from, to)` the server moved a built-in document to before it wrote: the
+/// built-in library is never written, so its documents are copied into the user library first.
+fn call_moving(
+    channel: &dyn Fn() -> Option<Channel>,
+    verb: Verb,
+) -> Result<(EditResult, Vec<(String, String)>), Refusal> {
     let Some(channel) = channel() else {
         return Err(Refusal {
             message: NO_ENGINE.to_string(),
         });
     };
     let answer = call_tool(verb.tool, &verb.args, &channel)?;
-    serde_json::from_value(answer.output).map_err(|e| Refusal {
+    let moved = (answer.output.get("moved").and_then(|m| m.as_array()))
+        .into_iter()
+        .flatten()
+        .filter_map(|pair| {
+            let field = |key: &str| Some(pair.get(key)?.as_str()?.to_string());
+            Some((field("from")?, field("to")?))
+        })
+        .collect();
+    let edit = serde_json::from_value(answer.output).map_err(|e| Refusal {
         message: format!("`{}` answered something other than an edit: {e}", verb.tool),
-    })
+    })?;
+    Ok((edit, moved))
+}
+
+/// [`call_moving`], with `session` following the documents the server moved, and `source` moved
+/// with them.
+fn call_following(
+    session: &mut Session,
+    channel: &dyn Fn() -> Option<Channel>,
+    source: &mut String,
+    verb: Verb,
+) -> Result<EditResult, Refusal> {
+    let (edit, moved) = call_moving(channel, verb)?;
+    session.follow(&moved);
+    if let Some((_, to)) = moved.iter().find(|(from, _)| from == source) {
+        *source = to.clone();
+    }
+    Ok(edit)
 }
 
 fn not_a_file(session: &mut Session, source: &str) -> Result<EditResult, Refusal> {
@@ -102,17 +136,19 @@ pub fn write_to(
     expect: Option<String>,
     verb: impl FnOnce(Option<String>) -> Verb,
 ) -> Result<EditResult, Refusal> {
-    let result = call(channel, verb(expect.clone()));
+    let mut source = source.to_string();
+    let result = call_following(session, channel, &mut source, verb(expect.clone()));
     #[cfg(test)]
     if matches!(&result, Ok(edit) if edit.written) {
         test_support::wrote();
     }
-    *session.feedback_mut() = Feedback::of(source, expect.as_deref(), &result);
-    // A written edit landed on `expect`: the guard refuses any other.
+    *session.feedback_mut() = Feedback::of(&source, expect.as_deref(), &result);
+    // A written edit landed on `expect`: the guard refuses any other. One to a built-in landed on
+    // its copy, which held the built-in's state, so the step restores that state into the copy.
     if let (Ok(edit), Some(before)) = (&result, expect) {
         if edit.written {
             session.undo_mut().record(Step {
-                source: source.to_string(),
+                source,
                 before,
                 after: edit.hash.clone(),
             });
@@ -143,9 +179,10 @@ pub fn write_chain_to(
     let mut result = Err(Refusal {
         message: "there was nothing to write".to_string(),
     });
+    let mut source = source.to_string();
     for verb in verbs {
-        result = call(channel, verb(guard.clone()));
-        *session.feedback_mut() = Feedback::of(source, guard.as_deref(), &result);
+        result = call_following(session, channel, &mut source, verb(guard.clone()));
+        *session.feedback_mut() = Feedback::of(&source, guard.as_deref(), &result);
         match &result {
             Ok(edit) if edit.written => {
                 #[cfg(test)]
@@ -158,7 +195,7 @@ pub fn write_chain_to(
     }
     if let (Some(before), Some(after)) = (expect, last_written) {
         session.undo_mut().record(Step {
-            source: source.to_string(),
+            source,
             before,
             after,
         });
@@ -457,6 +494,53 @@ mod tests {
                 rig.session.tree().document(&voice).and_then(|d| d.hash()),
                 Some(before.as_str())
             );
+        });
+    }
+
+    #[test]
+    fn editor_follows_moved_source() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::builtin("edit_follows_moved", "default.json");
+            let builtin_top = rig.top_source();
+            let builtin_voice = voice_source(&rig);
+            let original = std::fs::read(&builtin_voice).expect("the built-in voice reads");
+            let before = (rig.session.tree().document(&builtin_voice))
+                .and_then(|d| d.hash())
+                .expect("the voice reads")
+                .to_string();
+
+            let edit = set_cutoff(&mut rig, &builtin_voice, 1200.0);
+            assert!(edit.written, "{:?}", edit.report);
+            let user = rig
+                .lib
+                .parent()
+                .expect("the scratch directory")
+                .join("user");
+            let relative = |source: &str| {
+                std::path::Path::new(source)
+                    .strip_prefix(&rig.lib)
+                    .expect("under the built-in library")
+                    .to_path_buf()
+            };
+            let top_copy = user.join(relative(&builtin_top)).display().to_string();
+            let voice_copy = user.join(relative(&builtin_voice)).display().to_string();
+            assert_eq!(rig.session.top(), top_copy, "the session follows the copy");
+            assert_eq!(rig.session.tree().top().source, top_copy);
+            assert!(rig.session.tree().document(&voice_copy).is_some());
+            assert_eq!(std::fs::read(&builtin_voice).unwrap(), original);
+
+            let channel = rig.channel_source();
+            let undone = restore(&mut rig.session, &channel, Direction::Undo);
+            assert!(matches!(undone, Restored::Landed), "{undone:?}");
+            assert_eq!(
+                rig.session
+                    .tree()
+                    .document(&voice_copy)
+                    .and_then(|d| d.hash()),
+                Some(before.as_str()),
+                "the one undo step restores the built-in's state into the copy"
+            );
+            assert_eq!(std::fs::read(&builtin_voice).unwrap(), original);
         });
     }
 

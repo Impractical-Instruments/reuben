@@ -418,7 +418,7 @@ impl Start {
         }
         for entry in library.instruments.iter().map(Entry::from) {
             ui.add_space(4.0);
-            let button = crate::theme::choice(ui, entry.error.is_none(), &entry.title);
+            let button = crate::theme::choice(ui, entry.error.is_none(), &entry.label());
             let about = |ui: &mut egui::Ui| {
                 if let Some(e) = &entry.error {
                     ui.colored_label(ui.visuals().error_fg_color, e);

@@ -19,7 +19,9 @@ use crate::authoring::{
 use crate::resources::{Adapter, Anchored, ResolveError, Resources, SampleBuffer};
 use crate::surface::{render_surface, surface_hash, SurfaceDoc, SurfaceKind};
 
-use super::super::wire::{ChangedBy, Event, Library, LibraryEntry, Response, SwapReport};
+use super::super::wire::{
+    ChangedBy, Event, Library, LibraryEntry, LibraryOrigin, Response, SwapReport,
+};
 use super::copy_on_edit;
 use super::{prepare_recording, went_live, ChannelState, Poisoned, ServerStore, Tree, Went};
 
@@ -37,8 +39,9 @@ pub(super) fn read_tree(store: &ServerStore, origin: &str) -> Tree {
     Tree::new(log.finish(), store.canonical(origin, None))
 }
 
-/// The instruments the host offers, each read through the store, and the directories it lets a
-/// client create in. Each entry is read under the Coordinator lock of its own, as [`handle_call`]
+/// The instruments the host offers, each read through the store and marked with its library, and
+/// the directories it lets a client create in. A built-in with a copy in the user library is listed
+/// once, as the copy. Each entry is read under the Coordinator lock of its own, as [`handle_call`]
 /// reads, so a long library never holds an edit back for longer than one entry takes; each leaves
 /// nothing staged. A document that does not read is an entry with `error` set.
 pub(super) fn handle_library(state: &ChannelState) -> Response {
@@ -48,9 +51,9 @@ pub(super) fn handle_library(state: &ChannelState) -> Response {
     };
     let open = open.as_deref();
     let mut instruments = Vec::new();
-    for name in state.host.library(open) {
+    for (name, origin) in copy_on_edit::with_origins(state, state.host.library(open)) {
         match library_entry(state, name) {
-            Ok(entry) => instruments.push(entry),
+            Ok(entry) => instruments.push(LibraryEntry { origin, ..entry }),
             Err(poisoned) => return poisoned.into(),
         }
     }
@@ -98,6 +101,7 @@ fn library_entry(state: &ChannelState, name: String) -> Result<LibraryEntry, Poi
         description,
         error,
         reads,
+        origin: LibraryOrigin::User,
     })
 }
 
@@ -1375,6 +1379,7 @@ mod tests {
                 description: None,
                 error: None,
                 reads: vec!["a.json".to_string()],
+                origin: Default::default(),
             }],
             dirs: vec!["lib/".to_string()],
         });

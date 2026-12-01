@@ -13,7 +13,7 @@ use std::sync::Arc;
 use reuben_api::authoring::{Diag, DocumentHistory, Resources};
 use reuben_api::engine::{
     dispatch, ChannelState, DiagnosticsReport, DocumentSnapshot, EngineHost, IngressClosed,
-    PreparedMessage, Request, Response, SILENCE,
+    LibraryEntry, LibraryOrigin, PreparedMessage, Request, Response, SILENCE,
 };
 use reuben_api::render::{AudioConfig, RenderSlot};
 use reuben_api::staged::Staged;
@@ -60,6 +60,24 @@ struct Host {
 }
 
 impl EngineHost for Host {
+    /// The JSON files directly in each library, the user's first.
+    fn library(&self, _open: Option<&str>) -> Vec<String> {
+        let mut names = Vec::new();
+        for root in self.user.iter().chain(&self.builtin) {
+            let Ok(entries) = std::fs::read_dir(root) else {
+                continue;
+            };
+            let mut found: Vec<String> = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| path.is_file())
+                .map(|path| name(&path))
+                .collect();
+            found.sort();
+            names.extend(found);
+        }
+        names
+    }
     fn builtin_root(&self) -> Option<String> {
         self.builtin.clone()
     }
@@ -501,4 +519,135 @@ fn an_edit_that_writes_nothing_leaves_the_open_instrument_where_it_was() {
     let copy = dirs.user().join("a.json");
     assert_eq!(output["moved"], moved(&[(&builtin, &copy)]));
     assert_eq!(read(&copy)["instrument"], "mine");
+}
+
+fn hash_of(s: &Served, source: &Path) -> String {
+    let output = s.call("read_instrument", json!({"source": name(source)}));
+    output["hash"].as_str().expect("a hash").to_string()
+}
+
+fn restore(source: &Path, to: &str, expect: &Value) -> Value {
+    json!({"source": name(source), "to": to, "expect": expect})
+}
+
+#[test]
+fn undo_after_copy_restores_builtin_content_in_the_copy() {
+    let dirs = Dirs::new("undo");
+    let before = dirs.release_bytes();
+    let s = Served::released(&dirs);
+    let builtin = dirs.builtin().join("a.json");
+    s.open(&builtin);
+    let original = hash_of(&s, &builtin);
+
+    let edited = s.call("set_instrument_name", set_name(&builtin, "mine"));
+    assert_eq!(edited["written"], true, "{edited}");
+    let copy = dirs.user().join("a.json");
+    let undone = s.call(
+        "restore_instrument",
+        restore(&copy, &original, &edited["hash"]),
+    );
+    assert_eq!(undone["written"], true, "{undone}");
+    assert!(undone.get("moved").is_none(), "{undone}");
+    assert_eq!(
+        read(&copy)["instrument"],
+        "a",
+        "the copy holds the built-in's content"
+    );
+    assert!(copy.is_file(), "the copy stays");
+    assert_eq!(dirs.release_bytes(), before);
+    assert_eq!(s.document().source.as_deref(), Some(name(&copy).as_str()));
+}
+
+#[test]
+fn restore_never_writes_under_builtin_root() {
+    let dirs = Dirs::new("restore_builtin");
+    let before = dirs.release_bytes();
+    let s = Served::released(&dirs);
+    let builtin = dirs.builtin().join("a.json");
+    s.open(&builtin);
+    let original = hash_of(&s, &builtin);
+    let edited = s.call("set_instrument_name", set_name(&builtin, "mine"));
+    assert_eq!(edited["written"], true, "{edited}");
+
+    // An undo still naming the built-in lands in the copy.
+    let undone = s.call(
+        "restore_instrument",
+        restore(&builtin, &original, &edited["hash"]),
+    );
+    assert_eq!(undone["written"], true, "{undone}");
+    let copy = dirs.user().join("a.json");
+    assert_eq!(undone["moved"], moved(&[(&builtin, &copy)]));
+    assert_eq!(read(&copy)["instrument"], "a");
+    assert_eq!(dirs.release_bytes(), before);
+}
+
+fn library(s: &Served) -> Vec<LibraryEntry> {
+    match dispatch(&s.state, &Request::Library.to_ndjson()) {
+        Response::Library(library) => library.instruments,
+        other => panic!("expected a library, got {other:?}"),
+    }
+}
+
+#[test]
+fn library_lists_shadowed_name_once() {
+    let dirs = Dirs::new("library");
+    write(&dirs.user().join("a.json"), A);
+    write(&dirs.user().join("own.json"), A);
+    let s = Served::new(
+        vec![dirs.user(), dirs.builtin()],
+        Host {
+            builtin: Some(name(&dirs.builtin())),
+            user: Some(name(&dirs.user())),
+        },
+    );
+    let listed: Vec<(String, LibraryOrigin)> = library(&s)
+        .into_iter()
+        .map(|entry| (entry.name, entry.origin))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (
+                name(&dirs.user().join("a.json")),
+                LibraryOrigin::UserShadowsBuiltin
+            ),
+            (name(&dirs.user().join("own.json")), LibraryOrigin::User),
+            (
+                name(&dirs.builtin().join("mic.json")),
+                LibraryOrigin::Builtin
+            ),
+        ]
+    );
+}
+
+#[test]
+fn an_undo_naming_the_builtins_surface_doc_lands_on_the_copied_one() {
+    let dirs = Dirs::new("surface_undo");
+    let before = dirs.release_bytes();
+    let s = Served::released(&dirs);
+    let builtin = dirs.builtin().join("a.json");
+    s.open(&builtin);
+    let view = s.call(
+        "describe_instrument_surface",
+        json!({"source": name(&builtin), "surface": "midi"}),
+    );
+    let builtin_map = dirs.release().join("surfaces").join("a.midi.json");
+    assert_eq!(view["source"], name(&builtin_map), "{view}");
+    let original = view["hash"].as_str().expect("a hash").to_string();
+
+    let edited = s.call(
+        "set_instrument_surface_control",
+        json!({"source": name(&builtin), "surface": "midi",
+               "control": {"bind": "cutoff", "midi": {"kind": "cc", "channel": 1, "cc": 74}}}),
+    );
+    assert_eq!(edited["written"], true, "{edited}");
+    let undone = s.call(
+        "restore_instrument",
+        restore(&builtin_map, &original, &edited["hash"]),
+    );
+    assert_eq!(undone["written"], true, "{undone}");
+    let map = dirs.data().join("surfaces").join("a.midi.json");
+    assert_eq!(undone["moved"], moved(&[(&builtin_map, &map)]));
+    assert_eq!(read(&map), serde_json::from_str::<Value>(A_MAP).unwrap());
+    assert_eq!(dirs.release_bytes(), before);
 }

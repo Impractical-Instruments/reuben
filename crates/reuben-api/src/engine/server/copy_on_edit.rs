@@ -19,7 +19,7 @@ use crate::authoring::{self, ReadInstrument};
 use crate::resources::{Adapter, Anchored, Resources};
 use crate::surface::SurfaceKind;
 
-use super::super::wire::Response;
+use super::super::wire::{LibraryOrigin, Response};
 use super::call::NoSamples;
 use super::{read_tree, ChannelState, Poisoned, Tree};
 
@@ -118,26 +118,41 @@ impl Libraries {
         })
     }
 
-    /// Where `source` would be copied to, when it is under the built-in library.
+    /// Where `source` would be copied to, when it is built-in: under the built-in library, to the
+    /// same path under the user library, or in the `surfaces/` beside the built-in library, where a
+    /// release keeps the built-ins' surface docs, to the same path in the `surfaces/` beside the
+    /// user library. Either way the search that found a surface doc beside the original finds its
+    /// copy beside the copy.
     fn copy_of(&self, source: &str) -> Option<Result<String, Stop>> {
-        let relative = Path::new(source).strip_prefix(&self.builtin).ok()?;
-        Some(match &self.user {
-            Some(user) => Ok(user.join(relative).display().to_string()),
-            None => Err(Stop::Refused(BUILTIN_READ_ONLY.to_string())),
-        })
+        let source = Path::new(source);
+        let (relative, in_surfaces) = match source.strip_prefix(&self.builtin) {
+            Ok(relative) => (relative, false),
+            Err(_) => (source.strip_prefix(self.builtin_surfaces()?).ok()?, true),
+        };
+        let Some(user) = &self.user else {
+            return Some(Err(Stop::Refused(BUILTIN_READ_ONLY.to_string())));
+        };
+        let base = match in_surfaces {
+            false => user.clone(),
+            true => user.parent().unwrap_or(user).join(SURFACES_DIR),
+        };
+        Some(Ok(base.join(relative).display().to_string()))
     }
 
-    /// Where a surface doc at `source` is copied to: the same place relative to the user library's
-    /// parent as it has relative to the built-in library's, so the search that found it beside the
-    /// original finds the copy beside the copy.
-    fn surface_copy_of(&self, source: &str) -> Option<String> {
-        let relative = Path::new(source)
-            .strip_prefix(self.builtin.parent()?)
-            .ok()?;
-        let user = self.user.as_ref()?;
-        Some(user.parent()?.join(relative).display().to_string())
+    fn builtin_surfaces(&self) -> Option<PathBuf> {
+        Some(self.builtin.parent()?.join(SURFACES_DIR))
+    }
+
+    /// Whether `source` is built-in, and so never written.
+    fn holds(&self, source: &str) -> bool {
+        let source = Path::new(source);
+        source.starts_with(&self.builtin)
+            || (self.builtin_surfaces()).is_some_and(|surfaces| source.starts_with(surfaces))
     }
 }
+
+/// The directory beside a library that holds its documents' surface docs.
+const SURFACES_DIR: &str = "surfaces";
 
 /// The arguments of `tool` that name a document it writes.
 fn written_keys(tool: &str) -> &'static [&'static str] {
@@ -228,7 +243,7 @@ pub(crate) fn staged_builtin_writes(state: &ChannelState) -> Vec<String> {
         return Vec::new();
     };
     (state.store.inner().pending().into_iter())
-        .filter(|source| Path::new(source).starts_with(&libraries.builtin))
+        .filter(|source| libraries.holds(source))
         .collect()
 }
 
@@ -240,19 +255,23 @@ fn copy_into_user(
     target: &str,
     moved: &mut Moved,
 ) -> Result<Option<String>, Stop> {
-    if let Some(Ok(copy)) = libraries.copy_of(target) {
-        // Copied already, and what the open instrument reads in its place.
-        if (state.tree_cell()?.sources).contains(&copy) {
-            moved.note(target.to_string(), copy.clone());
-            return Ok(Some(copy));
-        }
-    }
     let Some(top) = state.installed_source()?.clone() else {
         return Ok(None);
     };
     let top = state
         .store
         .canonical(&state.host.document_origin(&top), None);
+    if let Some(Ok(copy)) = libraries.copy_of(target) {
+        // Copied already, and what the open instrument reads, or one of its surface docs, in the
+        // built-in's place.
+        let read = (state.tree_cell()?.sources).contains(&copy);
+        let surface = (SURFACES.into_iter())
+            .any(|kind| state.store.surface_source(&top, kind).as_deref() == Some(copy.as_str()));
+        if read || surface {
+            moved.note(target.to_string(), copy.clone());
+            return Ok(Some(copy));
+        }
+    }
     // One of the open instrument's surface docs: its instrument is what is copied.
     let surface = SURFACES
         .into_iter()
@@ -389,7 +408,7 @@ fn stage_copies(
             let Ok(text) = state.store.read_text(&surface) else {
                 continue;
             };
-            let Some(to) = libraries.surface_copy_of(&surface) else {
+            let Some(to) = libraries.copy_of(&surface).and_then(Result::ok) else {
                 continue;
             };
             if let Err(e) = state.store.create_text(&to, &text) {
@@ -421,4 +440,35 @@ fn move_open_instrument(
         moved.previous = Some((source, tree));
     }
     Ok(())
+}
+
+/// `names`, as a host lists its library, each with the library it is in. A built-in whose copy
+/// exists is replaced by the copy, which is listed once, where the first of the two was.
+pub(crate) fn with_origins(
+    state: &ChannelState,
+    names: Vec<String>,
+) -> Vec<(String, LibraryOrigin)> {
+    let Some(libraries) = Libraries::of(state) else {
+        return (names.into_iter())
+            .map(|name| (name, LibraryOrigin::User))
+            .collect();
+    };
+    let copy_of = |name: &str| {
+        let copy = libraries.copy_of(name)?.ok()?;
+        state.store.read_text(&copy).is_ok().then_some(copy)
+    };
+    let copies: Vec<String> = names.iter().filter_map(|name| copy_of(name)).collect();
+    let mut listed: Vec<(String, LibraryOrigin)> = Vec::new();
+    for name in names {
+        let entry = match copy_of(&name) {
+            Some(copy) => (copy, LibraryOrigin::UserShadowsBuiltin),
+            None if libraries.copy_of(&name).is_some() => (name, LibraryOrigin::Builtin),
+            None if copies.contains(&name) => (name, LibraryOrigin::UserShadowsBuiltin),
+            None => (name, LibraryOrigin::User),
+        };
+        if !listed.iter().any(|(listed, _)| *listed == entry.0) {
+            listed.push(entry);
+        }
+    }
+    listed
 }

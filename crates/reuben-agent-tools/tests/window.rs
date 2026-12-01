@@ -239,6 +239,20 @@ fn an_edit_with_nothing_open_is_told_to_open_one() {
 }
 
 #[test]
+fn an_edit_that_moved_a_built_in_says_where_later_edits_go() {
+    use reuben_agent_tools::guidance::guide_edit;
+    let mut answer = Answer {
+        output: json!({ "written": true, "notes": ["kept"],
+                        "moved": [{ "from": "/lib/a.json", "to": "/user/a.json" }] }),
+        summary: "written".to_string(),
+    };
+    guide_edit(&mut answer);
+    let told = "This built-in was copied to /user/a.json; later edits go there.";
+    assert_eq!(answer.output["notes"], json!(["kept", told]));
+    assert_eq!(answer.summary, format!("written — {told}"));
+}
+
+#[test]
 fn a_set_refused_for_moving_a_control_is_told_to_leave_its_place_out() {
     use reuben_api::authoring::LAYOUT_IS_NOT_SET;
     let told = guide_message(&format!(

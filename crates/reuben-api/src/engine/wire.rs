@@ -385,6 +385,30 @@ pub struct LibraryEntry {
     /// say which instruments use a document.
     #[serde(default)]
     pub reads: Vec<String>,
+    /// Which library it is in.
+    #[serde(default, skip_serializing_if = "LibraryOrigin::is_user")]
+    pub origin: LibraryOrigin,
+}
+
+/// Which library a [`LibraryEntry`] is in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryOrigin {
+    /// Shipped with the engine, and never written: an edit to it lands on a copy in the user
+    /// library, which is then listed in its place.
+    Builtin,
+    /// Not a built-in.
+    #[default]
+    User,
+    /// The user library's copy of a built-in, listed in the built-in's place. Deleting it brings
+    /// the built-in back.
+    UserShadowsBuiltin,
+}
+
+impl LibraryOrigin {
+    fn is_user(&self) -> bool {
+        *self == LibraryOrigin::User
+    }
 }
 
 impl Request {
@@ -1522,6 +1546,7 @@ mod tests {
                     description: None,
                     error: None,
                     reads: vec!["a.json".to_string()],
+                    origin: LibraryOrigin::Builtin,
                 }],
                 dirs: vec!["".to_string()],
             }),
