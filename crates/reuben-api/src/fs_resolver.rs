@@ -21,9 +21,9 @@ use reuben_document::resources::{Created, ResolveError};
 /// Resolves resource sources as filesystem paths relative to a base directory, decoding WAV.
 pub struct FsResolver {
     base_dir: PathBuf,
-    /// Library fallback (the configurable instrument-root): a source that does not exist
-    /// next to its referencing document is looked up here instead.
-    root: Option<PathBuf>,
+    /// Library roots, searched in order for a source that does not exist next to its referencing
+    /// document: see [`canonical`](Resources::canonical).
+    roots: Vec<PathBuf>,
     /// Check sample availability (a stat) instead of decoding — for introspection paths like
     /// `describe`, which only report port metadata and never touch audio, so eagerly decoding
     /// every referenced WAV would be pure waste. Patch text still reads for real: nested
@@ -44,7 +44,7 @@ impl FsResolver {
     pub fn new(base_dir: impl Into<PathBuf>) -> Self {
         Self {
             base_dir: absolute(base_dir.into()),
-            root: None,
+            roots: Vec::new(),
             stat_only: false,
             document: None,
         }
@@ -53,9 +53,26 @@ impl FsResolver {
     /// Fall back to a library root: a source that does not exist relative to its referencing
     /// document resolves against `root` instead (sibling-first search). Local project
     /// references keep working; shared patches come from the root.
-    pub fn with_root(mut self, root: impl Into<PathBuf>) -> Self {
-        self.root = Some(absolute(root.into()));
+    pub fn with_root(self, root: impl Into<PathBuf>) -> Self {
+        self.with_roots(vec![root.into()])
+    }
+
+    /// Fall back to `roots`, in order, replacing any set before: a writable library first, a
+    /// read-only one after it, so a copy in the first shadows the original in the second while
+    /// the copy's own references still find what was not copied.
+    pub fn with_roots(mut self, roots: Vec<PathBuf>) -> Self {
+        self.roots = roots.into_iter().map(absolute).collect();
         self
+    }
+
+    /// The index of the first library root `path` lies under, and `path` relative to it. Lexical,
+    /// as [`canonical`](Resources::canonical) is.
+    pub fn library_relative(&self, path: &Path) -> Option<(usize, PathBuf)> {
+        let path = absolute(path.to_path_buf());
+        self.roots
+            .iter()
+            .enumerate()
+            .find_map(|(index, root)| Some((index, path.strip_prefix(root).ok()?.to_path_buf())))
     }
 
     /// A resolver rooted at the directory containing `instrument_path` (or `.` if it has
@@ -257,14 +274,20 @@ impl Resources for FsResolver {
 
     /// Canonical identity = the winning absolute path, lexically normalized. Sibling-first:
     /// resolve relative to the referencing document's directory (`referrer` is that document's
-    /// canonical id; the top level uses `base_dir`); if nothing exists there and a
-    /// [library root](FsResolver::with_root) is configured, a hit under the root wins instead.
-    /// A miss in both canonicalizes to the sibling candidate, so the eventual `NotFound`
+    /// canonical id; the top level uses `base_dir`). If nothing exists there, the
+    /// [library roots](FsResolver::with_roots) are searched, the first existing file winning:
+    ///
+    /// 1. when the referrer's directory lies under a root at relative directory `d`, `<root>/d/`
+    ///    in each root, in order, so a document copied from one root to another still finds the
+    ///    siblings it left behind;
+    /// 2. then each root itself, in order.
+    ///
+    /// A miss everywhere canonicalizes to the sibling candidate, so the eventual `NotFound`
     /// warning names the path the author most likely meant.
     ///
-    /// Only a relative source that stays under its directory falls back to the root. One that
+    /// Only a relative source that stays under its directory falls back to the roots. One that
     /// climbs out (`../x.json`) or is absolute names a place relative to its referrer and nowhere
-    /// else: under the root it would name a file outside the root, chosen by whether something
+    /// else: under a root it would name a file outside the root, chosen by whether something
     /// exists beside the referrer.
     ///
     /// A [document-scoped](FsResolver::for_document) resolver answers for its own document here
@@ -284,15 +307,23 @@ impl Resources for FsResolver {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(&self.base_dir);
         let sibling = normalize(&base.join(source));
-        if let Some(root) = self.root.as_ref().filter(|_| stays_under(source)) {
-            if !sibling.is_file() {
-                let rooted = normalize(&root.join(source));
-                if rooted.is_file() {
-                    return rooted.display().to_string();
-                }
-            }
+        if self.roots.is_empty() || !stays_under(source) || sibling.is_file() {
+            return sibling.display().to_string();
         }
-        sibling.display().to_string()
+        let within = self
+            .library_relative(base)
+            .map(|(_, dir)| dir)
+            .filter(|dir| !dir.as_os_str().is_empty());
+        let in_dir = within
+            .iter()
+            .flat_map(|dir| self.roots.iter().map(move |root| root.join(dir)));
+        in_dir
+            .chain(self.roots.iter().cloned())
+            .map(|dir| normalize(&dir.join(source)))
+            .find(|candidate| candidate.is_file())
+            .unwrap_or(sibling)
+            .display()
+            .to_string()
     }
 
     /// Where the doc is, or where the first write creates it, in `canonical`'s spelling: beside the
@@ -729,6 +760,121 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `user` and a `builtin` library root under a fresh temp directory, removed on drop.
+    struct Roots {
+        dir: PathBuf,
+    }
+
+    impl Roots {
+        fn new(case: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("reuben_{case}_{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            Self { dir }
+        }
+
+        fn user(&self) -> PathBuf {
+            self.dir.join("user")
+        }
+
+        fn builtin(&self) -> PathBuf {
+            self.dir.join("builtin")
+        }
+
+        fn touch(&self, path: &Path) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "{}").unwrap();
+        }
+
+        fn resolver(&self) -> FsResolver {
+            FsResolver::new(&self.dir).with_roots(vec![self.user(), self.builtin()])
+        }
+    }
+
+    impl Drop for Roots {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn copied_voice_finds_its_builtin_sibling() {
+        let roots = Roots::new("copied_voice");
+        roots.touch(&roots.builtin().join("voices/a.json"));
+        roots.touch(&roots.builtin().join("voices/b.json"));
+        roots.touch(&roots.user().join("voices/a.json"));
+        let resolver = roots.resolver();
+        let copy = roots.user().join("voices/a.json").display().to_string();
+        assert_eq!(
+            Path::new(&resolver.canonical("b.json", Some(&copy))),
+            roots.builtin().join("voices/b.json")
+        );
+    }
+
+    #[test]
+    fn user_copy_shadows_builtin() {
+        let roots = Roots::new("user_shadows");
+        roots.touch(&roots.user().join("x.json"));
+        roots.touch(&roots.builtin().join("x.json"));
+        let resolver = roots.resolver();
+        let from_user = roots.user().join("y.json").display().to_string();
+        let from_builtin = roots.builtin().join("y.json").display().to_string();
+        assert_eq!(
+            Path::new(&resolver.canonical("x.json", Some(&from_user))),
+            roots.user().join("x.json")
+        );
+        assert_eq!(
+            Path::new(&resolver.canonical("x.json", Some(&from_builtin))),
+            roots.builtin().join("x.json"),
+            "the sibling wins"
+        );
+    }
+
+    #[test]
+    fn root_fallback_keeps_list_order() {
+        let roots = Roots::new("root_order");
+        roots.touch(&roots.builtin().join("r.json"));
+        let resolver = roots.resolver();
+        let doc = roots.user().join("d/doc.json").display().to_string();
+        assert_eq!(
+            Path::new(&resolver.canonical("r.json", Some(&doc))),
+            roots.builtin().join("r.json")
+        );
+        // Once the user root has one too, it comes first.
+        roots.touch(&roots.user().join("r.json"));
+        assert_eq!(
+            Path::new(&resolver.canonical("r.json", Some(&doc))),
+            roots.user().join("r.json")
+        );
+    }
+
+    #[test]
+    fn a_documents_own_directory_is_searched_in_every_root_before_the_roots_themselves() {
+        let roots = Roots::new("root_dir_first");
+        roots.touch(&roots.user().join("r.json"));
+        roots.touch(&roots.builtin().join("d/r.json"));
+        let resolver = roots.resolver();
+        let doc = roots.user().join("d/doc.json").display().to_string();
+        assert_eq!(
+            Path::new(&resolver.canonical("r.json", Some(&doc))),
+            roots.builtin().join("d/r.json")
+        );
+    }
+
+    #[test]
+    fn library_relative_names_the_root_and_the_path_under_it() {
+        let roots = Roots::new("library_relative");
+        let resolver = roots.resolver();
+        assert_eq!(
+            resolver.library_relative(&roots.builtin().join("voices/a.json")),
+            Some((1, PathBuf::from("voices/a.json")))
+        );
+        assert_eq!(
+            resolver.library_relative(&roots.user().join("a.json")),
+            Some((0, PathBuf::from("a.json")))
+        );
+        assert_eq!(resolver.library_relative(&roots.dir.join("x.json")), None);
     }
 
     #[test]
