@@ -2159,7 +2159,7 @@ fn check_wire_forms(graph: &Graph) -> Result<(), PlanError> {
                 format!(
                     "{ty}→Arg: {ty} has no external OSC form (the boundary opt-out), \
                      so a pass-through wire could never send anything; \
-                     the type registers no boundary converter — Harmony has no wire form yet"
+                     the type registers no boundary converter"
                 )
             }
             // A Signal source never emits Messages (its data lives in arena buffers), so

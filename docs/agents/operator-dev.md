@@ -196,7 +196,7 @@ impl Operator for Filter {
   Legality is capability-keyed: any Event or Value source whose type has an **external OSC form**
   wires in — primitives, vocab enums, and any struct vocab type the `OSC_FORMS` census in
   `vocab/mod.rs` names a converter for (`Note`'s flat form today);
-  a `Harmony` source (no OSC form — the census omits it; it has no wire form yet)
+  a `Harmony` source (the census omits it, so it has no OSC encoding at the boundary)
   and a Signal source are rejected at load/plan — audio never crosses the boundary. Inbound is
   asymmetric: external OSC addressed at an `arg` port crosses only as a **single atom**, numeric
   or string (the string joined once `Arg::Str` went `Arc<str>`-backed), while
