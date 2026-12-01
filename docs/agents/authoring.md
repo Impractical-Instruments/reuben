@@ -771,9 +771,11 @@ belongs to the nodes a `subpatch` splices in under its own address, which is als
   category as OSC-in): a patch with no input pipes gains no new nondeterminism, and offline
   render / `OpDriver` injects known buffers into input pipes, so injected-input renders stay
   bit-reproducible.
-- <a id="rt-safe-render"></a>**RT-safe Render** — code that runs on the audio render
-  thread(s) — the **hot** path — never allocates, locks, blocks, or panics; `render_block` is
-  allocation-free after warmup, asserted by `crates/reuben-document/tests/rt_safe.rs`. How this
+- <a id="rt-safe-render"></a>**RT-safe Render** — the audio callback never allocates, frees,
+  locks or blocks. Building and tearing down a Plan run on the Coordinator thread and cross by
+  mailbox, so size anything the callback needs at build time. Code on the audio render thread(s)
+  — the **hot** path — also never panics; `render_block` is allocation-free after warmup,
+  asserted by `crates/reuben-document/tests/rt_safe.rs`. How this
   binds an *operator author* — the hot/cold boundary, hot-path totality, the preallocation
   idioms — lives in [operator-dev.md](operator-dev.md#rt-safe-render).
 - **OSC-only core** — the core speaks only OSC-shaped Messages. MIDI, Ableton Link, tempo

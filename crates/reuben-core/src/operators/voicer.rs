@@ -81,8 +81,6 @@ pub const FORWARD_PORTS: [&str; 16] = [
 /// Index of [`FORWARD_PORTS`]`[0]` on a forwarding Voicer: right after the contract's own inputs.
 const FORWARD_BASE: usize = IN_HARMONY.index() + 1;
 
-const _: () = assert!(FORWARD_BASE + FORWARD_PORTS.len() <= crate::operator::MAX_INPUTS);
-
 /// One voice input a Voicer forwards: its interface name, and its pipe's input port, carrying the
 /// preparer of whatever reads it in the voice when it is a `str`.
 pub struct Forwarded<'g> {

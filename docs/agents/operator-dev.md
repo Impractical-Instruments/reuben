@@ -333,10 +333,13 @@ directly on the code you write here:
 - **Determinism** binds `process` like everything else — check the guide's bullet before
   reaching for a clock or a random source.
 - <a id="rt-safe-render"></a>**RT-safe Render** — the invariant's normative statement and its
-  enforcing test live in the guide's bullet; `process` sits squarely inside it. How it lands
-  on an operator author: all scratch is preallocated and reused (including the materialize
-  buffers for `Value → Signal` edges and the Voicer's per-voice sub-`Plan` arenas); routed
-  events are zero-copy.
+  enforcing test live in the guide's bullet; `process` sits squarely inside it: the audio
+  callback never allocates, frees, locks or blocks. Building and tearing down a Plan run on the
+  Coordinator thread and cross by mailbox, so size anything the callback needs at build time.
+  How it lands on an operator author: all scratch is preallocated and reused (including the
+  materialize buffers for `Value → Signal` edges, the per-call port views, and the Voicer's
+  per-voice sub-`Plan` arenas); routed events are zero-copy. An Operator may declare any number
+  of ports: the render reserves its port views to the Plan's widest node at build.
   - **The hot/cold boundary** is the audio render thread, not a file or type. **Hot** = any
     code reachable from a `fn process` body (plus the per-block render path —
     `render_block`/`render_into`/`process_node` — and the message drain/route that runs on

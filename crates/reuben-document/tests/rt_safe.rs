@@ -18,6 +18,7 @@
 
 mod prepared;
 mod rt_alloc;
+mod wide;
 
 use rt_alloc::{assert_counter_is_live, measure, Counting};
 
@@ -1467,4 +1468,193 @@ fn slicing_a_block_at_many_held_change_frames_touches_no_heap() {
         (0, 16),
         "only the 16 address Strings come back"
     );
+}
+
+/// Serves one instrument document for every instrument-resource, and no samples.
+struct OneDoc(String);
+impl ResourceResolver for OneDoc {
+    fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
+        Err(ResolveError::NotFound(source.to_string()))
+    }
+    fn resolve_text(&self, _: &str) -> Result<String, ResolveError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// Twenty oscillators at distinct pitches, each into its own input of a `wide` node, with a `mix16`
+/// of the first into the other twenty inputs but the last, which is left bare. `taps` is the
+/// document's `outputs` list.
+fn wide_doc(taps: &str) -> String {
+    let oscillators: Vec<String> = (0..wide::OUTPUTS)
+        .map(|k| {
+            format!(
+                r#"{{ "type": "oscillator", "address": "/osc{k}", "inputs": {{ "freq": {} }} }}"#,
+                110 + 37 * k
+            )
+        })
+        .collect();
+    let wired: Vec<String> = (0..wide::INPUTS - 1)
+        .map(|k| {
+            let from = if k < wide::OUTPUTS {
+                format!("/osc{k}.audio")
+            } else {
+                "/mix.out".to_string()
+            };
+            format!(r#""in{k}": {{ "from": "{from}" }}"#)
+        })
+        .collect();
+    format!(
+        r#"{{ "instrument": "wide",
+        "nodes": [ {},
+          {{ "type": "mix16", "address": "/mix", "inputs": {{ "in1": {{ "from": "/osc0.audio" }} }} }},
+          {{ "type": "wide", "address": "/wide", "inputs": {{ {} }} }} ],
+        "outputs": [ {taps} ] }}"#,
+        oscillators.join(", "),
+        wired.join(", ")
+    )
+}
+
+/// An Operator with 40 inputs and 20 Signal outputs renders through view lists reserved at
+/// build, so its steady-state render touches no heap, and each output carries its input.
+#[test]
+fn a_wide_operator_renders_allocation_free_after_warmup() {
+    let cfg = AudioConfig::new(48_000.0, 64);
+    let load = |taps: Vec<String>| {
+        let doc = wide_doc(&taps.join(", "));
+        let graph = load_instrument(&doc, &wide::registry(), &InstrumentsDir)
+            .expect("load")
+            .graph;
+        Plan::instantiate(graph, cfg).expect("instantiate")
+    };
+    let mut plan = load(
+        (0..wide::OUTPUTS)
+            .map(|k| format!(r#"{{ "node": "/wide", "port": "out{k}", "channel": {k} }}"#))
+            .collect(),
+    );
+    let mut reference = load(
+        (0..wide::OUTPUTS)
+            .map(|k| format!(r#"{{ "node": "/osc{k}", "port": "audio", "channel": {k} }}"#))
+            .collect(),
+    );
+    assert_eq!(plan.config.channels, wide::OUTPUTS);
+
+    let mut r = Renderer::new(&plan);
+    let mut r_ref = Renderer::new(&reference);
+    let mut master = vec![vec![0.0f32; cfg.block_size]; wide::OUTPUTS];
+    let mut master_ref = master.clone();
+    let mut outbound = Vec::new();
+    // The view lists are reserved at build, not grown by a first render.
+    assert_counter_is_live();
+    let first = measure(|| r.render_block_multi(&mut plan, &[], &[], &mut master, &mut outbound));
+    assert_eq!((first.allocs, first.frees), (0, 0), "the first block");
+    r_ref.render_block_multi(&mut reference, &[], &[], &mut master_ref, &mut outbound);
+    assert_eq!(master, master_ref, "output k carries input k");
+    for _ in 0..4 {
+        r.render_block_multi(&mut plan, &[], &[], &mut master, &mut outbound);
+        r_ref.render_block_multi(&mut reference, &[], &[], &mut master_ref, &mut outbound);
+        assert_eq!(master, master_ref, "output k carries input k");
+    }
+    assert!(master.iter().all(|ch| ch.iter().any(|&s| s != 0.0)));
+
+    let c = measure(|| {
+        for _ in 0..100 {
+            r.render_block_multi(&mut plan, &[], &[], &mut master, &mut outbound);
+        }
+    });
+    assert_eq!((c.allocs, c.frees), (0, 0));
+}
+
+/// A Voicer whose voice patch holds a `wide` node renders each voice with the voice Plan's own
+/// render scratch, reserved to that Plan's widest node, so neither a held chord nor note-bearing
+/// blocks touch the heap.
+#[test]
+fn voicer_hosting_a_wide_voice_renders_allocation_free() {
+    let voice = format!(
+        r#"{{ "instrument": "wide-voice",
+        "interface": {{ "inputs": {{ "freq": "/osc0.freq" }}, "outputs": {{ "audio": "/wide.out0" }} }},
+        {} "#,
+        &wide_doc(r#"{ "node": "/wide", "port": "out0" }"#)[r#"{ "instrument": "wide","#.len()..]
+    );
+    const HOST: &str = r#"{
+        "instrument": "wide-host",
+        "resources": { "v": "wide-voice.json" },
+        "nodes": [ { "type": "voicer", "address": "/voicer", "voice": "v", "config": { "voices": 4 } } ],
+        "outputs": [ { "node": "/voicer", "port": "audio" } ]
+    }"#;
+    let cfg = AudioConfig::new(48_000.0, 128);
+    let graph = load_instrument(HOST, &wide::registry(), &OneDoc(voice))
+        .expect("load")
+        .graph;
+    let mut plan = Plan::instantiate(graph, cfg).expect("instantiate");
+    let mut r = Renderer::new(&plan);
+    let mut out = vec![0.0f32; cfg.block_size];
+    let chord: Vec<Message> = [60.0, 64.0, 67.0, 71.0]
+        .iter()
+        .map(|&p| Message::new("/voicer/notes", Note::new(Pitch::Absolute(p), 1.0), 0))
+        .collect();
+
+    // The voice Plan's scratch is reserved when the Voicer is instantiated, not on a first render.
+    assert_counter_is_live();
+    let first = measure(|| r.render_block(&mut plan, &chord, &mut out));
+    assert_eq!((first.allocs, first.frees), (0, 0), "the first block");
+    for _ in 0..16 {
+        r.render_block(&mut plan, &[], &mut out);
+    }
+    assert!(out.iter().any(|&s| s != 0.0), "the voices sound");
+
+    let held = measure(|| {
+        for _ in 0..200 {
+            r.render_block(&mut plan, &[], &mut out);
+        }
+    });
+    assert_eq!((held.allocs, held.frees), (0, 0), "held chord");
+    let with_notes = measure(|| {
+        for _ in 0..50 {
+            r.render_block(&mut plan, &chord, &mut out);
+        }
+    });
+    assert_eq!(
+        (with_notes.allocs, with_notes.frees),
+        (0, 0),
+        "note-bearing"
+    );
+}
+
+/// A Swap from a narrow Plan to one holding a `wide` node installs a Renderer whose scratch was
+/// reserved off the render thread, so the blocks across the install touch no heap.
+#[test]
+fn swap_to_a_wider_plan_is_allocation_free_on_the_render_side() {
+    const NARROW: &str = r#"{ "instrument": "narrow",
+        "nodes": [ { "type": "oscillator", "address": "/osc0" } ],
+        "outputs": [ { "node": "/osc0", "port": "audio" } ] }"#;
+    let wide =
+        wide_doc(r#"{ "node": "/wide", "port": "out0" }, { "node": "/wide", "port": "out19" }"#);
+    let block = 128;
+    let (mut coord, side, _) = reuben_document::coordinator::Coordinator::install_initial(
+        NARROW,
+        wide::registry(),
+        Box::new(reuben_document::MemoryResolver::new()),
+        AudioConfig::new(48_000.0, block),
+    )
+    .expect("initial install");
+    let mut slot = reuben_core::coordinator::RenderSlot::new(side);
+    let mut out = vec![0.0f32; block * slot.channels()];
+    for _ in 0..4 {
+        slot.fill(&mut out);
+    }
+    assert_counter_is_live();
+
+    assert!(
+        coord.swap_document(&wide).report.ok,
+        "swap to the wide Plan"
+    );
+    let window = measure(|| {
+        for _ in 0..16 {
+            slot.fill(&mut out);
+        }
+    });
+    assert!(!slot.is_ramping(), "the swap installed inside the window");
+    assert_eq!((window.allocs, window.frees), (0, 0));
+    assert!(out.iter().any(|&s| s != 0.0), "the wide Plan sounds");
+    assert!(coord.try_reclaim().is_some(), "the narrow Plan came home");
 }

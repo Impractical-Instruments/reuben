@@ -38,7 +38,7 @@ pub trait ReadOperand: Copy {
 
     /// Read the operand's block from `io`. Returns the block lifetime, so the caller may hoist
     /// this out of the sample loop.
-    fn read_block<'a>(self, io: &Io<'a>) -> Self::Buf<'a>;
+    fn read_block<'a>(self, io: &Io<'a, '_>) -> Self::Buf<'a>;
 
     /// This operand's value at sample `i`.
     fn at(buf: Self::Buf<'_>, i: usize) -> Self::Val;
@@ -49,7 +49,7 @@ impl ReadOperand for In<SignalF32> {
     type Val = f32;
 
     #[inline]
-    fn read_block<'a>(self, io: &Io<'a>) -> &'a [f32] {
+    fn read_block<'a>(self, io: &Io<'a, '_>) -> &'a [f32] {
         io.read(self)
     }
 
@@ -72,7 +72,7 @@ where
     type Val = T;
 
     #[inline]
-    fn read_block<'a>(self, io: &Io<'a>) -> T {
+    fn read_block<'a>(self, io: &Io<'a, '_>) -> T {
         io.read(self)
     }
 
@@ -100,7 +100,7 @@ pub trait Operands: Copy {
     type Vals;
 
     /// Read every operand's block from `io`.
-    fn read_blocks<'a>(self, io: &Io<'a>) -> Self::Bufs<'a>;
+    fn read_blocks<'a>(self, io: &Io<'a, '_>) -> Self::Bufs<'a>;
 
     /// Project every operand's block to sample `i`.
     fn at(bufs: Self::Bufs<'_>, i: usize) -> Self::Vals;
@@ -114,7 +114,7 @@ macro_rules! impl_operands {
             type Vals = ($($n::Val,)+);
 
             #[inline]
-            fn read_blocks<'a>(self, io: &Io<'a>) -> Self::Bufs<'a> {
+            fn read_blocks<'a>(self, io: &Io<'a, '_>) -> Self::Bufs<'a> {
                 let ($($n,)+) = self;
                 ($($n.read_block(io),)+)
             }

@@ -43,10 +43,13 @@ impl Operator for IntegrateF32Signal {
     fn process(&mut self, io: &mut Io) {
         let n = io.frames();
         let mut acc = self.acc;
+        // Resolved once: a per-sample `io.read`/`io.write` re-reads `io`'s port tables every
+        // iteration, since the store to `out` may alias them as far as LLVM can tell.
+        let input = io.read(IN_IN);
+        let out = io.write(OUT_OUT);
         for i in 0..n {
-            let cur = io.read(IN_IN)[i];
-            acc = accumulate(acc, cur);
-            io.write(OUT_OUT)[i] = acc;
+            acc = accumulate(acc, input[i]);
+            out[i] = acc;
         }
         self.acc = acc;
     }
