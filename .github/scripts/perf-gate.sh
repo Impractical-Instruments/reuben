@@ -39,7 +39,9 @@
 # several hundred %). Each side must read JSON valid for ITS OWN engine, so we hold the
 # *semantic* workload fixed (same instrument, same notes) while letting code AND its data
 # representation move together. For non-format PRs the fixtures are byte-identical across
-# refs, so this is a no-op and the comparison is unchanged.
+# refs, so this is a no-op and the comparison is unchanged. A fixture only HEAD has stays in place for
+# the baseline build, and that build leaves one its engine cannot load out of the codegen instead of
+# failing on it (see checkout_swap_set).
 #
 # `.cargo/config.toml` moves with `src/` too, so a build-config perf change (e.g. raising
 # `target-cpu`, tuning a `[profile]` rustflag) is A/B'd rather than applied to BOTH sides and thus
@@ -170,6 +172,14 @@ run_bench() { local bench="$1"; shift; cargo bench -p "$PKG" --features "$FEATUR
 # turn that layer into a compile-failure skip. The overlay also keeps git's fail-before-write on a
 # pathspec the ref lacks, which swap_tree's hard-fail relies on; no-overlay would delete that path
 # instead.
+#
+# The overlay has one cost: reuben-codegen-check's build script generates code for every document in
+# `instruments/` and the bench fixtures, and fails the build on one the engine under build cannot
+# load. A document the PR adds in a format newer than the baseline engine would therefore fail every
+# layer's baseline build, since that crate is a bench dev-dependency. The baseline builds run with
+# REUBEN_CODEGEN_SKIP_UNLOADABLE set, under which the build script leaves such a document out with a
+# `cargo:warning`; every workload the baseline can load is still built and compared. The HEAD builds
+# run without it, so there the build script stays strict.
 checkout_swap_set() {
   local ref="$1" p paths=()
   for p in "${SWAP_SET[@]}"; do
@@ -550,7 +560,10 @@ if [ "$IDENTICAL" -eq 0 ]; then
     done
   else
     swap_tree "$BASE_SHA"
+    # Baseline builds only: see checkout_swap_set.
+    export REUBEN_CODEGEN_SKIP_UNLOADABLE=1
     for b in "${BENCHES[@]}"; do baseline_one "$b"; done
+    unset REUBEN_CODEGEN_SKIP_UNLOADABLE
     swap_tree HEAD
   fi
 fi
