@@ -50,7 +50,7 @@ mod encapsulate;
 mod intent;
 mod replace_with_subpatch;
 
-pub use batch::{edit_batch, is_batch_step_refused, BatchOp};
+pub use batch::{edit_batch, is_batch_step_refused, new_instrument_batch, BatchOp};
 pub use channel::{
     add_instrument_channel, is_slot_index_out_of_range, move_instrument_channel_slot,
     remove_instrument_channel_slot, set_instrument_channel_slot, set_instrument_channel_slot_input,
@@ -813,12 +813,31 @@ pub fn new_instrument(
     registry: &Registry,
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
+    refuse_existing(source, resolver)?;
+    finish_at(
+        source,
+        registry,
+        resolver,
+        None,
+        empty_doc(name),
+        Applied::clean(Echo::Nodes(Selection::names(["/"]))),
+        String::new(),
+        Place::Create,
+    )
+}
+
+fn refuse_existing(source: &str, resolver: &dyn ResourceResolver) -> Result<(), EditError> {
     if resolver.resolve_text(source).is_ok() {
         return Err(EditError::Target(format!(
             "a document already exists at `{source}`; edit it, or choose a new source"
         )));
     }
-    let doc = InstrumentDoc {
+    Ok(())
+}
+
+/// The document [`new_instrument`] starts: `name`, and nothing else.
+fn empty_doc(name: &str) -> InstrumentDoc {
+    InstrumentDoc {
         format_version: FORMAT_VERSION,
         instrument: name.to_string(),
         doc: None,
@@ -828,17 +847,7 @@ pub fn new_instrument(
         outputs: Vec::new(),
         migration: Default::default(),
         bound: BTreeMap::new(),
-    };
-    finish_at(
-        source,
-        registry,
-        resolver,
-        None,
-        doc,
-        Applied::clean(Echo::Nodes(Selection::names(["/"]))),
-        String::new(),
-        Place::Create,
-    )
+    }
 }
 
 /// What [`copy_instrument`] canonicalizes against each document to learn whether a reference means

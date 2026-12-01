@@ -432,25 +432,60 @@ pub fn edit_batch(
         ));
     }
     edit_existing(source, registry, resolver, |doc| {
-        let mut notes = Vec::new();
-        let mut renamed = Vec::new();
-        let mut echo = None;
-        for (index, step) in steps.iter().enumerate() {
-            let applied =
-                step.apply(doc, registry, resolver)
-                    .map_err(|inner| EditError::BatchStep {
-                        index,
-                        verb: step.verb(),
-                        inner: Box::new(inner),
-                    })?;
-            notes.extend(applied.notes);
-            renamed.extend(applied.renamed);
-            echo = Some(applied.echo);
-        }
-        Ok(Applied {
-            echo: echo.expect("a batch has at least one step"),
-            notes,
-            renamed,
-        })
+        apply_all(steps, doc, registry, resolver)
+    })
+}
+
+/// [`new_instrument`] followed by [`edit_batch`], as one write: the document named `name` is made
+/// at `source` with `steps` applied, and written only if what they leave is valid. Refuses a
+/// `source` that holds anything, as `new_instrument` does.
+pub fn new_instrument_batch(
+    source: &str,
+    name: &str,
+    steps: &[BatchOp],
+    registry: &Registry,
+    resolver: &dyn ResourceResolver,
+) -> Result<EditResult, EditError> {
+    refuse_existing(source, resolver)?;
+    let mut doc = empty_doc(name);
+    let applied = apply_all(steps, &mut doc, registry, resolver)?;
+    finish_at(
+        source,
+        registry,
+        resolver,
+        None,
+        doc,
+        applied,
+        String::new(),
+        Place::Create,
+    )
+}
+
+/// Apply `steps` in order to `doc`, the first that cannot run refusing them all.
+fn apply_all(
+    steps: &[BatchOp],
+    doc: &mut InstrumentDoc,
+    registry: &Registry,
+    resolver: &dyn ResourceResolver,
+) -> Result<Applied, EditError> {
+    let mut notes = Vec::new();
+    let mut renamed = Vec::new();
+    let mut echo = None;
+    for (index, step) in steps.iter().enumerate() {
+        let applied =
+            step.apply(doc, registry, resolver)
+                .map_err(|inner| EditError::BatchStep {
+                    index,
+                    verb: step.verb(),
+                    inner: Box::new(inner),
+                })?;
+        notes.extend(applied.notes);
+        renamed.extend(applied.renamed);
+        echo = Some(applied.echo);
+    }
+    Ok(Applied {
+        echo: echo.unwrap_or(Echo::Nodes(Selection::names(["/"]))),
+        notes,
+        renamed,
     })
 }

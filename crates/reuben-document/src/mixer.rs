@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::Diag;
 use crate::format::channel::{audio_units, channel_width, Audio, ChannelPort};
-use crate::format::{InstrumentDoc, NormalizedDoc, CHANNEL};
+use crate::format::{InputPipeDoc, InstrumentDoc, NormalizedDoc, CHANNEL};
 use crate::introspect::PortInfo;
 use crate::resources::ResourceResolver;
 use crate::structure::{self, Input, Source};
@@ -60,8 +60,45 @@ pub fn sum_address(k: usize, j: usize) -> String {
 }
 
 /// The output of a channel that main channel `k`'s tree sums.
-fn channel_main(k: usize) -> String {
+pub fn channel_main(k: usize) -> String {
     format!("main{}", k + 1)
+}
+
+/// Whether `port` is audio as a channel's chain reads it: a signal with no declared range.
+pub fn is_audio(port: &PortInfo) -> bool {
+    port.is_audio()
+}
+
+/// The face inputs of a channel, `inputs`, that another channel's strip audio routed to it feeds:
+/// its first audio unit, `(left, Some(right))` for a pair and `(mono, None)` for a mono input.
+/// `None` when it has no audio input.
+pub fn strip_route_inputs(inputs: &[PortInfo]) -> Option<(&str, Option<&str>)> {
+    audio_units(inputs)
+        .into_iter()
+        .next()
+        .map(|unit| match unit {
+            Audio::Pair(l, r) => (l.name(), Some(r.name())),
+            Audio::Mono(m) => (m.name(), None),
+        })
+}
+
+/// The face input of a channel, among `inputs`, that a non-audio output of `kind` routed to it
+/// feeds: its first that is of that kind and neither audio, a constant nor the strip's own.
+pub fn route_input<'a>(inputs: &'a [PortInfo], kind: &str) -> Option<&'a PortInfo> {
+    inputs.iter().find(|p| {
+        !p.constant && !matches!(p.name.as_str(), "gain" | "pan") && !p.is_audio() && p.kind == kind
+    })
+}
+
+/// The port an interface input `name` of type `ty`, bound to audio input `channel`, mints: what a
+/// source routed to a channel is matched by.
+pub fn source_port(name: &str, ty: &str, channel: Option<usize>) -> PortInfo {
+    let pipe = InputPipeDoc {
+        ty: ty.to_string(),
+        channel,
+        ..Default::default()
+    };
+    PortInfo::from_pipe(name, &pipe)
 }
 
 /// What a mixer reads as.
@@ -572,15 +609,7 @@ fn strip_route<'a>(
     }
     if no_main {
         if let [Consumer::Input { node, input }] = post_l {
-            let first = faces.get(node.as_str()).and_then(|ports| {
-                audio_units(ports)
-                    .into_iter()
-                    .next()
-                    .map(|unit| match unit {
-                        Audio::Pair(l, r) => (l.name(), Some(r.name())),
-                        Audio::Mono(m) => (m.name(), None),
-                    })
-            });
+            let first = (faces.get(node.as_str())).and_then(|ports| strip_route_inputs(ports));
             let matches = match (first, post_r) {
                 (
                     Some((l, Some(r))),
@@ -610,14 +639,7 @@ fn other_route(
     match fed {
         [] => RouteTarget::Nowhere,
         [Consumer::Input { node, input }] => {
-            let first = faces.get(node.as_str()).and_then(|ports| {
-                ports.iter().find(|p| {
-                    !p.constant
-                        && !matches!(p.name.as_str(), "gain" | "pan")
-                        && !p.is_audio()
-                        && p.kind == port.kind
-                })
-            });
+            let first = (faces.get(node.as_str())).and_then(|ports| route_input(ports, &port.kind));
             if first.is_some_and(|p| p.name == *input) {
                 RouteTarget::Channel(node.clone())
             } else {

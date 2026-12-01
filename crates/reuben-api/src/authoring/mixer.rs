@@ -4,6 +4,8 @@
 use alloc::format;
 use alloc::vec::Vec;
 
+mod plan;
+
 use reuben_core::Registry;
 use reuben_document::mixer::{read_mixer, RouteTarget};
 use reuben_document::{content_hash, NormalizedDoc};

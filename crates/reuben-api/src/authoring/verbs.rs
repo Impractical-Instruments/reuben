@@ -847,7 +847,7 @@ pub fn edit_instrument_batch(
 }
 
 /// The engine's edit for `step`, or why its arguments describe none.
-fn batch_op(step: &BatchStep) -> Result<core_edit::BatchOp, String> {
+pub(crate) fn batch_op(step: &BatchStep) -> Result<core_edit::BatchOp, String> {
     use core_edit::BatchOp as Op;
     Ok(match step.clone() {
         BatchStep::SetInstrumentName(a) => Op::SetInstrumentName { name: a.name },
