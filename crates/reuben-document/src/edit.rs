@@ -930,6 +930,7 @@ pub fn add_instrument_node(
             voice: voice.map(str::to_string),
             patch: patch.map(str::to_string),
             bind,
+            slots: Vec::new(),
             layout: None,
             control: None,
         });
@@ -1165,6 +1166,14 @@ fn drop_undeclared(
                 ));
             }
         }
+    }
+    if !node.slots.is_empty() && node.type_name != crate::format::CHANNEL {
+        let slots = std::mem::take(&mut node.slots);
+        let ids: Vec<&str> = slots.iter().map(|s| s.patch.as_str()).collect();
+        notes.push(format!(
+            "dropped {address}'s `slots` (`{}`): `{ty}` chains no processors",
+            ids.join("`, `")
+        ));
     }
     if !node.bind.is_empty() && !desc.has_resource("patch") {
         let bind = std::mem::take(&mut node.bind);

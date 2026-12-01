@@ -37,10 +37,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use crate::format::{
-    load_instrument_doc, parse_wire, ConfigValue, InputValue, InterfaceEntry, LoadWarning, NodeDoc,
-    NormalizedDoc, PipeDefault,
+    channel_width, load_instrument_doc, parse_wire, ConfigValue, InputValue, InterfaceEntry,
+    LoadWarning, NodeDoc, NormalizedDoc, PipeDefault, SlotDoc, CHANNEL,
 };
-use crate::introspect::{describe_patch, first_sentence, PatchBoundary};
+use crate::introspect::{channel_boundary, describe_patch, first_sentence, PatchBoundary};
 use crate::resources::{Created, ResolveError, ResourceResolver};
 use reuben_core::operators::voicer;
 use reuben_core::registry::Registry;
@@ -397,6 +397,37 @@ impl ResourceRef {
     }
 }
 
+/// One processor of a `channel` node: the patch it inlines at `s<index>`, with its literals and
+/// bindings.
+#[derive(Debug, Clone, Serialize)]
+pub struct SlotZoom {
+    pub index: usize,
+    pub patch: ResourceRef,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<InputEdge>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bind: Vec<Binding>,
+}
+
+impl SlotZoom {
+    fn render(&self) -> String {
+        let mut s = format!("s{} {}", self.index, self.patch.render());
+        if !self.inputs.is_empty() {
+            s.push_str(&format!(
+                " in({})",
+                render_list(&self.inputs, InputEdge::render)
+            ));
+        }
+        if !self.bind.is_empty() {
+            s.push_str(&format!(
+                " bind({})",
+                render_list(&self.bind, Binding::render)
+            ));
+        }
+        s
+    }
+}
+
 /// One entry of a `subpatch` node's `bind`: the child resource id it overrides, and the id in this
 /// document's own `resources` table the child plays instead.
 #[derive(Debug, Clone, Serialize)]
@@ -450,6 +481,9 @@ pub struct NodeZoom {
     /// A `subpatch` node's `bind`: which of the child's resources play this document's sources.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub bind: Vec<Binding>,
+    /// A `channel` node's processors, in chain order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<SlotZoom>,
     /// A nested child's face — **never its internals**. The format is not recursive (a child is a
     /// resource id), so the projection mirrors the *document*: an opaque node plus the boundary it
     /// presents. The child's own nodes are reached by projecting the child document.
@@ -483,6 +517,7 @@ impl NodeZoom {
         line("out", render_list(&self.consumers, OutEdge::render));
         line("res", render_list(&self.resources, ResourceRef::render));
         line("bind", render_list(&self.bind, Binding::render));
+        line("slots", render_list(&self.slots, SlotZoom::render));
         if let Some(b) = &self.boundary {
             line("boundary", render_boundary(b));
         }
@@ -1036,31 +1071,38 @@ impl<'a> Projector<'a> {
     fn zoom_node(&self, i: usize) -> NodeZoom {
         let n = &self.doc.nodes[i];
         let resources = self.refs_of(n);
+        let slots: Vec<SlotZoom> = (n.slots.iter().enumerate())
+            .map(|(index, slot)| self.slot_of(n, index, slot))
+            .collect();
         // At most one nesting reference per node in practice (a Voicer's `voice`, a subpatch's
         // `patch`); the first is the one whose face this node presents.
         let nested = resources.iter().find(|r| r.slot != "sample");
-        let (boundary, note) = match nested.map(|r| (r, self.boundary_of(r))) {
-            Some((r, Ok(b))) if r.slot == "voice" => {
-                let note = forwarding_note(&b);
-                (Some(b), note)
+        let (boundary, note) = if n.type_name == CHANNEL {
+            self.channel_boundary_of(n, &slots)
+        } else {
+            match nested.map(|r| (r, self.boundary_of(r))) {
+                Some((r, Ok(b))) if r.slot == "voice" => {
+                    let note = forwarding_note(&b);
+                    (Some(b), note)
+                }
+                Some((_, Ok(b))) => (Some(b), None),
+                // A dark ref already explains itself on the `res:` line — no second complaint. The
+                // note is for the case the `res:` line CANNOT cover: the reference resolved, and the
+                // document behind it still did not describe.
+                Some((r, Err(_))) if r.dark.is_some() => (None, None),
+                Some((_, Err(why))) => (None, Some(format!("no boundary: {}", message(&why)))),
+                // No reference at all — and the loader may still have called the node dark for it (a
+                // `subpatch` carrying no `patch`). There is no `res:` line to hang that on, so without
+                // a note the index says `dark:patch` and the zoom the agent goes to next shows a clean
+                // node.
+                None => (
+                    None,
+                    self.facts()
+                        .dark_nodes
+                        .get(&n.address)
+                        .map(|(_, why)| message(why)),
+                ),
             }
-            Some((_, Ok(b))) => (Some(b), None),
-            // A dark ref already explains itself on the `res:` line — no second complaint. The
-            // note is for the case the `res:` line CANNOT cover: the reference resolved, and the
-            // document behind it still did not describe.
-            Some((r, Err(_))) if r.dark.is_some() => (None, None),
-            Some((_, Err(why))) => (None, Some(format!("no boundary: {}", message(&why)))),
-            // No reference at all — and the loader may still have called the node dark for it (a
-            // `subpatch` carrying no `patch`). There is no `res:` line to hang that on, so without
-            // a note the index says `dark:patch` and the zoom the agent goes to next shows a clean
-            // node.
-            None => (
-                None,
-                self.facts()
-                    .dark_nodes
-                    .get(&n.address)
-                    .map(|(_, why)| message(why)),
-            ),
         };
         NodeZoom {
             address: n.address.clone(),
@@ -1078,27 +1120,7 @@ impl<'a> Projector<'a> {
                     }),
                 })
                 .collect(),
-            inputs: n
-                .inputs
-                .iter()
-                .map(|(name, v)| match v {
-                    InputValue::Wire { from } => InputEdge {
-                        name: name.clone(),
-                        source: Some(from.clone()),
-                        value: None,
-                    },
-                    InputValue::Number(x) => InputEdge {
-                        name: name.clone(),
-                        source: None,
-                        value: Some(Scalar::Number(*x)),
-                    },
-                    InputValue::Symbol(s) => InputEdge {
-                        name: name.clone(),
-                        source: None,
-                        value: Some(Scalar::Symbol(s.clone())),
-                    },
-                })
-                .collect(),
+            inputs: n.inputs.iter().map(|(k, v)| input_edge(k, v)).collect(),
             consumers: {
                 let mut edges = self.consumers.get(&n.address).cloned().unwrap_or_default();
                 // A `subpatch` declares no outputs of its own — its ports are the child's face —
@@ -1116,19 +1138,68 @@ impl<'a> Projector<'a> {
                 edges
             },
             resources,
-            bind: n
-                .bind
-                .iter()
-                .map(|(child, id)| Binding {
-                    child: child.clone(),
-                    id: id.clone(),
-                    source: self.doc.resources.get(id).cloned(),
-                    dark: self.dark_reason(&n.address, "bind", id),
-                })
+            bind: (n.bind.iter())
+                .map(|(child, id)| self.binding_of(&n.address, child, id))
                 .collect(),
+            slots,
             boundary,
             note,
         }
+    }
+
+    fn binding_of(&self, node: &str, child: &str, id: &str) -> Binding {
+        Binding {
+            child: child.to_string(),
+            id: id.to_string(),
+            source: self.doc.resources.get(id).cloned(),
+            dark: self.dark_reason(node, "bind", id),
+        }
+    }
+
+    fn slot_of(&self, n: &NodeDoc, index: usize, slot: &SlotDoc) -> SlotZoom {
+        SlotZoom {
+            index,
+            patch: ResourceRef {
+                slot: "patch".to_string(),
+                id: slot.patch.clone(),
+                node: None,
+                source: self.doc.resources.get(&slot.patch).cloned(),
+                dark: self.dark_reason(&n.address, "patch", &slot.patch),
+            },
+            inputs: slot.inputs.iter().map(|(k, v)| input_edge(k, v)).collect(),
+            bind: (slot.bind.iter())
+                .map(|(child, id)| self.binding_of(&n.address, child, id))
+                .collect(),
+        }
+    }
+
+    /// A `channel` node's face, synthesized from its slots' boundaries as the loader synthesizes
+    /// it, and the note for a slot whose patch resolved yet did not describe.
+    fn channel_boundary_of(
+        &self,
+        n: &NodeDoc,
+        slots: &[SlotZoom],
+    ) -> (Option<PatchBoundary>, Option<String>) {
+        let mut boundaries = Vec::with_capacity(slots.len());
+        for slot in slots {
+            match self.boundary_of(&slot.patch) {
+                Ok(b) => boundaries.push(b),
+                // A dark slot explains itself on the `slots:` line.
+                Err(_) if slot.patch.dark.is_some() => return (None, None),
+                Err(why) => {
+                    let note = format!("no boundary: slot {}: {}", slot.index, message(&why));
+                    return (None, Some(note));
+                }
+            }
+        }
+        let Some(anchor) = self.registry.get(&n.type_name) else {
+            return (None, None);
+        };
+        let width = channel_width(n, &anchor.descriptor);
+        (
+            Some(channel_boundary(self.registry, &boundaries, width)),
+            None,
+        )
     }
 
     /// The **pipe view** for the selected pipes.
@@ -1331,6 +1402,9 @@ fn uses(n: &NodeDoc) -> impl Iterator<Item = (&'static str, &String)> {
         .into_iter()
         .filter_map(|(slot, r)| r.as_ref().map(|id| (slot, id)))
         .chain(n.bind.values().map(|id| ("bind", id)))
+        .chain(n.slots.iter().flat_map(|s| {
+            std::iter::once(("patch", &s.patch)).chain(s.bind.values().map(|id| ("bind", id)))
+        }))
 }
 
 /// Fold one load warning into the dark tables. Only *this* document's own resource failures count
@@ -1444,6 +1518,19 @@ fn pipe_info(name: &str, entry: &InterfaceEntry) -> PipeInfo {
     info
 }
 
+fn input_edge(name: &str, v: &InputValue) -> InputEdge {
+    let (source, value) = match v {
+        InputValue::Wire { from } => (Some(from.clone()), None),
+        InputValue::Number(x) => (None, Some(Scalar::Number(*x))),
+        InputValue::Symbol(s) => (None, Some(Scalar::Symbol(s.clone()))),
+    };
+    InputEdge {
+        name: name.to_string(),
+        source,
+        value,
+    }
+}
+
 fn render_list<T>(items: &[T], f: impl Fn(&T) -> String) -> String {
     items.iter().map(f).collect::<Vec<_>>().join(", ")
 }
@@ -1554,6 +1641,12 @@ pub const FIELD_COVERAGE: &[(&str, &str)] = &[
     ("nodes[].voice", "node-zoom, resources-view"),
     ("nodes[].patch", "node-zoom, resources-view"),
     ("nodes[].bind{}", "node-zoom, resources-view"),
+    // A `channel` node's slot list, in chain order, on its zoom; each slot's patch and bind values
+    // are resource uses like a `subpatch`'s.
+    ("nodes[].slots[].patch", "node-zoom, resources-view"),
+    ("nodes[].slots[].inputs{}", "node-zoom"),
+    ("nodes[].slots[].inputs{}.from", "node-zoom"),
+    ("nodes[].slots[].bind{}", "node-zoom, resources-view"),
     (
         "nodes[].layout.x",
         "omit:editor-owned canvas position, no meaning to the engine or the agent",

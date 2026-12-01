@@ -389,6 +389,10 @@ impl Cut {
                 self.used.extend(id.clone());
             }
             self.used.extend(node.bind.values().cloned());
+            for slot in &node.slots {
+                self.used.insert(slot.patch.clone());
+                self.used.extend(slot.bind.values().cloned());
+            }
             for (input, v) in node.inputs.iter_mut() {
                 let InputValue::Wire { from } = v else {
                     continue;
@@ -587,6 +591,7 @@ impl Cut {
             voice: None,
             patch: Some(patch_name.to_string()),
             bind: BTreeMap::new(),
+            slots: Vec::new(),
             layout: doc.nodes[first].layout,
             control: None,
         });

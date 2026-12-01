@@ -8,9 +8,14 @@
 //! single authority on what a legal document is, and [`NormalizedDoc::from_graph`] goes the
 //! other way.
 
+mod channel;
 mod normalize;
 mod wiring;
 
+pub(crate) use channel::{
+    channel_face_rule, channel_width, is_chain_audio, ChannelPort, SlotPorts, STRIP,
+};
+use channel::{splice_channel, Splice};
 pub use normalize::NormalizedDoc;
 pub use wiring::{NodePorts, WirePorts, WireSource, WireTarget};
 
@@ -500,6 +505,11 @@ pub struct NodeDoc {
     /// forwarding a bound id through its own `bind` hands the grandchild this document's source.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bind: BTreeMap<String, String>,
+    /// A `channel` node's processors, in chain order: each slot inlines like a `subpatch` under
+    /// `<address>/s<i>`, and the chain ends in the node's `channel_strip`. Only valid on a
+    /// `channel` node; elsewhere it is [`LoadError::UnknownResource`] (slot `slots`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<SlotDoc>,
     /// This node's editor canvas position; editor-owned, see [`Layout`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<Layout>,
@@ -528,6 +538,33 @@ impl NodeDoc {
             ("patch", &self.patch),
         ]
     }
+
+    /// The resource ids a `channel` node's slots name, in slot order. Kept apart from
+    /// `resource_refs`: that list is one ref per descriptor slot, and a
+    /// channel holds any number of patches.
+    pub fn slot_refs(&self) -> impl Iterator<Item = &str> {
+        self.slots.iter().map(|s| s.patch.as_str())
+    }
+}
+
+/// The type name of the node a [`slots`](NodeDoc::slots) list is valid on.
+pub(crate) const CHANNEL: &str = "channel";
+
+/// One processor in a `channel` node's [`slots`](NodeDoc::slots): a patch inlined as a `subpatch`
+/// would be, with that `subpatch`'s `inputs` literals and `bind`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SlotDoc {
+    /// A logical id into the document's `resources` table naming the processor patch.
+    pub patch: String,
+    /// Literals on the processor's interface inputs, checked and clamped as a `subpatch` node's
+    /// boundary literals are.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<String, InputValue>,
+    /// The processor's resource bindings, as a `subpatch` node's [`bind`](NodeDoc::bind).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bind: BTreeMap<String, String>,
 }
 
 /// One [`NodeDoc::inputs`] value: a wire-ref, a string literal, or a numeric literal.
@@ -724,6 +761,13 @@ pub enum LoadError {
         voice: String,
         input: String,
     },
+    /// A `channel` node's slot puts a name the strip holds (`gain`, `pan`, `post_*`, `main*`) on
+    /// the channel's face: an input of slot 0 or a non-audio output of the last slot.
+    ChannelFaceClash {
+        node: String,
+        slot: usize,
+        pipe: String,
+    },
     /// An instrument-resource `source` is referenced again while it is still being loaded — a
     /// `voice`/`patch` chain that (directly or transitively) contains itself.
     /// Loading it would recurse forever, so the cycle is a structural error, fatal like the
@@ -874,6 +918,12 @@ impl fmt::Display for LoadError {
             LoadError::UnknownResource { node, slot } => {
                 write!(f, "node {node:?} has no resource slot {slot:?}")
             }
+            LoadError::ChannelFaceClash { node, slot, pipe } => write!(
+                f,
+                "node {node:?}: slot {slot}'s pipe {pipe:?} would take a name the channel strip \
+                 holds on the channel's face (`gain`, `pan`, `post_*`, `main*`) — rename the \
+                 pipe in that processor"
+            ),
             LoadError::UnknownBinding { node, key } => write!(
                 f,
                 "node {node:?}: bind key {key:?} is not in the child's resources table — a \
@@ -1902,17 +1952,17 @@ impl InstrumentDoc {
         }
     }
 
-    /// The bindings `node`'s `bind` places on the child it nests, each value looked up through
-    /// [`source_of`](Self::source_of) in this document — the map
-    /// [`NormalizedDoc::with_bound`] takes. Pushes no warning; the loader's subpatch pass warns.
+    /// The bindings a `bind` map (a `subpatch` node's, or a `channel` slot's) places on the child
+    /// it nests, each value looked up through [`source_of`](Self::source_of) in this document —
+    /// the map [`NormalizedDoc::with_bound`] takes. Pushes no warning; the loader's subpatch pass
+    /// warns.
     pub(crate) fn bindings_of(
         &self,
-        node: &NodeDoc,
+        bind: &BTreeMap<String, String>,
         resolver: &dyn ResourceResolver,
         referrer: Option<&str>,
     ) -> BTreeMap<String, Option<String>> {
-        node.bind
-            .iter()
+        bind.iter()
             .map(|(key, id)| {
                 let source = match self.source_of(id, resolver, referrer) {
                     ResourceSource::Canonical(canon) => Some(canon),
@@ -2204,6 +2254,123 @@ impl InstrumentDoc {
         self.wire_resolved(resolved, found)
     }
 
+    /// Resolve and build the patch one nesting reference names — a `subpatch` node's `patch`, or
+    /// one slot of a `channel` node — with that reference's `bind`. `node` is the referencing
+    /// node's address, which every warning and error is reported on.
+    ///
+    /// The source read, parse *and build* are all deduped per canonical id: N reuses of one child
+    /// cost one build plus N fresh-state copies.
+    #[allow(clippy::too_many_arguments)]
+    fn load_nested(
+        &self,
+        node: &str,
+        id: &str,
+        bind: &BTreeMap<String, String>,
+        site: Site,
+        registry: &Registry,
+        resolver: &dyn ResourceResolver,
+        ctx: &mut LoadCtx,
+        referrer: Option<&str>,
+        patch_docs: &mut BTreeMap<String, Option<NormalizedDoc>>,
+        warnings: &mut Vec<LoadWarning>,
+        found: &mut Found,
+    ) -> Nested {
+        // Canonical id keys the fetch/parse dedup and the cycle guard: two
+        // ids spelling one source (`a.json` vs `./a.json`) share one parse and one identity.
+        let source = lookup_source(self, node, "patch", id, resolver, referrer, warnings);
+        let Some(canon) = source else {
+            return Nested::Dark;
+        };
+        // A source this load already built is served from the cache without consulting the
+        // resolver at all — the same short-circuit the voice pass takes, so both reference
+        // paths agree on what a second reference costs and neither can degrade a source the
+        // other already built. Taken here, after `lookup_source`, so a node naming an id this
+        // document's `resources` table lacks still gets its own `MissingResource`.
+        //
+        // A `bind` makes the build a function of the bindings too, so a bound use is cached
+        // under its own key: two uses binding the same sources share a build, two binding
+        // different ones never do. Each value is looked up in *this* document's table here,
+        // so a missing one warns on this node.
+        let bound: BTreeMap<String, Option<String>> = bind
+            .iter()
+            .map(|(key, id)| {
+                let source = lookup_source(self, node, "bind", id, resolver, referrer, warnings);
+                (key.clone(), source)
+            })
+            .collect();
+        let built_key = bound_build_key(&canon, &bound);
+        if let Some(loaded) = ctx.built.get(&built_key) {
+            return Nested::Built(Box::new(loaded.copy()));
+        }
+        if !patch_docs.contains_key(&canon) {
+            // A child this load already parsed (a v1 re-export entry migrated through it,
+            // or another document referenced it) comes from the load-wide cache; parse
+            // failures stay per-document so each keeps its own warning.
+            let child_doc = if let Some(cached) = ctx.docs.get(&canon) {
+                Some(cached.clone())
+            } else {
+                match resolver.resolve_text(&canon) {
+                    Ok(text) => match NormalizedDoc::parse_with(
+                        &text,
+                        registry,
+                        Some(resolver),
+                        ctx,
+                        Some(&canon),
+                    ) {
+                        Ok(parsed) => {
+                            ctx.docs.insert(canon.clone(), parsed.clone());
+                            Some(parsed)
+                        }
+                        Err(e) => {
+                            found.nested(site, node, [e]);
+                            return Nested::Broken;
+                        }
+                    },
+                    Err(e) => {
+                        let failed = LoadWarning::ResolveFailed {
+                            slot: "patch",
+                            id: id.to_string(),
+                            source: canon.clone(),
+                            reason: e.to_string(),
+                        };
+                        warnings.push(failed.nested_in(node));
+                        None
+                    }
+                }
+            };
+            patch_docs.insert(canon.clone(), child_doc);
+        }
+        let Some(child_doc) = &patch_docs[&canon] else {
+            return Nested::Dark;
+        };
+        let built = if bound.is_empty() {
+            load_child_cached(child_doc, &canon, &canon, registry, resolver, ctx)
+        } else {
+            // A key the child does not declare binds nothing, so the child still
+            // loads, and its face is still checked, without it.
+            for key in bound.keys() {
+                if !child_doc.resources.contains_key(key) {
+                    found.push(
+                        site,
+                        LoadError::UnknownBinding {
+                            node: node.to_string(),
+                            key: key.clone(),
+                        },
+                    );
+                }
+            }
+            let bound_doc = child_doc.with_bound(bound);
+            load_child_cached(&bound_doc, &canon, &built_key, registry, resolver, ctx)
+        };
+        match built {
+            Ok(loaded) => Nested::Built(Box::new(loaded)),
+            Err(errors) => {
+                found.nested(site, node, errors);
+                Nested::Broken
+            }
+        }
+    }
+
     /// [`build_nested`](Self::build_nested) up to pass 2: every node minted, every `subpatch`
     /// child spliced and its face synthesized, no wire-ref resolved yet — the state every wire
     /// endpoint resolves against. [`wire_resolved`](Self::wire_resolved) finishes the build from it;
@@ -2400,6 +2567,15 @@ impl InstrumentDoc {
                     },
                 );
             }
+            if !n.slots.is_empty() && n.type_name != CHANNEL {
+                found.push(
+                    site,
+                    LoadError::UnknownResource {
+                        node: n.address.clone(),
+                        slot: "slots".to_string(),
+                    },
+                );
+            }
             for (slot, provided) in n.resource_refs() {
                 if provided.is_some() && !descriptor.has_resource(slot) {
                     found.push(
@@ -2410,6 +2586,17 @@ impl InstrumentDoc {
                         },
                     );
                 }
+            }
+            if n.type_name == CHANNEL {
+                // Like a `subpatch`, no graph node: the channel pass below splices its slots and
+                // strip in. Its `inputs` are checked there against the face it synthesizes; its
+                // `config` is the strip's width, checked here against the anchor's constant.
+                for (name, value) in &n.config {
+                    if let Err(e) = config_literal(&descriptor, name, value, &n.address) {
+                        found.push(site, e);
+                    }
+                }
+                continue;
             }
             if descriptor.has_resource("patch") {
                 // A nested-instrument reference: no graph node is created — the
@@ -2483,6 +2670,7 @@ impl InstrumentDoc {
         // then splice it into this graph: internal addresses take this node's address as a prefix,
         // edges are remapped, and the boundary face is synthesized from the child's `interface`.
         // The `subpatch` node itself never materializes — it dissolves into its child's nodes.
+        // A `channel` node is the same move once per slot, under `<channel>/s<i>`, plus its strip.
         // Structural errors in a resolved child stay fatal; availability failures leave the
         // address dark (see above). The source read, parse *and build* are all deduped per
         // canonical id: N reuses of one child cost one build plus N fresh-state copies, and the
@@ -2491,10 +2679,74 @@ impl InstrumentDoc {
         let mut patch_docs: BTreeMap<String, Option<NormalizedDoc>> = BTreeMap::new();
         for (at, n) in self.nodes.iter().enumerate() {
             let site = Site::Node(at);
-            let nested = registry
-                .get(&n.type_name)
-                .is_some_and(|e| e.descriptor.has_resource("patch"));
+            let channel = n.type_name == CHANNEL;
+            let nested = channel
+                || registry
+                    .get(&n.type_name)
+                    .is_some_and(|e| e.descriptor.has_resource("patch"));
             if !nested || unchecked.contains(&at) || dark.contains(&n.address) {
+                continue;
+            }
+            if channel {
+                // Every slot is loaded before any is spliced, so a channel with one slot missing
+                // splices none and dissolves dark whole, as a `subpatch` with no child does.
+                let mut children = Vec::with_capacity(n.slots.len());
+                let (mut unavailable, mut broken) = (false, false);
+                for slot in &n.slots {
+                    let Some(resolver) = resolver else {
+                        // The resolver-less path inlines no patch, so no slot can load.
+                        unavailable = true;
+                        break;
+                    };
+                    let child = self.load_nested(
+                        &n.address,
+                        &slot.patch,
+                        &slot.bind,
+                        site,
+                        registry,
+                        resolver,
+                        ctx,
+                        referrer,
+                        &mut patch_docs,
+                        &mut warnings,
+                        found,
+                    );
+                    match child {
+                        Nested::Built(loaded) => children.push(*loaded),
+                        Nested::Dark => unavailable = true,
+                        Nested::Broken => broken = true,
+                    }
+                }
+                if broken {
+                    unchecked.insert(at);
+                }
+                if broken || unavailable {
+                    dark.insert(n.address.clone());
+                    continue;
+                }
+                let spliced = splice_channel(
+                    &mut graph,
+                    n,
+                    children,
+                    registry,
+                    Splice {
+                        addresses: &mut addresses,
+                        table: &mut ctx.addresses,
+                        warnings: &mut warnings,
+                        bindings: &mut bindings,
+                    },
+                    site,
+                    found,
+                );
+                let Some(face) = spliced else {
+                    unchecked.insert(at);
+                    dark.insert(n.address.clone());
+                    continue;
+                };
+                check_renamed_once(n, &face, site, found);
+                set_face_literals(n, &face, &mut graph, site, found);
+                warn_unfed_face(n, &face, &graph, &mut warnings);
+                faces.insert(n.address.clone(), face);
                 continue;
             }
             let Some(id) = &n.patch else {
@@ -2514,124 +2766,29 @@ impl InstrumentDoc {
                 dark.insert(n.address.clone());
                 continue;
             };
-            // Canonical id keys the fetch/parse dedup and the cycle guard: two
-            // ids spelling one source (`a.json` vs `./a.json`) share one parse and one identity.
-            let source = lookup_source(
-                self,
+            let child = self.load_nested(
                 &n.address,
-                "patch",
                 id,
+                &n.bind,
+                site,
+                registry,
                 resolver,
+                ctx,
                 referrer,
+                &mut patch_docs,
                 &mut warnings,
+                found,
             );
-            let Some(canon) = source else {
-                dark.insert(n.address.clone());
-                continue;
-            };
-            // A source this load already built is served from the cache without consulting the
-            // resolver at all — the same short-circuit the voice pass takes, so both reference
-            // paths agree on what a second reference costs and neither can degrade a source the
-            // other already built. Taken here, after `lookup_source`, so a node naming an id this
-            // document's `resources` table lacks still gets its own `MissingResource`.
-            //
-            // A `bind` makes the build a function of the bindings too, so a bound use is cached
-            // under its own key: two uses binding the same sources share a build, two binding
-            // different ones never do. Each value is looked up in *this* document's table here,
-            // so a missing one warns on this node.
-            let bound: BTreeMap<String, Option<String>> = n
-                .bind
-                .iter()
-                .map(|(key, id)| {
-                    let source = lookup_source(
-                        self,
-                        &n.address,
-                        "bind",
-                        id,
-                        resolver,
-                        referrer,
-                        &mut warnings,
-                    );
-                    (key.clone(), source)
-                })
-                .collect();
-            let built_key = bound_build_key(&canon, &bound);
-            let already_built = ctx.built.get(&built_key).map(Loaded::copy);
-            let loaded = match already_built {
-                Some(loaded) => loaded,
-                None => {
-                    if !patch_docs.contains_key(&canon) {
-                        // A child this load already parsed (a v1 re-export entry migrated through it,
-                        // or another document referenced it) comes from the load-wide cache; parse
-                        // failures stay per-document so each keeps its own warning.
-                        let child_doc = if let Some(cached) = ctx.docs.get(&canon) {
-                            Some(cached.clone())
-                        } else {
-                            match resolver.resolve_text(&canon) {
-                                Ok(text) => match NormalizedDoc::parse_with(
-                                    &text,
-                                    registry,
-                                    Some(resolver),
-                                    ctx,
-                                    Some(&canon),
-                                ) {
-                                    Ok(parsed) => {
-                                        ctx.docs.insert(canon.clone(), parsed.clone());
-                                        Some(parsed)
-                                    }
-                                    Err(e) => {
-                                        found.nested(site, &n.address, [e]);
-                                        unchecked.insert(at);
-                                        dark.insert(n.address.clone());
-                                        continue;
-                                    }
-                                },
-                                Err(e) => {
-                                    let failed = LoadWarning::ResolveFailed {
-                                        slot: "patch",
-                                        id: id.clone(),
-                                        source: canon.clone(),
-                                        reason: e.to_string(),
-                                    };
-                                    warnings.push(failed.nested_in(&n.address));
-                                    None
-                                }
-                            }
-                        };
-                        patch_docs.insert(canon.clone(), child_doc);
-                    }
-                    let Some(child_doc) = &patch_docs[&canon] else {
-                        dark.insert(n.address.clone());
-                        continue;
-                    };
-                    let built = if bound.is_empty() {
-                        load_child_cached(child_doc, &canon, &canon, registry, resolver, ctx)
-                    } else {
-                        // A key the child does not declare binds nothing, so the child still
-                        // loads, and its face is still checked, without it.
-                        for key in bound.keys() {
-                            if !child_doc.resources.contains_key(key) {
-                                found.push(
-                                    site,
-                                    LoadError::UnknownBinding {
-                                        node: n.address.clone(),
-                                        key: key.clone(),
-                                    },
-                                );
-                            }
-                        }
-                        let bound_doc = child_doc.with_bound(bound);
-                        load_child_cached(&bound_doc, &canon, &built_key, registry, resolver, ctx)
-                    };
-                    match built {
-                        Ok(loaded) => loaded,
-                        Err(errors) => {
-                            found.nested(site, &n.address, errors);
-                            unchecked.insert(at);
-                            dark.insert(n.address.clone());
-                            continue;
-                        }
-                    }
+            let loaded = match child {
+                Nested::Built(loaded) => *loaded,
+                Nested::Dark => {
+                    dark.insert(n.address.clone());
+                    continue;
+                }
+                Nested::Broken => {
+                    unchecked.insert(at);
+                    dark.insert(n.address.clone());
+                    continue;
                 }
             };
             let renamed_inputs = renamed_pipes(&loaded.warnings);
@@ -2664,50 +2821,8 @@ impl InstrumentDoc {
             };
             face.renamed_inputs = renamed_inputs;
             check_renamed_once(n, &face, site, found);
-
-            // Boundary literals (`"wet": 0.3`): validated against the face and the
-            // inner port the interface names, then applied as that inner node's value-override.
-            // Errors speak in boundary terms — the subpatch address and external port name —
-            // never the prefixed internal address.
-            for (name, value) in &n.inputs {
-                if matches!(value, InputValue::Wire { .. }) {
-                    continue; // pass 2
-                }
-                let Some(fp) = face.input(name) else {
-                    if !face.dark_input(name) {
-                        found.push(
-                            site,
-                            LoadError::UnknownInput {
-                                node: n.address.clone(),
-                                input: name.clone(),
-                            },
-                        );
-                    }
-                    continue;
-                };
-                // Pass 1's literal rules, checked against the *inner* port the interface names —
-                // the same `literal_arg` statement, labeled in boundary terms.
-                let d = &graph.nodes[fp.node].descriptor;
-                let inner_name = d.inputs[fp.port].name;
-                match literal_arg(d, inner_name, value, &n.address, name) {
-                    Ok(Some(arg)) => graph.set_value(fp.node, inner_name, &arg),
-                    Ok(None) => {}
-                    Err(e) => found.push(site, e),
-                }
-            }
-            // An unfed **bare signal** input pipe renders silence — warn, never
-            // fatal. A pipe with a declared default is a control at rest (no warning), and
-            // message pipes are silent-by-nature streams.
-            for fp in &face.inputs {
-                let p = &graph.nodes[fp.node].descriptor.inputs[fp.port];
-                let bare_signal = p.ty.is_buffer() && p.meta.is_none();
-                if bare_signal && !n.inputs.keys().any(|k| face.declared(k) == fp.name) {
-                    warnings.push(LoadWarning::UnwiredPipe {
-                        node: n.address.clone(),
-                        name: fp.name.clone(),
-                    });
-                }
-            }
+            set_face_literals(n, &face, &mut graph, site, found);
+            warn_unfed_face(n, &face, &graph, &mut warnings);
             faces.insert(n.address.clone(), face);
         }
 
@@ -2739,6 +2854,7 @@ impl InstrumentDoc {
                         ty: p.ty.clone(),
                         node: voicer,
                         port,
+                        ranged: p.meta.is_some(),
                     })
                     .collect(),
                 outputs: (descriptor.outputs.iter().enumerate())
@@ -2747,6 +2863,7 @@ impl InstrumentDoc {
                         ty: p.ty.clone(),
                         node: voicer,
                         port,
+                        ranged: p.meta.is_some(),
                     })
                     .collect(),
                 dark_inputs: BTreeSet::new(),
@@ -2870,12 +2987,13 @@ impl InstrumentDoc {
                     pipe.address = address;
                     let key = graph.nodes.insert(pipe);
                     graph.connect(key, 0, voicer, base + i);
-                    let ty = graph.nodes[key].descriptor.inputs[0].ty.clone();
+                    let inner = &graph.nodes[key].descriptor.inputs[0];
                     face.inputs.push(FacePort {
                         name: name.clone(),
-                        ty,
+                        ty: inner.ty.clone(),
                         node: key,
                         port: 0,
+                        ranged: inner.meta.is_some(),
                     });
                 }
                 if !minted {
@@ -3220,6 +3338,7 @@ impl InstrumentDoc {
                     // children, never the reference
                     patch: None,
                     bind: BTreeMap::new(),
+                    slots: Vec::new(),
                     // A graph carries no canvas position; flattening starts the editor fresh.
                     layout: None,
                     // Presentation lives in a surface doc now, not the graph.
@@ -3497,14 +3616,34 @@ struct BoundaryFace {
 /// Refuse a host node setting one of `face`'s inputs under both its renamed and its current name.
 /// Renames are one-to-one, so those are the only two keys that can reach one pipe.
 fn check_renamed_once(n: &NodeDoc, face: &BoundaryFace, site: Site, found: &mut Found) {
+    check_renamed_once_in(
+        &n.address,
+        &n.inputs,
+        |name| name.to_string(),
+        face,
+        site,
+        found,
+    );
+}
+
+/// [`check_renamed_once`] over any map of literals set on `face`, each name reported as `label`
+/// spells it on `node`.
+fn check_renamed_once_in(
+    node: &str,
+    inputs: &BTreeMap<String, InputValue>,
+    label: impl Fn(&str) -> String,
+    face: &BoundaryFace,
+    site: Site,
+    found: &mut Found,
+) {
     for (from, to) in &face.renamed_inputs {
-        if n.inputs.contains_key(from) && n.inputs.contains_key(to) {
+        if inputs.contains_key(from) && inputs.contains_key(to) {
             found.push(
                 site,
                 LoadError::InputSetTwice {
-                    node: n.address.clone(),
-                    from: from.clone(),
-                    to: to.clone(),
+                    node: node.to_string(),
+                    from: label(from),
+                    to: label(to),
                 },
             );
         }
@@ -3512,11 +3651,15 @@ fn check_renamed_once(n: &NodeDoc, face: &BoundaryFace, site: Site, found: &mut 
 }
 
 /// One synthesized boundary port: the external name and the inlined internal target it stands for.
+#[derive(Clone)]
 struct FacePort {
     name: String,
     ty: PortType,
     node: reuben_core::graph::NodeKey,
     port: usize,
+    /// Whether the inner port declares a numeric range: a ranged signal is a control, which a
+    /// `channel`'s default chain never treats as audio.
+    ranged: bool,
 }
 
 impl BoundaryFace {
@@ -3563,6 +3706,73 @@ impl BoundaryFace {
             port_name,
         )
         .map(|idx| Some(&self.outputs[idx]))
+    }
+}
+
+/// What resolving one nesting reference came to ([`InstrumentDoc::load_nested`]).
+enum Nested {
+    Built(Box<Loaded>),
+    /// Unavailable: the reference degrades dark, its warning already pushed.
+    Dark,
+    /// Fatal: its errors are already reported.
+    Broken,
+}
+
+/// Set a nesting node's literal `inputs` on the inner ports its `face` names. Errors speak in
+/// boundary terms — the node's address and the face name — never the prefixed internal address.
+fn set_face_literals(
+    n: &NodeDoc,
+    face: &BoundaryFace,
+    graph: &mut Graph,
+    site: Site,
+    found: &mut Found,
+) {
+    for (name, value) in &n.inputs {
+        if matches!(value, InputValue::Wire { .. }) {
+            continue; // pass 2
+        }
+        let Some(fp) = face.input(name) else {
+            if !face.dark_input(name) {
+                found.push(
+                    site,
+                    LoadError::UnknownInput {
+                        node: n.address.clone(),
+                        input: name.clone(),
+                    },
+                );
+            }
+            continue;
+        };
+        // Pass 1's literal rules, checked against the *inner* port the interface names —
+        // the same `literal_arg` statement, labeled in boundary terms.
+        let d = &graph.nodes[fp.node].descriptor;
+        let inner_name = d.inputs[fp.port].name;
+        match literal_arg(d, inner_name, value, &n.address, name) {
+            Ok(Some(arg)) => graph.set_value(fp.node, inner_name, &arg),
+            Ok(None) => {}
+            Err(e) => found.push(site, e),
+        }
+    }
+}
+
+/// Warn [`LoadWarning::UnwiredPipe`] for each **bare signal** input on `face` the node leaves
+/// unfed: it renders silence. A pipe with a declared default is a control at rest (no warning),
+/// and message pipes are silent-by-nature streams.
+fn warn_unfed_face(
+    n: &NodeDoc,
+    face: &BoundaryFace,
+    graph: &Graph,
+    warnings: &mut Vec<LoadWarning>,
+) {
+    for fp in &face.inputs {
+        let p = &graph.nodes[fp.node].descriptor.inputs[fp.port];
+        let bare_signal = p.ty.is_buffer() && p.meta.is_none();
+        if bare_signal && !n.inputs.keys().any(|k| face.declared(k) == fp.name) {
+            warnings.push(LoadWarning::UnwiredPipe {
+                node: n.address.clone(),
+                name: fp.name.clone(),
+            });
+        }
     }
 }
 
@@ -3955,16 +4165,17 @@ fn splice_subpatch(
                      output: bool| {
         let node = key_map[ck];
         let d = &parent.nodes[node].descriptor;
-        let ty = if output {
-            d.outputs[*port].ty.clone()
+        let inner = if output {
+            &d.outputs[*port]
         } else {
-            d.inputs[*port].ty.clone()
+            &d.inputs[*port]
         };
         FacePort {
             name: name.clone(),
-            ty,
+            ty: inner.ty.clone(),
             node,
             port: *port,
+            ranged: inner.meta.is_some(),
         }
     };
     Ok(BoundaryFace {
