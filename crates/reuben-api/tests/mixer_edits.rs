@@ -14,6 +14,7 @@ use reuben_api::render::{AudioConfig, RenderSlot};
 use reuben_api::staged::Staged;
 use reuben_api::surface::SurfaceKind;
 use reuben_api::FsResolver;
+use reuben_core::signal::AudioSample;
 use serde_json::{json, Value};
 
 const BLOCK: usize = 128;
@@ -164,10 +165,10 @@ impl Served {
 
     /// `blocks` blocks of what plays, interleaved. Each block is as wide as what plays when it
     /// starts, which a Swap to another main width changes.
-    fn capture(&mut self, blocks: usize) -> Vec<f32> {
+    fn capture(&mut self, blocks: usize) -> Vec<AudioSample> {
         let mut out = Vec::new();
         for _ in 0..blocks {
-            let mut block = vec![0.0f32; BLOCK * self.slot.channels().max(1)];
+            let mut block = vec![AudioSample::default(); BLOCK * self.slot.channels().max(1)];
             self.slot.fill(&mut block);
             out.extend(block);
         }
@@ -575,7 +576,7 @@ fn a_second_audio_route_into_a_channel_sums_and_plays() {
     assert!(dir.read().contains("/sum_bus_in_l_0"));
     // Both tones reach main through `/bus`: each pitch's bin is well above the other's absence.
     let played = s.capture(32);
-    let left: Vec<f32> = played.iter().step_by(2).copied().collect();
+    let left: Vec<AudioSample> = played.iter().step_by(2).copied().collect();
     let power = |freq: f32| {
         let (mut re, mut im) = (0.0f32, 0.0f32);
         for (n, x) in left.iter().enumerate() {

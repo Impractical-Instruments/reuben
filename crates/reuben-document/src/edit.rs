@@ -985,34 +985,33 @@ fn rebased(
         return Some(source.to_string());
     }
     let dir = resolver.canonical(DIRECTORY_PROBE, Some(to_id));
-    let relative = relative_path(&dir, &target);
-    [relative, Some(target.clone())]
+    [relative_path(&dir, &target), target.clone()]
         .into_iter()
-        .flatten()
         .find(|spelling| reaches(spelling))
 }
 
-/// The `/`-separated path from directory `dir` to `target`, both spelled from the same root.
-fn relative_path(dir: &str, target: &str) -> Option<String> {
-    let dir: Vec<&str> = dir
-        .split('/')
-        .filter(|c| !c.is_empty() && *c != ".")
-        .collect();
-    let target: Vec<&str> = (target.split('/'))
-        .filter(|c| !c.is_empty() && *c != ".")
-        .collect();
-    let shared = (dir.iter().zip(&target))
-        .take_while(|(a, b)| a == b)
+/// The `/`-separated path from directory `dir` to `target`, both canonical ids spelled from the
+/// same root. Either separator splits them, since a store on Windows spells its ids with `\`, and a
+/// drive (`C:`) matches in either case. What is written into a document is `/`-separated on every
+/// OS; a caller confirms the result resolves before writing it.
+pub(crate) fn relative_path(dir: &str, target: &str) -> String {
+    let parts = |p: &'_ str| -> Vec<String> {
+        (p.split(['/', '\\']))
+            .filter(|s| !s.is_empty() && *s != ".")
+            .map(str::to_string)
+            .collect()
+    };
+    let (dir, target) = (parts(dir), parts(target));
+    let same = |(i, (a, b)): (usize, (&String, &String))| {
+        a == b || (i == 0 && a.ends_with(':') && a.eq_ignore_ascii_case(b))
+    };
+    let shared = (dir.iter().zip(&target).enumerate())
+        .take_while(|&pair| same(pair))
         .count();
-    if shared == 0 {
-        return None;
-    }
-    let ups = std::iter::repeat_n("..", dir.len() - shared);
-    Some(
-        ups.chain(target[shared..].iter().copied())
-            .collect::<Vec<_>>()
-            .join("/"),
-    )
+    let up = std::iter::repeat_n("..".to_string(), dir.len() - shared);
+    up.chain(target[shared..].iter().cloned())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// The copy of `from` written at the canonical id `to_id`, which is known to hold nothing.
