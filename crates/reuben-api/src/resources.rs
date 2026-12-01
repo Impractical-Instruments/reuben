@@ -246,6 +246,10 @@ pub(crate) struct OwnedAdapter<R>(pub R);
 
 #[cfg(feature = "render")]
 impl<R: Resources> ResourceResolver for OwnedAdapter<R> {
+    fn has_mixer_surface(&self, source: &str) -> bool {
+        has_mixer_surface(source, &self.0)
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         self.0.read_samples(source)
     }

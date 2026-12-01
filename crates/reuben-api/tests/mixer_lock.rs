@@ -402,3 +402,76 @@ fn an_edit_that_writes_a_child_too_is_held_to_the_mixer() {
     assert_eq!(std::fs::read_to_string(dir.doc()).unwrap(), before);
     assert!(!dir.0.join("main0.json").exists());
 }
+
+#[test]
+fn a_copy_onto_a_stem_with_a_mixer_surface_is_held_to_the_mixer() {
+    // `doc.json` is no mixer and has no mixer surface of its own; `x` has only a mixer surface.
+    let dir = Dir::new("copy", &broken_seed(), None);
+    std::fs::write(dir.0.join("surfaces/x.mixer.json"), SURFACE).unwrap();
+    let store = DocumentHistory::new(FsResolver::new(&dir.0));
+    let copy = |to: &str| {
+        reuben_api::authoring::call(
+            "copy_instrument",
+            json!({"from": name(&dir.doc()), "to": name(&dir.0.join(to))}),
+            &store,
+        )
+        .expect("the copy runs")
+        .output
+    };
+
+    let refused = copy("x.json");
+    assert_eq!(refused["written"], false, "{refused}");
+    assert!(
+        messages(&refused["report"]["errors"]).contains("this edit would break it: /lfo:"),
+        "{refused}"
+    );
+    assert!(!dir.0.join("x.json").exists());
+
+    let plain = copy("y.json");
+    assert_eq!(plain["written"], true, "{plain}");
+}
+
+#[test]
+fn renaming_a_node_a_pre_existing_reason_names_keeps_it_pre_existing() {
+    // Hand-broken: main 0's tree sums `/bus.main2`, so the reason's text names `/bus`.
+    let mut doc: Value = serde_json::from_str(ROUTED).unwrap();
+    doc["nodes"][2]["inputs"]["in1"] = json!({"from": "/bus.main2"});
+    let dir = Dir::new("rename_attribution", &doc.to_string(), Some(SURFACE));
+    let mut s = Served::open(&dir);
+
+    let renamed = s.call(
+        "rename_instrument_node",
+        json!({"source": name(&dir.doc()), "from": "/bus", "to": "/mix"}),
+    );
+
+    assert_eq!(renamed["written"], false, "{renamed}");
+    assert_eq!(renamed["report"]["errors"], json!([]), "{renamed}");
+    assert!(
+        messages(&renamed["pre_existing"]).contains("is fed by /mix.main2"),
+        "{renamed}"
+    );
+}
+
+#[test]
+fn describe_mixer_says_what_the_surface_names_that_is_no_channel() {
+    let surface = r##"{"template":"mixer","surface_version":1,"instrument":"channel-route",
+        "order":["/gone","/a"],"channels":{"/old":{"label":"Old"},"/a":{"label":"Lead"}},
+        "advanced":false}"##;
+    let dir = Dir::new("stale_surface", ROUTED, Some(surface));
+    let mut s = Served::open(&dir);
+
+    let mixer = s.call("describe_mixer", json!({"source": name(&dir.doc())}));
+
+    let order: Vec<&str> = (mixer["channels"].as_array().unwrap().iter())
+        .map(|c| c["address"].as_str().unwrap())
+        .collect();
+    assert_eq!(order, ["/a", "/bus"], "{mixer}");
+    assert_eq!(mixer["channels"][0]["label"], "Lead");
+    assert_eq!(
+        mixer["warnings"],
+        json!([
+            "the mixer surface orders `/gone`, which is no channel",
+            "the mixer surface styles `/old`, which is no channel"
+        ])
+    );
+}

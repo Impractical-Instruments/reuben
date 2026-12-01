@@ -20,6 +20,10 @@ const AUTOTUNE: &str = include_str!("fixtures/autotune.json");
 /// Resolves each rig's `voice` instrument-resource from the frozen `tests/fixtures/` tree.
 struct InstrumentsDir;
 impl ResourceResolver for InstrumentsDir {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         Err(ResolveError::NotFound(source.to_string()))
     }
@@ -55,6 +59,10 @@ const FREQ_PROBE_VOICE: &str = r#"{
 /// Serves the test-only probe voice (and nothing else) as an instrument-resource.
 struct ProbeResolver;
 impl ResourceResolver for ProbeResolver {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         Err(ResolveError::NotFound(source.to_string()))
     }

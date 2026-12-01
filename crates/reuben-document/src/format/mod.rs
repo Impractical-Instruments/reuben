@@ -6198,6 +6198,10 @@ mod tests {
     // patch's JSON; `resolve_instrument` builds it into a sub-Graph (with its interface resolved).
     struct PatchResolver<'a>(&'a str);
     impl ResourceResolver for PatchResolver<'_> {
+        fn has_mixer_surface(&self, _source: &str) -> bool {
+            false
+        }
+
         fn resolve(&self, source: &str) -> Result<SampleBuffer, crate::resources::ResolveError> {
             Err(crate::resources::ResolveError::NotFound(source.to_string()))
         }
@@ -6223,6 +6227,10 @@ mod tests {
         // A resolver that can't produce the text (the default `resolve_text`): non-fatal — an empty graph plus a ResolveFailed warning, never a hard error.
         struct Failing;
         impl ResourceResolver for Failing {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, s: &str) -> Result<SampleBuffer, crate::resources::ResolveError> {
                 Err(crate::resources::ResolveError::NotFound(s.to_string()))
             }
@@ -6577,6 +6585,10 @@ mod tests {
         // (`/outer.gain`), leaking neither `/inner.gain` nor `/outer/inner/amt.a`.
         struct Chain;
         impl ResourceResolver for Chain {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, s: &str) -> Result<SampleBuffer, crate::resources::ResolveError> {
                 Err(crate::resources::ResolveError::NotFound(s.to_string()))
             }
@@ -6773,6 +6785,10 @@ mod tests {
         // oscillator.
         struct Chain;
         impl ResourceResolver for Chain {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, s: &str) -> Result<SampleBuffer, crate::resources::ResolveError> {
                 Err(crate::resources::ResolveError::NotFound(s.to_string()))
             }
@@ -6888,6 +6904,10 @@ mod tests {
         // a fatal UnknownInput/UnknownPort one level up (dark is transitive).
         struct MissingLeaf;
         impl ResourceResolver for MissingLeaf {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, s: &str) -> Result<SampleBuffer, crate::resources::ResolveError> {
                 Err(crate::resources::ResolveError::NotFound(s.to_string()))
             }
@@ -6978,6 +6998,10 @@ mod tests {
         // site and re-labelled with that site's address.
         struct MissingLeaf;
         impl ResourceResolver for MissingLeaf {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, s: &str) -> Result<SampleBuffer, crate::resources::ResolveError> {
                 Err(crate::resources::ResolveError::NotFound(s.to_string()))
             }
@@ -7029,6 +7053,10 @@ mod tests {
             "outputs":[{"node":"/s","port":"audio"}]}"#;
         struct Counting(Cell<usize>);
         impl ResourceResolver for Counting {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, _s: &str) -> Result<SampleBuffer, crate::resources::ResolveError> {
                 self.0.set(self.0.get() + 1);
                 Ok(SampleBuffer::new(vec![vec![0.5, -0.5]], 48_000.0))
@@ -7099,6 +7127,10 @@ mod tests {
     }
 
     impl ResourceResolver for Library {
+        fn has_mixer_surface(&self, _source: &str) -> bool {
+            false
+        }
+
         fn resolve(&self, s: &str) -> Result<SampleBuffer, crate::resources::ResolveError> {
             *self.decodes.borrow_mut().entry(s.to_string()).or_default() += 1;
             self.inner.resolve(s)
@@ -7311,6 +7343,10 @@ mod tests {
         // missing-id case, the reference dissolves dark: nothing is spliced in.
         struct Failing;
         impl ResourceResolver for Failing {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, s: &str) -> Result<SampleBuffer, crate::resources::ResolveError> {
                 Err(crate::resources::ResolveError::NotFound(s.to_string()))
             }
@@ -7352,6 +7388,10 @@ mod tests {
         use std::cell::Cell;
         struct Counting(Cell<usize>);
         impl ResourceResolver for Counting {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, s: &str) -> Result<SampleBuffer, crate::resources::ResolveError> {
                 Err(crate::resources::ResolveError::NotFound(s.to_string()))
             }
@@ -7420,6 +7460,10 @@ mod tests {
         // the chain crosses two distinct sources before looping.
         struct TwoDocs;
         impl ResourceResolver for TwoDocs {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, s: &str) -> Result<SampleBuffer, crate::resources::ResolveError> {
                 Err(crate::resources::ResolveError::NotFound(s.to_string()))
             }
@@ -7456,6 +7500,10 @@ mod tests {
             withheld: Cell<bool>,
         }
         impl ResourceResolver for FlakyOnce {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, s: &str) -> Result<SampleBuffer, crate::resources::ResolveError> {
                 Err(crate::resources::ResolveError::NotFound(s.to_string()))
             }
@@ -7873,6 +7921,10 @@ mod tests {
         /// `PatchResolver` cannot carry a per-case child.
         struct Child(String);
         impl ResourceResolver for Child {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, s: &str) -> Result<SampleBuffer, crate::resources::ResolveError> {
                 Err(crate::resources::ResolveError::NotFound(s.to_string()))
             }
@@ -8415,6 +8467,10 @@ mod address_sharing {
     /// Serves the two child documents; no samples.
     struct Sources;
     impl ResourceResolver for Sources {
+        fn has_mixer_surface(&self, _source: &str) -> bool {
+            false
+        }
+
         fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
             Err(ResolveError::NotFound(source.to_string()))
         }

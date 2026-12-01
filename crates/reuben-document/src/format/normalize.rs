@@ -958,6 +958,10 @@ mod tests {
     /// format tests, local to the mint's own seams).
     struct ChildResolver<'a>(&'a str);
     impl ResourceResolver for ChildResolver<'_> {
+        fn has_mixer_surface(&self, _source: &str) -> bool {
+            false
+        }
+
         fn resolve(&self, source: &str) -> Result<SampleBuffer, crate::resources::ResolveError> {
             Err(crate::resources::ResolveError::NotFound(source.to_string()))
         }

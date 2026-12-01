@@ -1842,6 +1842,10 @@ mod tests {
     }
 
     impl ResourceResolver for FlipResolver {
+        fn has_mixer_surface(&self, _source: &str) -> bool {
+            false
+        }
+
         fn resolve(&self, _source: &str) -> Result<SampleBuffer, crate::resources::ResolveError> {
             Ok(self.buffer.lock().unwrap().clone())
         }

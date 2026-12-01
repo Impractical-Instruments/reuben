@@ -39,6 +39,10 @@ fn sets() -> [(PathBuf, &'static [(&'static str, Build)]); 2] {
 struct Fs(FsResolver);
 
 impl ResourceResolver for Fs {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         self.0.read_samples(source)
     }

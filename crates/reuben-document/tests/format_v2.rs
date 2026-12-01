@@ -906,6 +906,10 @@ fn message_path_through_a_migrated_value_pipe_is_bit_identical() {
 /// Resolves nested refs from the frozen `tests/fixtures/` tree (the v2 side of the corpus).
 struct FixturesDir;
 impl ResourceResolver for FixturesDir {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         Err(ResolveError::NotFound(source.to_string()))
     }

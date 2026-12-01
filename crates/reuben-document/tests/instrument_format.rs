@@ -22,6 +22,10 @@ const AUTO_FILTER_JSON: &str = include_str!("fixtures/auto-filter.json");
 struct InstrumentsDir;
 
 impl ResourceResolver for InstrumentsDir {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         Err(ResolveError::NotFound(source.to_string()))
     }

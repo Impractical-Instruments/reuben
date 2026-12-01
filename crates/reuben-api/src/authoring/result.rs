@@ -487,6 +487,10 @@ pub struct MixerView {
     /// any is listed, every edit of the instrument is refused until they are fixed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nonconformance: Vec<MixerNonconformance>,
+    /// What the mixer surface names that is no channel, such as a channel since renamed; it is
+    /// left out of `channels`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// One channel of a mixer.

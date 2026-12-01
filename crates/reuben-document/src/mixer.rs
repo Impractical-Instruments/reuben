@@ -15,6 +15,10 @@
 //!   each `in*` is unset or wired from a channel's `main<k+1>` or from another `/sum<k>_<j>.out`,
 //!   no channel is summed twice, and every gain is left at its default.
 //!
+//! The width N is read from the `main_k` outputs alone; a master gain or summing node named for a
+//! main channel at or past N is a stray. A channel whose `main*` reach some trees and not others is
+//! still a mixer: its strip audio route reads as [`RouteTarget::Custom`], not as a nonconformance.
+//!
 //! The seed a new mixer starts as has no channels and no sources: `master` declared `f32`, default
 //! 1 in 0..4 as `mix16`'s gains are, and per main channel an empty `/sum<k>_0` feeding
 //! `/master<k>`, which renders silence. Adding a channel only adds it and wires its `main*` into
@@ -101,6 +105,8 @@ pub enum RouteTarget {
     /// Wired to nothing.
     Nowhere,
     /// Any other wiring: each input it feeds as `<node>.<input>`, and `main_<k>` for tree `k`.
+    /// This includes partial main routing, a channel summed into some trees and not others: the
+    /// graph still reads, so it is not a nonconformance.
     Custom(Vec<String>),
 }
 
@@ -151,14 +157,13 @@ impl Nonconformance {
         }
     }
 
-    /// This reason with `at` read after the node at `from` moved to `to`.
+    /// This reason read after the node at `from` moved to `to`: in `at`, and in every address `why`
+    /// names, so a rename never makes an old reason read as a new one.
     pub(crate) fn renamed(self, from: &str, to: &str) -> Self {
-        let at = match self.at.strip_prefix(from) {
-            Some("") => to.to_string(),
-            Some(port) if port.starts_with('.') => format!("{to}{port}"),
-            _ => self.at,
-        };
-        Nonconformance { at, why: self.why }
+        Nonconformance {
+            at: rename_addresses(&self.at, from, to),
+            why: rename_addresses(&self.why, from, to),
+        }
     }
 }
 
@@ -222,6 +227,18 @@ pub fn read_mixer(
     let read = structure::read(&normalized, registry, resolver);
     let mut found = Vec::new();
 
+    // From the outputs alone: a hidden node named past them is a stray, not a wider mixer.
+    let width = (read.outputs.iter().filter_map(|o| main_index(&o.name)))
+        .max()
+        .map_or(0, |k| k + 1);
+    if width == 0 {
+        found.push(Nonconformance::new(
+            main_pipe(0),
+            "a mixer has at least one main output",
+        ));
+        return Err(found);
+    }
+
     let mut channels: Vec<&structure::Node> = Vec::new();
     let mut hiddens: BTreeMap<Hidden, &structure::Node> = BTreeMap::new();
     for node in &read.nodes {
@@ -235,7 +252,17 @@ pub fn read_mixer(
                     Hidden::Master(_) => ("master gain", MASTER_GAIN),
                     Hidden::Sum(..) => ("summing node", SUM),
                 };
-                if node.type_name == wanted {
+                let (Hidden::Master(k) | Hidden::Sum(k, _)) = which;
+                if k >= width {
+                    found.push(Nonconformance::new(
+                        &node.address,
+                        format!(
+                            "is named for main channel {k}, and the mixer has {width} \
+                             (main_0 … main_{})",
+                            width - 1
+                        ),
+                    ));
+                } else if node.type_name == wanted {
                     hiddens.insert(which, node);
                 } else {
                     found.push(Nonconformance::new(
@@ -256,20 +283,6 @@ pub fn read_mixer(
                 ),
             )),
         }
-    }
-
-    let width = (read.outputs.iter().filter_map(|o| main_index(&o.name)))
-        .chain(hiddens.keys().map(|h| match *h {
-            Hidden::Master(k) | Hidden::Sum(k, _) => k,
-        }))
-        .max()
-        .map_or(0, |k| k + 1);
-    if width == 0 {
-        found.push(Nonconformance::new(
-            main_pipe(0),
-            "a mixer has at least one main output",
-        ));
-        return Err(found);
     }
 
     for output in &read.outputs {
@@ -613,6 +626,25 @@ fn other_route(
         }
         _ => RouteTarget::Custom(fed.iter().map(Consumer::render).collect()),
     }
+}
+
+/// `text` with each address `from` in it, alone or before a `.port`, spelled `to`. An address is
+/// whole only when no address character follows it, so `/a` is not found in `/ab`.
+fn rename_addresses(text: &str, from: &str, to: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(from) {
+        let after = &rest[at + from.len()..];
+        let whole = !after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '/');
+        out.push_str(&rest[..at]);
+        out.push_str(if whole { to } else { from });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn is_output(source: &Source, node: &str, port: &str) -> bool {

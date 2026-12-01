@@ -19,8 +19,9 @@ use super::{SurfaceError, SURFACE_VERSION};
 /// The `template` every mixer surface carries.
 pub const MIXER_TEMPLATE: &str = "mixer";
 
-/// A parsed mixer surface.
+/// A parsed mixer surface. Unknown keys are refused: a rewrite would otherwise drop them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct MixerSurface {
     /// Always [`MIXER_TEMPLATE`].
     pub template: String,
@@ -156,6 +157,13 @@ mod tests {
         let newer = DESK.replace("\"surface_version\":1", "\"surface_version\":2");
         let error = MixerSurface::parse(&newer).expect_err("another version");
         assert!(matches!(error, SurfaceError::Version(_)), "{error}");
+    }
+
+    #[test]
+    fn an_unknown_key_is_refused_rather_than_dropped() {
+        let text = DESK.replace("\"advanced\":true", "\"advanced\":true,\"mute\":[]");
+        let error = MixerSurface::parse(&text).expect_err("an unknown key");
+        assert!(error.to_string().contains("mute"), "{error}");
     }
 
     #[test]

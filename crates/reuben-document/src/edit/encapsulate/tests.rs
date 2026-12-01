@@ -332,6 +332,10 @@ fn normalize(path: &str) -> String {
 }
 
 impl ResourceResolver for Paths {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         (self.samples.get(&self.canonical(source, None)).cloned())
             .ok_or_else(|| ResolveError::NotFound(source.to_string()))

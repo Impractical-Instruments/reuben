@@ -1307,6 +1307,10 @@ impl Foldered {
 }
 
 impl ResourceResolver for Foldered {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<reuben_core::resources::SampleBuffer, ResolveError> {
         self.0.resolve(source)
     }
@@ -4457,6 +4461,10 @@ impl Counting {
 }
 
 impl ResourceResolver for Counting {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<reuben_core::resources::SampleBuffer, ResolveError> {
         self.inner.resolve(source)
     }

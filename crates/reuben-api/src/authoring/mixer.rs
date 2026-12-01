@@ -64,6 +64,7 @@ pub fn describe_mixer(
         channels: Vec::new(),
         sources: Vec::new(),
         nonconformance: Vec::new(),
+        warnings: Vec::new(),
     };
     let summary = match read_mixer(&doc, &registry, &resolver) {
         Err(reasons) => {
@@ -80,6 +81,15 @@ pub fn describe_mixer(
         }
         Ok(model) => {
             let mut channels = model.channels;
+            let no_channel =
+                |address: &&alloc::string::String| !channels.iter().any(|c| c.address == **address);
+            view.warnings = (surface.order.iter().filter(|a| no_channel(a)))
+                .map(|a| format!("the mixer surface orders `{a}`, which is no channel"))
+                .chain(
+                    (surface.channels.keys().filter(|a| no_channel(a)))
+                        .map(|a| format!("the mixer surface styles `{a}`, which is no channel")),
+                )
+                .collect();
             // Stable, so the channels the surface does not order keep their document order.
             channels.sort_by_key(|c| {
                 (surface.order.iter().position(|a| *a == c.address)).unwrap_or(usize::MAX)

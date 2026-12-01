@@ -146,11 +146,107 @@ fn width_mismatch_is_nonconformant() {
 
 #[test]
 fn missing_main_pipe_is_nonconformant() {
+    // `main_1` still names the width, so `main_0` is the one missing.
     let mut doc = fixture("seed");
     doc["interface"]["outputs"]
         .as_object_mut()
         .unwrap()
-        .remove("main_1");
+        .remove("main_0");
     let reasons = reasons(&doc);
-    assert!(reasons.iter().any(|r| r.at == "main_1"), "{reasons:?}");
+    assert!(reasons.iter().any(|r| r.at == "main_0"), "{reasons:?}");
+}
+
+/// `reasons(doc)` holds one at `at`, and `doc` is otherwise a mixer, so no other reason is listed.
+fn only_at(doc: &Value, at: &str) {
+    let reasons = reasons(doc);
+    assert!(
+        !reasons.is_empty() && reasons.iter().all(|r| r.at == at),
+        "{reasons:?}"
+    );
+}
+
+#[test]
+fn a_hidden_node_past_the_outputs_is_a_stray_not_a_wider_mixer() {
+    let mut doc = fixture("seed");
+    (doc["nodes"].as_array_mut().unwrap()).push(json!({
+        "type": "mul_f32_signal", "address": "/master99",
+        "inputs": { "a": { "from": "/sum0_0.out" }, "b": { "from": "/master" } } }));
+    only_at(&doc, "/master99");
+}
+
+#[test]
+fn a_mix16_not_named_as_summing_is_a_stray() {
+    let mut doc = fixture("seed");
+    (doc["nodes"].as_array_mut().unwrap()).push(json!({ "type": "mix16", "address": "/bus" }));
+    only_at(&doc, "/bus");
+}
+
+#[test]
+fn a_master_gain_fed_otherwise_is_nonconformant() {
+    let mut doc = fixture("seed");
+    doc["nodes"][1]["inputs"]["b"] = json!(0.5);
+    only_at(&doc, "/master0.b");
+
+    // `.a` from a summing node of the right tree that is not its root.
+    let mut doc = fixture("seed");
+    (doc["nodes"].as_array_mut().unwrap()).push(json!({ "type": "mix16", "address": "/sum0_1" }));
+    doc["nodes"][1]["inputs"]["a"] = json!({ "from": "/sum0_1.out" });
+    let reasons = reasons(&doc);
+    assert!(reasons.iter().any(|r| r.at == "/master0.a"), "{reasons:?}");
+}
+
+#[test]
+fn a_leaf_from_the_wrong_main_or_a_non_channel_is_nonconformant() {
+    let mut doc = fixture("two-channels");
+    doc["nodes"][2]["inputs"]["in1"] = json!({ "from": "/a.main2" });
+    let reasons = reasons(&doc);
+    assert!(reasons.iter().any(|r| r.at == "/sum0_0.in1"), "{reasons:?}");
+
+    let mut doc = fixture("two-channels");
+    doc["nodes"][2]["inputs"]["in3"] = json!({ "from": "/mic" });
+    only_at(&doc, "/sum0_0.in3");
+}
+
+#[test]
+fn a_main_output_on_the_wrong_channel_or_an_extra_output_is_nonconformant() {
+    let mut doc = fixture("seed");
+    doc["interface"]["outputs"]["main_1"]["channel"] = json!(0);
+    only_at(&doc, "main_1");
+
+    let mut doc = fixture("seed");
+    doc["interface"]["outputs"]["tap"] = json!({ "from": "/master0.out" });
+    only_at(&doc, "tap");
+}
+
+#[test]
+fn a_channel_summed_twice_is_nonconformant() {
+    let mut doc = fixture("two-channels");
+    doc["nodes"][2]["inputs"]["in3"] = json!({ "from": "/a.main1" });
+    only_at(&doc, "/sum0_0.in3");
+}
+
+#[test]
+fn a_cascaded_summing_tree_conforms() {
+    // Main 0's tree grows a second level: `/b` is summed through `/sum0_1`.
+    let mut doc = fixture("two-channels");
+    doc["nodes"][2]["inputs"]["in2"] = json!({ "from": "/sum0_1.out" });
+    (doc["nodes"].as_array_mut().unwrap()).push(json!({
+        "type": "mix16", "address": "/sum0_1",
+        "inputs": { "in1": { "from": "/b.main1" } } }));
+    let model = conforming(&doc);
+    for channel in ["/a", "/b"] {
+        assert_eq!(*route(&model, channel, "main"), RouteTarget::Main);
+    }
+}
+
+#[test]
+fn partial_main_routing_reads_custom() {
+    let mut doc = fixture("two-channels");
+    doc["nodes"][4]["inputs"] = json!({ "in1": { "from": "/a.main2" } });
+    let model = conforming(&doc);
+    assert_eq!(
+        *route(&model, "/b", "main"),
+        RouteTarget::Custom(vec!["main_0".to_string()])
+    );
+    assert!(model.channels[1].custom);
 }

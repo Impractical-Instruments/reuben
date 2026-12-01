@@ -42,6 +42,10 @@ const DEFAULT_JSON: &str = include_str!("../../../instruments/default.json");
 struct InstrumentsDir;
 
 impl ResourceResolver for InstrumentsDir {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         Err(ResolveError::NotFound(source.to_string()))
     }
@@ -209,6 +213,10 @@ fn render_block_is_allocation_free_after_warmup() {
     // flat graph — inlining is a load-time transform, and the renderer never sees a boundary.
     struct Inline(&'static str);
     impl ResourceResolver for Inline {
+        fn has_mixer_surface(&self, _source: &str) -> bool {
+            false
+        }
+
         fn resolve(&self, s: &str) -> Result<SampleBuffer, ResolveError> {
             Err(ResolveError::NotFound(s.to_string()))
         }
@@ -423,6 +431,10 @@ fn render_with_every_probe_on_allocates_nothing() {
 struct RepoInstruments;
 
 impl ResourceResolver for RepoInstruments {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         Err(ResolveError::NotFound(source.to_string()))
     }
@@ -1086,6 +1098,10 @@ fn a_plans_first_block_touches_no_heap_with_kept_pipes_forwarding() {
 struct LibraryDir;
 
 impl ResourceResolver for LibraryDir {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         Err(ResolveError::NotFound(source.to_string()))
     }
@@ -1473,6 +1489,10 @@ fn slicing_a_block_at_many_held_change_frames_touches_no_heap() {
 /// Serves one instrument document for every instrument-resource, and no samples.
 struct OneDoc(String);
 impl ResourceResolver for OneDoc {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         Err(ResolveError::NotFound(source.to_string()))
     }

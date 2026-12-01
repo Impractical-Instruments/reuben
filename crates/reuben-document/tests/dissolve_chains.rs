@@ -33,6 +33,10 @@ const TOP: &str = r#"{"format_version":2,"instrument":"top",
 
 struct Nested;
 impl ResourceResolver for Nested {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         Err(ResolveError::NotFound(source.to_string()))
     }
