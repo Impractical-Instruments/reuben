@@ -302,7 +302,16 @@ impl Session {
     /// Take in the server's `events` since the last call: any at all, of whatever kind, is one
     /// read of the tree, since an event does not say which document changed. With none, a read
     /// that came due is made.
+    ///
+    /// A [`Moved`](Event::Moved) of the open instrument is followed here, as
+    /// [`follow`](Self::follow) follows a move an edit answered with: it is the same instrument at
+    /// a new path, not an open.
     pub fn poll(&mut self, events: &[Event], channel: &dyn Fn() -> Option<Channel>) -> Poll {
+        for event in events {
+            if let Event::Moved { from, to, .. } = event {
+                self.follow(&[(from.clone(), to.clone())]);
+            }
+        }
         let opened = (events.iter().rev())
             .find_map(|event| match event {
                 Event::Opened { name, .. } => Some(name),
@@ -1378,6 +1387,34 @@ mod tests {
             let poll = rig.session.poll(&[other], &channel);
             assert_eq!(poll.opened.as_deref(), Some("/elsewhere/other.json"));
             assert_eq!(rig.session.poll(&[same], &channel).opened, None);
+        });
+    }
+
+    #[test]
+    fn a_moved_event_for_the_open_instrument_follows_it_and_is_no_open() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("moved", "default.json");
+            let channel = rig.channel_source();
+            let top = rig.top_source();
+            let to = rig.lib.join("moved-copy.json").display().to_string();
+            std::fs::copy(&rig.top, &to).unwrap();
+            let elsewhere = Event::Moved {
+                from: "/elsewhere/other.json".to_string(),
+                to: "/elsewhere/copy.json".to_string(),
+                hash: String::new(),
+            };
+            let poll = rig.session.poll(&[elsewhere], &channel);
+            assert_eq!(rig.session.top(), top, "another instrument's move");
+            assert_eq!(poll.opened, None);
+            let moved = Event::Moved {
+                from: top,
+                to: to.clone(),
+                hash: String::new(),
+            };
+            let poll = rig.session.poll(&[moved], &channel);
+            assert_eq!(poll.opened, None, "a move is not an open");
+            assert_eq!(rig.session.top(), to);
+            assert_eq!(rig.session.tree().top().source, to);
         });
     }
 

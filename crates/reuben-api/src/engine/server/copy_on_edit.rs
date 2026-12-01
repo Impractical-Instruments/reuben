@@ -60,7 +60,8 @@ const SURFACES: [SurfaceKind; 2] = [SurfaceKind::Screen, SurfaceKind::Midi];
 pub(crate) struct Moved {
     pub moved: Vec<(String, String)>,
     created: Vec<String>,
-    made: Vec<String>,
+    /// Each file the redirect created, with the text it wrote there.
+    made: Vec<(String, String)>,
     previous: Option<(Option<String>, Tree)>,
 }
 
@@ -73,7 +74,7 @@ impl Moved {
 
     /// `answer` with the moves in its output when the call wrote, under `moved`; a move to a
     /// document the call created is marked `created`. When the open instrument moved,
-    /// subscribers hear it as [`Event::Opened`] of the copy.
+    /// subscribers hear it as [`Event::Moved`] to the copy, which keeps every live value.
     ///
     /// A call that wrote nothing removes every copy it made and puts the open instrument back where
     /// it was, so a refused edit leaves no copy to shadow its built-in.
@@ -101,15 +102,18 @@ impl Moved {
                             });
                     fields.insert("moved".to_string(), Value::Array(moved.collect()));
                 }
-                if self.previous.is_some() {
-                    let name = match state.installed_source() {
+                if let Some((Some(from), _)) = &self.previous {
+                    let to = match state.installed_source() {
                         Ok(source) => source.clone().unwrap_or_default(),
                         Err(poisoned) => return poisoned.into(),
                     };
-                    state.events.publish(Event::Opened {
-                        name,
-                        hash: state.playing_hash(coordinator),
-                    });
+                    if *from != to {
+                        state.events.publish(Event::Moved {
+                            from: from.clone(),
+                            to,
+                            hash: state.playing_hash(coordinator),
+                        });
+                    }
                 }
                 Response::Called { output, summary }
             }
@@ -130,11 +134,14 @@ impl Moved {
     }
 }
 
-/// Remove the files a redirect wrote, last first. One that will not go is left: it holds what its
-/// built-in holds, and the next edit lands on it.
-fn remove_made(state: &ChannelState, made: &[String]) {
-    for source in made.iter().rev() {
-        let _ = state.store.remove_text(source);
+/// Remove the files a redirect created, last first, each only while it still holds what the
+/// redirect wrote: one another writer has changed since is theirs. One that will not go is left:
+/// it holds what its built-in holds, and the next edit lands on it.
+fn remove_made(state: &ChannelState, made: &[(String, String)]) {
+    for (source, text) in made.iter().rev() {
+        if state.store.read_text(source).is_ok_and(|now| now == *text) {
+            let _ = state.store.remove_text(source);
+        }
     }
 }
 
@@ -187,7 +194,8 @@ impl Libraries {
     }
 }
 
-/// `path` with its longest existing ancestor resolved to the real path the filesystem knows it by,
+/// `path`, which must already be absolute and lexically normalized, as a store spells a source, with
+/// its longest existing ancestor resolved to the real path the filesystem knows it by,
 /// and the rest, which does not exist yet, kept as spelled. `path` itself where nothing of it
 /// resolves, as in a store that is no filesystem.
 fn real(path: &Path) -> PathBuf {
@@ -371,7 +379,10 @@ fn copy_into_user(
         // A copy the open instrument now reads in place of its built-in.
         let origin = state.host.document_origin(&top);
         let tree = read_tree(&state.store, &origin);
-        *state.tree_cell()? = tree;
+        let tree = core::mem::replace(&mut *state.tree_cell()?, tree);
+        if moved.previous.is_none() {
+            moved.previous = Some((state.installed_source()?.clone(), tree));
+        }
     }
     for (document, copy) in copies {
         moved.note(document, copy);
@@ -505,13 +516,21 @@ fn stage_copies(
             }
         }
     }
-    if let Err(e) = staged.commit() {
-        remove_made(state, &made);
+    // What each create staged, read back before the commit empties the stage.
+    let texts: Vec<(String, String)> = (made.into_iter())
+        .filter_map(|source| Some((source.clone(), state.store.read_text(&source).ok()?)))
+        .collect();
+    let (created, committed) = staged.commit_created();
+    let written: Vec<(String, String)> = (texts.into_iter())
+        .filter(|(source, _)| created.contains(source))
+        .collect();
+    if let Err(e) = committed {
+        remove_made(state, &written);
         return Err(Stop::Refused(format!(
             "copying a built-in into the user library failed, so nothing was written: {e}"
         )));
     }
-    moved.made.extend(made);
+    moved.made.extend(written);
     Ok(())
 }
 

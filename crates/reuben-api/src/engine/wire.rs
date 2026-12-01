@@ -681,6 +681,14 @@ pub enum Event {
     /// [origin](crate::engine::EngineHost::document_origin) of the name it was opened by, the one
     /// spelling every client hears.
     Opened { name: String, hash: String },
+    /// The open instrument is the same one, now at `to`: an edit to a built-in at `from` landed on
+    /// its copy in the user library, which plays from then on. Not an open: every live value the
+    /// edit's [`Changed`](Self::Changed) did not list as reset is kept. `hash` is what plays.
+    Moved {
+        from: String,
+        to: String,
+        hash: String,
+    },
     /// The open instrument was closed: nothing is open and nothing plays.
     Closed,
     /// The open instrument's documents no longer load; what played before keeps playing.
@@ -1601,6 +1609,15 @@ mod tests {
                     hash: "00c0ffee00c0ffee".to_string(),
                 },
                 serde_json::json!({"event": "opened", "name": "pad.json", "hash": "00c0ffee00c0ffee"}),
+            ),
+            (
+                Event::Moved {
+                    from: "lib/pad.json".to_string(),
+                    to: "user/pad.json".to_string(),
+                    hash: "00c0ffee00c0ffee".to_string(),
+                },
+                serde_json::json!({"event": "moved", "from": "lib/pad.json", "to": "user/pad.json",
+                                   "hash": "00c0ffee00c0ffee"}),
             ),
             (Event::Closed, serde_json::json!({"event": "closed"})),
             (

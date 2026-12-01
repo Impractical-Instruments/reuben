@@ -1270,8 +1270,9 @@ fn an_open_by_another_client_reopens_the_embedded_session_on_it() {
 }
 
 /// Another client's edit to the open built-in moves what plays to its copy in the user library, and
-/// the editor follows it there, so its own next edit lands on the copy rather than being turned
-/// away by the `expect` guard of a document it no longer has open.
+/// the editor follows it there, keeping the live value the engine kept, so its own next edit lands
+/// on the copy rather than being turned away by the `expect` guard of a document it no longer has
+/// open.
 #[test]
 fn an_edit_by_another_client_that_copies_the_open_built_in_is_followed() {
     use reuben_agent_tools::names;
@@ -1292,6 +1293,7 @@ fn an_edit_by_another_client_that_copies_the_open_built_in_is_followed() {
             builtin_root: built_in,
             ..config
         }));
+        let live = nudge_gain(&mut harness);
         let channel = harness.state().engine.channel().expect("the engine runs");
         let renamed = SetInstrumentName {
             source: top.display().to_string(),
@@ -1303,6 +1305,12 @@ fn an_edit_by_another_client_that_copies_the_open_built_in_is_followed() {
         step_until(&mut harness, "followed the copy", |editor| {
             editor.session.as_ref().is_some_and(|s| s.top() == copy)
         });
+        harness.run_steps(2);
+        assert_eq!(
+            harness.state().controls.value("gain"),
+            Some(live),
+            "the move kept the live value, as the engine did"
+        );
 
         let editor = harness.state_mut();
         let session = editor.session.as_mut().expect("a session");

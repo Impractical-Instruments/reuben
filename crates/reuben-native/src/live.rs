@@ -452,7 +452,8 @@ impl Live {
                     notices.push(Notice::Reset { address });
                 }
             }
-            Event::Invalid { .. } | Event::SurfaceChanged { .. } => {}
+            // The same instrument at a new path: the engine kept every live value.
+            Event::Moved { .. } | Event::Invalid { .. } | Event::SurfaceChanged { .. } => {}
         }
         notices
     }
@@ -1011,6 +1012,19 @@ mod tests {
             },
         );
         assert!(live.sent.is_empty());
+    }
+
+    #[test]
+    fn a_live_value_survives_a_move_of_the_open_instrument() {
+        let mut live = Live::new("s.rpat");
+        live.sent.insert("/a/in".to_string(), "1".to_string());
+        let moved = Event::Moved {
+            from: "/lib/a.json".to_string(),
+            to: "/user/a.json".to_string(),
+            hash: "h".to_string(),
+        };
+        assert_eq!(shown(&mut live, moved), "");
+        assert_eq!(live.sent.keys().collect::<Vec<_>>(), ["/a/in"]);
     }
 
     #[test]

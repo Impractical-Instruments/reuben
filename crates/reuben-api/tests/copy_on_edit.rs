@@ -759,7 +759,7 @@ fn encapsulating_into_the_builtin_library_lands_in_the_user_library() {
 
 #[test]
 fn a_second_subscriber_hears_the_open_instrument_move() {
-    let dirs = Dirs::new("opened_event");
+    let dirs = Dirs::new("moved_event");
     let s = Served::released(&dirs);
     let builtin = dirs.builtin().join("a.json");
     s.open(&builtin);
@@ -769,11 +769,16 @@ fn a_second_subscriber_hears_the_open_instrument_move() {
     let copy = name(&dirs.user().join("a.json"));
     let heard: Vec<Event> = events.try_iter().collect();
     assert!(
-        heard.contains(&Event::Opened {
-            name: copy,
+        heard.contains(&Event::Moved {
+            from: name(&builtin),
+            to: copy,
             hash: output["hash"].as_str().unwrap().to_string(),
         }),
         "{heard:?}"
+    );
+    assert!(
+        !heard.iter().any(|e| matches!(e, Event::Opened { .. })),
+        "a move is not an open, which would let go of every live value: {heard:?}"
     );
 }
 
@@ -820,5 +825,43 @@ fn a_local_copy_of_a_builtin_child_lands_beside_its_copy() {
         json!([{"from": name(&aimed), "to": name(&landed), "created": true}])
     );
     assert_eq!(read(&landed)["instrument"], "hat");
+    assert_eq!(dirs.release_bytes(), before);
+}
+
+/// A project of the user's own, outside both libraries, nesting a built-in voice it finds by the
+/// library fallback.
+const PROJECT: &str = r#"{"format_version":3,"instrument":"proj",
+    "resources":{"h":"voices/hat.json"},
+    "interface":{"outputs":{"out":{"from":"/h.out"}}},
+    "nodes":[{"type":"subpatch","address":"/h","patch":"h"}]}"#;
+
+#[test]
+fn a_refused_edit_to_a_built_in_child_of_a_project_leaves_the_next_edit_landing() {
+    let dirs = Dirs::new("project_child");
+    let before = dirs.release_bytes();
+    let project = dirs.0.join("proj").join("proj.json");
+    write(&project, PROJECT);
+    let s = Served::released(&dirs);
+    let child = dirs.builtin().join("voices").join("hat.json");
+    s.open(&project);
+    let loud = s.peak();
+
+    let refused = s.answer(
+        "set_instrument_input",
+        json!({"source": name(&child), "address": "/nope", "input": "b", "value": 0.1}),
+    );
+    assert!(matches!(refused, Response::Refused { .. }), "{refused:?}");
+    assert!(!dirs.user().join("voices").join("hat.json").exists());
+
+    let landed = s.call(
+        "set_instrument_input",
+        json!({"source": name(&child), "address": "/gain", "input": "b", "value": 0.1}),
+    );
+    assert_eq!(landed["written"], true, "{landed}");
+    let quiet = s.peak();
+    assert!(
+        (quiet - loud / 5.0).abs() < 0.02,
+        "the project plays the edited copy: {loud} then {quiet}"
+    );
     assert_eq!(dirs.release_bytes(), before);
 }
