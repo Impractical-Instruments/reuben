@@ -629,7 +629,7 @@ fn other_route(
 }
 
 /// `text` with each address `from` in it, alone or before a `.port`, spelled `to`. An address is
-/// whole only when no address character follows it, so `/a` is not found in `/ab`.
+/// whole only when no address character follows it, so `/a` is not found in `/ab` or `/a-b`.
 fn rename_addresses(text: &str, from: &str, to: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -638,7 +638,7 @@ fn rename_addresses(text: &str, from: &str, to: &str) -> String {
         let whole = !after
             .chars()
             .next()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '/');
+            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/'));
         out.push_str(&rest[..at]);
         out.push_str(if whole { to } else { from });
         rest = after;
@@ -659,5 +659,22 @@ fn render(source: &Source) -> String {
         } => format!("{node}.{port}"),
         Source::Output { node, port: None } => node.clone(),
         Source::InterfaceInput(pipe) => format!("/{pipe}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rename_reaches_only_whole_addresses() {
+        assert_eq!(
+            rename_addresses(
+                "is fed by /a.main2; /a, /ab, /a_b, /a-b and /a/x stay",
+                "/a",
+                "/m"
+            ),
+            "is fed by /m.main2; /m, /ab, /a_b, /a-b and /a/x stay"
+        );
     }
 }

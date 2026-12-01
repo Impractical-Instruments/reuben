@@ -1223,9 +1223,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// An argument this verb does not declare is an error, not a dropped key. Serde's default is to
-    /// drop, which would answer a caller written against a slot that has moved with a clean
-    /// `written: true` for an edit that did not happen.
     #[test]
     fn a_control_verb_offers_only_the_surfaces_that_hold_controls() {
         let schema = schemars::schema_for!(DescribeInstrumentSurface);
@@ -1234,6 +1231,9 @@ mod tests {
         assert!(!text.contains("mixer"), "{text}");
     }
 
+    /// An argument this verb does not declare is an error, not a dropped key. Serde's default is to
+    /// drop, which would answer a caller written against a slot that has moved with a clean
+    /// `written: true` for an edit that did not happen.
     #[test]
     fn a_key_the_verb_does_not_declare_is_refused() {
         // The exact regression: `default` moved off the meta verb onto the value verb, and every
