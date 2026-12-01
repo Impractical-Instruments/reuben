@@ -4396,3 +4396,40 @@ fn a_slot0_literal_moves_with_its_processor() {
     assert_eq!(ch["slots"][1]["inputs"], json!({ "tone": 3000.0 }));
     assert!(ch.get("inputs").is_none(), "{ch:#}");
 }
+
+#[test]
+fn unwiring_a_slot0_literal_returns_it_to_its_default() {
+    let registry = Registry::builtin();
+    let resolver = channel_doc(json!([{ "patch": "space" }]), json!({}));
+    let set = set_instrument_input(SRC, "/ch", "tone", json!(3000.0), &registry, &resolver)
+        .expect("sets");
+    assert!(set.written, "{set:?}");
+
+    let cleared =
+        unwire_instrument_input(SRC, "/ch", "tone", &registry, &resolver).expect("unwires");
+    assert!(cleared.written && cleared.notes.is_empty(), "{cleared:?}");
+    let ch = node_at(&resolver, "/ch");
+    assert!(ch["slots"][0].get("inputs").is_none(), "{ch:#}");
+    assert!(ch.get("inputs").is_none(), "{ch:#}");
+
+    let again = unwire_instrument_input(SRC, "/ch", "tone", &registry, &resolver).expect("reports");
+    assert_eq!(
+        again.notes,
+        ["`tone` was not set on `/ch`; nothing to unwire"]
+    );
+}
+
+#[test]
+fn wiring_a_slot0_input_replaces_its_literal() {
+    let registry = Registry::builtin();
+    let resolver = channel_doc(
+        json!([{ "patch": "space", "inputs": { "tone": 3000.0 } }]),
+        json!({}),
+    );
+    let wired =
+        wire_instrument_input(SRC, "/ch", "tone", "/osc", &registry, &resolver).expect("wires");
+    assert!(wired.written, "{wired:?}");
+    let ch = node_at(&resolver, "/ch");
+    assert!(ch["slots"][0].get("inputs").is_none(), "{ch:#}");
+    assert_eq!(ch["inputs"], json!({ "tone": { "from": "/osc" } }));
+}

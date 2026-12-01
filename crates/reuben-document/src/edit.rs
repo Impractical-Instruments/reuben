@@ -729,6 +729,16 @@ fn interface_mut(doc: &mut InstrumentDoc) -> &mut InterfaceDoc {
     doc.interface.get_or_insert_with(InterfaceDoc::default)
 }
 
+/// Where a literal on the face input `input` of `node` lives when that is not the node's own
+/// `inputs`: slot 0's `inputs`, for an input of slot 0's processor on a `channel`.
+fn slot0_literals<'a>(
+    node: &'a mut NodeDoc,
+    input: &str,
+) -> Option<&'a mut BTreeMap<String, InputValue>> {
+    let on_slot = node.type_name == CHANNEL && !node.slots.is_empty() && !on_strip(node, input);
+    on_slot.then(|| &mut node.slots[0].inputs)
+}
+
 // --- document verbs ------------------------------------------------------------------------------
 
 /// Create a new, guaranteed-valid minimal document at `source` — the from-scratch start move,
@@ -1573,8 +1583,7 @@ pub fn set_instrument_input(
                     )));
                 }
                 let to = input_scalar(&v).expect("a literal input has a literal to report");
-                if node.type_name == CHANNEL && !node.slots.is_empty() && !on_strip(node, input) {
-                    let inputs = &mut node.slots[0].inputs;
+                if let Some(inputs) = slot0_literals(node, input) {
                     let from = inputs.insert(input.to_string(), v);
                     ValueChange {
                         address: address.to_string(),
@@ -1649,7 +1658,8 @@ pub fn set_instrument_inputs_by_intent(
     })
 }
 
-/// Wire a node input from a source port (`/node.port`, or `/node` sole-output sugar).
+/// Wire a node input from a source port (`/node.port`, or `/node` sole-output sugar). The wire
+/// replaces the input's literal, slot 0's included on a `channel`.
 ///
 /// This document's own interface input pipes are addressable here and **refuse**: a boundary input
 /// is fed from outside the graph, so a wire from inside it would stop it being a boundary. Wiring
@@ -1671,7 +1681,11 @@ pub fn wire_instrument_input(
                  its value with `set_instrument_input`."
             )
         })?;
-        doc.nodes[idx].inputs.insert(
+        let node = &mut doc.nodes[idx];
+        if let Some(literals) = slot0_literals(node, input) {
+            literals.remove(input);
+        }
+        node.inputs.insert(
             input.to_string(),
             InputValue::Wire {
                 from: from.to_string(),
@@ -1682,7 +1696,8 @@ pub fn wire_instrument_input(
 }
 
 /// Unwire a node input, reverting it to the operator's descriptor default. A no-op input (nothing
-/// set) is reported, not an error.
+/// set) is reported, not an error. On a `channel`'s slot 0 input with no wire, it clears the
+/// literal [`set_instrument_input`] wrote to slot 0.
 ///
 /// This document's own interface input pipes are addressable here and **refuse**: nothing inside
 /// the graph feeds a boundary input, so there is no wire on one to clear.
@@ -1700,7 +1715,10 @@ pub fn unwire_instrument_input(
              `remove_instrument_interface_input`'s."
                 .to_string()
         })?;
-        let notes = if doc.nodes[idx].inputs.remove(input).is_some() {
+        let node = &mut doc.nodes[idx];
+        let cleared = node.inputs.remove(input).is_some()
+            || slot0_literals(node, input).is_some_and(|l| l.remove(input).is_some());
+        let notes = if cleared {
             Vec::new()
         } else {
             vec![format!(
