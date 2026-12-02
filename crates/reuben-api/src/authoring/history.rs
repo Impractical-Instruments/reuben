@@ -280,6 +280,10 @@ impl<R: Resources> Resources for DocumentHistory<R> {
         self.inner.canonical(source, referrer)
     }
 
+    fn real_source(&self, source: &str) -> String {
+        self.inner.real_source(source)
+    }
+
     fn surface_source(&self, instrument: &str, surface: SurfaceKind) -> Option<String> {
         self.inner.surface_source(instrument, surface)
     }

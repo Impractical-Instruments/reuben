@@ -231,6 +231,10 @@ impl<S: Resources> Resources for Staged<S> {
         self.shared.inner.canonical(source, referrer)
     }
 
+    fn real_source(&self, source: &str) -> String {
+        self.shared.inner.real_source(source)
+    }
+
     fn surface_source(&self, instrument: &str, surface: SurfaceKind) -> Option<String> {
         self.shared.inner.surface_source(instrument, surface)
     }

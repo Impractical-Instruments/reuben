@@ -122,6 +122,10 @@ impl Resources for NoSamples<'_> {
         self.0.canonical(source, referrer)
     }
 
+    fn real_source(&self, source: &str) -> String {
+        self.0.real_source(source)
+    }
+
     fn surface_source(&self, instrument: &str, surface: SurfaceKind) -> Option<String> {
         self.0.surface_source(instrument, surface)
     }
