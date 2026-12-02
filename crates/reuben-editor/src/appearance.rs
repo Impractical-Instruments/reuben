@@ -65,14 +65,21 @@ impl Appearance {
         self.choice
     }
 
-    /// Draw the three choices. A change takes effect at once and is then saved; a failed save
+    /// Draw the three choices as a labelled row of a two-column grid. A change takes effect at once and is then saved; a failed save
     /// leaves the new theme in place and becomes the [`notice`](Self::notice).
     pub fn switch(&mut self, ui: &mut egui::Ui) {
         let mut chosen = self.choice;
-        ui.weak("Theme");
-        ui.selectable_value(&mut chosen, ThemeChoice::System, "System");
-        ui.selectable_value(&mut chosen, ThemeChoice::Light, "Light");
-        ui.selectable_value(&mut chosen, ThemeChoice::Dark, "Dark");
+        egui::Grid::new("appearance_settings")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Theme");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut chosen, ThemeChoice::System, "System");
+                    ui.selectable_value(&mut chosen, ThemeChoice::Light, "Light");
+                    ui.selectable_value(&mut chosen, ThemeChoice::Dark, "Dark");
+                });
+                ui.end_row();
+            });
         if chosen != self.choice {
             self.pick(ui, chosen);
         }

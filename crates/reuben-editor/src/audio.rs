@@ -225,78 +225,85 @@ impl AudioSettings {
         })
     }
 
-    /// The Settings window's Audio section: one menu each for the device, the sample rate and the buffer size. Picking in any
+    /// The Settings window's Audio section: one menu each for the device, the sample rate and the buffer size, a row apiece. Picking in any
     /// of them stores the choice and restarts `engine` on it.
     pub fn ui(&mut self, ui: &mut egui::Ui, engine: &mut Engine) {
         let shown = self.shown(engine);
         let mut choice = shown.clone();
-        let mut refresh = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Output");
-            egui::ComboBox::from_id_salt("audio_output_device")
-                .selected_text(self.device_label(shown.output_device.as_deref()))
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut choice.output_device, None, self.device_label(None));
-                    for device in &self.devices {
+        egui::Grid::new("audio_settings")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Output");
+                egui::ComboBox::from_id_salt("audio_output_device")
+                    .selected_text(self.device_label(shown.output_device.as_deref()))
+                    .show_ui(ui, |ui| {
                         ui.selectable_value(
                             &mut choice.output_device,
-                            Some(device.name.clone()),
-                            device.name.as_str(),
+                            None,
+                            self.device_label(None),
                         );
-                    }
-                });
-            if choice.output_device != shown.output_device {
+                        for device in &self.devices {
+                            ui.selectable_value(
+                                &mut choice.output_device,
+                                Some(device.name.clone()),
+                                device.name.as_str(),
+                            );
+                        }
+                    });
+                ui.end_row();
+                if choice.output_device != shown.output_device {
+                    let device = self.device(choice.output_device.as_deref());
+                    choice.sample_rate = choice
+                        .sample_rate
+                        .filter(|&hz| device.is_none_or(|d| d.supports_sample_rate(hz)));
+                    choice.buffer_size = choice
+                        .buffer_size
+                        .filter(|&frames| device.is_none_or(|d| d.supports_buffer_size(frames)));
+                }
                 let device = self.device(choice.output_device.as_deref());
-                choice.sample_rate = choice
-                    .sample_rate
-                    .filter(|&hz| device.is_none_or(|d| d.supports_sample_rate(hz)));
-                choice.buffer_size = choice
-                    .buffer_size
-                    .filter(|&frames| device.is_none_or(|d| d.supports_buffer_size(frames)));
-            }
-            let device = self.device(choice.output_device.as_deref());
 
-            ui.label("Sample rate");
-            let rates = offered(&SAMPLE_RATES, shown.sample_rate, |hz| {
-                device.is_none_or(|d| d.supports_sample_rate(hz))
+                ui.label("Sample rate");
+                let rates = offered(&SAMPLE_RATES, shown.sample_rate, |hz| {
+                    device.is_none_or(|d| d.supports_sample_rate(hz))
+                });
+                let default_rate = match device.and_then(|d| d.default_sample_rate) {
+                    Some(hz) => format!("Device default ({hz} Hz)"),
+                    None => "Device default".to_string(),
+                };
+                preference_menu(
+                    ui,
+                    "audio_sample_rate",
+                    &mut choice.sample_rate,
+                    &rates,
+                    &default_rate,
+                    |hz| format!("{hz} Hz"),
+                );
+                ui.end_row();
+
+                ui.label("Buffer size");
+                let sizes = offered(&BUFFER_SIZES, shown.buffer_size, |frames| {
+                    device.is_none_or(|d| d.supports_buffer_size(frames))
+                });
+                preference_menu(
+                    ui,
+                    "audio_buffer_size",
+                    &mut choice.buffer_size,
+                    &sizes,
+                    "Device default",
+                    |frames| format!("{frames} frames"),
+                );
+                ui.end_row();
             });
-            let default_rate = match device.and_then(|d| d.default_sample_rate) {
-                Some(hz) => format!("Device default ({hz} Hz)"),
-                None => "Device default".to_string(),
-            };
-            preference_menu(
-                ui,
-                "audio_sample_rate",
-                &mut choice.sample_rate,
-                &rates,
-                &default_rate,
-                |hz| format!("{hz} Hz"),
-            );
-
-            ui.label("Buffer size");
-            let sizes = offered(&BUFFER_SIZES, shown.buffer_size, |frames| {
-                device.is_none_or(|d| d.supports_buffer_size(frames))
-            });
-            preference_menu(
-                ui,
-                "audio_buffer_size",
-                &mut choice.buffer_size,
-                &sizes,
-                "Device default",
-                |frames| format!("{frames} frames"),
-            );
-
-            refresh = ui
-                .button("Refresh")
-                .on_hover_text("List the output devices again")
-                .clicked();
-            if let Some(path) = &self.io_map {
-                ui.label(format!(
-                    "--io-map {} decides this run; choosing here replaces it",
-                    path.display()
-                ));
-            }
-        });
+        let refresh = ui
+            .button("Refresh")
+            .on_hover_text("List the output devices again")
+            .clicked();
+        if let Some(path) = &self.io_map {
+            ui.label(format!(
+                "--io-map {} decides this run; choosing here replaces it",
+                path.display()
+            ));
+        }
         for warning in &self.warnings {
             ui.colored_label(ui.visuals().warn_fg_color, format!("warning: {warning}"));
         }
