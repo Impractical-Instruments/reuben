@@ -57,6 +57,17 @@ pub struct MixerView {
     notice: Option<String>,
     /// PROTOTYPE: the slots whose window is open, by (channel, index).
     pub(crate) slot_windows: std::collections::BTreeSet<(String, usize)>,
+    /// PROTOTYPE: each slot document's screen surface, placed on its grid, by canonical name.
+    /// `Ok(None)` when it has no surface doc.
+    pub(crate) slot_surfaces: HashMap<String, Result<Option<SlotLayout>, String>>,
+}
+
+/// PROTOTYPE: a slot document's surface doc, each usable control placed on its grid.
+#[derive(Debug, Clone)]
+pub(crate) struct SlotLayout {
+    pub cols: usize,
+    pub placed: Vec<reuben_api::surface::screen::Placed>,
+    pub skipped: Vec<String>,
 }
 
 impl MixerView {
@@ -279,6 +290,58 @@ fn ask<T: DeserializeOwned>(
     serde_json::from_value(answer.output).map_err(|e| format!("`{tool}` answered otherwise: {e}"))
 }
 
+impl MixerView {
+    /// PROTOTYPE: read `source`'s screen surface and place its controls.
+    pub fn read_slot_surface(&mut self, source: &str, channel: &dyn Fn() -> Option<Channel>) {
+        use reuben_api::authoring::{
+            Boundary, DescribeBoundary, DescribeInstrumentSurface, SurfaceView,
+        };
+        use reuben_api::surface::{screen::check_screen_doc, SurfaceDoc};
+        let Some(channel) = channel() else { return };
+        let read = || -> Result<Option<SlotLayout>, String> {
+            let boundary: Boundary = ask(
+                &channel,
+                names::DESCRIBE_BOUNDARY,
+                &DescribeBoundary {
+                    source: source.to_string(),
+                },
+            )?;
+            let view: SurfaceView = ask(
+                &channel,
+                names::DESCRIBE_INSTRUMENT_SURFACE,
+                &DescribeInstrumentSurface {
+                    source: source.to_string(),
+                    surface: SurfaceKind::Screen,
+                },
+            )?;
+            if !view.exists {
+                return Ok(None);
+            }
+            if let Some(e) = view.error {
+                return Err(e);
+            }
+            let doc = SurfaceDoc {
+                instrument: view.instrument.unwrap_or_default(),
+                cols: view.cols,
+                controls: view.controls.into_iter().map(|c| c.control).collect(),
+            };
+            let (mut placed, mut skipped) = (Vec::new(), Vec::new());
+            for result in check_screen_doc(&doc, &boundary) {
+                match result {
+                    Ok(p) => placed.push(p),
+                    Err(why) => skipped.push(why),
+                }
+            }
+            Ok(Some(SlotLayout {
+                cols: doc.grid_cols(),
+                placed,
+                skipped,
+            }))
+        };
+        self.slot_surfaces.insert(source.to_string(), read());
+    }
+}
+
 /// One edit of the mixer instrument, each one verb.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MixerEdit {
@@ -381,6 +444,8 @@ pub enum Ask {
     CopyToEditable,
     /// Read the mixer again.
     Retry,
+    /// PROTOTYPE: read the screen surface of the slot document the server names so.
+    SlotSurface(String),
 }
 
 #[cfg(test)]

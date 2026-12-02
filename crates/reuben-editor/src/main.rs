@@ -559,6 +559,7 @@ impl Editor {
                 },
                 mixer::Ask::CopyToEditable => self.copy_to_editable(ctx),
                 mixer::Ask::Retry => self.mixer.reload(&top, &channel),
+                mixer::Ask::SlotSurface(source) => self.mixer.read_slot_surface(&source, &channel),
             }
             ctx.request_repaint();
         }

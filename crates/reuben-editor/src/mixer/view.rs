@@ -112,43 +112,169 @@ fn slot_windows(
             .any(|c| c.address == address)
             .then(|| top.nodes.iter().find(|n| n.address == address))
             .flatten();
-        let Some(held) = node.and_then(|n| n.slots.get(index).map(|h| (n, h))) else {
+        let Some((node, held)) = node.and_then(|n| n.slots.get(index).map(|h| (n, h))) else {
             mixer.slot_windows.remove(&(address, index));
             continue;
         };
-        let (node, held) = held;
-        let inputs = session
-            .viewed()
-            .slot_inputs(session.tree(), &address, index);
+        let viewed = session.viewed();
+        let canonical = viewed
+            .reference(&format!("{address}/s{index}"))
+            .map(|entry| entry.canonical.clone());
+        let layout = match &canonical {
+            Some(source) => match mixer.slot_surfaces.get(source) {
+                Some(layout) => Some(layout.clone()),
+                None => {
+                    asks.push(Ask::SlotSurface(source.clone()));
+                    None
+                }
+            },
+            None => None,
+        };
+        let inputs = viewed.slot_inputs(session.tree(), &address, index);
         let fields = slot_fields(node, index, &inputs);
         let title = format!("{address} · s{index} · {}", held.patch);
         let id = egui::ViewportId::from_hash_of(("mixer slot window", &address, index));
+        let size = match &layout {
+            Some(Ok(Some(l))) => {
+                let rows = (l.placed.iter())
+                    .map(|p| p.cells.row + p.cells.h)
+                    .max()
+                    .unwrap_or(1);
+                [
+                    (l.cols as f32 * SLOT_CELL.x).max(240.0) + 24.0,
+                    rows as f32 * SLOT_CELL.y + 90.0,
+                ]
+            }
+            _ => [320.0, 90.0 + 28.0 * fields.len() as f32],
+        };
         let builder = egui::ViewportBuilder::default()
             .with_title(&title)
-            .with_inner_size([320.0, 60.0 + 28.0 * fields.len() as f32]);
+            .with_inner_size(size);
         let closed = ctx.show_viewport_immediate(id, builder, |ui, _class| {
-            ui.heading(&title);
-            ui.weak("Saved with the mixer: each knob sets the slot's stored value.");
-            ui.separator();
-            if fields.is_empty() {
-                ui.weak("This processor has no inputs to set.");
-            }
-            egui::Grid::new(("slot window grid", &address, index))
-                .num_columns(2)
-                .show(ui, |ui| {
-                    for field in &fields {
-                        ui.label(&field.target.name);
-                        let label = format!("{address} s{index} {}", field.target.name);
-                        number(ui, &mut mixer.holds, field, &top.hash, &label, false, asks);
-                        ui.end_row();
+            // A native window is cleared to transparent: paint it opaque, as the main window's
+            // clear colour does.
+            let paper = crate::theme::scheme(ui.visuals()).paper;
+            ui.ctx()
+                .layer_painter(egui::LayerId::background())
+                .rect_filled(ui.ctx().content_rect(), 0.0, paper);
+            crate::theme::paint_paper(ui.ctx());
+            egui::Frame::central_panel(ui.style()).show(ui, |ui| {
+                ui.heading(&title);
+                ui.weak("Saved with the mixer: each control sets the slot's stored value.");
+                ui.separator();
+                match &layout {
+                    Some(Ok(Some(l))) => {
+                        surface_grid(ui, mixer, l, &fields, top, &address, index, asks)
                     }
-                });
+                    other => {
+                        match other {
+                            Some(Err(why)) => {
+                                ui.colored_label(ui.visuals().warn_fg_color, why);
+                            }
+                            Some(Ok(None)) => {
+                                ui.weak("No surface doc: every input.");
+                            }
+                            _ => {}
+                        }
+                        slider_list(ui, mixer, &fields, top, &address, index, asks);
+                    }
+                }
+            });
             ui.input(|i| i.viewport().close_requested())
         });
         if closed {
             mixer.slot_windows.remove(&(address, index));
         }
     }
+}
+
+/// PROTOTYPE: one grid cell of a slot window, as the Controls panel's.
+const SLOT_CELL: egui::Vec2 = egui::vec2(80.0, 100.0);
+
+/// PROTOTYPE: the surface doc's controls at their grid cells.
+#[allow(clippy::too_many_arguments)]
+fn surface_grid(
+    ui: &mut egui::Ui,
+    mixer: &mut MixerView,
+    layout: &super::SlotLayout,
+    fields: &[Field],
+    top: &InstrumentStructure,
+    address: &str,
+    index: usize,
+    asks: &mut Vec<Ask>,
+) {
+    let rows = (layout.placed.iter())
+        .map(|p| p.cells.row + p.cells.h)
+        .max()
+        .unwrap_or(0);
+    let (area, _) = ui.allocate_exact_size(
+        egui::vec2(layout.cols as f32 * SLOT_CELL.x, rows as f32 * SLOT_CELL.y),
+        egui::Sense::hover(),
+    );
+    for placed in &layout.placed {
+        let c = &placed.cells;
+        let rect = egui::Rect::from_min_size(
+            area.min + egui::vec2(c.col as f32 * SLOT_CELL.x, c.row as f32 * SLOT_CELL.y),
+            egui::vec2(c.w as f32 * SLOT_CELL.x, c.h as f32 * SLOT_CELL.y),
+        )
+        .shrink(4.0);
+        ui.painter().rect_stroke(
+            rect,
+            4.0,
+            ui.visuals().widgets.noninteractive.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+        let control = &placed.control;
+        let builder = egui::UiBuilder::new()
+            .max_rect(rect.shrink(4.0))
+            .layout(egui::Layout::top_down(egui::Align::Center));
+        ui.scope_builder(builder, |ui| {
+            ui.label(&control.label);
+            let Some(field) = fields.iter().find(|f| f.target.name == control.bind) else {
+                ui.weak(format!("{} ({})", control.bind, control.widget));
+                return;
+            };
+            let label = format!("{address} s{index} {}", field.target.name);
+            let vertical = c.h >= 2 || control.widget == "fader";
+            number(
+                ui,
+                &mut mixer.holds,
+                field,
+                &top.hash,
+                &label,
+                vertical,
+                asks,
+            );
+        });
+    }
+    for why in &layout.skipped {
+        ui.colored_label(ui.visuals().warn_fg_color, why);
+    }
+}
+
+/// PROTOTYPE: every input of the slot, one slider each.
+fn slider_list(
+    ui: &mut egui::Ui,
+    mixer: &mut MixerView,
+    fields: &[Field],
+    top: &InstrumentStructure,
+    address: &str,
+    index: usize,
+    asks: &mut Vec<Ask>,
+) {
+    if fields.is_empty() {
+        ui.weak("This processor has no inputs to set.");
+    }
+    egui::Grid::new(("slot window grid", address, index))
+        .num_columns(2)
+        .show(ui, |ui| {
+            for field in fields {
+                ui.label(&field.target.name);
+                let label = format!("{address} s{index} {}", field.target.name);
+                number(ui, &mut mixer.holds, field, &top.hash, &label, false, asks);
+                ui.end_row();
+            }
+        });
 }
 
 /// Every reason the instrument does not read as a mixer, and the way out of the mixer shape.

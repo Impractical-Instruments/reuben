@@ -3871,6 +3871,33 @@ fn slotted(top: &Path) -> PathBuf {
     patch
 }
 
+/// PROTOTYPE: a slot whose processor has a surface doc shows that doc's controls.
+#[test]
+fn proto_slot_window_shows_the_slots_surface() {
+    let scratch = Scratch::new("ui_proto_slot_surface");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted(&top);
+    let lib = top.parent().expect("in the library");
+    std::fs::create_dir_all(lib.join("surfaces")).expect("surfaces");
+    std::fs::write(
+        lib.join("surfaces/alpha.json"),
+        json!({"surface_version": 1, "instrument": "alpha", "cols": 2,
+               "controls": [{"bind": "amount", "label": "Drive", "widget": "fader"}]})
+        .to_string(),
+    )
+    .expect("write the slot's surface");
+    let mut harness = harness(editor(&top, &config));
+    harness.get_by_label("UI").click();
+    harness.run_steps(6);
+    assert!(harness
+        .query_by_label("No surface doc: every input.")
+        .is_none());
+    assert!(harness.query_by_label("Drive").is_some(), "the doc's label");
+    assert!(harness.query_by_label("/c0 s0 amount").is_some());
+    harness.state_mut().engine.shutdown();
+}
+
 /// PROTOTYPE: kittest embeds the native slot window, so its controls are reachable.
 #[test]
 fn proto_slot_window_shows_its_controls_and_sets_the_slot() {

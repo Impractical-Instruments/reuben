@@ -436,8 +436,11 @@ fn another_instruments_surface(
 ) -> Option<String> {
     let (_, target) = named.first()?;
     let refused = match tool {
-        "describe_instrument_surface"
-        | "set_instrument_surface_control"
+        // PROTOTYPE: a read of the surface of any document the open instrument plays.
+        "describe_instrument_surface" => {
+            open.is_none_or(|open| open.top != *target) && !state.tree().contains(target)
+        }
+        "set_instrument_surface_control"
         | "remove_instrument_surface_control"
         | "place_instrument_surface_control"
         | "set_instrument_surface_cols"
