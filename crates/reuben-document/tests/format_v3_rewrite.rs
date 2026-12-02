@@ -32,6 +32,10 @@ const BLOCKS: usize = 40;
 /// a real wav decode belongs to reuben-native, not core tests).
 struct InstrumentsDir;
 impl ResourceResolver for InstrumentsDir {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, _source: &str) -> Result<SampleBuffer, ResolveError> {
         // A deterministic 100 ms burst: enough frames for grains to land on.
         let samples: Vec<f32> = (0..4800)

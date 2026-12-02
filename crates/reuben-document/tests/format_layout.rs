@@ -96,6 +96,10 @@ fn layouts(text: &str) -> Vec<(String, (f32, f32))> {
 struct Laid(Dir);
 
 impl ResourceResolver for Laid {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         self.0.resolve(source)
     }

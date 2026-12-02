@@ -572,7 +572,12 @@ class CommittedSurfaceDocTest(unittest.TestCase):
     REPO_ROOT = Path(__file__).resolve().parents[3]
     SURFACES = REPO_ROOT / "surfaces"
     SCHEMA = json.loads((SURFACES / "surface.schema.json").read_text())
-    DOCS = sorted(p for p in SURFACES.glob("*.json") if p.name != "surface.schema.json")
+    # A mixer surface (`<stem>.mixer.json`) has a shape of its own and holds no controls.
+    DOCS = sorted(
+        p
+        for p in SURFACES.glob("*.json")
+        if p.name != "surface.schema.json" and not p.name.endswith(".mixer.json")
+    )
 
     def _schema_errors(self, doc):
         """Violations of surface.schema.json (empty list == valid). A hand-rolled check of the

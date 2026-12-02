@@ -17,7 +17,7 @@ use crate::authoring::{
     self, edit_summary, hash_instrument, CallKind, Called, Diag, EditResult, Named, Report, Scope,
 };
 use crate::resources::{Adapter, Anchored, ResolveError, Resources, SampleBuffer};
-use crate::surface::{render_surface, surface_hash, SurfaceDoc, SurfaceKind};
+use crate::surface::{surface_view, SurfaceKind};
 
 use super::super::wire::{
     ChangedBy, Event, Library, LibraryEntry, LibraryOrigin, Response, SwapReport,
@@ -347,6 +347,8 @@ fn reaches_surfaces(tool: &str) -> bool {
             | "remove_instrument_surface_control"
             | "place_instrument_surface_control"
             | "set_instrument_surface_cols"
+            | "describe_instrument_mixer_surface"
+            | "set_instrument_mixer_surface"
             | "restore_instrument"
     )
 }
@@ -359,7 +361,8 @@ fn writes_a_surface(state: &ChannelState, tool: &str, args: &Value) -> bool {
         "set_instrument_surface_control"
         | "remove_instrument_surface_control"
         | "place_instrument_surface_control"
-        | "set_instrument_surface_cols" => true,
+        | "set_instrument_surface_cols"
+        | "set_instrument_mixer_surface" => true,
         "restore_instrument" => {
             let field = |key: &str| args.get(key).and_then(Value::as_str);
             field("source")
@@ -394,8 +397,7 @@ fn open_surfaces(state: &ChannelState) -> Result<Option<OpenSurfaces>, Poisoned>
     let top = state
         .store
         .canonical(&state.host.document_origin(&top), None);
-    let docs = [SurfaceKind::Screen, SurfaceKind::Midi]
-        .into_iter()
+    let docs = (SurfaceKind::ALL.into_iter())
         .filter_map(|kind| Some((kind, state.store.surface_source(&top, kind)?)))
         .collect();
     Ok(Some(OpenSurfaces { top, docs }))
@@ -419,7 +421,9 @@ fn another_instruments_surface(
         | "set_instrument_surface_control"
         | "remove_instrument_surface_control"
         | "place_instrument_surface_control"
-        | "set_instrument_surface_cols" => open.is_none_or(|open| open.top != *target),
+        | "set_instrument_surface_cols"
+        | "describe_instrument_mixer_surface"
+        | "set_instrument_mixer_surface" => open.is_none_or(|open| open.top != *target),
         // The surface doc's own content is all that says it is one: its name follows no rule a
         // store must keep.
         "restore_instrument" => {
@@ -427,7 +431,7 @@ fn another_instruments_surface(
                 && state
                     .store
                     .read_text(target)
-                    .is_ok_and(|text| SurfaceDoc::parse(&text).is_ok())
+                    .is_ok_and(|text| authoring::is_surface_doc(&text))
         }
         _ => false,
     };
@@ -467,7 +471,7 @@ fn commit_surface(
         .store
         .read_text(source)
         .ok()
-        .and_then(|text| SurfaceDoc::parse(&text).ok());
+        .and_then(|text| surface_view(&text, surface));
     match committed {
         Ok(()) if result.written => {
             state.events.publish(Event::SurfaceChanged {
@@ -487,15 +491,18 @@ fn commit_surface(
                 },
                 pre_existing: Vec::new(),
                 written: false,
-                hash: held.as_ref().map(surface_hash).unwrap_or_default(),
+                hash: held
+                    .as_ref()
+                    .map(|(hash, _)| hash.clone())
+                    .unwrap_or_default(),
                 notes: vec![format!("{source} could not be written")],
                 zoom: String::new(),
             };
             summary = edit_summary(&result);
         }
     }
-    if let Some(doc) = &held {
-        result.zoom = render_surface(doc, surface);
+    if let Some((_, zoom)) = held {
+        result.zoom = zoom;
     }
     Response::Called {
         output: edit_output(&result),
@@ -826,7 +833,7 @@ mod tests {
     use crate::engine::wire::{ChangedBy, DiagnosticsReport, Event, Request};
     use crate::render::RenderSlot;
     use crate::staged::Staged;
-    use crate::surface::{render_surface, SurfaceDoc};
+    use crate::surface::{render_surface, surface_hash, SurfaceDoc};
 
     /// Gives up reclaiming at once, so a swap whose retiree the test has not rendered home stays
     /// in flight until a later reclaim finds it. Holds every client open when `hold` is set and refuses every client close when `refuse_close` is.

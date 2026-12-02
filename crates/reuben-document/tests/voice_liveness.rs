@@ -23,6 +23,10 @@ const CFG: AudioConfig = AudioConfig {
 /// `default-voice` pulls no resources; everything fails to resolve.
 struct NullResolver;
 impl ResourceResolver for NullResolver {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         Err(ResolveError::NotFound(source.to_string()))
     }

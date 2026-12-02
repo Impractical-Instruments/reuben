@@ -13,6 +13,7 @@
 mod args;
 mod call;
 mod history;
+mod mixer;
 mod result;
 mod surface_verbs;
 mod verbs;
@@ -23,12 +24,16 @@ pub use crate::resources::{Created, ResolveError, Resources, SampleBuffer};
 pub use args::*;
 pub(crate) use call::call_across;
 pub use call::{call, call_scoped, named_sources, CallKind, Called, Named, Scope};
+pub(crate) use history::is_surface_doc;
 pub use history::{restore_instrument, DocumentHistory};
+pub use mixer::{describe_mixer, is_breaks_the_mixer, BREAKS_THE_MIXER};
 pub use result::{
     Boundary, ControlView, DeclaredMeta, Diag, DocumentView, EditResult, InputValue,
-    InstrumentStructure, InstrumentTree, InterfaceInput, InterfaceOutput, NodeBinding,
-    NodeConstant, NodeInput, NodePorts, NodeResource, OperatorInfo, Operators, PortInfo, Position,
-    Report, ResourceEntry, StructureNode, SurfaceView, TreeDocument, WireVerdict, WireVerdicts,
+    InstrumentStructure, InstrumentTree, InterfaceInput, InterfaceOutput, MixerChannel,
+    MixerNonconformance, MixerRoute, MixerRouteTarget, MixerSource, MixerSurfaceView, MixerView,
+    NodeBinding, NodeConstant, NodeInput, NodePorts, NodeResource, OperatorInfo, Operators,
+    PortInfo, Position, Report, ResourceEntry, StructureNode, SurfaceView, TreeDocument,
+    WireVerdict, WireVerdicts,
 };
 pub use surface_verbs::*;
 pub use verbs::*;

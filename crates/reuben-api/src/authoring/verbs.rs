@@ -20,6 +20,7 @@ use reuben_document::codegen::Generated as GeneratedGraph;
 use reuben_document::edit::{self as core_edit, EditError};
 use reuben_document::format::{self as core_format, Layout, WirePorts};
 use reuben_document::introspect::{self as core_introspect, PatchBoundary};
+use reuben_document::mixer::read_mixer;
 use reuben_document::projection::{Projector, Selection};
 use reuben_document::resources::ResourceResolver;
 use reuben_document::structure as core_structure;
@@ -31,7 +32,7 @@ use super::result::{
     Boundary, Diag, DocumentView, EditResult, InstrumentStructure, InstrumentTree, OperatorInfo,
     Operators, Report, TreeDocument, WireVerdict, WireVerdicts,
 };
-use crate::resources::{Adapter, Anchored, Resources};
+use crate::resources::{has_mixer_surface, Adapter, Anchored, Resources};
 
 /// A verb's answer: the payload a door advertises to its caller, and the one-line gloss it shows a
 /// human reading the transcript.
@@ -212,7 +213,8 @@ fn boundary_of(
 
 /// Validate a document through the engine's own load + instantiate path. A *failing* validation is
 /// an ordinary answer carrying `{ ok: false, errors, warnings }` — the verb worked; only an
-/// unreadable source is a refusal.
+/// unreadable source is a refusal. While the instrument has a mixer surface, each reason it does
+/// not read as a mixer is an error too.
 pub fn validate_instrument(
     args: &ValidateInstrument,
     resources: &dyn Resources,
@@ -220,7 +222,14 @@ pub fn validate_instrument(
     let resolver = Adapter(resources);
     let json = read_document(&args.source, resources)?;
     let registry = Registry::builtin();
-    let report = Report::from_core(core_introspect::validate(&json, &registry, &resolver));
+    let mut report = Report::from_core(core_introspect::validate(&json, &registry, &resolver));
+    if has_mixer_surface(&args.source, resources) {
+        let doc = NormalizedDoc::from_json(&json, &registry, Some(&resolver));
+        if let Ok(Err(reasons)) = doc.map(|doc| read_mixer(&doc, &registry, &resolver)) {
+            (report.errors).extend(reasons.iter().map(|r| Diag::from_core(&r.finding())));
+            report.ok = false;
+        }
+    }
     let summary = validate_summary(&report);
     Ok(Answer {
         output: report,

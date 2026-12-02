@@ -246,6 +246,10 @@ pub(crate) struct OwnedAdapter<R>(pub R);
 
 #[cfg(feature = "render")]
 impl<R: Resources> ResourceResolver for OwnedAdapter<R> {
+    fn has_mixer_surface(&self, source: &str) -> bool {
+        has_mixer_surface(source, &self.0)
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         self.0.read_samples(source)
     }
@@ -288,6 +292,20 @@ impl ResourceResolver for Adapter<'_> {
     fn canonical(&self, source: &str, referrer: Option<&str>) -> String {
         self.0.canonical(source, referrer)
     }
+
+    fn has_mixer_surface(&self, source: &str) -> bool {
+        has_mixer_surface(source, self.0)
+    }
+}
+
+/// Whether `resources` keeps a mixer surface for the instrument at `source`: one it can read, at
+/// the place it keeps it.
+#[cfg(any(feature = "authoring", test))]
+pub(crate) fn has_mixer_surface(source: &str, resources: &dyn Resources) -> bool {
+    let canonical = resources.canonical(source, None);
+    resources
+        .surface_source(&canonical, SurfaceKind::Mixer)
+        .is_some_and(|surface| resources.read_text(&surface).is_ok())
 }
 
 impl<R: Resources + ?Sized> Resources for alloc::sync::Arc<R> {

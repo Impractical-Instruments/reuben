@@ -6,6 +6,8 @@
 //! An edit answers the [`EditResult`] the instrument verbs answer. It is refused, with nothing
 //! written, when the control it sets would be skipped, or would make another control skipped; a
 //! control that was already skipped never blocks an edit to another one.
+//!
+//! A mixer surface holds no controls, so these verbs refuse it; [`mixer`] reads and edits it.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -58,6 +60,14 @@ pub const NO_DOC_TO_EDIT: &str = "there is no doc to edit";
 /// Whether `message` refuses an edit to a surface doc that does not exist.
 pub fn is_no_doc_to_edit(message: &str) -> bool {
     message.contains(NO_DOC_TO_EDIT)
+}
+
+/// What every refusal of a control verb aimed at a mixer surface says.
+pub const MIXER_HOLDS_NO_CONTROLS: &str = "a mixer surface holds no controls";
+
+/// Whether `message` refuses a control verb aimed at a mixer surface.
+pub fn is_mixer_holds_no_controls(message: &str) -> bool {
+    message.contains(MIXER_HOLDS_NO_CONTROLS)
 }
 
 /// What every refusal of a grid width below one column says.
@@ -479,8 +489,23 @@ fn edit_surface(
     Ok(Answer { output, summary })
 }
 
-/// Where `source`'s surface doc of `surface` kind is, as the store spells it.
+/// Where `source`'s surface doc of `surface` kind is, as the store spells it. A control verb never
+/// reaches a mixer surface.
 fn locate(
+    source: &str,
+    surface: SurfaceKind,
+    resources: &dyn Resources,
+) -> Result<String, Refusal> {
+    if surface == SurfaceKind::Mixer {
+        return Err(Refusal::new(format!(
+            "{MIXER_HOLDS_NO_CONTROLS}: it has a read and an edit of its own"
+        )));
+    }
+    locate_any(source, surface, resources)
+}
+
+/// Where `source`'s surface doc of `surface` kind is, as the store spells it.
+fn locate_any(
     source: &str,
     surface: SurfaceKind,
     resources: &dyn Resources,
@@ -532,6 +557,7 @@ fn check(
         SurfaceKind::Screen => {
             check_screen_control(control, boundary).map(|(_, warnings)| warnings)
         }
+        SurfaceKind::Mixer => Ok(Vec::new()),
     }
 }
 
@@ -549,6 +575,7 @@ fn checks(
         SurfaceKind::Screen => (check_screen_doc(doc, boundary).into_iter())
             .map(|placed| placed.map(|placed| placed.adjusted))
             .collect(),
+        SurfaceKind::Mixer => vec![Ok(Vec::new()); doc.controls.len()],
     }
 }
 
@@ -597,6 +624,7 @@ fn doc_name(surface: SurfaceKind) -> &'static str {
     match surface {
         SurfaceKind::Midi => "MIDI map",
         SurfaceKind::Screen => "surface doc",
+        SurfaceKind::Mixer => "mixer surface",
     }
 }
 
@@ -624,6 +652,9 @@ fn not_written(hash: String, error: Diag, zoom: String) -> Answer<EditResult> {
     let summary = edit_summary(&output);
     Answer { output, summary }
 }
+
+mod mixer;
+pub use mixer::*;
 
 #[cfg(test)]
 mod tests;

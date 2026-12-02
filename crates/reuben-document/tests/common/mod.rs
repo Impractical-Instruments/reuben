@@ -13,6 +13,10 @@ use reuben_document::resources::{ResolveError, ResourceResolver};
 pub struct Dir(pub &'static str);
 
 impl ResourceResolver for Dir {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         Err(ResolveError::NotFound(source.to_string()))
     }

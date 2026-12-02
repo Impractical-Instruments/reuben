@@ -49,6 +49,10 @@ const GATE_PROBE_VOICE: &str = r#"{
 /// Serves the test-only probe voices (and nothing else) as instrument-resources.
 struct ProbeResolver;
 impl ResourceResolver for ProbeResolver {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         Err(ResolveError::NotFound(source.to_string()))
     }

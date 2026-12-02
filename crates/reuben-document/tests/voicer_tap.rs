@@ -34,6 +34,10 @@ const TAP_HOST: &str = r#"{
 /// Resolves the host's `voice` instrument-resource from the repo `instruments/` dir.
 struct InstrumentsDir;
 impl ResourceResolver for InstrumentsDir {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         Err(ResolveError::NotFound(source.to_string()))
     }

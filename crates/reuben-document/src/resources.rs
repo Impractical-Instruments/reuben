@@ -100,6 +100,13 @@ pub trait ResourceResolver {
         }
         self.write_text(source, text).map(|()| Created::Written)
     }
+
+    /// Whether the host keeps a mixer surface for the document at `source`. While it does, an edit
+    /// is accepted only if the document it leaves still reads as a mixer
+    /// ([`read_mixer`](crate::mixer::read_mixer)). No default, so a resolver that wraps another
+    /// cannot skip the check by forgetting to hand this on; a store that keeps no surfaces answers
+    /// `false`.
+    fn has_mixer_surface(&self, source: &str) -> bool;
 }
 
 /// An in-memory [`ResourceResolver`]: sources are exact map keys, nothing touches a
@@ -139,6 +146,11 @@ impl MemoryResolver {
 }
 
 impl ResourceResolver for MemoryResolver {
+    /// Keeps no surfaces.
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         self.samples
             .get(source)
@@ -192,6 +204,10 @@ mod tests {
         // A resolver that overrides nothing keeps the default read-only write.
         struct ReadOnly;
         impl ResourceResolver for ReadOnly {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
                 Err(ResolveError::NotFound(source.to_string()))
             }

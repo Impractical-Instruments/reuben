@@ -479,3 +479,50 @@ fn a_refused_batch_step_is_told_to_resend_the_batch() {
          was written: correct that step and send the whole batch again."
     );
 }
+
+#[test]
+fn a_mixer_refusal_is_told_the_slot_verbs_wherever_it_is_listed() {
+    use reuben_agent_tools::guidance::guide_edit;
+    use reuben_api::authoring::BREAKS_THE_MIXER;
+    let message = format!("{BREAKS_THE_MIXER}: /lfo: a mixer holds only channels");
+    let mut answer = Answer {
+        output: json!({ "report": { "errors": [{ "message": message }] },
+                        "pre_existing": [{ "message": message }] }),
+        summary: String::new(),
+    };
+    guide_edit(&mut answer);
+    for told in [
+        &answer.output["report"]["errors"][0]["message"],
+        &answer.output["pre_existing"][0]["message"],
+    ] {
+        let told = told.as_str().unwrap();
+        assert!(told.starts_with(&message), "{told}");
+        assert!(
+            told.contains(
+                "Edit this instrument through the channel slot verbs \
+                 (`set_instrument_channel_slot`, `remove_instrument_channel_slot`, \
+                 `move_instrument_channel_slot`, `set_instrument_channel_slot_input`)"
+            ),
+            "{told}"
+        );
+    }
+}
+
+#[test]
+fn a_control_verb_aimed_at_a_mixer_surface_is_told_its_own_verbs() {
+    let store = DocumentHistory::new(MemoryStore::default());
+    let refusal = call(
+        names::DESCRIBE_INSTRUMENT_SURFACE,
+        json!({"source": "a", "surface": "mixer"}),
+        &store,
+    )
+    .unwrap_err();
+    let told = guide_refusal(refusal).message;
+    assert!(
+        told.contains(
+            "Read it with `describe_instrument_mixer_surface` and edit it with \
+             `set_instrument_mixer_surface`."
+        ),
+        "{told}"
+    );
+}

@@ -610,6 +610,15 @@ never changes the instrument, so the same instrument plays from a screen, a phon
 Read and edit it with the same verbs, passing `surface: "midi"`; a screen surface doc is
 `surface: "screen"`.
 
+A **mixer surface**, `surfaces/<stem>.mixer.json`, has a shape of its own: `template: "mixer"`,
+the channel `order`, each channel's `label` and `colour`, and whether `advanced` routing is shown.
+Unlike the other surface docs, it changes how the instrument may be edited: while it exists, every
+edit of the instrument must leave its top level a mixer (`channel` nodes, `mix16` summing nodes and
+`mul_f32_signal` master gains feeding `main_0 … main_{N-1}`, an `f32` `master` input, and source
+inputs wired to channels), and an edit that would not is refused with every reason. Read the
+instrument as a mixer with `describe_mixer`; read and write the surface itself with
+`describe_instrument_mixer_surface` and `set_instrument_mixer_surface`, which commit with no Swap.
+
 The declared `type` is what flows (see `instruments/patches/space.json`):
 
 ```json

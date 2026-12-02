@@ -38,6 +38,10 @@ const TONE: &str = r#"{
 struct ToneResolver;
 
 impl ResourceResolver for ToneResolver {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         Err(ResolveError::NotFound(source.to_string()))
     }
@@ -202,6 +206,10 @@ fn boundary_wire_renders_bit_identical_to_direct_wire() {
 struct Fixed(&'static str);
 
 impl ResourceResolver for Fixed {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         Err(ResolveError::NotFound(source.to_string()))
     }
@@ -438,6 +446,10 @@ fn four_subpatch_reuses_build_the_child_once() {
 struct CountingFixed(&'static str, AtomicUsize);
 
 impl ResourceResolver for CountingFixed {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         Err(ResolveError::NotFound(source.to_string()))
     }
@@ -505,6 +517,10 @@ fn a_thirty_two_voice_pool_builds_its_patch_once() {
 struct Library(&'static [(&'static str, &'static str)]);
 
 impl ResourceResolver for Library {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         Err(ResolveError::NotFound(source.to_string()))
     }
@@ -612,6 +628,10 @@ fn a_source_one_reference_already_built_is_not_read_again_for_another() {
 
     struct Counting(AtomicUsize);
     impl ResourceResolver for Counting {
+        fn has_mixer_surface(&self, _source: &str) -> bool {
+            false
+        }
+
         fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
             Err(ResolveError::NotFound(source.to_string()))
         }

@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::surface::{SurfaceControl, SurfaceKind};
+use crate::surface::{ChannelLook, SurfaceControl, SurfaceKind};
 
 /// Arguments for `describe_operators`: an optional `name` filter plus the `compact` mode switch.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1021,6 +1021,17 @@ pub struct ReadInstrumentTree {
 
 // --- surface docs ---------------------------------------------------------------------------------
 
+// The advertised shape of a control verb's `surface`: only the kinds that hold controls. A mixer
+// surface has verbs of its own, so it is not offered; sent anyway, it is refused.
+/// Which of an instrument's control surface docs a verb addresses.
+#[derive(schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+enum ControlSurfaceKind {
+    Screen,
+    Midi,
+}
+
 /// Arguments for `describe_instrument_surface`.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1029,6 +1040,7 @@ pub struct DescribeInstrumentSurface {
     /// named it (a path for this door).
     pub source: String,
     /// `midi` for the instrument's MIDI map, `screen` for its on-screen surface doc.
+    #[schemars(with = "ControlSurfaceKind")]
     pub surface: SurfaceKind,
 }
 
@@ -1040,6 +1052,7 @@ pub struct SetInstrumentSurfaceControl {
     /// named it (a path for this door).
     pub source: String,
     /// `midi` for the instrument's MIDI map, `screen` for its on-screen surface doc.
+    #[schemars(with = "ControlSurfaceKind")]
     pub surface: SurfaceKind,
     /// The position in `controls` to replace; omit to append. An appended control on a screen doc
     /// is placed in the first free grid cell its footprint fits.
@@ -1110,6 +1123,7 @@ pub struct RemoveInstrumentSurfaceControl {
     /// named it (a path for this door).
     pub source: String,
     /// `midi` for the instrument's MIDI map, `screen` for its on-screen surface doc.
+    #[schemars(with = "ControlSurfaceKind")]
     pub surface: SurfaceKind,
     /// The position in `controls` to remove.
     pub index: usize,
@@ -1127,6 +1141,7 @@ pub struct PlaceInstrumentSurfaceControl {
     /// named it (a path for this door).
     pub source: String,
     /// `screen`: only the on-screen surface doc has a grid.
+    #[schemars(with = "ControlSurfaceKind")]
     pub surface: SurfaceKind,
     /// The position in `controls` of the control to place.
     pub index: usize,
@@ -1149,10 +1164,53 @@ pub struct SetInstrumentSurfaceCols {
     /// named it (a path for this door).
     pub source: String,
     /// `screen`: only the on-screen surface doc has a grid.
+    #[schemars(with = "ControlSurfaceKind")]
     pub surface: SurfaceKind,
     /// The grid's width in cells, at least 1.
     pub cols: usize,
     /// Optional content-hash write guard: the doc's `hash` as last read. A mismatch rejects the
+    /// write.
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
+// --- the mixer surface ----------------------------------------------------------------------------
+
+/// Arguments for `describe_instrument_mixer_surface`.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DescribeInstrumentMixerSurface {
+    /// The instrument whose mixer surface to read: the open instrument, named as `open_instrument`
+    /// named it (a path for this door).
+    pub source: String,
+}
+
+/// Arguments for `describe_mixer`.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DescribeMixer {
+    /// The instrument to read as a mixer: one with a mixer surface (a path for this door).
+    pub source: String,
+}
+
+/// Arguments for `set_instrument_mixer_surface`. Each field given replaces the stored one whole;
+/// one left out keeps it.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetInstrumentMixerSurface {
+    /// The instrument whose mixer surface to edit: the open instrument, named as `open_instrument`
+    /// named it (a path for this door).
+    pub source: String,
+    /// Channel node addresses, in the order the mixer shows them.
+    #[serde(default)]
+    pub order: Option<Vec<String>>,
+    /// Each channel's `label` and `colour`, by node address.
+    #[serde(default)]
+    pub channels: Option<BTreeMap<String, ChannelLook>>,
+    /// Whether the mixer shows advanced routing.
+    #[serde(default)]
+    pub advanced: Option<bool>,
+    /// Optional content-hash write guard: the surface's `hash` as last read. A mismatch rejects the
     /// write.
     #[serde(default)]
     pub expect: Option<String>,
@@ -1164,6 +1222,14 @@ mod tests {
 
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_control_verb_offers_only_the_surfaces_that_hold_controls() {
+        let schema = schemars::schema_for!(DescribeInstrumentSurface);
+        let text = serde_json::to_string(&schema).unwrap();
+        assert!(text.contains(r#""enum":["screen","midi"]"#), "{text}");
+        assert!(!text.contains("mixer"), "{text}");
+    }
 
     /// An argument this verb does not declare is an error, not a dropped key. Serde's default is to
     /// drop, which would answer a caller written against a slot that has moved with a clean

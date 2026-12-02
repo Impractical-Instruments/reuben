@@ -37,6 +37,10 @@ const CELL_DOC: &str = "{\"format_version\":2,\"instrument\":\"cell\",\
 /// none — so the measurement stays parse + build + instantiate with no IO in it.
 struct Generated;
 impl reuben_document::resources::ResourceResolver for Generated {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(
         &self,
         source: &str,
@@ -245,6 +249,10 @@ impl Fixtures {
 }
 
 impl reuben_document::resources::ResourceResolver for Fixtures {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(
         &self,
         source: &str,

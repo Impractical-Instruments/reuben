@@ -153,16 +153,16 @@ fn is_stream(ty: &PortType) -> bool {
 }
 
 /// One audio unit of a face's signal ports, in name order: a `<x>_l`/`<x>_r` pair, or a mono port.
-enum Audio<'a> {
-    Pair(&'a FacePort, &'a FacePort),
-    Mono(&'a FacePort),
+pub(crate) enum Audio<'a, P> {
+    Pair(&'a P, &'a P),
+    Mono(&'a P),
 }
 
-fn audio_units(ports: &[FacePort]) -> Vec<Audio<'_>> {
-    let signal: Vec<&FacePort> = ports.iter().filter(|p| p.is_audio()).collect();
-    let partner = |p: &FacePort, from: &str, to: &str| {
-        let stem = p.name.strip_suffix(from)?;
-        (signal.iter().copied()).find(|q| q.name.strip_suffix(to) == Some(stem))
+pub(crate) fn audio_units<P: ChannelPort>(ports: &[P]) -> Vec<Audio<'_, P>> {
+    let signal: Vec<&P> = ports.iter().filter(|p| p.is_audio()).collect();
+    let partner = |p: &P, from: &str, to: &str| {
+        let stem = p.name().strip_suffix(from)?;
+        (signal.iter().copied()).find(|q| q.name().strip_suffix(to) == Some(stem))
     };
     let mut units = Vec::new();
     for &p in &signal {

@@ -21,7 +21,10 @@ use super::result::EditResult;
 use super::result::Report;
 use super::verbs::{edit_summary, expect_conflict, expect_miss, Answer, Refusal};
 use crate::resources::{Adapter, Created, ResolveError, Resources, SampleBuffer};
-use crate::surface::{render_surface, surface_hash, SurfaceDoc, SurfaceKind};
+use crate::surface::{
+    mixer_surface_hash, render_mixer_surface, render_surface, surface_hash, MixerSurface,
+    SurfaceDoc, SurfaceKind,
+};
 
 /// A [`Resources`] that remembers the documents written through it, so
 /// [`restore_instrument`] can put one back.
@@ -93,7 +96,7 @@ impl<R: Resources> DocumentHistory<R> {
     /// Instrument.
     pub(crate) fn holds_surface_doc(&self, source: &str, hash: &str) -> bool {
         self.text_at(source, hash)
-            .is_some_and(|text| SurfaceDoc::parse(&text).is_ok())
+            .is_some_and(|text| is_surface_doc(&text))
     }
 
     fn held(&self) -> MutexGuard<'_, VecDeque<Held>> {
@@ -117,6 +120,9 @@ impl<R: Resources> DocumentHistory<R> {
             NormalizedDoc::from_json(text, &Registry::builtin(), Some(&Adapter(&self.inner)))
         {
             return Some((content_hash(&doc), doc.to_json_pretty()));
+        }
+        if let Ok(doc) = MixerSurface::parse(text) {
+            return Some((mixer_surface_hash(&doc), doc.to_json_pretty()));
         }
         let doc = SurfaceDoc::parse(text).ok()?;
         Some((surface_hash(&doc), doc.to_json_pretty()))
@@ -244,6 +250,9 @@ pub(crate) fn restore_instrument_through<R: Resources>(
             args.to, args.source
         ))
     })?;
+    if let Ok(held) = MixerSurface::parse(&prior) {
+        return restore_mixer_surface(args, &held, resources);
+    }
     if let Ok(held) = SurfaceDoc::parse(&prior) {
         return restore_surface(args, &held, resources);
     }
@@ -320,6 +329,55 @@ fn restore_surface(
         hash: args.to.clone(),
         notes: Vec::new(),
         zoom: render_surface(held, kind),
+    };
+    let summary = edit_summary(&output);
+    Ok(Answer { output, summary })
+}
+
+/// Whether `text` is a surface doc of any kind.
+pub(crate) fn is_surface_doc(text: &str) -> bool {
+    MixerSurface::parse(text).is_ok() || SurfaceDoc::parse(text).is_ok()
+}
+
+/// [`restore_surface`] for a mixer surface: only the `expect` guard applies.
+fn restore_mixer_surface(
+    args: &RestoreInstrument,
+    held: &MixerSurface,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    let current = resources
+        .read_text(&args.source)
+        .map_err(|e| Refusal::new(format!("could not read `{}`: {e}", args.source)))
+        .and_then(|text| {
+            MixerSurface::parse(&text).map_err(|e| {
+                Refusal::new(format!(
+                    "`{}` {e}, so there is no hash for `expect` to match",
+                    args.source
+                ))
+            })
+        })?;
+    let actual = mixer_surface_hash(&current);
+    if actual != args.expect {
+        return Ok(expect_miss(
+            actual,
+            &args.expect,
+            render_mixer_surface(&current),
+        ));
+    }
+    resources
+        .write_text(&args.source, &held.to_file_text())
+        .map_err(|e| Refusal::new(format!("could not write `{}`: {e}", args.source)))?;
+    let output = EditResult {
+        report: Report {
+            ok: true,
+            errors: Vec::new(),
+            warnings: Vec::new(),
+        },
+        pre_existing: Vec::new(),
+        written: true,
+        hash: args.to.clone(),
+        notes: Vec::new(),
+        zoom: render_mixer_surface(held),
     };
     let summary = edit_summary(&output);
     Ok(Answer { output, summary })

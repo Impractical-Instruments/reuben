@@ -141,6 +141,10 @@ pub struct BenchState {
 /// none of it — and the decoded bytes are fixed, so gungraun instruction counts stay byte-stable.
 struct FixturesDir;
 impl ResourceResolver for FixturesDir {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+
     fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         let path = format!("{}/benches/fixtures/{source}", env!("CARGO_MANIFEST_DIR"));
         let mut reader = hound::WavReader::open(&path)

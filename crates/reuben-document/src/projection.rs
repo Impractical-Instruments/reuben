@@ -1303,6 +1303,10 @@ pub(crate) struct Rebased<'r> {
 }
 
 impl ResourceResolver for Rebased<'_> {
+    fn has_mixer_surface(&self, source: &str) -> bool {
+        self.inner.has_mixer_surface(source)
+    }
+
     fn resolve(&self, source: &str) -> Result<reuben_core::resources::SampleBuffer, ResolveError> {
         self.inner.resolve(source)
     }
@@ -1787,6 +1791,10 @@ mod tests {
     struct NoResources;
 
     impl ResourceResolver for NoResources {
+        fn has_mixer_surface(&self, _source: &str) -> bool {
+            false
+        }
+
         fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
             Err(ResolveError::NotFound(source.to_string()))
         }
@@ -2031,6 +2039,10 @@ mod tests {
         /// Hands back a document no loader will accept.
         struct BrokenChild;
         impl ResourceResolver for BrokenChild {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
                 Err(ResolveError::NotFound(source.to_string()))
             }
@@ -2243,6 +2255,10 @@ mod tests {
         }"#;
         struct EvilChild;
         impl ResourceResolver for EvilChild {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
                 Err(ResolveError::NotFound(source.to_string()))
             }
@@ -2338,6 +2354,10 @@ mod tests {
         /// Counts how many times the child document is actually read.
         struct Counting(std::cell::Cell<usize>);
         impl ResourceResolver for Counting {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
                 Err(ResolveError::NotFound(source.to_string()))
             }
@@ -2503,6 +2523,10 @@ mod tests {
         /// Text resolves (so the patch splices); audio decode does not (so the sample is dark).
         struct TextOnly;
         impl ResourceResolver for TextOnly {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
                 Err(ResolveError::NotFound(source.to_string()))
             }
@@ -2543,6 +2567,10 @@ mod tests {
         }"#;
         struct ChildWithBadSample;
         impl ResourceResolver for ChildWithBadSample {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
                 Err(ResolveError::NotFound(source.to_string()))
             }
@@ -2585,6 +2613,10 @@ mod tests {
         }"#;
         struct OnlyHiss;
         impl ResourceResolver for OnlyHiss {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
                 match source {
                     "hiss.wav" => Ok(SampleBuffer::new(vec![vec![0.5]], 48_000.0)),
@@ -2636,6 +2668,10 @@ mod tests {
         }"#;
         struct Child;
         impl ResourceResolver for Child {
+            fn has_mixer_surface(&self, _source: &str) -> bool {
+                false
+            }
+
             fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
                 Err(ResolveError::NotFound(source.to_string()))
             }

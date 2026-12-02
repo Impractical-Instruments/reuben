@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::history::restore_instrument_through;
 use super::*;
 use crate::resources::{ScopedTo, Undecoded};
+use crate::surface::SurfaceKind;
 
 /// What the caller must do with a verb's result beyond relaying it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,7 +160,10 @@ pub fn named_sources(tool: &str, args: &Value) -> Option<Vec<Named>> {
         | "set_instrument_surface_control"
         | "remove_instrument_surface_control"
         | "place_instrument_surface_control"
-        | "set_instrument_surface_cols" => document(),
+        | "set_instrument_surface_cols"
+        | "describe_instrument_mixer_surface"
+        | "set_instrument_mixer_surface"
+        | "describe_mixer" => document(),
         _ => return None,
     })
 }
@@ -416,6 +420,21 @@ pub(crate) fn call_across<R: Resources>(
         "set_instrument_surface_cols" => {
             surface_edit!(args, SetInstrumentSurfaceCols, set_instrument_surface_cols)
         }
+        "describe_mixer" => run::<DescribeMixer, _>(args, read, |a| describe_mixer(a, res)),
+        "describe_instrument_mixer_surface" => {
+            run::<DescribeInstrumentMixerSurface, _>(args, read, |a| {
+                describe_instrument_mixer_surface(a, res)
+            })
+        }
+        "set_instrument_mixer_surface" => run::<SetInstrumentMixerSurface, _>(
+            args,
+            |a| CallKind::Edit {
+                source: res
+                    .surface_source(&res.canonical(&a.source, None), SurfaceKind::Mixer)
+                    .unwrap_or_default(),
+            },
+            |a| set_instrument_mixer_surface(a, res),
+        ),
 
         "send_live_controls"
         | "get_engine_status"
