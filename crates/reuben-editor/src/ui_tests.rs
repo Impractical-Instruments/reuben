@@ -19,6 +19,7 @@ use crate::config::test_support::TempConfig;
 use crate::feedback::Feedback;
 use crate::midi_learn::{Origin, WINDOW};
 use crate::session::test_support::Scratch;
+use reuben_native::test_support::within;
 
 /// An instrument at `lib/ui.json` with one `f32` interface input, `gain`, at 0.5 in 0..1.
 fn instrument(scratch: &Scratch) -> PathBuf {
@@ -104,6 +105,36 @@ fn editor_with(
         latest,
         title: String::new(),
         settings: Settings::default(),
+        connect: Connect::new(config.dir(), None),
+        launch: headless_launch(local_flags()),
+    }
+}
+
+/// The engine flags the test editors' own engine starts with on Engine › Disconnect: OSC-in on an
+/// ephemeral loopback port.
+fn local_flags() -> EngineFlags {
+    EngineFlags {
+        osc_in: Some("127.0.0.1:0".to_string()),
+        ..EngineFlags::default()
+    }
+}
+
+/// What the test editors' own engine starts again from: `flags`, headless, with no engine channel
+/// bound, and with no OSC-in when its port is taken, as [`Engine::start`] falls back.
+fn headless_launch(flags: EngineFlags) -> Launch {
+    Launch {
+        flags,
+        roots: LibraryRoots::default(),
+        start: |config| {
+            Engine::start_or_headless(
+                EngineConfig {
+                    engine_addr: None,
+                    ..config
+                },
+                reuben_native::engine::start_headless,
+                reuben_native::engine::start_headless,
+            )
+        },
     }
 }
 
@@ -1075,6 +1106,8 @@ fn attached_with(
         latest,
         title: String::new(),
         settings: Settings::default(),
+        connect: Connect::new(config.dir(), None),
+        launch: headless_launch(local_flags()),
     }
 }
 
@@ -4940,9 +4973,12 @@ fn a_mixer_the_engine_does_not_have_open_is_read_only_with_why() {
     });
 }
 
-/// Hover the indicator `name` until its details are up.
+/// Hover the indicator `name` until its details are up. The Engine menu shares the Engine
+/// indicator's label; the indicators are drawn after the menus.
 fn hover_indicator(harness: &mut Harness<'_, Editor>, name: &str) {
-    harness.get_by_label(name).hover();
+    (harness.get_all_by_label(name).last())
+        .expect("an indicator of that name")
+        .hover();
     harness.run_steps(3);
 }
 
@@ -4986,7 +5022,10 @@ fn the_indicators_share_the_menu_bars_row_and_its_right_end() {
     let harness = harness(editor(&top, &config));
 
     let file = harness.get_by_label("File").rect();
-    let engine = harness.get_by_label("Engine").rect();
+    // The Engine menu comes first; the indicator after it.
+    let engine = (harness.get_all_by_label("Engine").last())
+        .expect("the Engine indicator")
+        .rect();
     let audio = harness.get_by_label("Audio").rect();
     let osc = harness.get_by_label("OSC").rect();
     for indicator in [engine, audio, osc] {
@@ -5264,4 +5303,303 @@ fn the_strip_is_absent_with_nothing_to_show_and_present_for_a_rejected_edit_or_a
     harness.run_steps(2);
     assert!(harness.query_by_label_contains("did not land").is_none());
     harness.state_mut().engine.shutdown();
+}
+
+/// Engine › Connect to Engine…, with `addr` typed as the address and `token`, when given, as the
+/// token, and Connect clicked.
+fn connect_to(harness: &mut Harness<'_, Editor>, addr: &str, token: Option<&str>) {
+    open_menu(harness, "Engine");
+    harness.get_by_label("Connect to Engine…").click();
+    harness.run_steps(3);
+    harness.get_by_label("Address").focus();
+    harness.run_steps(1);
+    replace_text(harness, "Address", addr);
+    if let Some(token) = token {
+        harness.get_by_label("Token").focus();
+        harness.run_steps(1);
+        replace_text(harness, "Token", token);
+    }
+    harness.get_by_label("Connect").click();
+    harness.run_steps(1);
+}
+
+/// Whether the Connect dialog shows.
+fn connect_dialog_shown(harness: &Harness<'_, Editor>) -> bool {
+    // The dialog's section title, which `theme::section` draws in capitals.
+    harness.query_by_label("CONNECT TO ENGINE").is_some()
+}
+
+/// `reuben play`, started by someone else on a loopback port, playing `top`.
+fn played(top: &Path) -> reuben_native::engine::RunningEngine {
+    reuben_native::test_support::start_headless(crate::engine::test_support::config(
+        top.to_path_buf(),
+    ))
+    .expect("the engine starts")
+}
+
+/// Wait until the editor shows what the engine on `addr` plays, `top`.
+fn wait_attached(harness: &mut Harness<'_, Editor>, addr: &str, top: &Path) {
+    let top = top.display().to_string();
+    step_until(harness, "attached and opened what it plays", |editor| {
+        editor.engine.link().is_some_and(|link| link.addr() == addr)
+            && editor.session.as_ref().is_some_and(|s| s.top() == top)
+    });
+}
+
+#[test]
+fn connect_to_engine_leaves_the_local_engine_for_the_one_reached() {
+    let scratch = Scratch::new("ui_connect");
+    let config = TempConfig::new();
+    let local_top = instrument(&scratch);
+    let played_top = echoing(&scratch, 0.2);
+
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let played = played(&played_top);
+        let addr = played.engine_addr().expect("bound").to_string();
+        let mut harness = harness(editor(&local_top, &config));
+        let local = harness
+            .state()
+            .engine
+            .channel()
+            .expect("the local engine runs");
+        open_menu(&mut harness, "Engine");
+        assert!(greyed(&harness, "Disconnect"), "nothing to disconnect from");
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(2);
+
+        connect_to(&mut harness, &addr, None);
+        wait_attached(&mut harness, &addr, &played_top);
+        harness.run_steps(2);
+        assert!(
+            !connect_dialog_shown(&harness),
+            "the dialog closes on success"
+        );
+        assert!(local.ping().is_err(), "the editor's own engine stopped");
+        hover_indicator(&mut harness, "Engine");
+        harness.get_by_label_contains("Engine: Attached, answering");
+        harness.get_by_label_contains(&format!("Attached to the engine on {addr}"));
+        assert!(harness.state().window_title().contains(&addr));
+
+        harness.state_mut().engine.shutdown();
+        reuben_native::diagnostics::log_snapshot(&played.shutdown());
+    });
+}
+
+#[test]
+fn a_refused_token_keeps_the_dialog_open_with_the_reason() {
+    use reuben_api::engine::Token;
+
+    let scratch = Scratch::new("ui_connect_refused");
+    let config = TempConfig::new();
+    let local_top = instrument(&scratch);
+    let played_top = echoing(&scratch, 0.2);
+
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let played = reuben_native::test_support::start_headless(EngineConfig {
+            engine_addr: Some("0.0.0.0:0".to_string()),
+            token: Some(Token::new("s3cret").expect("a token")),
+            ..crate::engine::test_support::config(played_top.clone())
+        })
+        .expect("the engine starts with a token");
+        let addr = format!("127.0.0.1:{}", played.engine_addr().expect("bound").port());
+        let mut harness = harness(editor(&local_top, &config));
+
+        connect_to(&mut harness, &addr, Some("guess"));
+        wait_for(&mut harness, "said the engine refused", |harness| {
+            harness
+                .query_by_label_contains("refused this editor")
+                .is_some()
+        });
+        assert!(connect_dialog_shown(&harness));
+        let local = harness
+            .state()
+            .engine
+            .channel()
+            .expect("the local engine runs");
+        assert!(local.ping().is_ok(), "a refused connect stops nothing");
+        assert_eq!(
+            harness.state().session.as_ref().map(Session::top),
+            Some(local_top.display().to_string().as_str())
+        );
+        assert!(harness.state().engine.link().is_none());
+
+        harness.state_mut().engine.shutdown();
+        reuben_native::diagnostics::log_snapshot(&played.shutdown());
+    });
+}
+
+#[test]
+fn disconnect_returns_to_a_local_engine_with_nothing_open() {
+    let scratch = Scratch::new("ui_disconnect");
+    let config = TempConfig::new();
+    let local_top = instrument(&scratch);
+    let played_top = echoing(&scratch, 0.2);
+
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let played = played(&played_top);
+        let addr = played.engine_addr().expect("bound").to_string();
+        let mut harness = harness(editor(&local_top, &config));
+        connect_to(&mut harness, &addr, None);
+        wait_attached(&mut harness, &addr, &played_top);
+
+        open_menu(&mut harness, "Engine");
+        harness.get_by_label("Disconnect").click();
+        let mut titles = Vec::new();
+        for _ in 0..4 {
+            step_noting_titles(&mut harness, &mut titles);
+        }
+        harness.get_by_label(EMPTY_WINDOW);
+        assert_eq!(titles.last().map(String::as_str), Some("reuben"));
+        hover_indicator(&mut harness, "Engine");
+        harness.get_by_label_contains("Engine: Local, running");
+        assert!(harness.query_by_label_contains("Attached").is_none());
+        played
+            .channel()
+            .ping()
+            .expect("disconnecting stopped nothing of the engine it left");
+        // Nothing the left engine plays is followed into the window.
+        for _ in 0..3 {
+            harness.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+        harness.get_by_label(EMPTY_WINDOW);
+
+        harness.state_mut().engine.shutdown();
+        reuben_native::diagnostics::log_snapshot(&played.shutdown());
+    });
+}
+
+#[test]
+fn a_reached_address_is_offered_next_time_and_no_token_is_kept() {
+    use reuben_api::engine::Token;
+
+    let scratch = Scratch::new("ui_connect_remembered");
+    let config = TempConfig::new();
+    let local_top = instrument(&scratch);
+    let played_top = echoing(&scratch, 0.2);
+
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let played = reuben_native::test_support::start_headless(EngineConfig {
+            engine_addr: Some("0.0.0.0:0".to_string()),
+            token: Some(Token::new("s3cret-kept-nowhere").expect("a token")),
+            ..crate::engine::test_support::config(played_top.clone())
+        })
+        .expect("the engine starts with a token");
+        let addr = format!("127.0.0.1:{}", played.engine_addr().expect("bound").port());
+        let mut first = harness(editor(&local_top, &config));
+        connect_to(&mut first, &addr, Some("s3cret-kept-nowhere"));
+        wait_attached(&mut first, &addr, &played_top);
+        open_menu(&mut first, "Engine");
+        first.get_by_label("Disconnect").click();
+        first.run_steps(3);
+        first.state_mut().engine.shutdown();
+
+        // A later editor on the same config offers it.
+        let mut later = harness(editor(&local_top, &config));
+        open_menu(&mut later, "Engine");
+        later.get_by_label("Connect to Engine…").click();
+        later.run_steps(3);
+        assert_eq!(
+            later.get_by_label("Address").value().as_deref(),
+            Some(addr.as_str())
+        );
+        later.get_by_label("Past addresses").click();
+        later.run_steps(2);
+        later.get_by_label(&addr);
+        later.state_mut().engine.shutdown();
+
+        let mut files = vec![config.path.clone()];
+        let mut read = 0;
+        while let Some(path) = files.pop() {
+            if path.is_dir() {
+                files.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+                continue;
+            }
+            read += 1;
+            let text = std::fs::read(&path).expect("a config file reads");
+            assert!(
+                !String::from_utf8_lossy(&text).contains("s3cret-kept-nowhere"),
+                "{} holds the token",
+                path.display()
+            );
+        }
+        assert!(read > 0, "the address list was written");
+        reuben_native::diagnostics::log_snapshot(&played.shutdown());
+    });
+}
+
+#[test]
+fn a_cancelled_connect_leaves_the_local_engine_playing() {
+    let scratch = Scratch::new("ui_connect_cancelled");
+    let config = TempConfig::new();
+    let local_top = instrument(&scratch);
+
+    within(crate::engine::test_support::HANG_SECS, move || {
+        // Takes every connection and never answers, as a wedged engine would.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let addr = silent.local_addr().expect("bound").to_string();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for client in silent.incoming() {
+                held.push(client);
+            }
+        });
+        let mut harness = harness(editor(&local_top, &config));
+        connect_to(&mut harness, &addr, None);
+        harness.run_steps(1);
+        harness.get_by_label("Reaching…");
+        harness.get_by_label("Cancel").click();
+        harness.run_steps(2);
+        assert!(!connect_dialog_shown(&harness));
+        // Past the attempt's ping budget, whose answer now has nowhere to land.
+        std::thread::sleep(std::time::Duration::from_millis(1600));
+        harness.run_steps(3);
+        assert!(harness.state().engine.link().is_none());
+        let local = harness
+            .state()
+            .engine
+            .channel()
+            .expect("the local engine runs");
+        assert!(local.ping().is_ok());
+        assert_eq!(
+            harness.state().session.as_ref().map(Session::top),
+            Some(local_top.display().to_string().as_str())
+        );
+        harness.state_mut().engine.shutdown();
+    });
+}
+
+#[test]
+fn disconnect_onto_a_taken_osc_in_port_says_so_on_the_osc_indicator() {
+    let scratch = Scratch::new("ui_disconnect_osc_taken");
+    let config = TempConfig::new();
+    let local_top = instrument(&scratch);
+    let played_top = echoing(&scratch, 0.2);
+
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let taken = std::net::UdpSocket::bind("127.0.0.1:0").expect("a port to hold");
+        let osc_in = taken.local_addr().expect("bound").to_string();
+        let played = played(&played_top);
+        let addr = played.engine_addr().expect("bound").to_string();
+        let mut editor = editor(&local_top, &config);
+        editor.launch = headless_launch(EngineFlags {
+            osc_in: Some(osc_in),
+            ..EngineFlags::default()
+        });
+        let mut harness = harness(editor);
+        connect_to(&mut harness, &addr, None);
+        wait_attached(&mut harness, &addr, &played_top);
+        open_menu(&mut harness, "Engine");
+        harness.get_by_label("Disconnect").click();
+        harness.run_steps(4);
+
+        hover_indicator(&mut harness, "Engine");
+        harness.get_by_label_contains("Engine: Local, running");
+        unhover(&mut harness);
+        hover_indicator(&mut harness, "OSC");
+        harness.get_by_label_contains("OSC-in is off:");
+        drop(taken);
+        harness.state_mut().engine.shutdown();
+        reuben_native::diagnostics::log_snapshot(&played.shutdown());
+    });
 }

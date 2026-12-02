@@ -74,6 +74,17 @@ impl Link {
         let transport = TcpTransport::resolved(&addr, DEFAULT_CONNECT_TIMEOUT)
             .unwrap_or_else(|_| TcpTransport::new(&addr, DEFAULT_CONNECT_TIMEOUT))
             .with_token(token);
+        Self::over(addr, transport, wake)
+    }
+
+    /// [`dial`](Self::dial) over `transport`, already resolved and carrying its token, so a name
+    /// lookup that blocks was paid off the UI thread.
+    pub fn over(
+        addr: impl Into<String>,
+        transport: TcpTransport,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        let addr = addr.into();
         let wake = Arc::new(wake);
         let sends = Sends::start(
             Channel::with_read_timeout(transport.clone(), SEND_READ_TIMEOUT),
