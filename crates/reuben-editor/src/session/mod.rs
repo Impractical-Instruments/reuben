@@ -307,9 +307,9 @@ impl Session {
     /// read of the tree, since an event does not say which document changed. With none, a read
     /// that came due is made.
     ///
-    /// A [`Moved`](Event::Moved) of the open instrument is followed here, as
-    /// [`follow`](Self::follow) follows a move an edit answered with: it is the same instrument at
-    /// a new path, not an open.
+    /// A [`Moved`](Event::Moved) of any document of the open instrument, the top or one the trail
+    /// passes through, is followed here, as [`follow`](Self::follow) follows a move an edit
+    /// answered with: it is the same document at a new path, not an open.
     pub fn poll(&mut self, events: &[Event], channel: &dyn Fn() -> Option<Channel>) -> Poll {
         for event in events {
             if let Event::Moved { from, to, .. } = event {
@@ -1419,6 +1419,39 @@ mod tests {
             assert_eq!(poll.opened, None, "a move is not an open");
             assert_eq!(rig.session.top(), to);
             assert_eq!(rig.session.tree().top().source, to);
+        });
+    }
+
+    #[test]
+    fn a_moved_event_for_a_viewed_child_keeps_the_trail_on_its_copy() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("moved_child", "acid-techno.json");
+            rig.session.enter("/kick_v").expect("a voicer");
+            rig.session.enter("/vca").expect("a subpatch");
+            let top = rig.top_source();
+            let voice = rig.session.trail()[0].source.clone();
+            let patch = rig.session.trail()[1].source.clone();
+            let voice_copy = "/user/kick-voice.json".to_string();
+            let patch_copy = "/user/shaped-vca.json".to_string();
+            let events = [
+                Event::Moved {
+                    from: voice,
+                    to: voice_copy.clone(),
+                    hash: String::new(),
+                },
+                Event::Moved {
+                    from: patch,
+                    to: patch_copy.clone(),
+                    hash: String::new(),
+                },
+            ];
+            // No engine to read from: only the events move the trail.
+            rig.session.poll(&events, &|| None);
+            let sources: Vec<&str> = (rig.session.trail().iter())
+                .map(|crumb| crumb.source.as_str())
+                .collect();
+            assert_eq!(sources, [voice_copy, patch_copy]);
+            assert_eq!(rig.session.top(), top, "the top did not move");
         });
     }
 

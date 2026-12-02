@@ -783,6 +783,48 @@ fn a_second_subscriber_hears_the_open_instrument_move() {
 }
 
 #[test]
+fn a_second_subscriber_hears_a_built_in_child_move_when_the_top_did_not() {
+    let dirs = Dirs::new("moved_child_event");
+    let project = dirs.0.join("proj").join("proj.json");
+    write(&project, PROJECT);
+    let s = Served::released(&dirs);
+    let child = dirs.builtin().join("voices").join("hat.json");
+    s.open(&project);
+    let events = s.state.subscribe();
+    let output = s.call(
+        "set_instrument_input",
+        json!({"source": name(&child), "address": "/gain", "input": "b", "value": 0.1}),
+    );
+    assert_eq!(output["written"], true, "{output}");
+    let copy = name(&dirs.user().join("voices").join("hat.json"));
+    let heard: Vec<Event> = events.try_iter().collect();
+    let moves: Vec<(&str, &str)> = (heard.iter())
+        .filter_map(|event| match event {
+            Event::Moved { from, to, .. } => Some((from.as_str(), to.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moves, [(name(&child).as_str(), copy.as_str())], "{heard:?}");
+}
+
+#[test]
+fn a_plain_edit_publishes_no_move() {
+    let dirs = Dirs::new("no_moved_event");
+    let s = Served::released(&dirs);
+    let mine = dirs.user().join("a.json");
+    write(&mine, A);
+    s.open(&mine);
+    let events = s.state.subscribe();
+    let output = s.call("set_instrument_name", set_name(&mine, "mine"));
+    assert_eq!(output["written"], true, "{output}");
+    let heard: Vec<Event> = events.try_iter().collect();
+    assert!(
+        !heard.iter().any(|e| matches!(e, Event::Moved { .. })),
+        "{heard:?}"
+    );
+}
+
+#[test]
 fn a_copy_that_fails_part_way_leaves_nothing_behind() {
     let dirs = Dirs::new("part_way");
     // A file where the user library's `surfaces/` would go: the map's copy cannot be written.

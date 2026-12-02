@@ -70,8 +70,8 @@ impl Moved {
     }
 
     /// `answer` with the moves in its output when the call wrote, under `moved`; a move to a
-    /// document the call created is marked `created`. When the open instrument moved,
-    /// subscribers hear it as [`Event::Moved`] to the copy, which keeps every live value.
+    /// document the call created is marked `created`. Subscribers hear each pair as an
+    /// [`Event::Moved`] to the copy, the open instrument's included, which keeps every live value.
     ///
     /// A call that wrote nothing removes every copy it made and puts the open instrument back where
     /// it was, so a refused edit leaves no copy to shadow its built-in.
@@ -99,18 +99,13 @@ impl Moved {
                             });
                     fields.insert("moved".to_string(), Value::Array(moved.collect()));
                 }
-                if let Some((Some(from), _)) = &self.previous {
-                    let to = match state.installed_source() {
-                        Ok(source) => source.clone().unwrap_or_default(),
-                        Err(poisoned) => return poisoned.into(),
-                    };
-                    if *from != to {
-                        state.events.publish(Event::Moved {
-                            from: from.clone(),
-                            to,
-                            hash: state.playing_hash(coordinator),
-                        });
-                    }
+                let hash = state.playing_hash(coordinator);
+                for (from, to) in &self.moved {
+                    state.events.publish(Event::Moved {
+                        from: from.clone(),
+                        to: to.clone(),
+                        hash: hash.clone(),
+                    });
                 }
                 Response::Called { output, summary }
             }

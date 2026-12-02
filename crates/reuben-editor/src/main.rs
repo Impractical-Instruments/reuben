@@ -544,7 +544,7 @@ impl Editor {
                 Event::Opened { name, hash } if !name.is_empty() => {
                     self.engine.note_installed(name.clone(), hash.clone());
                 }
-                Event::Moved { to, hash, .. } => {
+                Event::Moved { to, hash, .. } if to == session.top() => {
                     self.engine.note_installed(to.clone(), hash.clone());
                 }
                 _ => {}

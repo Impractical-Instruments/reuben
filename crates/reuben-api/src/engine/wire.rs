@@ -681,9 +681,11 @@ pub enum Event {
     /// [origin](crate::engine::EngineHost::document_origin) of the name it was opened by, the one
     /// spelling every client hears.
     Opened { name: String, hash: String },
-    /// The open instrument is the same one, now at `to`: an edit to a built-in at `from` landed on
-    /// its copy in the user library, which plays from then on. Not an open: every live value the
-    /// edit's [`Changed`](Self::Changed) did not list as reset is kept. `hash` is what plays.
+    /// A document of the open instrument, the top or one it reaches, is the same one, now at `to`:
+    /// an edit to a built-in at `from` landed on its copy in the user library, which plays from
+    /// then on. One event per document the edit copied. Not an open: every live value the edit's
+    /// [`Changed`](Self::Changed) did not list as reset is kept. `hash` is what the open
+    /// instrument plays, whichever document moved.
     Moved {
         from: String,
         to: String,
