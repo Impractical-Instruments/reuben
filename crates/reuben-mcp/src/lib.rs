@@ -124,7 +124,8 @@ const INSTRUCTIONS: &str = "reuben authoring sidecar. The instrument document is
      `send_live_controls` auditions a value without committing it. One sent to an interface \
      input (`/<name>/in`) lasts through edits, clamped into a new range, until an edit changes \
      its type or default or renames or removes it; one sent to a node input nothing feeds lasts \
-     while the node survives and its document value is unchanged; a batch with a message to an \
+     while the node survives and its document value is unchanged; one sent to a mixer channel \
+     slot's input moves with its slot; a batch with a message to an \
      input a wire or an interface input feeds, to an address that reaches no input, or with \
      args that don't fit is refused whole. `open_instrument` replaces them all, and nothing \
      is saved, so fold a keeper into the document with an edit. Read \

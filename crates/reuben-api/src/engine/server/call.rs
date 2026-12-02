@@ -17,7 +17,7 @@ use crate::authoring::{
     self, edit_summary, hash_instrument, CallKind, Called, Diag, EditResult, Named, Report, Scope,
 };
 use crate::resources::{Adapter, Anchored, ResolveError, Resources, SampleBuffer};
-use crate::surface::{surface_view, SurfaceKind};
+use crate::surface::{relocate, surface_view, SlotChange, SurfaceKind};
 
 use super::super::wire::{
     ChangedBy, Event, Library, LibraryEntry, LibraryOrigin, Response, SwapReport,
@@ -219,6 +219,7 @@ fn run_answer(
     };
     let reaches_surfaces = reaches_surfaces(tool);
     let writes_a_surface = writes_a_surface(state, tool, &args);
+    let slot_changes = authoring::slot_changes(tool, &args);
     match unoffered_name(state, &named, open.as_ref().filter(|_| reaches_surfaces)) {
         Ok(None) => {}
         Ok(Some(name)) => {
@@ -336,7 +337,8 @@ fn run_answer(
                             Some((kind, key.clone()))
                         })
                         .collect();
-                    let answer = edit_or_refuse(state, coordinator, output, summary, &source);
+                    let answer =
+                        edit_or_refuse(state, coordinator, output, summary, &source, &slot_changes);
                     if matches!(&answer, Response::Called { output, .. } if output["written"] == true)
                     {
                         surfaces_changed(state, &beside);
@@ -638,6 +640,7 @@ fn edit_or_refuse(
     output: Value,
     summary: String,
     source: &str,
+    slot_changes: &[SlotChange],
 ) -> Response {
     let staged = state.store.inner();
     let mut result: EditResult = match serde_json::from_value(output) {
@@ -751,10 +754,16 @@ fn edit_or_refuse(
         );
     }
 
+    // A slot edit to the open instrument moves its slots' processors, and each one's state and live
+    // values with it. A document the open one reaches plays under a prefix, so the addresses its
+    // slot edit names are not the ones that play: there, nothing is relocated.
+    let at_top = state.store.canonical(source, None) == state.store.canonical(&top, None);
+    let changes = if at_top { slot_changes } else { &[] };
     // Unreachable refusal: nothing was in flight under this same lock, and the swap was prepared
     // by this Coordinator at its own config. A panic here poisons the lock rather than answer for
     // a file that no longer matches what plays.
-    let swapped = coordinator.commit_swap(prepared);
+    let swapped =
+        coordinator.commit_swap_relocated(prepared, &|address| relocate(changes, address));
     assert!(
         swapped.report.ok,
         "commit_swap refused with no swap in flight: {:?}",
