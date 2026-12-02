@@ -32,6 +32,7 @@ mod pick;
 mod reaches_no_files;
 mod sends;
 mod session;
+mod settings;
 mod side;
 mod start;
 mod strip;
@@ -69,6 +70,7 @@ use crate::midi_map::MidiMap;
 use crate::mixer::MixerView;
 use crate::pattern::PatternPanel;
 use crate::session::{Session, Status, TrailAsk};
+use crate::settings::Settings;
 use crate::side::{Side, Tab};
 use crate::start::{Choice, Start};
 use crate::strip::Strip;
@@ -197,6 +199,7 @@ fn main() -> eframe::Result {
                 follow,
                 latest,
                 title: String::new(),
+                settings: Settings::default(),
             }))
         }),
     )
@@ -313,6 +316,7 @@ struct Editor {
     latest: Latest,
     /// The window title last sent, so one is sent only when it changes.
     title: String,
+    settings: Settings,
 }
 
 impl Editor {
@@ -916,7 +920,7 @@ impl eframe::App for Editor {
         theme::paint_paper(ui.ctx());
         self.follow_files(ui);
         self.sync_title(ui.ctx());
-        // The start screen takes over the window: only the top bar's device row stays beside it.
+        // The start screen takes over the window: only the menu bar stays beside it.
         let start_screen = self.session.is_none() || self.start.shown();
         let readings = indicators::read(&self.engine, self.session.as_ref().map(Session::status));
         let menu = menu::show(ui, self.session.as_ref().filter(|_| !start_screen), |ui| {
@@ -925,9 +929,6 @@ impl eframe::App for Editor {
         let mut leave = menu.close;
         let warn = ui.visuals().warn_fg_color;
         let mut strip = Strip::default();
-        if let Some(notice) = self.appearance.notice() {
-            strip.text(warn, notice);
-        }
         if let (Some(why), false) = (self.close_refused.clone(), start_screen) {
             let refused = &mut self.close_refused;
             strip.row(move |ui| {
@@ -948,22 +949,23 @@ impl eframe::App for Editor {
             }
         }
         strip.show(ui);
-        let local = self.engine.link().is_none();
         let in_session = self.session.is_some() && !start_screen;
-        if local || in_session {
-            egui::Panel::top("audio").show(ui, |ui| {
-                // Vertical, so the device warnings stack under the device row rather than beside
-                // it.
-                ui.vertical(|ui| {
-                    if local {
-                        self.audio.ui(ui, &mut self.engine);
-                    }
-                    if in_session && ui.button("Start screen").clicked() {
-                        leave = true;
-                    }
-                });
+        if in_session {
+            egui::Panel::top("start_screen").show(ui, |ui| {
+                if ui.button("Start screen").clicked() {
+                    leave = true;
+                }
             });
         }
+        if menu.settings || settings::shortcut(ui.ctx()) {
+            self.settings.show_window();
+        }
+        self.settings.show(
+            ui.ctx(),
+            &mut self.audio,
+            &mut self.engine,
+            &mut self.appearance,
+        );
         if leave {
             self.close();
             ui.ctx().request_repaint();
