@@ -5,8 +5,8 @@
 //!
 //! **One `unpack_op!` per module.** The macro emits this module's `OPERATORS` array, which the
 //! `unpack::*` census entry splices, so a second invocation here would define that array twice.
-//! Unpacking another product type means a new module file and a new census line — and, first,
-//! teaching the macro that type's event input form (see `unpack.rs` in `reuben-macros`).
+//! Unpacking another product type means a new module file, its `pub mod` line and a new census line — and,
+//! first, teaching the macro that type's event input form (see `unpack.rs` in `reuben-macros`).
 
 use crate::vocab::Note;
 

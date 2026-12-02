@@ -140,7 +140,7 @@ crate::operator_census! {
 /// The census's forcing function: nothing under `operators/` may define an operator the census
 /// does not account for.
 ///
-/// Folding registration into the module declaration moves it away from the definition site, so the
+/// Registering through a central census moves registration away from the definition site, so the
 /// two can drift — and the drift is **silent**. An operator missing from the census still compiles,
 /// still passes its own tests (those build the type directly through `OpDriver` and never consult
 /// the registry), and simply never appears in `describe`, the schema, or any document. Nothing else

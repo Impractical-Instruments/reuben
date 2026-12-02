@@ -3,9 +3,9 @@
 //!
 //! A new file in `operators/`, plus two sorted inserts into `operators/mod.rs`: a `pub mod` line
 //! that declares the module, and a line of the `operator_census!` block that re-exports the type
-//! and registers it. `registry.rs` is untouched. This lives as pure functions over source **text** —
-//! the binary does the filesystem I/O around them — so the sorted-insertion logic is tested
-//! directly.
+//! and registers it. `registry.rs` is untouched. This lives as pure functions over source
+//! **text** — the binary does the filesystem I/O around them — so the sorted-insertion logic is
+//! tested directly.
 
 use std::path::Path;
 use std::process::Command;
@@ -135,12 +135,17 @@ fn insert_mod_decl(src: &str, stem: &str) -> Result<String, String> {
     if run == 0 {
         return Err("no existing module declarations to sort against".into());
     }
-    let decl = format!("pub mod {stem};");
-    let members = &lines[start..start + run];
-    if members.contains(&decl.as_str()) {
+    // Compared by stem, as the census is: whole lines would order `pitch;` after `pitch2freq;`
+    // (`;` sorts above `2`), the reverse of the census's `pitch` before `pitch2freq`.
+    let stems: Vec<&str> = lines[start..start + run]
+        .iter()
+        .map(|l| l.trim_start_matches("pub mod ").trim_end_matches(';'))
+        .collect();
+    if stems.contains(&stem) {
         return Err(format!("module declaration for {stem:?} already exists"));
     }
-    let at = start + members.iter().take_while(|l| **l < decl.as_str()).count();
+    let at = start + stems.iter().take_while(|s| **s < stem).count();
+    let decl = format!("pub mod {stem};");
     lines.insert(at, &decl);
     let mut out = lines.join("\n");
     if src.ends_with('\n') {
@@ -151,8 +156,8 @@ fn insert_mod_decl(src: &str, stem: &str) -> Result<String, String> {
 
 /// The module a line of the `operator_census!` block names, or `None` for any other line — the
 /// sort key `edit_mod` inserts against. Both entry forms are keyed by their module: `abs::*,` and
-/// `chord::{Chord},`. The plain `pub mod` declarations above the block are not entries; `insert_mod_decl`
-/// places those.
+/// `chord::{Chord},`. The plain `pub mod` declarations above the block are not entries;
+/// `insert_mod_decl` places those.
 fn census_module(line: &str) -> Option<&str> {
     let (module, rest) = line.strip_suffix(',')?.split_once("::")?;
     let is_entry = rest == "*" || (rest.starts_with('{') && rest.ends_with('}'));
@@ -665,6 +670,41 @@ mod tests {
             Some(&"zzz_op"),
             "the new entry must land at the end of the run: {mods:?}"
         );
+        assert_eq!(
+            mod_decls(&out.mod_rs),
+            mods,
+            "declarations and census must list the same modules"
+        );
+    }
+
+    /// The modules the `pub mod` run under the census marker declares, in file order.
+    fn mod_decls(mod_rs: &str) -> Vec<&str> {
+        mod_rs
+            .lines()
+            .skip_while(|l| !l.starts_with(CENSUS_MODS_MARKER))
+            .skip(1)
+            .take_while(|l| l.starts_with("pub mod "))
+            .map(|l| l.trim_start_matches("pub mod ").trim_end_matches(';'))
+            .collect()
+    }
+
+    #[test]
+    fn declarations_sort_by_stem_like_the_census() {
+        // `pitch` < `pitch2freq` as stems, but `"pub mod pitch;" > "pub mod pitch2freq;"`.
+        let src = "// The census's modules\npub mod pitch2freq;\npub mod pluck;\n";
+        let out = insert_mod_decl(src, "pitch").unwrap();
+        assert_eq!(mod_decls(&out), ["pitch", "pitch2freq", "pluck"], "{out}");
+    }
+
+    #[test]
+    fn mod_decl_refuses_a_missing_marker_and_a_duplicate() {
+        let err = insert_mod_decl("pub mod a;\n", "b").unwrap_err();
+        assert!(err.contains("to place the module under"), "{err}");
+        let src = "// The census's modules\npub mod a;\npub mod c;\n";
+        let err = insert_mod_decl(src, "c").unwrap_err();
+        assert!(err.contains("already exists"), "{err}");
+        let err = insert_mod_decl("// The census's modules\n", "b").unwrap_err();
+        assert!(err.contains("no existing module declarations"), "{err}");
     }
 
     #[test]
