@@ -16,6 +16,7 @@ mod engine;
 mod feedback;
 mod follow;
 mod held_swap;
+mod indicators;
 mod ink;
 mod inspector;
 mod link;
@@ -33,6 +34,7 @@ mod sends;
 mod session;
 mod side;
 mod start;
+mod strip;
 mod surface_edit;
 #[cfg(target_os = "linux")]
 mod system_theme;
@@ -69,6 +71,7 @@ use crate::pattern::PatternPanel;
 use crate::session::{Session, Status, TrailAsk};
 use crate::side::{Side, Tab};
 use crate::start::{Choice, Start};
+use crate::strip::Strip;
 
 #[derive(Parser)]
 #[command(name = "reuben-editor", about = "Edit and play reuben instruments.")]
@@ -840,23 +843,15 @@ fn learning(learn: &MidiLearn) -> Option<Learning<'_>> {
     Some(Learning { bind, text, armed })
 }
 
-/// Draw the engine's report lines, each in the color of its level; `bounded` scrolls them past a
-/// fixed height, for the top bar.
-fn report_lines(ui: &mut egui::Ui, engine: &Engine, bounded: bool) {
-    let draw = |ui: &mut egui::Ui| {
-        for line in engine.report() {
-            let color = match line.level {
-                Level::Info => ui.visuals().text_color(),
-                Level::Warning => ui.visuals().warn_fg_color,
-                Level::Error => ui.visuals().error_fg_color,
-            };
-            ui.colored_label(color, line.to_string());
-        }
-    };
-    if bounded {
-        session::bounded(ui, engine.report().len(), draw);
-    } else {
-        draw(ui);
+/// Draw the engine's report lines, each in the color of its level.
+fn report_lines(ui: &mut egui::Ui, engine: &Engine) {
+    for line in engine.report() {
+        let color = match line.level {
+            Level::Info => ui.visuals().text_color(),
+            Level::Warning => ui.visuals().warn_fg_color,
+            Level::Error => ui.visuals().error_fg_color,
+        };
+        ui.colored_label(color, line.to_string());
     }
 }
 
@@ -923,44 +918,52 @@ impl eframe::App for Editor {
         self.sync_title(ui.ctx());
         // The start screen takes over the window: only the top bar's device row stays beside it.
         let start_screen = self.session.is_none() || self.start.shown();
-        let menu = menu::show(ui, self.session.as_ref().filter(|_| !start_screen));
+        let readings = indicators::read(&self.engine, self.session.as_ref().map(Session::status));
+        let menu = menu::show(ui, self.session.as_ref().filter(|_| !start_screen), |ui| {
+            indicators::show(ui, &readings)
+        });
         let mut leave = menu.close;
-        let mut dismiss = false;
-        egui::Panel::top("audio").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                // Vertical, so the device warnings and the session's rows stack under the device
-                // row rather than beside it.
-                ui.vertical(|ui| {
-                    match self.engine.link() {
-                        Some(link) => link::show(ui, link),
-                        None => self.audio.ui(ui, &mut self.engine),
-                    }
-                    if let Some(notice) = self.appearance.notice() {
-                        ui.colored_label(ui.visuals().warn_fg_color, notice);
-                    }
-                    if let (Some(why), false) = (&self.close_refused, start_screen) {
-                        ui.horizontal(|ui| {
-                            ui.colored_label(ui.visuals().warn_fg_color, why);
-                            if ui.button("Dismiss").clicked() {
-                                dismiss = true;
-                            }
-                        });
-                    }
-                    if dismiss {
-                        self.close_refused = None;
-                    }
-                    if let (Some(session), false) = (&mut self.session, start_screen) {
-                        session::bar(ui, session);
-                        if ui.button("Start screen").clicked() {
-                            leave = true;
-                        }
-                        feedback::show(ui, session.feedback_mut());
-                        // The start screen draws these itself, in its own panel.
-                        report_lines(ui, &self.engine, true);
+        let warn = ui.visuals().warn_fg_color;
+        let mut strip = Strip::default();
+        if let Some(notice) = self.appearance.notice() {
+            strip.text(warn, notice);
+        }
+        if let (Some(why), false) = (self.close_refused.clone(), start_screen) {
+            let refused = &mut self.close_refused;
+            strip.row(move |ui| {
+                ui.horizontal(|ui| {
+                    ui.colored_label(warn, why);
+                    if ui.button("Dismiss").clicked() {
+                        *refused = None;
                     }
                 });
             });
-        });
+        }
+        if let (Some(session), false) = (&mut self.session, start_screen) {
+            if let Some(note) = session.undo().note() {
+                strip.text(warn, note);
+            }
+            if session.feedback_mut().is_some() {
+                strip.row(|ui| feedback::show(ui, session.feedback_mut()));
+            }
+        }
+        strip.show(ui);
+        let local = self.engine.link().is_none();
+        let in_session = self.session.is_some() && !start_screen;
+        if local || in_session {
+            egui::Panel::top("audio").show(ui, |ui| {
+                // Vertical, so the device warnings stack under the device row rather than beside
+                // it.
+                ui.vertical(|ui| {
+                    if local {
+                        self.audio.ui(ui, &mut self.engine);
+                    }
+                    if in_session && ui.button("Start screen").clicked() {
+                        leave = true;
+                    }
+                });
+            });
+        }
         if leave {
             self.close();
             ui.ctx().request_repaint();
@@ -1012,7 +1015,7 @@ impl eframe::App for Editor {
         // frame paints the theme's fill instead.
         let gestures = egui::Frame::central_panel(ui.style()).show(ui, |ui| {
             if start_screen {
-                report_lines(ui, &self.engine, false);
+                report_lines(ui, &self.engine);
                 let engine = &self.engine;
                 let embedded = engine.link().is_none();
                 let chosen = (self.start).show(ui, embedded, &|| engine.channel());

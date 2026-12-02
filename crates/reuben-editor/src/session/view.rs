@@ -3,7 +3,7 @@
 use eframe::egui;
 use reuben_api::engine::Channel;
 
-use super::{Direction, Document, Listing, Session, Status};
+use super::{Direction, Document, Listing, Session};
 
 const UNDO: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Z);
@@ -14,10 +14,10 @@ const REDO: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
 const REDO_ALT: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Y);
 
-/// The most of the top bar any row of unbounded length may take, the reasons an instrument is held,
-/// the engine's report lines and an edit's feedback details, about six lines of them; the rest
-/// scroll.
-const HELD_HEIGHT: f32 = 110.0;
+/// The most of the window any list of unbounded length may take, about six lines of it, the rest
+/// scrolling: the reasons an instrument is held and the engine's other details in an indicator's
+/// tooltip and popover, and an edit's feedback details in the message strip.
+pub const HELD_HEIGHT: f32 = 110.0;
 
 /// The undo or redo the keyboard asked for this frame, unless a text field has the keyboard and
 /// its own undo is the one meant.
@@ -118,16 +118,6 @@ pub fn trail(
     asked
 }
 
-/// Draw the session's rows of the top bar: the undo note, and whether the engine plays the
-/// instrument.
-pub fn bar(ui: &mut egui::Ui, session: &Session) {
-    if let Some(note) = session.undo().note() {
-        ui.colored_label(ui.visuals().warn_fg_color, note);
-    }
-    let name = session.tree().top().name();
-    status(ui, session.status(), &name);
-}
-
 /// Draw the Edit menu's items, each showing its shortcut and enabled while there is a step to
 /// take. Returns the undo or redo clicked; with no `session` both are disabled.
 pub fn edit_menu(ui: &mut egui::Ui, session: Option<&Session>) -> Option<Direction> {
@@ -147,31 +137,11 @@ pub fn edit_menu(ui: &mut egui::Ui, session: Option<&Session>) -> Option<Directi
     asked
 }
 
-fn status(ui: &mut egui::Ui, status: &Status, name: &str) {
-    match status {
-        Status::Current => {}
-        Status::NoEngine => {
-            ui.label(format!("No engine is running; {name} is not playing."));
-        }
-        Status::Held(why) => {
-            ui.colored_label(
-                ui.visuals().error_fg_color,
-                format!("{name} does not play as it is:"),
-            );
-            // One line per fault in every file of the instrument: unbounded.
-            bounded(ui, why, |ui| {
-                for line in why {
-                    ui.colored_label(ui.visuals().error_fg_color, line);
-                }
-            });
-        }
-    }
-}
-
 /// Draw `add_contents` in a vertical scroll area of at most `HELD_HEIGHT`, for rows whose count is
-/// not bounded, in a bar that takes its height from the canvas below.
+/// not bounded, wherever the window has no height to spare: the message strip, which takes its
+/// height from the canvas below, and the tooltips and popovers over it.
 /// Salted with `salt`, so a new set opens at its first line rather than where the last was
-/// scrolled to. The minimum is set too: a row of the top bar offers one line of height, and the
+/// scrolled to. The minimum is set too: a row of a bar offers one line of height, and the
 /// area would otherwise fall back to egui's smaller default.
 pub fn bounded(
     ui: &mut egui::Ui,
@@ -227,31 +197,5 @@ mod tests {
             ctrl_z_with_focus_on(|ui| ui.text_edit_singleline(&mut String::new())),
             None
         );
-    }
-
-    #[test]
-    fn many_reasons_an_instrument_is_held_do_not_grow_the_bar_without_bound() {
-        let held = Status::Held(
-            (0..200)
-                .map(|n| format!("lib/ui.json: fault {n}"))
-                .collect(),
-        );
-        let ctx = egui::Context::default();
-        let mut height = 0.0;
-        // The top bar's nesting: a row offers its column one line of height, not the window's.
-        ctx.run_ui(egui::RawInput::default(), |ui| {
-            egui::Panel::top("bar").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        let top = ui.cursor().top();
-                        status(ui, &held, "ui");
-                        height = ui.cursor().top() - top;
-                    });
-                });
-            });
-        })
-        .drop_without_applying_deltas();
-        assert!(height > HELD_HEIGHT, "the reasons are drawn: {height}");
-        assert!(height < HELD_HEIGHT + 40.0, "200 reasons took {height}");
     }
 }
