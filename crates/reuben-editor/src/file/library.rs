@@ -1,4 +1,4 @@
-//! The instruments the start screen offers to play: what the server's `library` answers, fetched
+//! The instruments the Open dialog offers to play: what the server's `library` answers, fetched
 //! off the UI thread.
 
 use std::path::Path;

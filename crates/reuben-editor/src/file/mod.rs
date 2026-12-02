@@ -1,8 +1,10 @@
-//! The start screen: play an instrument from the server's library, create a new one, or reopen a
-//! recent one. Whichever is chosen, [`open`] has the server open it by name.
+//! What the File menu does: open an instrument from the server's library, create a new one, or
+//! reopen a recent one. Whichever is chosen, [`open`] has the server open it by name.
 
 mod library;
 mod recent;
+
+pub use self::library::stem;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -20,11 +22,11 @@ use self::recent::Recent;
 use crate::config::ConfigDir;
 use crate::edit::{self, Verb};
 use crate::engine::Engine;
-use crate::pick;
 use crate::session::{Session, Status};
+use crate::strip::Strip;
 use crate::theme;
 
-/// What the start screen says while there is no server to list the library.
+/// What the Open dialog says while there is no server to list the library.
 pub const NO_ENGINE: &str = "No engine is running, so there is no library to list.";
 
 /// How long a fetch that failed stands before an engine that answers is asked again: an attached
@@ -32,12 +34,15 @@ pub const NO_ENGINE: &str = "No engine is running, so there is no library to lis
 /// every frame.
 const REFETCH_AFTER: Duration = Duration::from_secs(1);
 
+/// How tall the Open dialog's list may grow before it scrolls, in points: about ten instruments.
+const LIST_HEIGHT: f32 = 400.0;
+
 /// What the undo history says after a restart dropped it.
 pub const RESTARTED: &str = "Undo history cleared: the engine restarted.";
 
 /// Have `engine`'s server open the instrument it names `name`, unloading whatever played, and open
 /// a session on its tree. A document that does not load still opens, playing nothing until it
-/// does. `Err` says, for the start screen, why nothing was opened: no engine runs, the server
+/// does. `Err` says, why nothing was opened: no engine runs, the server
 /// does not offer `name`, or it held or refused the open.
 ///
 /// `wake` is called from another thread whenever the session has news off the UI thread.
@@ -77,7 +82,7 @@ pub fn open(
 }
 
 /// Have `engine`'s server close `name`, the instrument it has open, so it plays nothing and the
-/// engine keeps running. `Err` says, for the start screen, why it was not closed: no engine runs,
+/// engine keeps running. `Err` says, why it was not closed: no engine runs,
 /// or the server could not install the silence.
 pub fn close(name: &str, engine: &Engine) -> Result<(), String> {
     let Some(channel) = engine.channel() else {
@@ -198,7 +203,7 @@ fn made(verb: Verb, channel: &dyn Fn() -> Option<Channel>) -> Result<(), String>
 
 /// The source and instrument name a new instrument typed as `typed` gets in `dir`, one of the
 /// server's `Library::dirs`: `<dir>/<typed>.json`, named `typed`. `None` for a name that would
-/// reach outside `dir`, so the start screen cannot make one the server does not offer.
+/// reach outside `dir`, so no dialog can make one the server does not offer.
 pub fn new_source(dir: &str, typed: &str) -> Option<(String, String)> {
     let typed = typed.trim();
     let name = typed.strip_suffix(".json").unwrap_or(typed);
@@ -210,17 +215,26 @@ pub fn new_source(dir: &str, typed: &str) -> Option<(String, String)> {
     Some((source.display().to_string(), name.to_string()))
 }
 
-/// What the user chose on the start screen.
+/// What the File menu or one of its dialogs chose to open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
     /// Open the instrument the server names this.
     Open(String),
-    /// Open the file the "Open file…" dialog picked, once its directory is offered.
+    /// Open the file the "Open File…" dialog picked, once its directory is offered.
     OpenFile(PathBuf),
 }
 
-pub struct Start {
-    /// Fetched each time the screen is shown, not at launch, so an instrument named on the command
+/// A dialog the File menu opens, drawn over the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dialog {
+    NewInstrument,
+    NewMixer,
+    Open,
+}
+
+/// What the File menu opens and makes: the server's library, the recent list, and the dialogs.
+pub struct Files {
+    /// Fetched while the File menu or a dialog is showing, so an instrument named on the command
     /// line does not wait on the server reading the whole library.
     library: Option<Result<Library, String>>,
     fetching: Option<Receiver<Result<Library, String>>>,
@@ -228,19 +242,23 @@ pub struct Start {
     offered: Option<Result<Vec<String>, String>>,
     listing: Option<Receiver<Result<Vec<String>, String>>>,
     recent: Recent,
+    /// Why the last open or create was refused, for the message strip until it is dismissed.
     error: Option<String>,
-    /// Drawn in place of the open instrument.
-    shown: bool,
-    /// Whether an engine answered when the screen was last drawn: with none, nothing is fetched.
+    dialog: Option<Dialog>,
+    /// Whether the File menu was drawn this frame.
+    menu_drawn: bool,
+    /// Whether an engine answered when the fetch was last made: with none, nothing is fetched.
     engine: bool,
     /// When the last fetch that failed answered; see [`REFETCH_AFTER`].
     failed_at: Option<Instant>,
-    /// The new instrument's name as typed, and which of the library's dirs it goes in.
+    /// The new document's name as typed, and which of the library's dirs it goes in.
     new_name: String,
     new_dir: usize,
+    /// What is typed into the Open dialog's filter.
+    filter: String,
 }
 
-impl Start {
+impl Files {
     pub fn new(dir: ConfigDir) -> Self {
         Self {
             library: None,
@@ -249,11 +267,13 @@ impl Start {
             listing: None,
             recent: Recent::load(dir),
             error: None,
-            shown: false,
+            dialog: None,
+            menu_drawn: false,
             engine: false,
             failed_at: None,
             new_name: String::new(),
             new_dir: 0,
+            filter: String::new(),
         }
     }
 
@@ -261,30 +281,74 @@ impl Start {
     pub fn opened(&mut self, name: &str) {
         self.recent.opened(name);
         self.error = None;
-        self.shown = false;
     }
 
-    /// Show the start screen saying why an instrument was not opened.
+    /// Say, in the message strip, why an instrument was not opened.
     pub fn refused(&mut self, why: String) {
         self.error = Some(why);
-        self.show_again();
     }
 
-    pub fn shown(&self) -> bool {
-        self.shown
+    /// Open `dialog` over the window.
+    pub fn ask(&mut self, dialog: Dialog) {
+        self.dialog = Some(dialog);
+        self.filter.clear();
     }
 
-    /// Draw the start screen on the next frame, with the library fetched again.
-    pub fn show_again(&mut self) {
-        self.shown = true;
-        self.library = None;
-        self.fetching = None;
-        self.offered = None;
-        self.listing = None;
-        self.failed_at = None;
+    /// Add what this has to say to `strip`: why the last open was refused, and a recent list that
+    /// was not saved.
+    pub fn say<'a>(&'a mut self, strip: &mut Strip<'a>, warn: egui::Color32, error: egui::Color32) {
+        if let Some(warning) = self.recent.warning.clone() {
+            strip.text(warn, warning);
+        }
+        if let Some(why) = self.error.clone() {
+            let dismissed = &mut self.error;
+            strip.row(move |ui| {
+                // The button leads: a refusal names whole paths, and would push it off the window.
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Dismiss").clicked() {
+                        *dismissed = None;
+                    }
+                    ui.colored_label(error, why);
+                });
+            });
+        }
     }
 
-    /// Take in what the server answered, and ask it whatever is not known yet.
+    /// The recent names, most recent first, each with what choosing it does; see [`Recent::rows`].
+    /// Called by the File menu, which is how this learns it is showing.
+    pub fn recent_rows(&mut self, embedded: bool) -> Vec<(String, Option<Choice>)> {
+        self.menu_drawn = true;
+        let offered = match &self.offered {
+            Some(Ok(offered)) => Some(offered.as_slice()),
+            _ => None,
+        };
+        (self.recent.rows(offered, embedded).into_iter())
+            .map(|(name, choice)| (name.to_string(), choice))
+            .collect()
+    }
+
+    /// The first of the library's directories, where the OS file dialog starts.
+    pub fn first_dir(&self) -> Option<PathBuf> {
+        let library = self.library.as_ref()?.as_ref().ok()?;
+        library.dirs.first().map(PathBuf::from)
+    }
+
+    /// Take in what the server answered while the File menu or a dialog shows, and ask it whatever
+    /// is not known yet. Once neither shows, what was learned is dropped, so the next showing asks
+    /// again. Called every frame, after the menu is drawn.
+    pub fn tick(&mut self, channel: &dyn Fn() -> Option<Channel>, ctx: &egui::Context) {
+        let wanted = std::mem::take(&mut self.menu_drawn) || self.dialog.is_some();
+        if wanted {
+            self.fetch(channel, ctx);
+        } else {
+            self.library = None;
+            self.fetching = None;
+            self.offered = None;
+            self.listing = None;
+            self.failed_at = None;
+        }
+    }
+
     fn fetch(&mut self, channel: &dyn Fn() -> Option<Channel>, ctx: &egui::Context) {
         self.engine = channel().is_some();
         if let Some(answer) = self.fetching.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -327,50 +391,43 @@ impl Start {
         }
     }
 
-    /// Draw the start screen into `ui`. Returns what the user chose to open. `embedded` is whether
-    /// the engine is the editor's own, the only one "Open file…" can offer a directory to.
+    /// Draw the open dialog, if there is one, over the window. Returns what it chose to open.
     /// `channel` reaches the server.
     pub fn show(
         &mut self,
-        ui: &mut egui::Ui,
-        embedded: bool,
+        ctx: &egui::Context,
         channel: &dyn Fn() -> Option<Channel>,
     ) -> Option<Choice> {
-        self.fetch(channel, ui.ctx());
+        let dialog = self.dialog?;
         let mut chosen = None;
-        egui::ScrollArea::vertical()
-            .auto_shrink(false)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    crate::theme::logo(ui, 64.0);
-                    ui.heading("reuben-editor");
-                });
-                ui.label("Choose an instrument to play, or make a new one.");
-                ui.add_space(8.0);
-                self.new_ui(ui, channel, &mut chosen);
-                if embedded && ui.button("Open file…").clicked() {
-                    let dir = (self.library.as_ref())
-                        .and_then(|library| library.as_ref().ok())
-                        .and_then(|library| library.dirs.first())
-                        .map(PathBuf::from);
-                    chosen = pick::instrument_to_open(dir.as_deref()).map(Choice::OpenFile);
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::new("file_dialog")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            match dialog {
+                Dialog::Open => {
+                    theme::section(ui, "Open");
+                    self.open_ui(ui, &mut chosen);
                 }
-                if let Some(e) = &self.error {
-                    ui.colored_label(ui.visuals().error_fg_color, e);
+                Dialog::NewInstrument | Dialog::NewMixer => {
+                    let mixer = dialog == Dialog::NewMixer;
+                    theme::section(ui, if mixer { "New mixer" } else { "New instrument" });
+                    self.new_ui(ui, mixer, channel, &mut chosen);
                 }
-                ui.add_space(8.0);
-                ui.columns(2, |columns| {
-                    self.library_ui(&mut columns[0], &mut chosen);
-                    self.recent_ui(&mut columns[1], embedded, &mut chosen);
-                });
-            });
+            }
+            ui.add_space(4.0);
+            close = ui.button("Cancel").clicked();
+        });
+        if modal.should_close() || close || chosen.is_some() || self.dialog != Some(dialog) {
+            self.dialog = None;
+        }
         chosen
     }
 
-    /// A name field and the directories the server lets a new instrument be made in.
+    /// A name field and the directories the server lets a new document be made in.
     fn new_ui(
         &mut self,
         ui: &mut egui::Ui,
+        mixer: bool,
         channel: &dyn Fn() -> Option<Channel>,
         chosen: &mut Option<Choice>,
     ) {
@@ -378,53 +435,63 @@ impl Start {
             Some(Ok(library)) => library.dirs.clone(),
             _ => Vec::new(),
         };
-        ui.horizontal(|ui| {
-            ui.label("New instrument");
-            theme::field(ui, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.new_name)
-                        .hint_text("name")
-                        .desired_width(160.0),
-                )
-            });
-            if self.new_dir >= dirs.len() {
-                self.new_dir = 0;
-            }
-            egui::ComboBox::from_id_salt("new_instrument_dir")
-                .selected_text(dirs.get(self.new_dir).map(String::as_str).unwrap_or("…"))
-                .show_ui(ui, |ui| {
-                    for (i, dir) in dirs.iter().enumerate() {
-                        ui.selectable_value(&mut self.new_dir, i, dir);
-                    }
+        if self.new_dir >= dirs.len() {
+            self.new_dir = 0;
+        }
+        let entered = ui
+            .horizontal(|ui| {
+                let field = theme::field(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_name)
+                            .hint_text("name")
+                            .desired_width(160.0),
+                    )
                 });
-            let named = (dirs.get(self.new_dir)).and_then(|dir| new_source(dir, &self.new_name));
-            let create_one = ui
-                .add_enabled(named.is_some(), egui::Button::new("Create"))
-                .clicked();
-            let mixer = ui
-                .add_enabled(named.is_some(), egui::Button::new("New mixer"))
-                .on_hover_text(
-                    "Create an empty mixer in its place: channel strips, each routed to main.",
-                )
-                .clicked();
-            if let (true, Some((source, name))) = (create_one || mixer, named) {
-                let made = match mixer {
-                    true => create_mixer(&source, &name, channel),
-                    false => create(&source, &name, channel),
-                };
-                match made {
-                    Ok(()) => {
-                        self.new_name.clear();
-                        *chosen = Some(Choice::Open(source));
-                    }
-                    Err(e) => self.error = Some(format!("{source}: {e}")),
+                if !field.has_focus() && self.new_name.is_empty() {
+                    field.request_focus();
                 }
+                egui::ComboBox::from_id_salt("new_document_dir")
+                    .selected_text(dirs.get(self.new_dir).map(String::as_str).unwrap_or("…"))
+                    .show_ui(ui, |ui| {
+                        for (i, dir) in dirs.iter().enumerate() {
+                            ui.selectable_value(&mut self.new_dir, i, dir);
+                        }
+                    });
+                field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+            })
+            .inner;
+        let named = (dirs.get(self.new_dir)).and_then(|dir| new_source(dir, &self.new_name));
+        if !self.engine {
+            ui.weak(NO_ENGINE);
+        }
+        let create_it = ui
+            .add_enabled(named.is_some(), egui::Button::new("Create"))
+            .clicked();
+        let (true, Some((source, name))) = (create_it || (entered && named.is_some()), named)
+        else {
+            return;
+        };
+        let made = match mixer {
+            true => create_mixer(&source, &name, channel),
+            false => create(&source, &name, channel),
+        };
+        match made {
+            Ok(()) => {
+                self.new_name.clear();
+                *chosen = Some(Choice::Open(source));
             }
-        });
+            Err(e) => {
+                self.error = Some(format!("{source}: {e}"));
+                self.dialog = None;
+            }
+        }
     }
 
-    fn library_ui(&mut self, ui: &mut egui::Ui, chosen: &mut Option<Choice>) {
-        crate::theme::section(ui, "Library");
+    /// The library's instruments, filtered by what is typed above them.
+    fn open_ui(&mut self, ui: &mut egui::Ui, chosen: &mut Option<Choice>) {
+        theme::field(ui, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("filter"))
+        });
         let library = match &self.library {
             Some(Ok(library)) => library,
             Some(Err(e)) => {
@@ -443,46 +510,30 @@ impl Start {
         if library.instruments.is_empty() {
             ui.weak("The server offers no instruments.");
         }
-        for entry in library.instruments.iter().map(Entry::from) {
-            ui.add_space(4.0);
-            let button = crate::theme::choice(ui, entry.error.is_none(), &entry.label());
-            let about = |ui: &mut egui::Ui| {
-                if let Some(e) = &entry.error {
-                    ui.colored_label(ui.visuals().error_fg_color, e);
+        let filter = self.filter.trim().to_lowercase();
+        egui::ScrollArea::vertical()
+            .max_height(LIST_HEIGHT)
+            .show(ui, |ui| {
+                for entry in library.instruments.iter().map(Entry::from) {
+                    if !entry.label().to_lowercase().contains(&filter) {
+                        continue;
+                    }
+                    let button = theme::choice(ui, entry.error.is_none(), &entry.label());
+                    let about = |ui: &mut egui::Ui| {
+                        if let Some(e) = &entry.error {
+                            ui.colored_label(ui.visuals().error_fg_color, e);
+                        }
+                        if let Some(description) = &entry.description {
+                            ui.label(description);
+                        }
+                        ui.weak(entry.name.as_str());
+                    };
+                    let button = button.on_hover_ui(about).on_disabled_hover_ui(about);
+                    if button.clicked() {
+                        *chosen = Some(Choice::Open(entry.name.clone()));
+                    }
                 }
-                if let Some(description) = &entry.description {
-                    ui.label(description);
-                }
-                ui.weak(entry.name.as_str());
-            };
-            let button = button.on_hover_ui(about).on_disabled_hover_ui(about);
-            if button.clicked() {
-                *chosen = Some(Choice::Open(entry.name.clone()));
-            }
-        }
-    }
-
-    fn recent_ui(&mut self, ui: &mut egui::Ui, embedded: bool, chosen: &mut Option<Choice>) {
-        crate::theme::section(ui, "Recent");
-        if let Some(warning) = &self.recent.warning {
-            ui.colored_label(ui.visuals().warn_fg_color, warning);
-        }
-        if self.recent.names().is_empty() {
-            ui.weak("Nothing opened yet.");
-        }
-        let offered = match &self.offered {
-            Some(Ok(offered)) => Some(offered.as_slice()),
-            _ => None,
-        };
-        for (name, choice) in self.recent.rows(offered, embedded) {
-            ui.add_space(4.0);
-            let button = crate::theme::choice(ui, choice.is_some(), &library::stem(name))
-                .on_hover_text(name)
-                .on_disabled_hover_text(format!("the engine does not offer {name}"));
-            if button.clicked() {
-                *chosen = choice;
-            }
-        }
+            });
     }
 }
 
@@ -574,9 +625,8 @@ mod tests {
     }
 
     #[test]
-    fn a_name_the_server_does_not_offer_is_refused_on_the_start_screen() {
+    fn a_name_the_server_does_not_offer_is_refused() {
         within(HANG_SECS, || {
-            let temp = TempConfig::new();
             let scratch = Scratch::new("start_not_offered");
             let lib = scratch.library();
             let elsewhere = scratch.path("elsewhere");
@@ -596,10 +646,6 @@ mod tests {
                 "what played plays on"
             );
 
-            let mut start = Start::new(temp.dir());
-            start.refused(why.clone());
-            assert!(start.shown());
-            assert_eq!(start.error, Some(why));
             engine.shutdown();
         });
     }
@@ -1065,11 +1111,11 @@ mod tests {
             let temp = TempConfig::new();
             let scratch = Scratch::new("start_recent");
             let lib = scratch.library();
-            let mut start = Start::new(temp.dir());
-            start.opened(&name(&lib.join("default.json")));
+            let mut files = Files::new(temp.dir());
+            files.opened(&name(&lib.join("default.json")));
 
-            let start = Start::new(temp.dir());
-            let recent = start.recent.names()[0].clone();
+            let files = Files::new(temp.dir());
+            let recent = files.recent.names()[0].clone();
             let mut engine = launched(&lib);
             let session = open(&recent, &engine, || {}).expect("opened");
             assert_eq!(session.status(), &Status::Current);
@@ -1152,7 +1198,7 @@ mod tests {
         });
     }
 
-    /// An attached editor started before the engine: the first fetch fails, and the screen asks
+    /// An attached editor started before the engine: the first fetch fails, and the menu asks
     /// again once an engine answers, though not more than once per [`REFETCH_AFTER`].
     #[test]
     fn a_failed_fetch_is_asked_again_once_an_engine_answers() {
@@ -1161,7 +1207,7 @@ mod tests {
             let scratch = Scratch::new("start_refetch");
             let lib = scratch.library();
             let ctx = egui::Context::default();
-            let mut start = Start::new(temp.dir());
+            let mut files = Files::new(temp.dir());
             let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = gone.local_addr().unwrap().to_string();
             drop(gone);
@@ -1172,20 +1218,20 @@ mod tests {
                 )))
             };
             let deadline = Instant::now() + Duration::from_secs(HANG_SECS);
-            while !matches!(start.library, Some(Err(_))) || !matches!(start.offered, Some(Err(_))) {
+            while !matches!(files.library, Some(Err(_))) || !matches!(files.offered, Some(Err(_))) {
                 assert!(Instant::now() < deadline, "the fetch never failed");
-                start.fetch(&dead, &ctx);
+                files.fetch(&dead, &ctx);
                 std::thread::sleep(Duration::from_millis(5));
             }
 
             let mut engine = launched(&lib);
             let live = || engine.channel();
-            start.fetch(&live, &ctx);
-            assert!(matches!(start.library, Some(Err(_))), "asked again at once");
-            start.failed_at = start.failed_at.map(|at| at - REFETCH_AFTER);
-            while !matches!(start.library, Some(Ok(_))) || !matches!(start.offered, Some(Ok(_))) {
+            files.fetch(&live, &ctx);
+            assert!(matches!(files.library, Some(Err(_))), "asked again at once");
+            files.failed_at = files.failed_at.map(|at| at - REFETCH_AFTER);
+            while !matches!(files.library, Some(Ok(_))) || !matches!(files.offered, Some(Ok(_))) {
                 assert!(Instant::now() < deadline, "never fetched again");
-                start.fetch(&live, &ctx);
+                files.fetch(&live, &ctx);
                 std::thread::sleep(Duration::from_millis(5));
             }
             engine.shutdown();

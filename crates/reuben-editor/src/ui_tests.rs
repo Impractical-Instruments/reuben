@@ -77,8 +77,8 @@ fn editor_with(
     let mut canvas = Canvas::empty();
     let mut inspector = Inspector::default();
     view(&mut canvas, &mut inspector, &session);
-    let mut start = Start::new(config.dir());
-    start.opened(&top.display().to_string());
+    let mut files = Files::new(config.dir());
+    files.opened(&top.display().to_string());
     let (follow, latest) = follower(engine.channel(), || {});
     let controls = Controls::open(Some(&top.display().to_string()), &|| engine.channel());
     let midi_map = MidiMap::open(Some(&top.display().to_string()), &|| engine.channel());
@@ -95,7 +95,7 @@ fn editor_with(
         canvas,
         inspector,
         session: Some(session),
-        start,
+        files,
         close_refused: None,
         held: HeldSwaps::new(|| {}),
         learn: MidiLearn::new(|| {}),
@@ -419,6 +419,13 @@ fn open_menu(harness: &mut Harness<'_, Editor>, title: &str) {
     harness.run_steps(2);
 }
 
+/// File › Close, then the frames the close takes to show.
+fn file_close(harness: &mut Harness<'_, Editor>) {
+    open_menu(harness, "File");
+    harness.get_by_label("Close").click();
+    harness.run_steps(4);
+}
+
 #[test]
 fn the_bar_draws_no_undo_buttons_of_its_own() {
     let scratch = Scratch::new("ui_top_bar_no_buttons");
@@ -630,6 +637,188 @@ fn the_help_menu_holds_the_repo_link() {
     assert!(opened);
 }
 
+/// Step frames until `done` holds of the harness, failing after five seconds.
+fn wait_for(
+    harness: &mut Harness<'_, Editor>,
+    what: &str,
+    done: impl Fn(&Harness<'_, Editor>) -> bool,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !done(harness) {
+        assert!(std::time::Instant::now() < deadline, "never {what}");
+        harness.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Whether the menu item or button whose label holds `label` is drawn and greyed.
+fn greyed(harness: &Harness<'_, Editor>, label: &str) -> bool {
+    use egui_kittest::kittest::NodeT;
+    harness
+        .get_by_label_contains(label)
+        .accesskit_node()
+        .is_disabled()
+}
+
+/// An editor on an embedded engine with `top` closed, so nothing is open.
+fn emptied(top: &Path, config: &TempConfig) -> Harness<'static, Editor> {
+    let mut harness = harness(editor(top, config));
+    file_close(&mut harness);
+    harness.get_by_label(EMPTY_WINDOW);
+    harness
+}
+
+#[test]
+fn file_open_lists_the_library_and_opens_the_one_clicked() {
+    let scratch = Scratch::new("ui_file_open");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = emptied(&top, &config);
+
+    open_menu(&mut harness, "File");
+    harness.get_by_label("Open…").click();
+    wait_for(&mut harness, "listed the library", |h| {
+        h.query_by_label("ui").is_some()
+    });
+    harness.run_steps(3);
+    harness.get_by_label("ui").click();
+    harness.run_steps(4);
+
+    let session = harness.state().session.as_ref().expect("a session");
+    assert!(session.top().ends_with("ui.json"), "{}", session.top());
+    assert!(harness.query_by_label(EMPTY_WINDOW).is_none());
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn file_open_filters_what_the_library_lists() {
+    use egui::accesskit::Role;
+
+    let scratch = Scratch::new("ui_file_open_filter");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = emptied(&top, &config);
+
+    open_menu(&mut harness, "File");
+    harness.get_by_label("Open…").click();
+    wait_for(&mut harness, "listed the library", |h| {
+        h.query_by_label("ui").is_some()
+    });
+    harness.get_by_role(Role::TextInput).focus();
+    harness.run_steps(2);
+    harness
+        .get_by_role(Role::TextInput)
+        .type_text("zzz-no-such");
+    harness.run_steps(2);
+    assert!(harness.query_by_label("ui").is_none());
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn file_new_instrument_makes_one_by_the_typed_name_and_opens_it() {
+    use egui::accesskit::Role;
+
+    let scratch = Scratch::new("ui_file_new_instrument");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = emptied(&top, &config);
+
+    open_menu(&mut harness, "File");
+    harness.get_by_label("New Instrument…").click();
+    harness.run_steps(2);
+    harness.get_by_role(Role::TextInput).focus();
+    harness.run_steps(2);
+    harness.get_by_role(Role::TextInput).type_text("fresh");
+    wait_for(&mut harness, "read the library", |h| !greyed(h, "Create"));
+    harness.run_steps(3);
+    harness.get_by_label("Create").click();
+    harness.run_steps(4);
+
+    let session = harness.state().session.as_ref().expect("a session");
+    assert!(session.top().ends_with("fresh.json"), "{}", session.top());
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_create_the_server_refuses_is_said_in_the_strip_and_can_be_dismissed() {
+    use egui::accesskit::Role;
+
+    let scratch = Scratch::new("ui_file_new_refused");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = emptied(&top, &config);
+
+    open_menu(&mut harness, "File");
+    harness.get_by_label("New Instrument…").click();
+    harness.run_steps(2);
+    harness.get_by_role(Role::TextInput).focus();
+    harness.run_steps(2);
+    // `ui.json` is there already, so the server refuses to write over it.
+    harness.get_by_role(Role::TextInput).type_text("ui");
+    wait_for(&mut harness, "read the library", |h| !greyed(h, "Create"));
+    harness.run_steps(3);
+    harness.get_by_label("Create").click();
+    harness.run_steps(4);
+
+    harness.get_by_label_contains("ui.json");
+    assert!(harness.state().session.is_none());
+    harness.run_steps(3);
+    harness.get_by_label("Dismiss").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Dismiss").is_none());
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn file_open_recent_is_greyed_with_nothing_recent() {
+    let scratch = Scratch::new("ui_file_recent_none");
+    let top = instrument(&scratch);
+    let mut harness = emptied(&top, &TempConfig::new());
+
+    // Nothing was recorded in another config directory.
+    harness.state_mut().files = Files::new(TempConfig::new().dir());
+    open_menu(&mut harness, "File");
+    harness.run_steps(2);
+    assert!(greyed(&harness, "Open Recent"));
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn file_open_recent_reopens_the_last_instrument() {
+    let scratch = Scratch::new("ui_file_recent");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = emptied(&top, &config);
+
+    open_menu(&mut harness, "File");
+    wait_for(&mut harness, "offered the recent instrument", |h| {
+        !greyed(h, "Open Recent")
+    });
+    harness.get_by_label_contains("Open Recent").click();
+    harness.run_steps(3);
+    harness.get_by_label("ui").click();
+    harness.run_steps(4);
+
+    let session = harness.state().session.as_ref().expect("a session");
+    assert!(session.top().ends_with("ui.json"), "{}", session.top());
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn file_open_file_is_offered_to_an_embedded_engine_and_greyed_when_attached() {
+    let scratch = Scratch::new("ui_file_open_file");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut embedded = harness(editor(&top, &config));
+    open_menu(&mut embedded, "File");
+    assert!(!greyed(&embedded, "Open File…"));
+    embedded.state_mut().engine.shutdown();
+
+    let mut attached = harness(attached("127.0.0.1:1".to_string(), &config, None));
+    open_menu(&mut attached, "File");
+    assert!(greyed(&attached, "Open File…"));
+}
+
 #[test]
 fn file_close_closes_the_session() {
     let scratch = Scratch::new("ui_file_close");
@@ -778,7 +967,7 @@ fn attached_with(
         canvas: Canvas::empty(),
         inspector: Inspector::default(),
         session,
-        start: Start::new(config.dir()),
+        files: Files::new(config.dir()),
         close_refused: None,
         held: HeldSwaps::new(|| {}),
         learn: MidiLearn::new(|| {}),
@@ -1452,7 +1641,7 @@ fn an_attached_edit_keeps_its_level_once_its_swap_lands() {
         let session = Session::open(&top.display().to_string(), &|| editor.engine.channel());
         view(&mut editor.canvas, &mut editor.inspector, &session);
         editor.session = Some(session);
-        editor.start.opened(&top.display().to_string());
+        editor.files.opened(&top.display().to_string());
         let mut harness = harness(editor);
         until_osc_level(&mut harness);
 
@@ -1678,15 +1867,18 @@ fn an_edit_by_another_client_that_copies_the_open_built_in_is_followed() {
 }
 
 #[test]
-fn with_no_engine_the_start_screen_says_so_rather_than_reading() {
-    let scratch = Scratch::new("ui_start_no_engine");
+fn with_no_engine_the_open_dialog_says_so_rather_than_reading() {
+    let scratch = Scratch::new("ui_open_no_engine");
     let config = TempConfig::new();
     let top = instrument(&scratch);
     let mut editor = editor(&top, &config);
     editor.engine = Engine::not_started("io-map does-not-exist.json: no such file");
     editor.session = None;
-    let harness = harness(editor);
-    harness.get_by_label(start::NO_ENGINE);
+    let mut harness = harness(editor);
+    open_menu(&mut harness, "File");
+    harness.get_by_label("Open…").click();
+    harness.run_steps(2);
+    harness.get_by_label(file::NO_ENGINE);
     assert!(harness.query_by_label("Reading the library…").is_none());
 }
 
@@ -2394,8 +2586,8 @@ fn a_refused_line_is_marked_and_the_mark_clears_when_the_line_is_edited() {
 }
 
 #[test]
-fn the_pattern_panel_is_not_offered_on_the_start_screen() {
-    let scratch = Scratch::new("ui_pattern_start_screen");
+fn the_pattern_panel_is_not_offered_with_nothing_open() {
+    let scratch = Scratch::new("ui_pattern_empty_window");
     let config = TempConfig::new();
     let top = instrument(&scratch);
     let mut harness = harness(editor(&top, &config));
@@ -2403,15 +2595,14 @@ fn the_pattern_panel_is_not_offered_on_the_start_screen() {
     harness.run_steps(2);
     assert!(harness.query_by_label("PATTERN FILE").is_some());
 
-    harness.state_mut().start.show_again();
-    harness.run_steps(2);
+    file_close(&mut harness);
     assert!(harness.query_by_label("PATTERN FILE").is_none());
     assert!(harness.query_by_label("Pattern").is_none());
     assert!(harness.query_by_label("Open…").is_none());
 }
 
 #[test]
-fn the_start_screen_button_and_the_session_feedback_are_in_the_top_bar() {
+fn the_session_feedback_is_in_the_top_bar() {
     let scratch = Scratch::new("ui_global_top_bar");
     let config = TempConfig::new();
     let top = instrument(&scratch);
@@ -2423,11 +2614,6 @@ fn the_start_screen_button_and_the_session_feedback_are_in_the_top_bar() {
     let harness = harness(editor);
 
     let canvas = harness.get_by_label("Add node").rect().top();
-    let rect = harness.get_by_label("Start screen").rect();
-    assert!(
-        rect.bottom() <= canvas,
-        "\"Start screen\" at {rect:?} is below y = {canvas}"
-    );
     let banner = harness.get_by_label_contains("did not land").rect();
     assert!(
         banner.bottom() <= canvas,
@@ -2465,35 +2651,30 @@ fn many_rejection_details_do_not_grow_the_top_bar_without_bound() {
     );
 }
 
-/// The labels of everything the instrument view draws around the start screen's own widgets.
-const AROUND: [&str; 6] = [
-    "Inspector",
-    "Pattern",
-    "MIDI map",
-    "CONTROLS",
-    "Undo",
-    "Start screen",
-];
+/// The labels of everything the instrument view draws around the canvas.
+const AROUND: [&str; 5] = ["Inspector", "Pattern", "MIDI map", "CONTROLS", "Undo"];
 
-/// Assert that none of the instrument view's panels, tabs or rows is drawn.
-fn assert_taken_over(harness: &Harness<'_, Editor>) {
+/// Assert that none of the instrument view's panels, tabs or rows is drawn, and that the window
+/// holds its one quiet line.
+fn assert_empty_window(harness: &Harness<'_, Editor>) {
     for label in AROUND {
         assert!(
             harness.query_by_label_contains(label).is_none(),
-            "{label:?} is drawn on the start screen"
+            "{label:?} is drawn in the empty window"
         );
     }
     assert!(harness.query_by_label_contains("Meters:").is_none());
     assert!(harness.query_by_label("PATTERN FILE").is_none());
-    harness.get_by_label("Choose an instrument to play, or make a new one.");
+    assert!(harness.query_by_label_contains("Start screen").is_none());
+    harness.get_by_label(EMPTY_WINDOW);
 }
 
 #[test]
-fn with_no_instrument_the_start_screen_takes_over_the_whole_window() {
+fn with_no_instrument_the_window_is_empty_but_for_its_one_line() {
     let config = TempConfig::new();
     // Nothing listens there: no engine, no session, and the controls panel never loaded.
     let harness = harness(attached("127.0.0.1:1".to_string(), &config, None));
-    assert_taken_over(&harness);
+    assert_empty_window(&harness);
     // The top bar's engine-link row stays.
     assert!(harness
         .query_all_by_label_contains("engine on 127.0.0.1:1")
@@ -2502,7 +2683,7 @@ fn with_no_instrument_the_start_screen_takes_over_the_whole_window() {
 }
 
 #[test]
-fn the_start_screen_reached_from_an_open_instrument_takes_over_the_whole_window() {
+fn closing_an_open_instrument_empties_the_whole_window() {
     let scratch = Scratch::new("ui_takeover_from_open");
     let config = TempConfig::new();
     let top = instrument(&scratch);
@@ -2511,15 +2692,15 @@ fn the_start_screen_reached_from_an_open_instrument_takes_over_the_whole_window(
     harness.run_steps(2);
     assert!(harness.query_by_label("PATTERN FILE").is_some());
     assert!(harness.query_by_label_contains("Meters:").is_some());
+    assert!(harness.query_by_label(EMPTY_WINDOW).is_none());
 
-    harness.get_by_label("Start screen").click();
-    harness.run_steps(4);
-    assert_taken_over(&harness);
+    file_close(&mut harness);
+    assert_empty_window(&harness);
     harness.state_mut().engine.shutdown();
 }
 
 #[test]
-fn an_engine_that_failed_to_start_shows_its_error_on_the_start_screen() {
+fn an_engine_that_failed_to_start_shows_its_error_in_the_empty_window() {
     let scratch = Scratch::new("ui_takeover_engine_error");
     let config = TempConfig::new();
     let top = instrument(&scratch);
@@ -3389,10 +3570,10 @@ fn plays(channel: &reuben_api::engine::Channel) -> (Option<String>, String) {
 }
 
 #[test]
-fn the_start_screen_closes_the_instrument_on_the_embedded_engine() {
+fn file_close_closes_the_instrument_on_the_embedded_engine() {
     use reuben_native::test_support::within;
 
-    let scratch = Scratch::new("ui_start_closes_embedded");
+    let scratch = Scratch::new("ui_file_close_embedded");
     let config = TempConfig::new();
     let top = instrument(&scratch);
     within(crate::engine::test_support::HANG_SECS, move || {
@@ -3400,13 +3581,12 @@ fn the_start_screen_closes_the_instrument_on_the_embedded_engine() {
         let channel = harness.state().engine.channel().expect("the engine runs");
         assert_eq!(plays(&channel).0, Some(top.display().to_string()));
 
-        harness.get_by_label("Start screen").click();
-        harness.run_steps(4);
+        file_close(&mut harness);
 
         assert_eq!(plays(&channel), (None, String::new()));
         let editor = harness.state();
         assert!(editor.session.is_none());
-        assert!(editor.start.shown());
+        harness.get_by_label(EMPTY_WINDOW);
         assert_eq!(editor.canvas.instrument(), None);
         assert!(!harness.state_mut().metered());
         assert!(harness
@@ -3420,10 +3600,10 @@ fn the_start_screen_closes_the_instrument_on_the_embedded_engine() {
 }
 
 #[test]
-fn the_start_screen_closes_the_instrument_on_the_attached_engine_and_leaves_it_running() {
+fn file_close_closes_the_instrument_on_the_attached_engine_and_leaves_it_running() {
     use reuben_native::test_support::{start_headless, within};
 
-    let scratch = Scratch::new("ui_start_closes_attached");
+    let scratch = Scratch::new("ui_file_close_attached");
     let config = TempConfig::new();
     let top = echoing(&scratch, 0.2);
     within(crate::engine::test_support::HANG_SECS, move || {
@@ -3435,8 +3615,7 @@ fn the_start_screen_closes_the_instrument_on_the_attached_engine_and_leaves_it_r
             editor.session.is_some()
         });
 
-        harness.get_by_label("Start screen").click();
-        harness.run_steps(4);
+        file_close(&mut harness);
 
         assert_eq!(plays(&played.channel()), (None, String::new()));
         assert!(
@@ -3452,7 +3631,7 @@ fn the_start_screen_closes_the_instrument_on_the_attached_engine_and_leaves_it_r
         }
         let editor = harness.state();
         assert!(editor.session.is_none());
-        assert!(editor.start.shown());
+        harness.get_by_label(EMPTY_WINDOW);
         assert!(
             !(editor.engine.report().iter()).any(|line| line.text.contains("built-in default rig")),
             "{:?}",
@@ -3464,7 +3643,7 @@ fn the_start_screen_closes_the_instrument_on_the_attached_engine_and_leaves_it_r
 }
 
 #[test]
-fn a_close_by_another_client_shows_the_start_screen() {
+fn a_close_by_another_client_empties_the_window() {
     use reuben_native::test_support::within;
 
     let scratch = Scratch::new("ui_closed_by_another");
@@ -3482,7 +3661,7 @@ fn a_close_by_another_client_shows_the_start_screen() {
             editor.session.is_none()
         });
         let editor = harness.state();
-        assert!(editor.start.shown());
+        harness.get_by_label(EMPTY_WINDOW);
         assert_eq!(editor.canvas.instrument(), None);
         harness.state_mut().engine.shutdown();
     });
@@ -3499,12 +3678,10 @@ fn refused_close_keeps_the_instrument_view() {
     harness.state_mut().engine = Engine::not_started("io-map does-not-exist.json: no such file");
     harness.run_steps(2);
 
-    harness.get_by_label("Start screen").click();
-    harness.run_steps(4);
+    file_close(&mut harness);
 
     let editor = harness.state();
     assert!(editor.session.is_some());
-    assert!(!editor.start.shown());
     assert_eq!(editor.canvas.instrument(), name.as_deref());
     harness.get_by_label_contains("was not closed");
 
@@ -3513,11 +3690,10 @@ fn refused_close_keeps_the_instrument_view() {
     harness.run_steps(2);
     assert!(harness.query_by_label_contains("was not closed").is_none());
     assert!(harness.state().session.is_some());
-    assert!(!harness.state().start.shown());
 }
 
 #[test]
-fn a_successful_close_clears_a_refused_one_and_shows_the_start_screen() {
+fn a_successful_close_clears_a_refused_one_and_empties_the_window() {
     use reuben_native::test_support::within;
 
     let scratch = Scratch::new("ui_close_refused_then_ok");
@@ -3527,11 +3703,10 @@ fn a_successful_close_clears_a_refused_one_and_shows_the_start_screen() {
         let mut harness = harness(editor(&top, &config));
         harness.state_mut().close_refused = Some("x was not closed: stale".into());
         harness.run_steps(2);
-        harness.get_by_label("Start screen").click();
-        harness.run_steps(4);
+        file_close(&mut harness);
         let editor = harness.state();
         assert!(editor.session.is_none());
-        assert!(editor.start.shown());
+        harness.get_by_label(EMPTY_WINDOW);
         assert!(editor.close_refused.is_none());
         harness.state_mut().engine.shutdown();
     });
@@ -4252,43 +4427,29 @@ fn graph_toggle_on_mixer_is_read_only() {
 }
 
 #[test]
-fn new_mixer_from_start_screen_opens_mixer_view() {
+fn file_new_mixer_opens_mixer_view() {
     use egui::accesskit::Role;
-    use egui_kittest::kittest::NodeT;
 
-    let scratch = Scratch::new("ui_start_new_mixer");
+    let scratch = Scratch::new("ui_file_new_mixer");
     let config = TempConfig::new();
     let top = instrument(&scratch);
-    let mut harness = harness(editor(&top, &config));
-    harness.state_mut().start.show_again();
+    let mut harness = emptied(&top, &config);
+    open_menu(&mut harness, "File");
+    harness.get_by_label("New Mixer…").click();
     harness.run_steps(2);
 
     harness.get_by_role(Role::TextInput).focus();
     harness.run_steps(2);
     harness.get_by_role(Role::TextInput).type_text("desk");
     harness.run_steps(2);
-    let enabled = |harness: &Harness<'_, Editor>| {
-        !(harness
-            .get_by_label("New mixer")
-            .accesskit_node()
-            .is_disabled())
-    };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !enabled(&harness) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the library never read"
-        );
-        harness.run_steps(1);
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    harness.get_by_label("New mixer").click();
+    wait_for(&mut harness, "read the library", |h| !greyed(h, "Create"));
+    harness.run_steps(3);
+    harness.get_by_label("Create").click();
     harness.run_steps(4);
 
     let editor = harness.state();
     let session = editor.session.as_ref().expect("a session");
     assert!(session.top().ends_with("desk.json"), "{}", session.top());
-    assert!(!editor.start.shown());
     assert!(editor.mixer.shown());
     assert!(harness.query_by_label("master fader").is_some());
     harness.state_mut().engine.shutdown();
@@ -4745,13 +4906,13 @@ fn the_indicators_share_the_menu_bars_row_and_its_right_end() {
     );
 }
 
-/// How far below the bottom of the menu row the "Start screen" row's button starts.
+/// How far below the bottom of the menu row the canvas's first control starts.
 fn gap_under_menu(harness: &Harness<'_, Editor>) -> f32 {
-    harness.get_by_label("Start screen").rect().top() - harness.get_by_label("File").rect().bottom()
+    harness.get_by_label("Add node").rect().top() - harness.get_by_label("File").rect().bottom()
 }
 
 #[test]
-fn the_menu_row_is_one_row_tall_and_the_start_screen_row_follows_it_directly_without_a_strip() {
+fn the_menu_row_is_one_row_tall_and_nothing_sits_between_it_and_the_canvas_without_a_strip() {
     let scratch = Scratch::new("ui_menu_row_height");
     let config = TempConfig::new();
     let top = instrument(&scratch);
@@ -4766,37 +4927,39 @@ fn the_menu_row_is_one_row_tall_and_the_start_screen_row_follows_it_directly_wit
         osc.height(),
         file.height()
     );
-    // Between the two rows: the menu panel's margin and the next panel's, and no row.
+    // Between the menu row and the canvas: the menu panel's margin and the canvas head's own, and
+    // no row.
     let gap = gap_under_menu(&harness);
     assert!(
-        gap < file.height(),
-        "{gap} between the menu row and the Start screen row"
+        gap < 2.0 * file.height(),
+        "{gap} between the menu row and the canvas"
     );
 }
 
 #[test]
-fn a_strip_row_pushes_the_start_screen_row_down_and_no_row_does_not() {
+fn a_strip_row_pushes_the_canvas_down_and_no_row_does_not() {
     let scratch = Scratch::new("ui_strip_layout");
     let config = TempConfig::new();
     let top = instrument(&scratch);
     let mut harness = harness(editor(&top, &config));
-    let empty = harness.get_by_label("Start screen").rect().top();
+    let canvas = |harness: &Harness<'_, Editor>| harness.get_by_label("Add node").rect().top();
+    let empty = canvas(&harness);
 
     harness.state_mut().close_refused = Some("ui was not closed: stale".into());
     harness.run_steps(2);
-    let refused = harness.get_by_label("Start screen").rect().top();
+    let refused = canvas(&harness);
     assert!(
         refused > empty + 10.0,
         "a refused close moved it {empty} to {refused}"
     );
     harness.get_by_label("Dismiss").click();
     harness.run_steps(2);
-    assert_eq!(harness.get_by_label("Start screen").rect().top(), empty);
+    assert_eq!(canvas(&harness), empty);
 
     let session = harness.state_mut().session.as_mut().expect("a session");
     session.undo_mut().set_note(Some("stepped".to_string()));
     harness.run_steps(2);
-    let noted = harness.get_by_label("Start screen").rect().top();
+    let noted = canvas(&harness);
     assert!(
         noted > empty + 10.0,
         "an undo note moved it {empty} to {noted}"

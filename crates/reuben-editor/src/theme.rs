@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use eframe::egui::{
     self, Color32, ColorImage, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
-    IconData, RichText, Stroke, Style, TextStyle, TextureFilter, TextureId, TextureOptions,
-    TextureWrapMode, Theme, Vec2, Visuals,
+    IconData, RichText, Stroke, Style, TextStyle, TextureId, TextureOptions, TextureWrapMode,
+    Theme, Vec2, Visuals,
 };
 
 use crate::canvas::PortKind;
@@ -21,8 +21,6 @@ use crate::ink;
 // Impractical Instruments' own mark, the bulb without the ring text, downscaled from the 2800 px
 // master `ImpracticalInstruments-Icon-v2.png`.
 const ICON: &[u8] = include_bytes!("../assets/logo/icon-256.png");
-/// Twice the largest size [`logo`] is drawn at, for 2x displays.
-const MARK: &[u8] = include_bytes!("../assets/logo/mark-128.png");
 
 // The site's paper grain, a seamless 512 px tile; see `assets/paper/PROVENANCE.txt`.
 const PAPER: &[u8] = include_bytes!("../assets/paper/paper.png");
@@ -336,24 +334,6 @@ pub fn install(ctx: &egui::Context, preference: egui::ThemePreference) {
             d.insert_temp(egui::Id::new("theme-paper-handle"), texture);
         });
     }
-    if let Some(mark) = decode(MARK) {
-        let image = ColorImage::from_rgba_unmultiplied(
-            [mark.width as usize, mark.height as usize],
-            &mark.rgba,
-        );
-        // Drawn well below its own size in the top bar, where without mipmaps it aliases.
-        let options = TextureOptions {
-            mipmap_mode: Some(TextureFilter::Linear),
-            ..TextureOptions::LINEAR
-        };
-        let texture = ctx.load_texture("logo", image, options);
-        // The handle keeps the texture alive; frames read only its id, since cloning a handle
-        // takes the texture manager's lock.
-        ctx.data_mut(|d| {
-            d.insert_temp(logo_id(), texture.id());
-            d.insert_temp(egui::Id::new("theme-logo-handle"), texture);
-        });
-    }
 }
 
 fn paper_id() -> egui::Id {
@@ -406,26 +386,6 @@ pub fn icon() -> Option<IconData> {
 
 fn decode(png: &[u8]) -> Option<IconData> {
     eframe::icon_data::from_png_bytes(png).ok()
-}
-
-fn logo_id() -> egui::Id {
-    egui::Id::new("theme-logo")
-}
-
-/// The logo, `size` points square. Draws nothing on a context [`install`] has not set up.
-pub fn logo(ui: &mut egui::Ui, size: f32) {
-    let texture = ui.ctx().data(|d| d.get_temp::<TextureId>(logo_id()));
-    if let Some(texture) = texture {
-        let s = scheme(ui.visuals());
-        let pad = size * 0.12;
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(size + 2.0 * pad), egui::Sense::hover());
-        // The mark is black ink art; on a dark panel it sits on a light disc.
-        if s.dark_mode {
-            ui.painter()
-                .circle_filled(rect.center(), rect.width() / 2.0, s.ink);
-        }
-        egui::Image::new((texture, Vec2::splat(size))).paint_at(ui, rect.shrink(pad));
-    }
 }
 
 fn fonts() -> FontDefinitions {
@@ -622,7 +582,7 @@ pub fn section(ui: &mut egui::Ui, title: &str) -> egui::Response {
     })
 }
 
-/// One of a list of things to open, such as an instrument on the start screen: an inked card the
+/// One of a list of things to open, such as an instrument in the Open dialog: an inked card the
 /// full width of `ui`, its label a size up from body text so a column of them reads as choices
 /// rather than as text. A label too long for the width is cut short. A disabled card is faded and
 /// takes no click, but still hovers, so a tooltip on it shows.
@@ -1191,40 +1151,9 @@ mod tests {
     }
 
     #[test]
-    fn the_logo_decodes_and_draws() {
+    fn the_icon_decodes() {
         let icon = icon().expect("the embedded icon is a PNG");
         assert_eq!((icon.width, icon.height), (256, 256));
-        let mark = decode(MARK).expect("the embedded mark is a PNG");
-        assert_eq!((mark.width, mark.height), (128, 128));
-        let ctx = egui::Context::default();
-        install(&ctx, egui::ThemePreference::Light);
-        let mut drawn = None;
-        ctx.run_ui(egui::RawInput::default(), |ui| {
-            let before = ui.min_rect().height();
-            logo(ui, 32.0);
-            drawn = Some(ui.min_rect().height() - before);
-        })
-        .drop_without_applying_deltas();
-        assert!(drawn.unwrap() >= 32.0);
-    }
-
-    #[test]
-    fn the_logo_sits_on_a_disc_in_the_dark_only() {
-        for (preference, expected) in [
-            (egui::ThemePreference::Light, 0),
-            (egui::ThemePreference::Dark, 1),
-        ] {
-            let ctx = egui::Context::default();
-            install(&ctx, preference);
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| logo(ui, 32.0));
-            let discs = output
-                .shapes
-                .iter()
-                .filter(|c| matches!(c.shape, egui::Shape::Circle(_)))
-                .count();
-            output.drop_without_applying_deltas();
-            assert_eq!(discs, expected, "{preference:?}");
-        }
     }
 
     #[test]

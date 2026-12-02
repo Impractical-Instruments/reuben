@@ -14,6 +14,7 @@ mod controls;
 mod edit;
 mod engine;
 mod feedback;
+mod file;
 mod follow;
 mod held_swap;
 mod indicators;
@@ -34,7 +35,6 @@ mod sends;
 mod session;
 mod settings;
 mod side;
-mod start;
 mod strip;
 mod surface_edit;
 #[cfg(target_os = "linux")]
@@ -61,6 +61,7 @@ use crate::canvas::Canvas;
 use crate::config::ConfigDir;
 use crate::controls::{Controls, Learning, MidiAsk, MidiTags};
 use crate::engine::{Engine, Level};
+use crate::file::{Choice, Files};
 use crate::follow::Follow;
 use crate::held_swap::HeldSwaps;
 use crate::inspector::Inspector;
@@ -72,13 +73,12 @@ use crate::pattern::PatternPanel;
 use crate::session::{Session, Status, TrailAsk};
 use crate::settings::Settings;
 use crate::side::{Side, Tab};
-use crate::start::{Choice, Start};
 use crate::strip::Strip;
 
 #[derive(Parser)]
 #[command(name = "reuben-editor", about = "Edit and play reuben instruments.")]
 struct Args {
-    /// Instrument JSON to open and play; omit to choose one on the start screen.
+    /// Instrument JSON to open and play; omit to open with an empty window and use File › Open….
     path: Option<PathBuf>,
     /// Attach to a `reuben play` already running instead of starting an engine, at its engine
     /// channel's address: open the instrument it plays and play it live. The audio device and the
@@ -145,7 +145,7 @@ fn main() -> eframe::Result {
                 move || ctx.request_repaint()
             };
             let roots = args.instrument_root.clone().roots();
-            let mut start_screen = Start::new(ConfigDir::user());
+            let mut files = Files::new(ConfigDir::user());
             let held = HeldSwaps::new(wake.clone());
             let mut audio = AudioSettings::load(ConfigDir::user());
             let mut engine = match args.attach.clone() {
@@ -162,7 +162,7 @@ fn main() -> eframe::Result {
                 match launched(path, &mut engine, &held, wake.clone()) {
                     Ok(session) => Some(session),
                     Err(why) => {
-                        start_screen.refused(why);
+                        files.refused(why);
                         None
                     }
                 }
@@ -175,7 +175,7 @@ fn main() -> eframe::Result {
             let mixer =
                 (top.map(|top| MixerView::load(top, &|| engine.channel()))).unwrap_or_default();
             if let Some(session) = &session {
-                start_screen.opened(session.top());
+                files.opened(session.top());
                 view(&mut canvas, &mut inspector, session);
             }
             let (follow, latest) = follower(engine.channel(), wake.clone());
@@ -191,7 +191,7 @@ fn main() -> eframe::Result {
                 canvas,
                 inspector,
                 session,
-                start: start_screen,
+                files,
                 close_refused: None,
                 held,
                 learn: MidiLearn::new(wake.clone()),
@@ -207,7 +207,7 @@ fn main() -> eframe::Result {
 
 /// The standalone editor's own engine, which `args` configure, on the stored audio choice unless
 /// `args` name an `--io-map`: started with nothing open, its library rooted at `root`, so the
-/// start screen lists it and an instrument is opened on it by name. `start_engine` is
+/// Open dialog lists it and an instrument is opened on it by name. `start_engine` is
 /// [`Engine::start`], or a test's stand-in that opens no device.
 fn start(
     args: &Args,
@@ -234,9 +234,9 @@ fn launched(
     held: &HeldSwaps,
     wake: impl Fn() + Send + Sync + 'static,
 ) -> Result<Session, String> {
-    let name = start::offer_file(path, engine);
+    let name = file::offer_file(path, engine);
     held.opened(std::path::Path::new(&name));
-    let session = start::open(&name, engine, wake);
+    let session = file::open(&name, engine, wake);
     if session.is_err() {
         held.closed();
     }
@@ -305,7 +305,7 @@ struct Editor {
     canvas: Canvas,
     inspector: Inspector,
     session: Option<Session>,
-    start: Start,
+    files: Files,
     /// Why the last close the engine refused did not happen, shown over the instrument view
     /// until dismissed.
     close_refused: Option<String>,
@@ -355,12 +355,12 @@ impl Editor {
 
     /// Have the server open the instrument it names `name` in place of whatever is open. The
     /// canvas and the inspector start over from the new session's read, and its undo history is
-    /// its own. One the server does not open is said on the start screen.
+    /// its own. One the server does not open is said in the message strip.
     fn open(&mut self, name: &str, ctx: &egui::Context) {
         // Before the open starts, so a client asking for the instrument being opened is not held.
         self.held.opened(std::path::Path::new(name));
         let ctx = ctx.clone();
-        match start::open(name, &self.engine, move || ctx.request_repaint()) {
+        match file::open(name, &self.engine, move || ctx.request_repaint()) {
             Ok(session) => self.show(session),
             Err(why) => {
                 // Nothing was opened: what the server has open is still the session's, if any.
@@ -368,7 +368,7 @@ impl Editor {
                     Some(session) => self.held.opened(std::path::Path::new(session.top())),
                     None => self.held.closed(),
                 }
-                self.start.refused(why);
+                self.files.refused(why);
             }
         }
     }
@@ -384,27 +384,26 @@ impl Editor {
         self.midi_map = MidiMap::open(Some(session.top()), &|| self.engine.channel());
         self.mixer = MixerView::load(session.top(), &|| self.engine.channel());
         self.learn.reset();
-        self.start.opened(session.top());
+        self.files.opened(session.top());
         self.close_refused = None;
         self.session = Some(session);
     }
 
-    /// Have the server close the open instrument, so the engine plays nothing, and show the start
-    /// screen in its place. A close the server did not make leaves the session and its view as
-    /// they are, and the top bar says why.
+    /// Have the server close the open instrument, so the engine plays nothing and the window is
+    /// empty. A close the server did not make leaves the session and its view as they are, and the
+    /// top bar says why.
     fn close(&mut self) {
         let Some(session) = &self.session else {
-            self.start.show_again();
             return;
         };
-        match start::close(session.top(), &self.engine) {
+        match file::close(session.top(), &self.engine) {
             Ok(()) => self.closed(),
             Err(why) => self.close_refused = Some(why),
         }
     }
 
     /// Nothing is open on the server now: drop the session, put everything drawn for it back to
-    /// how it is with no instrument, and show the start screen.
+    /// how it is with no instrument.
     fn closed(&mut self) {
         self.close_refused = None;
         self.held.closed();
@@ -415,7 +414,6 @@ impl Editor {
         self.midi_map = MidiMap::open(None, &|| self.engine.channel());
         self.mixer = MixerView::default();
         self.learn.reset();
-        self.start.show_again();
     }
 
     /// Follow what the attached engine plays, as it changes: open the document it names, with no
@@ -487,7 +485,7 @@ impl Editor {
             self.follow_open(name, ui.ctx());
             return;
         }
-        start::follow(
+        file::follow(
             session,
             &mut self.engine,
             poll.reloaded,
@@ -741,9 +739,8 @@ impl Editor {
 
     /// Poll the engine's MIDI activity while learn or the MIDI map table needs it, and act on how
     /// learning ended.
-    fn learn_frame(&mut self, ctx: &egui::Context, start_screen: bool) {
-        let table_visible =
-            !start_screen && self.side.shown(self.session.is_some()) == Some(Tab::MidiMap);
+    fn learn_frame(&mut self, ctx: &egui::Context, empty: bool) {
+        let table_visible = !empty && self.side.shown(self.session.is_some()) == Some(Tab::MidiMap);
         let now = Instant::now();
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         self.learn
@@ -907,6 +904,9 @@ fn copy_into(
     }
 }
 
+/// The one line the window holds while nothing is open.
+const EMPTY_WINDOW: &str = "File › Open… or File › New Instrument…";
+
 /// The side area's opening width. One panel holds every tab, so the width is shared; the MIDI map
 /// table is the widest of them.
 const SIDE_AREA_WIDTH: f32 = 520.0;
@@ -920,16 +920,20 @@ impl eframe::App for Editor {
         theme::paint_paper(ui.ctx());
         self.follow_files(ui);
         self.sync_title(ui.ctx());
-        // The start screen takes over the window: only the menu bar stays beside it.
-        let start_screen = self.session.is_none() || self.start.shown();
+        // With nothing open the window holds the menu bar, the strip and one quiet line.
+        let empty = self.session.is_none();
         let readings = indicators::read(&self.engine, self.session.as_ref().map(Session::status));
-        let menu = menu::show(ui, self.session.as_ref().filter(|_| !start_screen), |ui| {
+        // Read from the engine each frame: it is replaced when it restarts or is reached anew.
+        let embedded = self.engine.link().is_none();
+        let menu = menu::show(ui, self.session.as_ref(), &mut self.files, embedded, |ui| {
             indicators::show(ui, &readings)
         });
-        let mut leave = menu.close;
+        let leave = menu.close;
         let warn = ui.visuals().warn_fg_color;
         let mut strip = Strip::default();
-        if let (Some(why), false) = (self.close_refused.clone(), start_screen) {
+        self.files
+            .say(&mut strip, warn, ui.visuals().error_fg_color);
+        if let (Some(why), false) = (self.close_refused.clone(), empty) {
             let refused = &mut self.close_refused;
             strip.row(move |ui| {
                 ui.horizontal(|ui| {
@@ -940,7 +944,7 @@ impl eframe::App for Editor {
                 });
             });
         }
-        if let (Some(session), false) = (&mut self.session, start_screen) {
+        if let (Some(session), false) = (&mut self.session, empty) {
             if let Some(note) = session.undo().note() {
                 strip.text(warn, note);
             }
@@ -949,13 +953,23 @@ impl eframe::App for Editor {
             }
         }
         strip.show(ui);
-        let in_session = self.session.is_some() && !start_screen;
-        if in_session {
-            egui::Panel::top("start_screen").show(ui, |ui| {
-                if ui.button("Start screen").clicked() {
-                    leave = true;
-                }
-            });
+        self.files.tick(&|| self.engine.channel(), ui.ctx());
+        if let Some(dialog) = menu.dialog {
+            self.files.ask(dialog);
+        }
+        let mut chosen = menu.recent;
+        if menu.open_file {
+            let dir = self.files.first_dir();
+            chosen = pick::instrument_to_open(dir.as_deref()).map(Choice::OpenFile);
+        }
+        chosen = chosen.or_else(|| self.files.show(ui.ctx(), &|| self.engine.channel()));
+        match chosen {
+            Some(Choice::Open(name)) => self.open(&name, ui.ctx()),
+            Some(Choice::OpenFile(path)) => {
+                let name = file::offer_file(&path, &mut self.engine);
+                self.open(&name, ui.ctx());
+            }
+            None => {}
         }
         if menu.settings || settings::shortcut(ui.ctx()) {
             self.settings.show_window();
@@ -972,15 +986,15 @@ impl eframe::App for Editor {
             return;
         }
         let strips = self.strips();
-        let probes = match (self.metered() && !start_screen, strips) {
+        let probes = match (self.metered() && !empty, strips) {
             (true, true) => &self.mixer.probe_paths(),
             (true, false) => self.canvas.probe_paths(),
             (false, _) => &[][..],
         };
         self.meters
             .poll(Instant::now(), self.engine.channel(), probes);
-        self.learn_frame(ui.ctx(), start_screen);
-        if let (Some(session), false) = (&mut self.session, start_screen) {
+        self.learn_frame(ui.ctx(), empty);
+        if let (Some(session), false) = (&mut self.session, empty) {
             let asked = session::shortcut(ui.ctx()).or(menu.step);
             if let Some(direction) = asked {
                 edit::restore(session, &|| self.engine.channel(), direction);
@@ -991,7 +1005,7 @@ impl eframe::App for Editor {
         // Before the central panel, which takes whatever space is left. The meters ride the
         // controls' right edge, or have the bottom edge to themselves when the controls panel never
         // loaded.
-        if !start_screen {
+        if !empty {
             let meters = &mut self.meters;
             let tags = midi_tags(self.midi_map.model());
             let learning = learning(&self.learn);
@@ -1008,7 +1022,7 @@ impl eframe::App for Editor {
         // Whether or not it is shown: a save's sends land, and the file follows the instrument.
         (self.pattern).instrument(self.session.as_ref().map(Session::top));
         self.pattern.poll(self.engine.live().as_ref());
-        let tab = match start_screen {
+        let tab = match empty {
             true => None,
             false => self.side_area(ui),
         };
@@ -1016,19 +1030,9 @@ impl eframe::App for Editor {
         // The root `Ui` paints no background of its own, leaving eframe's clear color; the panel
         // frame paints the theme's fill instead.
         let gestures = egui::Frame::central_panel(ui.style()).show(ui, |ui| {
-            if start_screen {
+            if empty {
                 report_lines(ui, &self.engine);
-                let engine = &self.engine;
-                let embedded = engine.link().is_none();
-                let chosen = (self.start).show(ui, embedded, &|| engine.channel());
-                match chosen {
-                    Some(Choice::Open(name)) => self.open(&name, ui.ctx()),
-                    Some(Choice::OpenFile(path)) => {
-                        let name = start::offer_file(&path, &mut self.engine);
-                        self.open(&name, ui.ctx());
-                    }
-                    None => {}
-                }
+                ui.weak(EMPTY_WINDOW);
                 return Vec::new();
             }
             if let Some(session) = &mut self.session {
@@ -1100,7 +1104,7 @@ impl eframe::App for Editor {
             self.side.inspect();
             ui.ctx().request_repaint();
         }
-        if !start_screen {
+        if !empty {
             // Over the canvas's lower corner: the canvas's own head sits at the top of the same
             // panel, and the controls and inspector panels stay uncovered.
             if let Some(name) = held_swap::show(ui.ctx(), &self.held, gestures.response.rect) {

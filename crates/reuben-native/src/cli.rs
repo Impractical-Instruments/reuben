@@ -28,7 +28,7 @@ pub struct InstrumentRoot {
     /// Instrument library root, yours and writable: a sample or nested-patch reference that does
     /// not exist next to the file referencing it is looked up under this directory, then under the
     /// built-in library beside the binary (sibling-first search). Falls back to the
-    /// `REUBEN_INSTRUMENT_ROOT` env var; `reuben play` and the editor's start screen then take
+    /// `REUBEN_INSTRUMENT_ROOT` env var; `reuben play` and the editor then take
     /// `instruments/` in the working directory, then `reuben/instruments/` in your data directory.
     /// An edit to a built-in instrument lands on a copy in this library.
     #[arg(long, global = true, value_name = "DIR")]

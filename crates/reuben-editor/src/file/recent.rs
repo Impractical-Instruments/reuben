@@ -1,7 +1,7 @@
 //! The instruments the user opened last, most recent first, stored per user in `recent.json` under
 //! the [`ConfigDir`]. Each is the server's name for it; a list stored as paths reads as names.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -19,11 +19,17 @@ struct Stored {
     files: Vec<String>,
 }
 
+/// Whether `a` and `b` name the same file. Menu rows show only the file name, so one under another
+/// root would read as a duplicate; the one listed first stands.
+fn same(a: &str, b: &str) -> bool {
+    Path::new(a).file_name() == Path::new(b).file_name()
+}
+
 /// The recent names, and the directory they are stored in.
 pub struct Recent {
     dir: ConfigDir,
     names: Vec<String>,
-    /// What loading or the last save reported, for the start screen to show.
+    /// What loading or the last save reported, for the message strip.
     pub warning: Option<String>,
 }
 
@@ -32,9 +38,9 @@ impl Recent {
     /// and a warning.
     pub fn load(dir: ConfigDir) -> Self {
         let (stored, warning) = dir.load::<Stored>(FILE);
-        let mut names = Vec::with_capacity(KEEP);
+        let mut names: Vec<String> = Vec::with_capacity(KEEP);
         for name in stored.files {
-            if !names.contains(&name) && names.len() < KEEP {
+            if !names.iter().any(|n| same(n, &name)) && names.len() < KEEP {
                 names.push(name);
             }
         }
@@ -46,13 +52,14 @@ impl Recent {
     }
 
     /// Most recent first.
+    #[cfg(test)]
     pub fn names(&self) -> &[String] {
         &self.names
     }
 
     /// Put `name` first and store the list.
     pub fn opened(&mut self, name: &str) {
-        self.names.retain(|n| n != name);
+        self.names.retain(|n| !same(n, name));
         self.names.insert(0, name.to_string());
         self.names.truncate(KEEP);
         self.warning = self
@@ -158,6 +165,33 @@ mod tests {
             .save(FILE, &Paths { files })
             .expect("seed the list");
         assert_eq!(Recent::load(temp.dir()).names(), ["/lib/a.json"]);
+    }
+
+    #[test]
+    fn one_instrument_stored_under_several_roots_is_listed_once_at_its_first_place() {
+        let temp = TempConfig::new();
+        let files = [
+            "/a/instruments/acid-techno.json",
+            "/a/instruments/other.json",
+            "/b/instruments/acid-techno.json",
+            "/c/instruments/acid-techno.json",
+        ]
+        .map(std::path::PathBuf::from)
+        .to_vec();
+        #[derive(Serialize)]
+        struct Paths {
+            files: Vec<std::path::PathBuf>,
+        }
+        temp.dir()
+            .save(FILE, &Paths { files })
+            .expect("seed the list");
+        assert_eq!(
+            Recent::load(temp.dir()).names(),
+            [
+                "/a/instruments/acid-techno.json",
+                "/a/instruments/other.json"
+            ]
+        );
     }
 
     #[test]

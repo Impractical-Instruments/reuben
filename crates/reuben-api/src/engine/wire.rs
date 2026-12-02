@@ -338,7 +338,7 @@ pub enum Request {
         /// Which kind of name to list.
         what: ListWhat,
     },
-    /// Ask for the start screen's whole view of the library: every instrument the engine offers,
+    /// Ask for the whole view of the library a picker draws: every instrument the engine offers,
     /// read, and the directories a new one may be created in.
     Library,
     /// Turn this connection into a stream of [`Event`]s: answered with [`Response::Subscribed`],
@@ -359,7 +359,7 @@ pub enum ListWhat {
     Samples,
 }
 
-/// `Library`'s answer: what a start screen draws.
+/// `Library`'s answer: what a library picker draws.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Library {
     /// One entry per instrument the engine offers, in the order it offers them.
