@@ -548,6 +548,7 @@ fn edit_surface(
         notes,
         zoom: render_surface(&doc, surface),
         beside: Vec::new(),
+        beside_changed: Vec::new(),
     };
     let summary = edit_summary(&output);
     Ok(Answer { output, summary })
@@ -713,6 +714,7 @@ fn not_written(hash: String, error: Diag, zoom: String) -> Answer<EditResult> {
         notes: Vec::new(),
         zoom,
         beside: Vec::new(),
+        beside_changed: Vec::new(),
     };
     let summary = edit_summary(&output);
     Answer { output, summary }

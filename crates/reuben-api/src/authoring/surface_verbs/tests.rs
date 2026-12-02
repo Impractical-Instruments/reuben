@@ -1445,6 +1445,7 @@ fn a_slot_move_rebinds_a_mixer_that_does_not_load_and_a_replace_says_it_cannot()
             notes: Vec::new(),
             zoom: String::new(),
             beside: Vec::new(),
+            beside_changed: Vec::new(),
         },
         summary: String::new(),
     };

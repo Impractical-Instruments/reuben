@@ -226,7 +226,8 @@ impl<R: Resources> Resources for DocumentHistory<R> {
 ///
 /// `beside` are the other documents the edit being undone wrote: surface docs, each guarded by its
 /// own `expect`. Every guard is checked before anything is written, so a miss on any of them writes
-/// nothing; each is written only once `source` is.
+/// nothing; each is written only once `source` is. A beside doc that is gone or no longer reads as
+/// a doc misses its guard like one changed, and the answer's `beside_changed` names it.
 ///
 /// Refuses a `to` that `resources` does not hold for its source — never written through it there,
 /// or evicted — a source whose current text is not a document, which has no hash for `expect` to
@@ -276,15 +277,22 @@ pub(crate) fn restore_instrument_through<R: Resources>(
                     other.source, args.source, other.to
                 ))
             })?;
-        let (actual, _) = held.now(&other.source, resources)?;
-        if actual != other.expect {
-            let now = format!("`{}` is now {actual}", other.source);
-            return Ok(expect_miss_because(
-                &now,
-                args.expect.clone(),
-                &other.expect,
-                String::new(),
+        // A doc gone or broken since is a miss like any other, not a refusal: the restore stays
+        // possible once the doc is put back, so a caller must not take it as the state being lost.
+        let now = match held.now(&other.source, resources) {
+            Ok((actual, _)) if actual == other.expect => None,
+            Ok((actual, _)) => Some(format!("`{}` is now {actual}", other.source)),
+            Err(refusal) => Some(refusal.message),
+        };
+        if let Some(now) = now {
+            let mut miss =
+                expect_miss_because(&now, args.expect.clone(), &other.expect, String::new());
+            miss.output.notes.push(format!(
+                "`{}` changed since the edit being restored, so nothing was restored",
+                other.source
             ));
+            miss.output.beside_changed.push(other.source.clone());
+            return Ok(miss);
         }
         beside.push((other, held));
     }
@@ -436,6 +444,7 @@ fn restore_surface(
         notes: Vec::new(),
         zoom: held.zoom(),
         beside: Vec::new(),
+        beside_changed: Vec::new(),
     };
     let summary = edit_summary(&output);
     Ok(Answer { output, summary })

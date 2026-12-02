@@ -1357,9 +1357,52 @@ fn a_restore_whose_beside_doc_changed_since_writes_nothing() {
     let refused = s.call("restore_instrument", undo_args(&dir, &before, &done));
     assert_eq!(refused["written"], false, "{refused}");
     assert_eq!(refused["hash"], done["hash"], "the instrument is unchanged");
-    assert!(
-        refused.to_string().contains("mix.json"),
-        "the refusal names the screen doc: {refused}"
-    );
+    let screen = name(&dir.0.join("surfaces").join("mix.json"));
+    assert_eq!(refused["beside_changed"], json!([screen]), "{refused}");
     assert_eq!(every_doc(&dir), docs, "nothing was written");
+}
+
+#[test]
+fn a_restore_whose_beside_doc_is_gone_or_broken_is_a_miss_that_writes_nothing() {
+    let dir = Dir::new("undo_beside_gone");
+    let mut s = three_slot_binds_everywhere(&dir);
+    let before = s.mixer_view(&dir)["hash"].clone();
+    let done = s.edit(
+        &dir,
+        "move_instrument_channel_slot",
+        json!({"channel": "/c1", "from": 0, "to": 2}),
+    );
+    let midi = dir.0.join("surfaces").join("mix.midi.json");
+    let moved = std::fs::read_to_string(&midi).unwrap();
+    let instrument = dir.read();
+    for (case, broken) in [("removed", None), ("unparseable", Some("{ not a doc"))] {
+        match broken {
+            None => std::fs::remove_file(&midi).unwrap(),
+            Some(text) => std::fs::write(&midi, text).unwrap(),
+        }
+        let answer = match s.answer("restore_instrument", undo_args(&dir, &before, &done)) {
+            Response::Called { output, .. } => output,
+            other => panic!("{case}: a miss, not a refusal: {other:?}"),
+        };
+        assert_eq!(answer["written"], false, "{case}: {answer}");
+        assert_eq!(answer["hash"], done["hash"], "{case}: {answer}");
+        assert_eq!(answer["beside_changed"], json!([name(&midi)]), "{case}");
+        assert!(
+            (answer["notes"].as_array().unwrap().iter())
+                .any(|n| n.as_str().unwrap().contains(&name(&midi))),
+            "{case}: a note names the MIDI map: {answer}"
+        );
+        assert_eq!(dir.read(), instrument, "{case}: nothing was written");
+        assert_eq!(
+            std::fs::read_to_string(&midi).ok().as_deref(),
+            broken,
+            "{case}"
+        );
+    }
+    std::fs::write(&midi, moved).unwrap();
+    let undone = s.call("restore_instrument", undo_args(&dir, &before, &done));
+    assert_eq!(
+        undone["written"], true,
+        "the doc put back, the undo lands: {undone}"
+    );
 }

@@ -287,6 +287,7 @@ mod tests {
             notes: Vec::new(),
             zoom: String::new(),
             beside: Vec::new(),
+            beside_changed: Vec::new(),
         }
     }
 

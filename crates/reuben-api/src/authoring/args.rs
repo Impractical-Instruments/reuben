@@ -974,8 +974,12 @@ pub struct RestoreInstrument {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RestoreBeside {
+    /// A surface doc: no other kind is restored beside, since one would need validating.
     pub source: String,
+    /// A state the server's history holds for `source`, as an edit's `beside` reported it.
     pub to: String,
+    /// A miss on this guard, or a `source` that is gone or no longer a doc, writes nothing at all
+    /// and is named in the answer's `beside_changed`.
     pub expect: String,
 }
 

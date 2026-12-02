@@ -166,8 +166,9 @@ pub fn write_to(
 /// One step for the whole chain, with every file the chain wrote beside `source`, is what lets a
 /// single undo put back what several verbs changed, and lets a chain stopped part-way undo to where
 /// it started. The session holds the [`Feedback`] for the last verb called, reads the tree again as
-/// after [`write_to`], and the result is the last verb's. A chain stopped part-way answers the stopping verb's result, an `Err` or
-/// `written: false`, while the verbs before it stay written and undo as one step.
+/// after [`write_to`], and the result is the last verb's. A chain stopped part-way answers the
+/// stopping verb's result, an `Err` or `written: false`, while the verbs before it stay written and
+/// undo as one step.
 pub fn write_chain_to(
     session: &mut Session,
     channel: &dyn Fn() -> Option<Channel>,
@@ -338,18 +339,6 @@ impl Restored {
     }
 }
 
-/// The file beside `step`'s own whose `expect` guard turned `result`, a restore of the step, away:
-/// the guard names the file it found changed, and the step's own hash then still matches.
-fn changed_beside(step: &Step, result: &EditResult) -> Option<String> {
-    let named = |source: &str| {
-        let quoted = format!("`{source}`");
-        (result.report.errors.iter()).any(|e| e.message.contains(&quoted))
-    };
-    (step.beside.iter())
-        .find(|other| named(&other.source))
-        .map(|other| other.source.clone())
-}
-
 fn file_name(source: &str) -> String {
     Path::new(source).file_name().map_or_else(
         || source.to_string(),
@@ -387,7 +376,7 @@ pub fn restore(
                     Restored::Landed
                 }
                 Ok(result) if result.hash != expect => Restored::Conflict { file: step.source },
-                Ok(result) => match changed_beside(&step, &result) {
+                Ok(result) => match result.beside_changed.first().cloned() {
                     Some(file) => Restored::Conflict { file },
                     None => Restored::Rejected { step, result },
                 },
@@ -1115,6 +1104,7 @@ mod tests {
             notes: vec!["pad.json could not be written; nothing was written".to_string()],
             zoom: String::new(),
             beside: Vec::new(),
+            beside_changed: Vec::new(),
         };
         let note = (Restored::Rejected {
             step: step.clone(),

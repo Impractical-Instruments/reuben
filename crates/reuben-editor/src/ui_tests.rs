@@ -6437,6 +6437,53 @@ fn a_slot_move_whose_screen_doc_changed_since_is_not_undone() {
 }
 
 #[test]
+fn a_slot_move_whose_screen_doc_is_gone_or_broken_keeps_its_undo_step() {
+    for (case, broken) in [("gone", None), ("broken", Some("{ not a doc"))] {
+        let scratch = Scratch::new(&format!("ui_mixer_slot_move_undo_{case}"));
+        let config = TempConfig::new();
+        let top = mixer(&scratch, 1);
+        slotted_with(&top, &["alpha", "beta"]);
+        let screen = scratch.path("lib/surfaces/desk.json");
+        std::fs::write(
+            &screen,
+            r#"{"surface_version":1,"instrument":"desk","controls":[{"bind":"/c0/s0/amount"}]}"#,
+        )
+        .expect("write the screen doc");
+        let mut harness = harness(editor(&top, &config));
+        let alpha = harness.get_by_label("/c0 slot 0: alpha").rect().center();
+        let beta = harness.get_by_label("/c0 slot 1: beta").rect().center();
+        drag(&mut harness, beta, alpha);
+        let moved = std::fs::read_to_string(&screen).expect("the moved screen doc");
+        match broken {
+            None => std::fs::remove_file(&screen).expect("remove the screen doc"),
+            Some(text) => std::fs::write(&screen, text).expect("break the screen doc"),
+        }
+
+        undo(&mut harness, "Undo");
+        assert_eq!(slots_of(&harness, "/c0"), ["beta", "alpha"], "{case}");
+        let session = harness.state().session.as_ref().expect("a session");
+        let note = session.undo().note().expect("the undo says why");
+        assert!(
+            note.contains("desk.json was changed outside the editor"),
+            "{case}: {note}"
+        );
+        assert!(
+            session
+                .undo()
+                .next(crate::session::Direction::Undo)
+                .is_some(),
+            "{case}: the step stays"
+        );
+
+        std::fs::write(&screen, moved).expect("put the screen doc back");
+        undo(&mut harness, "Undo");
+        assert_eq!(slots_of(&harness, "/c0"), ["alpha", "beta"], "{case}");
+        assert_eq!(binds_in(&scratch, "desk.json"), ["/c0/s0/amount"], "{case}");
+        harness.state_mut().engine.shutdown();
+    }
+}
+
+#[test]
 fn a_slot_window_closes_when_its_slot_is_removed() {
     let scratch = Scratch::new("ui_mixer_slot_window_remove");
     let config = TempConfig::new();
