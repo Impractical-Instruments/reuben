@@ -2,7 +2,7 @@
 
 Deterministic CI performance trend: callgrind **instruction counts (Ir)** for rendering **1 s of audio** (375 × 128-frame blocks @ 48 kHz), recorded on every direct push to `dev`. Instruction counts don't jitter — every visible move is a real code change (or a toolchain bump).
 
-**297 commits** · 2026-07-12 → 2026-12-01 · 26139 data points · last: `703fef8d` (2026-12-01T14:31:08-05:00)
+**298 commits** · 2026-07-12 → 2026-12-01 · 26245 data points · last: `bb0a34e7` (2026-12-01T19:43:19-05:00)
 
 *Companion trend: the **main** series lives on the [`bench-history`](https://github.com/Impractical-Instruments/reuben/tree/bench-history) branch.*
 
@@ -30,7 +30,7 @@ Deterministic CI performance trend: callgrind **instruction counts (Ir)** for re
   <img alt="Line chart of per-node engine overhead across dev commits" src="charts/overhead-light.svg">
 </picture>
 
-`overhead` is a bench-only no-op operator behind a typical port shape, so its entire cost is the engine's per-node stepping overhead (edge clear, routing, materialize, `Io` build — see `bench_support.rs`). The `proxy (abs_f32_value)` line is the cheapest value-rate case — ~99% the same overhead — covering history from before the dedicated case landed; its level differs (a smaller port surface), so the two are separate lines, never stitched. Latest: **365k Ir** ≈ **974 instructions per node per block**. This overhead is a constant offset on every micro case and scales with node count in an instrument.
+`overhead` is a bench-only no-op operator behind a typical port shape, so its entire cost is the engine's per-node stepping overhead (edge clear, routing, materialize, `Io` build — see `bench_support.rs`). The `proxy (abs_f32_value)` line is the cheapest value-rate case — ~99% the same overhead — covering history from before the dedicated case landed; its level differs (a smaller port surface), so the two are separate lines, never stitched. Latest: **363k Ir** ≈ **967 instructions per node per block**. This overhead is a constant offset on every micro case and scales with node count in an instrument.
 
 ## Graph construction (construct)
 
@@ -43,21 +43,21 @@ Cost paid **once per Swap**, on the caller's thread — which in the browser is 
 
 | Case | Latest Ir | vs prev | vs first | since |
 |---|---:|---:|---:|---|
-| `deep_n2048` | 68.2M | -2.3% | **+3.4%** | 2026-07-30 |
-| `deep_n4096` | 138.0M | -2.4% | **+3.9%** | 2026-07-30 |
-| `deep_n8192` | 277.0M | -2.3% | +0.3% | 2026-07-30 |
-| `nest_n2048` | 48.5M | +0.2% | **-14.1%** | 2026-07-30 |
-| `nest_n4096` | 98.8M | +0.1% | **-13.9%** | 2026-07-30 |
-| `nest_n8192` | 199.6M | +0.1% | **-13.3%** | 2026-07-30 |
-| `wide_n2048` | 58.7M | +0.6% | **+6.7%** | 2026-07-30 |
-| `wide_n4096` | 119.8M | +0.6% | **+3.1%** | 2026-07-30 |
-| `wide_n8192` | 240.8M | +0.8% | +2.8% | 2026-07-30 |
+| `deep_n2048` | 68.9M | +1.0% | **+4.5%** | 2026-07-30 |
+| `deep_n4096` | 140.0M | +1.5% | **+5.4%** | 2026-07-30 |
+| `deep_n8192` | 280.9M | +1.4% | +1.7% | 2026-07-30 |
+| `nest_n2048` | 48.8M | +0.8% | **-13.4%** | 2026-07-30 |
+| `nest_n4096` | 100.0M | +1.2% | **-12.9%** | 2026-07-30 |
+| `nest_n8192` | 202.1M | +1.3% | **-12.2%** | 2026-07-30 |
+| `wide_n2048` | 59.1M | +0.7% | **+7.5%** | 2026-07-30 |
+| `wide_n4096` | 120.6M | +0.7% | **+3.8%** | 2026-07-30 |
+| `wide_n8192` | 242.1M | +0.6% | **+3.3%** | 2026-07-30 |
 
 | Shape | Nodes | Latest growth |
 |---|---:|---:|
-| deep | 2,048 → 4,096 | 2.02x |
+| deep | 2,048 → 4,096 | 2.03x |
 | deep | 4,096 → 8,192 | 2.01x |
-| nest | 2,048 → 4,096 | 2.04x |
+| nest | 2,048 → 4,096 | 2.05x |
 | nest | 4,096 → 8,192 | 2.02x |
 | wide | 2,048 → 4,096 | 2.04x |
 | wide | 4,096 → 8,192 | 2.01x |
@@ -80,103 +80,105 @@ Cost paid **once per Swap**, on the caller's thread — which in the browser is 
 | `macro/echo` | 33.6M | ±0.0% | **-22.3%** | 2026-07-12 |
 | `macro/reverb` | 40.9M | ±0.0% | **-19.1%** | 2026-07-12 |
 | `macro/sampler-arp` | 12.0M | -0.1% | **-24.0%** | 2026-07-12 |
-| `construct/deep_n2048` | 68.2M | -2.3% | **+3.4%** | 2026-07-30 |
-| `construct/deep_n4096` | 138.0M | -2.4% | **+3.9%** | 2026-07-30 |
-| `construct/deep_n8192` | 277.0M | -2.3% | +0.3% | 2026-07-30 |
-| `construct/nest_n2048` | 48.5M | +0.2% | **-14.1%** | 2026-07-30 |
-| `construct/nest_n4096` | 98.8M | +0.1% | **-13.9%** | 2026-07-30 |
-| `construct/nest_n8192` | 199.6M | +0.1% | **-13.3%** | 2026-07-30 |
-| `construct/wide_n2048` | 58.7M | +0.6% | **+6.7%** | 2026-07-30 |
-| `construct/wide_n4096` | 119.8M | +0.6% | **+3.1%** | 2026-07-30 |
-| `construct/wide_n8192` | 240.8M | +0.8% | +2.8% | 2026-07-30 |
+| `construct/deep_n2048` | 68.9M | +1.0% | **+4.5%** | 2026-07-30 |
+| `construct/deep_n4096` | 140.0M | +1.5% | **+5.4%** | 2026-07-30 |
+| `construct/deep_n8192` | 280.9M | +1.4% | +1.7% | 2026-07-30 |
+| `construct/nest_n2048` | 48.8M | +0.8% | **-13.4%** | 2026-07-30 |
+| `construct/nest_n4096` | 100.0M | +1.2% | **-12.9%** | 2026-07-30 |
+| `construct/nest_n8192` | 202.1M | +1.3% | **-12.2%** | 2026-07-30 |
+| `construct/wide_n2048` | 59.1M | +0.7% | **+7.5%** | 2026-07-30 |
+| `construct/wide_n4096` | 120.6M | +0.7% | **+3.8%** | 2026-07-30 |
+| `construct/wide_n8192` | 242.1M | +0.6% | **+3.3%** | 2026-07-30 |
 | `granulator` | 27.5M | ±0.0% | -0.1% | 2026-07-12 |
 | `resonator` | 15.1M | ±0.0% | **-18.7%** | 2026-07-12 |
-| `reverb` | 10.8M | ±0.0% | -2.1% | 2026-07-12 |
-| `compressor` | 8.39M | ±0.0% | **-13.4%** | 2026-07-20 |
-| `mix` | 8.33M | -0.1% | **-4.2%** | 2026-11-19 |
-| `mix16` | 8.33M | -0.1% | -2.5% | 2026-11-28 |
+| `channel_strip` | 14.8M | — | ±0.0% | 2026-12-01 |
+| `reverb` | 10.8M | ±0.0% | -2.0% | 2026-07-12 |
+| `compressor` | 8.40M | ±0.0% | **-13.4%** | 2026-07-20 |
+| `mix` | 8.34M | +0.1% | **-4.2%** | 2026-11-19 |
+| `mix16` | 8.34M | +0.1% | -2.4% | 2026-11-28 |
 | `pattern` | 7.55M | ±0.0% | -1.7% | 2026-11-23 |
-| `sample_loop` | 6.56M | ±0.0% | **-3.1%** | 2026-11-13 |
+| `sample_loop` | 6.57M | ±0.0% | **-3.0%** | 2026-11-13 |
 | `pan` | 5.66M | ±0.0% | **-7.0%** | 2026-07-12 |
-| `saturator` | 4.45M | -0.1% | **-48.6%** | 2026-07-12 |
-| `mix8` | 4.40M | -0.6% | **-4.8%** | 2026-11-28 |
+| `saturator` | 4.45M | +0.1% | **-48.6%** | 2026-07-12 |
+| `mix8` | 4.41M | +0.1% | **-4.7%** | 2026-11-28 |
 | `sequencer` | 4.25M | ±0.0% | **-13.0%** | 2026-07-12 |
-| `sample` | 3.70M | -0.1% | **-4.5%** | 2026-07-12 |
+| `sample` | 3.70M | +0.1% | **-4.5%** | 2026-07-12 |
 | `euclid` | 3.64M | ±0.0% | **-11.5%** | 2026-07-12 |
-| `delay` | 3.49M | -0.1% | **-6.2%** | 2026-07-12 |
-| `lfo` | 2.80M | -0.1% | **-8.5%** | 2026-07-12 |
-| `mix4` | 2.47M | -0.2% | **-6.1%** | 2026-11-28 |
-| `oscillator` | 2.39M | +0.1% | **-9.8%** | 2026-07-12 |
-| `clock` | 2.31M | +0.1% | **-15.9%** | 2026-07-12 |
-| `modulo_f32_signal` | 2.22M | -0.1% | **-45.2%** | 2026-07-12 |
-| `djfilter` | 2.05M | +0.1% | **-11.6%** | 2026-07-12 |
-| `plucked_string` | 2.01M | +0.1% | **-9.3%** | 2026-11-11 |
-| `power_f32_signal` | 1.93M | -0.1% | **-45.3%** | 2026-07-12 |
-| `envelope` | 1.67M | +0.2% | **-4.1%** | 2026-07-12 |
-| `mix2` | 1.50M | -0.3% | **-8.7%** | 2026-11-28 |
-| `filter` | 1.43M | -0.2% | **-14.7%** | 2026-07-12 |
-| `noise` | 1.35M | +0.2% | **-13.4%** | 2026-07-12 |
+| `delay` | 3.49M | +0.1% | **-6.1%** | 2026-07-12 |
+| `lfo` | 2.80M | +0.1% | **-8.4%** | 2026-07-12 |
+| `mix4` | 2.48M | +0.2% | **-5.9%** | 2026-11-28 |
+| `oscillator` | 2.38M | -0.1% | **-9.9%** | 2026-07-12 |
+| `clock` | 2.31M | -0.1% | **-16.0%** | 2026-07-12 |
+| `modulo_f32_signal` | 2.22M | +0.1% | **-45.1%** | 2026-07-12 |
+| `djfilter` | 2.05M | -0.1% | **-11.8%** | 2026-07-12 |
+| `plucked_string` | 2.01M | -0.1% | **-9.4%** | 2026-11-11 |
+| `power_f32_signal` | 1.93M | +0.1% | **-45.2%** | 2026-07-12 |
+| `envelope` | 1.66M | -0.2% | **-4.2%** | 2026-07-12 |
+| `mix2` | 1.50M | +0.3% | **-8.4%** | 2026-11-28 |
+| `filter` | 1.43M | +0.2% | **-14.6%** | 2026-07-12 |
+| `noise` | 1.34M | -0.2% | **-13.6%** | 2026-07-12 |
 | `strum` | 1.24M | ±0.0% | **-14.5%** | 2026-07-12 |
-| `m2s` | 969k | +0.3% | **-11.2%** | 2026-07-12 |
-| `integrate_f32_signal` | 836k | -0.3% | **-19.8%** | 2026-07-12 |
-| `map_f32_signal` | 789k | +0.3% | **-82.7%** | 2026-07-12 |
-| `clamp_f32_signal` | 606k | +0.5% | **-78.3%** | 2026-07-12 |
-| `round_f32_signal` | 583k | -0.4% | **-25.7%** | 2026-07-22 |
-| `differentiate_f32_signal` | 580k | -0.4% | **-26.5%** | 2026-07-12 |
-| `div_f32_signal` | 538k | -0.5% | **-66.5%** | 2026-07-12 |
-| `negate_f32_signal` | 529k | -0.5% | **-28.9%** | 2026-07-12 |
-| `abs_f32_signal` | 529k | -0.5% | **-29.0%** | 2026-07-12 |
-| `mul_f32_signal` | 528k | -0.5% | **-62.6%** | 2026-07-12 |
-| `max_f32_signal` | 528k | -0.5% | **-62.6%** | 2026-07-12 |
-| `min_f32_signal` | 528k | -0.5% | **-62.6%** | 2026-07-12 |
-| `sub_f32_signal` | 528k | -0.5% | **-62.6%** | 2026-07-12 |
-| `add_f32_signal` | 528k | -0.5% | **-62.6%** | 2026-07-12 |
-| `floor_f32_signal` | 528k | -0.5% | **-27.6%** | 2026-07-22 |
-| `trunc_f32_signal` | 528k | -0.5% | **-27.6%** | 2026-07-22 |
-| `ceil_f32_signal` | 528k | -0.5% | **-27.6%** | 2026-07-22 |
-| `reciprocal_f32_signal` | 493k | -0.5% | **-29.6%** | 2026-07-12 |
+| `m2s` | 967k | -0.3% | **-11.4%** | 2026-07-12 |
+| `integrate_f32_signal` | 838k | +0.3% | **-19.5%** | 2026-07-12 |
+| `map_f32_signal` | 786k | -0.4% | **-82.8%** | 2026-07-12 |
+| `clamp_f32_signal` | 603k | -0.4% | **-78.4%** | 2026-07-12 |
+| `round_f32_signal` | 586k | +0.4% | **-25.3%** | 2026-07-22 |
+| `differentiate_f32_signal` | 582k | +0.4% | **-26.2%** | 2026-07-12 |
+| `div_f32_signal` | 540k | +0.5% | **-66.4%** | 2026-07-12 |
+| `negate_f32_signal` | 531k | +0.5% | **-28.6%** | 2026-07-12 |
+| `abs_f32_signal` | 531k | +0.5% | **-28.6%** | 2026-07-12 |
+| `mul_f32_signal` | 531k | +0.5% | **-62.4%** | 2026-07-12 |
+| `sub_f32_signal` | 531k | +0.5% | **-62.5%** | 2026-07-12 |
+| `max_f32_signal` | 531k | +0.5% | **-62.5%** | 2026-07-12 |
+| `add_f32_signal` | 531k | +0.5% | **-62.5%** | 2026-07-12 |
+| `min_f32_signal` | 531k | +0.5% | **-62.5%** | 2026-07-12 |
+| `floor_f32_signal` | 530k | +0.5% | **-27.3%** | 2026-07-22 |
+| `trunc_f32_signal` | 530k | +0.5% | **-27.3%** | 2026-07-22 |
+| `ceil_f32_signal` | 530k | +0.5% | **-27.3%** | 2026-07-22 |
+| `reciprocal_f32_signal` | 495k | +0.5% | **-29.2%** | 2026-07-12 |
 | `harmony` | 488k | ±0.0% | **-40.0%** | 2026-07-12 |
-| `output` | 427k | -0.6% | **-32.8%** | 2026-07-12 |
+| `output` | 430k | +0.6% | **-32.4%** | 2026-07-12 |
 | `unpack_note` | 410k | ±0.0% | **-30.9%** | 2026-07-20 |
 | `map_f32_value` | 410k | ±0.0% | **-34.6%** | 2026-07-12 |
-| `voicer` | 397k | -1.3% | **-34.3%** | 2026-07-12 |
-| `overhead` | 365k | +0.7% | **-35.9%** | 2026-07-12 |
+| `voicer` | 402k | +1.3% | **-33.5%** | 2026-07-12 |
+| `overhead` | 363k | -0.7% | **-36.4%** | 2026-07-12 |
 | `pitch2freq` | 361k | ±0.0% | **-34.6%** | 2026-07-20 |
 | `clamp_f32_value` | 359k | ±0.0% | **-35.7%** | 2026-07-12 |
 | `modulo_f32_value` | 358k | ±0.0% | **-34.9%** | 2026-07-12 |
 | `clamp_i32_value` | 356k | ±0.0% | **-35.7%** | 2026-07-21 |
 | `power_f32_value` | 354k | ±0.0% | **-35.3%** | 2026-07-12 |
 | `modulo_i32_value` | 346k | ±0.0% | **-35.5%** | 2026-07-21 |
-| `div_f32_value` | 345k | ±0.0% | **-35.9%** | 2026-07-12 |
+| `div_f32_value` | 344k | ±0.0% | **-35.9%** | 2026-07-12 |
 | `sub_f32_value` | 344k | ±0.0% | **-35.9%** | 2026-07-12 |
 | `div_i32_value` | 344k | ±0.0% | **-35.6%** | 2026-07-21 |
 | `max_f32_value` | 344k | ±0.0% | **-35.9%** | 2026-07-12 |
 | `min_f32_value` | 344k | ±0.0% | **-35.9%** | 2026-07-12 |
 | `mul_f32_value` | 344k | ±0.0% | **-35.9%** | 2026-07-12 |
 | `add_f32_value` | 344k | ±0.0% | **-35.9%** | 2026-07-12 |
-| `sub_i32_value` | 343k | ±0.0% | **-35.6%** | 2026-07-21 |
+| `sub_i32_value` | 343k | ±0.0% | **-35.7%** | 2026-07-21 |
 | `add_i32_value` | 343k | ±0.0% | **-35.7%** | 2026-07-21 |
-| `mul_i32_value` | 342k | ±0.0% | **-35.7%** | 2026-07-21 |
-| `max_i32_value` | 342k | ±0.0% | **-35.7%** | 2026-07-21 |
-| `min_i32_value` | 342k | ±0.0% | **-35.8%** | 2026-07-21 |
+| `mul_i32_value` | 342k | -0.1% | **-35.7%** | 2026-07-21 |
+| `max_i32_value` | 341k | ±0.0% | **-35.8%** | 2026-07-21 |
+| `min_i32_value` | 341k | ±0.0% | **-35.8%** | 2026-07-21 |
 | `round_f32_i32_value` | 335k | ±0.0% | **-36.0%** | 2026-07-22 |
-| `trunc_f32_i32_value` | 333k | ±0.0% | **-36.1%** | 2026-07-22 |
+| `trunc_f32_i32_value` | 333k | ±0.0% | **-36.2%** | 2026-07-22 |
 | `floor_f32_i32_value` | 333k | ±0.0% | **-36.2%** | 2026-07-22 |
 | `ceil_f32_i32_value` | 333k | ±0.0% | **-36.2%** | 2026-07-22 |
 | `round_f32_value` | 332k | ±0.0% | **-36.3%** | 2026-07-22 |
 | `reciprocal_f32_value` | 331k | ±0.0% | **-35.8%** | 2026-07-12 |
 | `negate_i32_value` | 331k | ±0.0% | **-35.5%** | 2026-07-21 |
 | `negate_f32_value` | 330k | ±0.0% | **-35.8%** | 2026-07-12 |
-| `abs_f32_value` | 330k | ±0.0% | **-35.8%** | 2026-07-12 |
+| `abs_f32_value` | 330k | ±0.0% | **-35.9%** | 2026-07-12 |
 | `floor_f32_value` | 330k | ±0.0% | **-36.5%** | 2026-07-22 |
-| `ceil_f32_value` | 330k | ±0.0% | **-36.5%** | 2026-07-22 |
 | `trunc_f32_value` | 330k | ±0.0% | **-36.5%** | 2026-07-22 |
+| `ceil_f32_value` | 330k | ±0.0% | **-36.5%** | 2026-07-22 |
 | `abs_i32_value` | 329k | ±0.0% | **-35.6%** | 2026-07-21 |
 | `snap` | 302k | ±0.0% | **-42.7%** | 2026-07-12 |
 | `chord` | 277k | ±0.0% | **-44.2%** | 2026-07-12 |
-| `transpose` | 276k | ±0.0% | **-45.7%** | 2026-07-12 |
+| `transpose` | 275k | ±0.0% | **-45.8%** | 2026-07-12 |
 | `osc_out` | 260k | ±0.0% | **-42.1%** | 2026-07-12 |
-| `subpatch` | 219k | ±0.0% | **-47.4%** | 2026-07-12 |
+| `subpatch` | 219k | -0.1% | **-47.4%** | 2026-07-12 |
+| `channel` | 219k | — | ±0.0% | 2026-12-01 |
 
 </details>
 
@@ -204,7 +206,7 @@ The deterministic tier of the eval harness: each task's **reference solution** (
 | `intent_word` | fixed grounding | 33,638 | ±0.0% | **+79.2%** | 2026-07-28 |
 | `nudge` | grounding tokens | 19,324 | ±0.0% | **+207.6%** | 2026-07-22 |
 | `nudge` | fixed grounding | 17,808 | ±0.0% | **+273.6%** | 2026-07-22 |
-| `repair` | grounding tokens | 33,989 | ±0.0% | **+604.9%** | 2026-07-22 |
+| `repair` | grounding tokens | 33,991 | ±0.0% | **+604.9%** | 2026-07-22 |
 | `repair` | fixed grounding | 33,638 | ±0.0% | **+605.6%** | 2026-07-22 |
 | `repair_and_note` | grounding tokens | 34,064 | ±0.0% | **+58.9%** | 2026-11-19 |
 | `repair_and_note` | fixed grounding | 33,638 | ±0.0% | **+59.1%** | 2026-11-19 |
