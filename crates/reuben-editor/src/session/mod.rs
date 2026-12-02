@@ -22,6 +22,8 @@ use reuben_native::tree_watch::LONGEST_WAIT;
 pub use self::tree::{nested, Document, Tree, CHANNEL};
 pub use self::undo::{Direction, Step, Undo};
 use self::users::users;
+#[cfg(test)]
+pub use self::view::HELD_HEIGHT;
 pub use self::view::{bounded, edit_menu, shortcut, trail, TrailAsk};
 use crate::feedback::Feedback;
 

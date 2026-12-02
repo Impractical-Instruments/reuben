@@ -140,6 +140,11 @@ fn harness_titled(editor: Editor) -> (Harness<'static, Editor>, Vec<String>) {
         .with_size(egui::vec2(1280.0, 800.0))
         .build_eframe(move |cc| {
             theme::install(&cc.egui_ctx, egui::ThemePreference::System);
+            // Tooltips up at once, so a test hovers and reads without waiting out the delay.
+            cc.egui_ctx.all_styles_mut(|style| {
+                style.interaction.tooltip_delay = 0.0;
+                style.interaction.show_tooltips_only_when_still = false;
+            });
             editor.take().expect("built once")
         });
     let mut titles = Vec::new();
@@ -2290,30 +2295,6 @@ fn many_rejection_details_do_not_grow_the_top_bar_without_bound() {
     assert!(
         canvas < 500.0,
         "200 errors pushed the canvas to y = {canvas}"
-    );
-}
-
-#[test]
-fn many_report_lines_do_not_grow_the_top_bar_without_bound() {
-    let scratch = Scratch::new("ui_report_lines_bounded");
-    let config = TempConfig::new();
-    let top = instrument(&scratch);
-    let mut editor = editor(&top, &config);
-    editor.engine = Engine::not_started("first line");
-    let mut harness = harness(editor);
-    harness.state_mut().engine = Engine::not_started("line\n".repeat(200));
-    harness.run_steps(2);
-    let canvas = harness.get_by_label("Add node").rect().top();
-    assert!(
-        canvas < 400.0,
-        "200 report lines pushed the canvas to y = {canvas}"
-    );
-    hover_indicator(&mut harness, "Engine");
-    let tip = harness.get_by_label_contains("Engine: No engine").rect();
-    assert!(
-        tip.bottom() < 400.0,
-        "the tooltip runs to y = {}",
-        tip.bottom()
     );
 }
 
@@ -4535,10 +4516,7 @@ fn a_mixer_the_engine_does_not_have_open_is_read_only_with_why() {
 /// Hover the indicator `name` until its details are up.
 fn hover_indicator(harness: &mut Harness<'_, Editor>, name: &str) {
     harness.get_by_label(name).hover();
-    for _ in 0..6 {
-        harness.run_steps(1);
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    harness.run_steps(3);
 }
 
 /// Move the pointer off every indicator and let their details go.
@@ -4591,9 +4569,72 @@ fn the_indicators_share_the_menu_bars_row_and_its_right_end() {
         );
     }
     assert!(engine.right() < audio.left() && audio.right() < osc.left());
-    assert!(osc.right() > 1280.0 - 40.0, "OSC ends at {}", osc.right());
-    // Nothing to say: no strip, so the bar below the menu starts where the device row does.
-    assert!(harness.query_by_label("Dismiss").is_none());
+    let screen = harness.ctx.content_rect();
+    assert!(
+        osc.right() > screen.right() - 40.0,
+        "OSC ends at {}, the window at {}",
+        osc.right(),
+        screen.right()
+    );
+}
+
+/// How far below the bottom of the menu row the device row's first widget starts.
+fn gap_under_menu(harness: &Harness<'_, Editor>) -> f32 {
+    harness.get_by_label("Output").rect().top() - harness.get_by_label("File").rect().bottom()
+}
+
+#[test]
+fn the_menu_row_is_one_row_tall_and_the_device_row_follows_it_directly_without_a_strip() {
+    let scratch = Scratch::new("ui_menu_row_height");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let harness = harness(editor(&top, &config));
+
+    let file = harness.get_by_label("File").rect();
+    let osc = harness.get_by_label("OSC").rect();
+    // No indicator is taller than the menu button beside it, so they do not stretch the row.
+    assert!(
+        osc.height() <= file.height() + 2.0,
+        "an indicator is {} tall beside a {} menu",
+        osc.height(),
+        file.height()
+    );
+    // Between the two rows: the menu panel's margin and the next panel's, and no row.
+    let gap = gap_under_menu(&harness);
+    assert!(
+        gap < file.height(),
+        "{gap} between the menu row and the device row"
+    );
+}
+
+#[test]
+fn a_strip_row_pushes_the_device_row_down_and_no_row_does_not() {
+    let scratch = Scratch::new("ui_strip_layout");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    let empty = harness.get_by_label("Output").rect().top();
+
+    harness.state_mut().close_refused = Some("ui was not closed: stale".into());
+    harness.run_steps(2);
+    let refused = harness.get_by_label("Output").rect().top();
+    assert!(
+        refused > empty + 10.0,
+        "a refused close moved it {empty} to {refused}"
+    );
+    harness.get_by_label("Dismiss").click();
+    harness.run_steps(2);
+    assert_eq!(harness.get_by_label("Output").rect().top(), empty);
+
+    let session = harness.state_mut().session.as_mut().expect("a session");
+    session.undo_mut().set_note(Some("stepped".to_string()));
+    harness.run_steps(2);
+    let noted = harness.get_by_label("Output").rect().top();
+    assert!(
+        noted > empty + 10.0,
+        "an undo note moved it {empty} to {noted}"
+    );
+    harness.state_mut().engine.shutdown();
 }
 
 #[test]
@@ -4745,7 +4786,7 @@ fn a_held_instrument_lists_its_faults_on_the_engine_indicator() {
         hover_indicator(&mut harness, "Engine");
         harness.get_by_label_contains("Engine: Instrument does not play");
         harness.get_by_label_contains("no_such_operator");
-        // The bar itself no longer prints it.
+        // The old status line is not drawn beside the indicator.
         assert!(harness
             .query_by_label_contains("does not play as it is")
             .is_none());

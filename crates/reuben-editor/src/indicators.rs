@@ -270,3 +270,34 @@ fn details(ui: &mut egui::Ui, reading: &Reading) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_hundred_faults_take_no_more_of_the_details_than_the_bound() {
+        let faults = (0..200)
+            .map(|n| format!("lib/ui.json: fault {n}"))
+            .collect();
+        let reading = &read(&Engine::idle(), Some(&Status::Held(faults)))[0];
+        assert!(reading.details.len() >= 200);
+        let ctx = egui::Context::default();
+        let mut height = 0.0;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let top = ui.cursor().top();
+            details(ui, reading);
+            height = ui.cursor().top() - top;
+        })
+        .drop_without_applying_deltas();
+        // The heading and the scroll area: the area is held to the bound, not the 200 lines.
+        assert!(
+            height > session::HELD_HEIGHT,
+            "the faults are drawn: {height}"
+        );
+        assert!(
+            height < session::HELD_HEIGHT + 40.0,
+            "200 faults took {height}"
+        );
+    }
+}

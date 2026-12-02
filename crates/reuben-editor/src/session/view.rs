@@ -14,9 +14,10 @@ const REDO: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
 const REDO_ALT: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Y);
 
-/// The most of the window any list of unbounded length may take, the reasons an instrument is held
-/// and an edit's feedback details, about six lines of them; the rest scroll.
-const HELD_HEIGHT: f32 = 110.0;
+/// The most of the window any list of unbounded length may take, about six lines of it, the rest
+/// scrolling: the reasons an instrument is held and the engine's other details in an indicator's
+/// tooltip and popover, and an edit's feedback details in the message strip.
+pub const HELD_HEIGHT: f32 = 110.0;
 
 /// The undo or redo the keyboard asked for this frame, unless a text field has the keyboard and
 /// its own undo is the one meant.
@@ -137,9 +138,10 @@ pub fn edit_menu(ui: &mut egui::Ui, session: Option<&Session>) -> Option<Directi
 }
 
 /// Draw `add_contents` in a vertical scroll area of at most `HELD_HEIGHT`, for rows whose count is
-/// not bounded, in a bar that takes its height from the canvas below.
+/// not bounded, wherever the window has no height to spare: the message strip, which takes its
+/// height from the canvas below, and the tooltips and popovers over it.
 /// Salted with `salt`, so a new set opens at its first line rather than where the last was
-/// scrolled to. The minimum is set too: a row of the top bar offers one line of height, and the
+/// scrolled to. The minimum is set too: a row of a bar offers one line of height, and the
 /// area would otherwise fall back to egui's smaller default.
 pub fn bounded(
     ui: &mut egui::Ui,
