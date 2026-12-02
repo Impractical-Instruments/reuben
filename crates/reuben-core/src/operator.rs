@@ -18,11 +18,12 @@ use crate::config::AudioConfig;
 use crate::coordinator::retire::{retire_to, RetireQueue};
 use crate::descriptor::Descriptor;
 use crate::graph::Graph;
-use crate::message::{Arg, Emit, Event, FromArg};
+use crate::message::{Arg, Emit, FromArg};
 use crate::plan::PlanError;
 use crate::probe::ProbeSlots;
+use crate::render::{Payloads, SegEvent, Streams};
 use crate::resources::{ResolvedRefs, ResourceStore};
-use crate::signal::{BlockMut, BlockView};
+use crate::signal::AudioSample;
 
 /// A typed, frame-stamped payload yielded by an [`EventStream`] — one decoded Message on a port.
 /// `frame` is segment-relative; `payload` is the Message's [`Arg`] decoded to the
@@ -67,26 +68,32 @@ impl core::ops::AddAssign for OperatorCounts {
 /// The per-call I/O view handed to [`Operator::process`] for one (sub)block.
 ///
 /// All dense slices are exactly [`Io::frames`] samples long; held values are constant for the
-/// call. The port lists are borrowed from render scratch reserved to the Plan's widest node, so
-/// building an `Io` never allocates.
+/// call. An `Io` holds whole buffers and the node's own slot indices, and slices a port's buffer
+/// to the segment when the port is read or written, so building one never allocates.
 pub struct Io<'a, 'o> {
     sample_rate: f32,
     frames: usize,
-    /// Dense per-sample buffer per **input** port (a wired [`Buffer`](Arg::F32Buffer) source or a
-    /// materialized [`F32`](crate::descriptor::PortType::F32) control), or `None` for a port with
-    /// no buffer form. Read per-sample via [`Io::read`] on a Signal handle.
-    inputs: &'a [Option<BlockView<'a>>],
-    outputs: &'o mut [BlockMut<'a>],
+    /// Where this (sub)block starts in the Signal buffers: each port's slice is
+    /// `seg_start..seg_start + frames`.
+    seg_start: usize,
+    /// The edge-buffer arena the Signal inputs are read from.
+    arena: &'a [Vec<AudioSample>],
+    /// Arena slot per **input** port, in input-port order: a wired
+    /// [`Buffer`](Arg::F32Buffer) source or a materialized
+    /// [`F32`](crate::descriptor::PortType::F32) control, or `None` for a port with no buffer form.
+    input_slots: &'a [Option<usize>],
+    /// This node's Signal output buffers, in signal-output port order. The render moves them out
+    /// of `arena` for the call, so they are borrowed apart from the inputs.
+    outputs: &'o mut [Vec<AudioSample>],
     /// The held (ZOH) [`Arg`] per **input** port — the unified per-port latch,
     /// collapsing the former Harmony / enum / param lanes. In input-port order; `Copy`-normalized
     /// and constant for this (sub)block (the engine block-slices at held-value changes). Touched
     /// only through [`Io::latch_arg`]; empty when unattached, so a held read then falls back to
     /// the handle's declared default.
     latched: &'a [Arg],
-    /// The sparse [`Event`]s per **input** port this (sub)block, frames segment-relative.
-    /// In input-port order; zero-copy views borrowed from the Render loop. Touched
+    /// The sparse events per **input** port this (sub)block, frames segment-relative. Touched
     /// only through [`Io::stream`]; empty when unattached.
-    streams: &'a [&'a [Event<'a>]],
+    streams: Streams<'a>,
     /// Sink for Messages this call emits, or `None` when unattached. The former
     /// harmony-publish and outbound sinks fold into this: a context/`osc_out` node simply emits to
     /// the right output port, and routing (the wired edge) carries it.
@@ -106,22 +113,18 @@ pub struct Io<'a, 'o> {
 }
 
 impl<'a, 'o> Io<'a, 'o> {
-    /// Internal constructor used by the Render loop; the engine attaches the latch, streams,
-    /// varying hints, and emit sink via the builders. `inputs` is in input-port order, `outputs`
-    /// in signal-output port order.
-    pub(crate) fn new(
-        sample_rate: f32,
-        frames: usize,
-        inputs: &'a [Option<BlockView<'a>>],
-        outputs: &'o mut [BlockMut<'a>],
-    ) -> Self {
+    /// Internal constructor used by the Render loop, with nothing attached; the engine attaches
+    /// the Signal buffers, latch, streams, varying hints, and emit sink via the builders.
+    pub(crate) fn new(sample_rate: f32, frames: usize) -> Self {
         Self {
             sample_rate,
             frames,
-            inputs,
-            outputs,
+            seg_start: 0,
+            arena: &[],
+            input_slots: &[],
+            outputs: &mut [],
             latched: &[],
-            streams: &[],
+            streams: Streams::NONE,
             emit: None,
             frame_offset: 0,
             varying: &[],
@@ -165,9 +168,26 @@ impl<'a, 'o> Io<'a, 'o> {
         self
     }
 
-    /// Attach the per-input [`Event`] streams for this (sub)block. In input-port order;
-    /// read through [`Io::stream`]. Unattached ⇒ the event read is empty.
-    pub(crate) fn with_streams(mut self, streams: &'a [&'a [Event<'a>]]) -> Self {
+    /// Attach the Signal buffers: input port `p` reads `arena[input_slots[p]]`, output port `p`
+    /// writes `outputs[p]`, each sliced to `seg_start..seg_start + frames`. Every slot and output
+    /// must be at least that long. Unattached ⇒ every Signal input reads empty.
+    pub(crate) fn with_signals(
+        mut self,
+        arena: &'a [Vec<AudioSample>],
+        input_slots: &'a [Option<usize>],
+        outputs: &'o mut [Vec<AudioSample>],
+        seg_start: usize,
+    ) -> Self {
+        self.arena = arena;
+        self.input_slots = input_slots;
+        self.outputs = outputs;
+        self.seg_start = seg_start;
+        self
+    }
+
+    /// Attach the per-input event streams for this (sub)block; read through [`Io::stream`].
+    /// Unattached ⇒ the event read is empty.
+    pub(crate) fn with_streams(mut self, streams: Streams<'a>) -> Self {
         self.streams = streams;
         self
     }
@@ -229,11 +249,11 @@ impl<'a, 'o> Io<'a, 'o> {
         self.latched.get(port)
     }
 
-    /// The routed [`Event`] slice for `port`, or an empty slice if the port has no stream — the
-    /// **single touch point** of the private `streams` state, behind the [`form::Event`] /
-    /// [`form::Raw`] reads.
-    fn stream(&self, port: usize) -> &'a [Event<'a>] {
-        self.streams.get(port).copied().unwrap_or(&[])
+    /// The routed events on `port`, empty if the port has no stream — the **single touch point**
+    /// of the private `streams` state, behind the [`form::Event`] / [`form::Raw`] reads.
+    fn stream<T>(&self, port: usize) -> EventStream<'a, T> {
+        let (events, payloads) = self.streams.port(port);
+        EventStream::over(events, payloads)
     }
 }
 
@@ -432,7 +452,10 @@ pub mod form {
         type Default = f32;
         type Read<'a> = BlockView<'a>;
         fn read<'a>(io: &Io<'a, '_>, index: usize, _default: f32) -> BlockView<'a> {
-            let buf = io.inputs.get(index).copied().flatten().unwrap_or(&[]);
+            let buf: BlockView<'a> = match io.input_slots.get(index).copied().flatten() {
+                Some(slot) => &io.arena[slot][io.seg_start..io.seg_start + io.frames],
+                None => &[],
+            };
             // The buffer-presence invariant: the engine hands every declared
             // f32_buffer input a dense buffer of exactly `frames` samples (unwired bare inputs
             // materialize silence), so `io.read(SIG)[i]` is safe by construction. A hand-built
@@ -476,7 +499,7 @@ pub mod form {
         type Default = ();
         type Read<'a> = EventStream<'a, T>;
         fn read<'a>(io: &Io<'a, '_>, index: usize, _default: ()) -> EventStream<'a, T> {
-            EventStream::over(io.stream(index))
+            io.stream(index)
         }
     }
 
@@ -484,7 +507,7 @@ pub mod form {
         type Default = ();
         type Read<'a> = EventStream<'a, &'a Arg>;
         fn read<'a>(io: &Io<'a, '_>, index: usize, _default: ()) -> EventStream<'a, &'a Arg> {
-            EventStream::over(io.stream(index))
+            io.stream(index)
         }
     }
 
@@ -494,7 +517,8 @@ pub mod form {
         where
             'a: 'io;
         fn write<'io, 'a>(io: &'io mut Io<'a, '_>, index: usize) -> BlockMut<'io> {
-            &mut io.outputs[index][..]
+            let start = io.seg_start;
+            &mut io.outputs[index][start..start + io.frames]
         }
     }
 
@@ -623,19 +647,22 @@ impl EventWriter<'_> {
 }
 
 /// What [`Io::read`] returns for an Event or Raw handle: a no-alloc iterator over a port's
-/// sparse [`Event`]s, each decoded to `T` and frame-stamped ([`Stamped`]). A *named* type (not
-/// `impl Iterator`) so it can be a form's associated `Read` type.
+/// sparse events, each payload looked up as it is reached, decoded to `T` and frame-stamped
+/// ([`Stamped`]). A *named* type (not `impl Iterator`) so it can be a form's associated `Read`
+/// type.
 pub struct EventStream<'a, T> {
-    events: core::slice::Iter<'a, Event<'a>>,
+    events: core::slice::Iter<'a, SegEvent>,
+    payloads: Payloads<'a>,
     _marker: core::marker::PhantomData<T>,
 }
 
 impl<'a, T> EventStream<'a, T> {
-    /// A stream over a port's routed events — the shared lowering behind every Event read
-    /// ([`Io::read`] via [`form::Event`]/[`form::Raw`]).
-    pub(crate) fn over(events: &'a [Event<'a>]) -> Self {
+    /// A stream over a port's routed events, whose payloads live in `payloads` — the shared
+    /// lowering behind every Event read ([`Io::read`] via [`form::Event`]/[`form::Raw`]).
+    fn over(events: &'a [SegEvent], payloads: Payloads<'a>) -> Self {
         EventStream {
             events: events.iter(),
+            payloads,
             _marker: core::marker::PhantomData,
         }
     }
@@ -645,7 +672,8 @@ impl<'a, T: FromArg<'a>> Iterator for EventStream<'a, T> {
     type Item = Stamped<T>;
     fn next(&mut self) -> Option<Self::Item> {
         for e in self.events.by_ref() {
-            if let Some(payload) = T::from_arg(e.arg) {
+            let (arg, _) = self.payloads.get(e.src);
+            if let Some(payload) = T::from_arg(arg) {
                 return Some(Stamped {
                     frame: e.frame,
                     payload,
@@ -759,6 +787,7 @@ pub trait Operator: Send {
 mod typed_handles {
     use super::form::{Event, Held, Raw, SignalF32};
     use super::*;
+    use crate::render::TestStreams;
     use crate::vocab::pitch::{Note, Pitch};
     use crate::vocab::{FilterMode, Harmony};
 
@@ -767,11 +796,11 @@ mod typed_handles {
     #[test]
     fn read_signal_is_the_length_n_buffer() {
         const SIG: In<SignalF32> = In::new(0, 440.0);
-        let buf = [1.0_f32, 2.0, 3.0];
-        let inputs = [Some(&buf[..])];
-        let io = Io::new(48_000.0, 3, &inputs, &mut []);
+        let arena = [vec![1.0_f32, 2.0, 3.0]];
+        let slots = [Some(0)];
+        let io = Io::new(48_000.0, 3).with_signals(&arena, &slots, &mut [], 0);
         let read = io.read(SIG);
-        assert_eq!(read, &buf[..]);
+        assert_eq!(read, &arena[0][..]);
         assert_eq!(read.len(), io.frames());
         // The declared default rides the handle as data (not applied to a signal read).
         assert_eq!(SIG.default_value(), 440.0);
@@ -784,10 +813,10 @@ mod typed_handles {
     fn read_held_scalar_applies_the_declared_default() {
         const SUSTAIN: In<Held<f32>> = In::new(0, 0.7);
         let latch = [Arg::F32(0.25)];
-        let io = Io::new(48_000.0, 1, &[None], &mut []).with_latched(&latch);
+        let io = Io::new(48_000.0, 1).with_latched(&latch);
         assert_eq!(io.read(SUSTAIN), 0.25);
         // Unlatched (a hand-built Io; the engine always seeds) → the declared default.
-        let bare = Io::new(48_000.0, 1, &[None], &mut []);
+        let bare = Io::new(48_000.0, 1);
         assert_eq!(bare.read(SUSTAIN), 0.7);
     }
 
@@ -798,7 +827,7 @@ mod typed_handles {
         const PAT: In<Held<Prepared>> = In::new(0, ());
         let prepared = testing::STEPS.prepare(&"1 2".into()).unwrap();
         let latch = [Arg::Prepared(prepared)];
-        let io = Io::new(48_000.0, 1, &[None], &mut []).with_latched(&latch);
+        let io = Io::new(48_000.0, 1).with_latched(&latch);
         let read = io.read(PAT).expect("prepared");
         let Arg::Prepared(held) = &latch[0] else {
             unreachable!()
@@ -806,7 +835,7 @@ mod typed_handles {
         assert!(core::ptr::eq(read, held));
         assert_eq!(read.payload::<testing::Steps>().map(|s| s.0.len()), Some(2));
         let raw = [Arg::Str("1 2".into())];
-        let io = Io::new(48_000.0, 1, &[None], &mut []).with_latched(&raw);
+        let io = Io::new(48_000.0, 1).with_latched(&raw);
         assert!(
             io.read(PAT).is_none(),
             "a raw string is not a prepared value"
@@ -819,9 +848,9 @@ mod typed_handles {
     fn read_held_enum_decodes_and_defaults() {
         const MODE: In<Held<FilterMode>> = In::new(0, FilterMode::DEFAULT);
         let latch = [Arg::from(FilterMode::Bp)];
-        let io = Io::new(48_000.0, 1, &[None], &mut []).with_latched(&latch);
+        let io = Io::new(48_000.0, 1).with_latched(&latch);
         assert_eq!(io.read(MODE), FilterMode::Bp);
-        let bare = Io::new(48_000.0, 1, &[None], &mut []);
+        let bare = Io::new(48_000.0, 1);
         assert_eq!(bare.read(MODE), FilterMode::DEFAULT);
     }
 
@@ -830,7 +859,7 @@ mod typed_handles {
     #[test]
     fn read_held_harmony_defaults_to_c_major() {
         const CTX: In<Held<Harmony>> = In::new(0, Harmony::DEFAULT);
-        let bare = Io::new(48_000.0, 1, &[None], &mut []);
+        let bare = Io::new(48_000.0, 1);
         assert_eq!(bare.read(CTX), Harmony::default());
     }
 
@@ -841,15 +870,8 @@ mod typed_handles {
         const NOTES: In<Event<Note>> = In::new(0, ());
         let n0 = Arg::Note(Note::new(Pitch::from_midi(60.0), 1.0));
         let n1 = Arg::Note(Note::new(Pitch::from_midi(64.0), 0.5));
-        let events = [
-            crate::message::Event { arg: &n0, frame: 0 },
-            crate::message::Event {
-                arg: &n1,
-                frame: 32,
-            },
-        ];
-        let streams: [&[crate::message::Event]; 1] = [&events];
-        let io = Io::new(48_000.0, 64, &[None], &mut []).with_streams(&streams);
+        let streams = TestStreams::new(&[&[(0, n0), (32, n1)]]);
+        let io = Io::new(48_000.0, 64).with_streams(streams.streams());
         let got: Vec<_> = io
             .read(NOTES)
             .map(|s| (s.frame, s.payload.pitch.midi()))
@@ -862,10 +884,8 @@ mod typed_handles {
     #[test]
     fn read_raw_passes_args_through_undecoded() {
         const IN: In<Raw> = In::new(0, ());
-        let a = Arg::Str("Up".into());
-        let events = [crate::message::Event { arg: &a, frame: 2 }];
-        let streams: [&[crate::message::Event]; 1] = [&events];
-        let io = Io::new(48_000.0, 8, &[None], &mut []).with_streams(&streams);
+        let streams = TestStreams::new(&[&[(2, Arg::Str("Up".into()))]]);
+        let io = Io::new(48_000.0, 8).with_streams(streams.streams());
         let got: Vec<_> = io.read(IN).map(|s| (s.frame, s.payload.clone())).collect();
         assert_eq!(got, vec![(2, Arg::Str("Up".into()))]);
     }
@@ -874,13 +894,12 @@ mod typed_handles {
     #[test]
     fn write_signal_fills_the_buffer() {
         const AUDIO: Out<SignalF32> = Out::new(0);
-        let mut buf = [0.0_f32; 4];
+        let mut outputs = [vec![0.0_f32; 4]];
         {
-            let mut outputs = [&mut buf[..]];
-            let mut io = Io::new(48_000.0, 4, &[], &mut outputs);
+            let mut io = Io::new(48_000.0, 4).with_signals(&[], &[], &mut outputs, 0);
             io.write(AUDIO).copy_from_slice(&[1.0, 2.0, 3.0, 4.0]);
         }
-        assert_eq!(buf, [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(outputs[0], [1.0, 2.0, 3.0, 4.0]);
     }
 
     /// `io.write` on an `Out<Held<f32>>` is a deduping `MsgWriter`; on an `Out<Event<Note>>` an
@@ -891,7 +910,7 @@ mod typed_handles {
         const NOTES: Out<Event<Note>> = Out::new(1);
         let mut sink = Vec::new();
         {
-            let mut io = Io::new(48_000.0, 8, &[], &mut []).with_emit(&mut sink, 0);
+            let mut io = Io::new(48_000.0, 8).with_emit(&mut sink, 0);
             let mut w = io.write(ACTIVE);
             w.set(0, 1.0); // emits
             w.set(4, 1.0); // deduped
@@ -912,7 +931,7 @@ mod typed_handles {
     /// Build an `Io` with only an emit sink attached — the fixture for the writer-semantics
     /// slices below.
     fn emitting_io(sink: &mut Vec<Emit>, frame_offset: usize) -> Io<'_, '_> {
-        Io::new(48_000.0, 8, &[], &mut []).with_emit(sink, frame_offset)
+        Io::new(48_000.0, 8).with_emit(sink, frame_offset)
     }
 
     /// A held write is **last-write-wins per frame**: two `set`s at the same frame collapse to
@@ -973,7 +992,7 @@ mod typed_handles {
     fn varying_takes_a_handle_or_a_bare_index() {
         const SIG: In<SignalF32> = In::new(0, 0.0);
         let hints = [false];
-        let io = Io::new(48_000.0, 1, &[None], &mut []).with_varying(&hints);
+        let io = Io::new(48_000.0, 1).with_varying(&hints);
         assert!(!io.varying(SIG));
         assert!(!io.varying(0));
         assert!(io.varying(7), "out of range is conservatively varying");

@@ -1,6 +1,6 @@
 //! Realtime-safety invariant: once warmed up, `Renderer::render_block` performs **zero**
 //! heap allocation — neither while sustaining a held note nor while delivering note
-//! messages (events are zero-copy views). A counting allocator makes any allocation on
+//! messages (events are indices to their payloads). A counting allocator makes any allocation on
 //! the audio path observable.
 //!
 //! One layer up, [`Engine::queue_osc`] + [`Engine::fill`] — the route a host's flat-arg control
@@ -98,7 +98,7 @@ fn render_block_is_allocation_free_after_warmup() {
     .allocs;
     assert_eq!(held, 0, "held-note render allocated {held} time(s)");
 
-    // Message-bearing blocks must also not allocate — events are zero-copy views onto the caller's
+    // Message-bearing blocks must also not allocate — events are indices into the caller's
     // Messages, and the Voicer reuses its per-voice message buffer (no per-block String alloc).
     let with_msgs = measure(|| {
         for _ in 0..100 {
