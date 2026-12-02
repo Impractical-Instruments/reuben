@@ -8,7 +8,7 @@ description: Author a new reuben Operator in Rust — the unit of DSP behind eve
 An Operator is one unit of DSP — authored **single-Voice** (one mono stream; polyphony comes from the
 Voicer hosting voice sub-patches) as a Rust file in [`crates/reuben-core/src/operators/`](../../../crates/reuben-core/src/operators):
 index consts, a state struct, and `impl Operator` (`descriptor` / `process` / `spawn`), declared and
-registered by one line in `operators/mod.rs`'s `operator_census!` block. This skill authors that
+registered by a `pub mod` line and one line in `operators/mod.rs`'s `operator_census!` block. This skill authors that
 end-to-end. The **canonical
 operator-development contract** — the trait, the `operator_contract!` macro, registration,
 `OpDriver`, the RT-safety rules — lives in
@@ -41,8 +41,8 @@ Run all `reuben`/`cargo` commands from the repo root.
 2. **Scaffold.** Write the contract to a JSON file (format below) and run:
    `cargo run -q -p reuben-native --bin reuben -- scaffold-operator --spec <contract.json>`
    This writes `operators/<name>.rs` (descriptor filled in, a silence-writing `process` stub, and an
-   **intentionally-red placeholder test**) and the one sorted census insert in `mod.rs` that declares,
-   re-exports and registers it — `registry.rs` is not touched. It refuses to clobber
+   **intentionally-red placeholder test**) and two sorted inserts in `mod.rs`: a `pub mod` line that declares it and
+   a census line that re-exports and registers it — `registry.rs` is not touched. It refuses to clobber
    and rejects a malformed spec.
 
 3. **Implement `process` test-first** — lean on the `tdd` skill. The scaffold starts you **red**;

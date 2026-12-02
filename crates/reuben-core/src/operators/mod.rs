@@ -5,8 +5,10 @@
 //! the rig builder wires against — see each module's descriptor.
 //!
 //! The `operator_census!` block below **is** the built-in operator set: one line per module,
-//! declaring the module, re-exporting its types, and registering them. Adding an operator is that
-//! one line.
+//! re-exporting its types and registering them. Each module is declared by a plain `pub mod` item
+//! above the block, because rustfmt follows only `mod` items it can see — a module declared inside
+//! the macro would never be formatted. Adding an operator is one `pub mod` line and one census
+//! line; forgetting either fails the build or the census test below.
 
 // Modules that contribute no built-in operator, so they sit outside the census.
 // `pipe` is an operator but deliberately unregistered: pipes are loader-built from
@@ -20,6 +22,61 @@ pub mod pipe;
 pub mod pointwise;
 /// The rounding the generated converter operators cross number types with.
 pub mod rounding;
+
+// The census's modules — one per line of the block below.
+pub mod abs;
+pub mod add;
+pub mod ceil;
+pub mod channel;
+pub mod channel_strip;
+pub mod chord;
+pub mod clamp;
+pub mod clock;
+pub mod compressor;
+pub mod delay;
+pub mod differentiate;
+pub mod div;
+pub mod djfilter;
+pub mod envelope;
+pub mod euclid;
+pub mod filter;
+pub mod floor;
+pub mod granulator;
+pub mod harmony;
+pub mod integrate;
+pub mod lfo;
+pub mod m2s;
+pub mod map;
+pub mod max;
+pub mod min;
+pub mod mix;
+pub mod modulo;
+pub mod mul;
+pub mod negate;
+pub mod noise;
+pub mod osc_out;
+pub mod oscillator;
+pub mod output;
+pub mod pan;
+pub mod pattern;
+pub mod pitch2freq;
+pub mod plucked_string;
+pub mod power;
+pub mod reciprocal;
+pub mod resonator;
+pub mod reverb;
+pub mod round;
+pub mod sample;
+pub mod saturator;
+pub mod sequencer;
+pub mod snap;
+pub mod strum;
+pub mod sub;
+pub mod subpatch;
+pub mod transpose;
+pub mod trunc;
+pub mod unpack;
+pub mod voicer;
 
 // `m::*` — a macro-generated family (`number_operator_contract!` / `unpack_op!`); the module
 // carries its own `OPERATORS` array, so adding a variant stays a one-line edit *there*.

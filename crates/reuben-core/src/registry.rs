@@ -46,8 +46,9 @@ macro_rules! op_reg {
 }
 pub(crate) use op_reg;
 
-/// Declare the built-in operator set: one line per module, folding that module's `pub mod`
-/// declaration, its flat re-export, and its registration into a single entry.
+/// Declare the built-in operator set: one line per module, folding that module's flat re-export
+/// and its registration into a single entry. The `pub mod` declaration stays outside the macro,
+/// as a plain item, so rustfmt can follow it into the module's file.
 ///
 /// Invoked once, in `operators/mod.rs`, over an alphabetical list of two entry forms:
 ///
@@ -58,10 +59,10 @@ pub(crate) use op_reg;
 /// }
 /// ```
 ///
-/// It emits `pub mod <m>;`, the re-export (`pub use <m>::*;` / `pub use <m>::<T>;`), and a
+/// It emits the re-export (`pub use <m>::*;` / `pub use <m>::<T>;`) and a
 /// `CENSUS: &[&[OpReg]]` whose entries are `<m>::OPERATORS` for the `*` form and an inline array
 /// for the named form. A module the census does not name is not a built-in operator — `pipe` is
-/// declared outside it deliberately.
+/// left out of it deliberately.
 macro_rules! operator_census {
     ( $($entries:tt)* ) => {
         $crate::registry::operator_census_step!(@parse [] [] $($entries)*);
@@ -87,7 +88,7 @@ macro_rules! operator_census_step {
     // `m::*,` — the module's own `OPERATORS`, emitted by whichever macro generated its operators.
     (@parse [$($items:tt)*] [$($slices:tt)*] $m:ident :: * , $($rest:tt)*) => {
         $crate::registry::operator_census_step!(@parse
-            [$($items)* pub mod $m; pub use $m::*;]
+            [$($items)* pub use $m::*;]
             [$($slices)* $m::OPERATORS,]
             $($rest)*
         );
@@ -96,7 +97,7 @@ macro_rules! operator_census_step {
     // `m::{A, B},` — hand-written types, named.
     (@parse [$($items:tt)*] [$($slices:tt)*] $m:ident :: { $($t:ident),+ $(,)? } , $($rest:tt)*) => {
         $crate::registry::operator_census_step!(@parse
-            [$($items)* pub mod $m; $( pub use $m::$t; )+]
+            [$($items)* $( pub use $m::$t; )+]
             [$($slices)* &[ $( $crate::registry::op_reg!($m::$t) ),+ ],]
             $($rest)*
         );

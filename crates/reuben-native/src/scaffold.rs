@@ -1,9 +1,9 @@
 //! `scaffold-operator`: generate a new Operator's Rust skeleton and wire its
 //! registration site from a contract spec.
 //!
-//! A new file in `operators/`, plus **one** sorted insert into `operators/mod.rs`'s
-//! `operator_census!` block — the line that declares the module, re-exports the type and
-//! registers it. `registry.rs` is untouched. This lives as pure functions over source **text** —
+//! A new file in `operators/`, plus two sorted inserts into `operators/mod.rs`: a `pub mod` line
+//! that declares the module, and a line of the `operator_census!` block that re-exports the type
+//! and registers it. `registry.rs` is untouched. This lives as pure functions over source **text** —
 //! the binary does the filesystem I/O around them — so the sorted-insertion logic is tested
 //! directly.
 
@@ -101,22 +101,58 @@ pub fn run_scaffold(spec_path: &Path, core_root: &Path) -> Result<ScaffoldReport
     })
 }
 
-/// Insert `pub mod <stem>;` and `pub use <stem>::<St>;` into `operators/mod.rs`, each in sorted
-/// position within its run of like lines. Errors if the module is already declared.
+/// The comment line that opens the run of census `pub mod` declarations in `operators/mod.rs`.
+const CENSUS_MODS_MARKER: &str = "// The census's modules";
+
+/// Declare the module and register it: insert `pub mod <stem>;` into the census's run of module
+/// declarations and `<stem>::{<St>},` into the `operator_census!` block, each in sorted position.
+/// Errors if the module is already declared or censused.
 fn edit_mod(src: &str, stem: &str, st: &str) -> Result<String, String> {
-    insert_line_sorted(
+    let src = insert_line_sorted(
         src,
         census_module,
         stem,
         &format!("    {stem}::{{{st}}},"),
         "census",
-    )
+    )?;
+    insert_mod_decl(&src, stem)
+}
+
+/// Insert `pub mod <stem>;` in sorted position within the run of `pub mod` lines that follows
+/// [`CENSUS_MODS_MARKER`]. A plain item rather than part of the census entry so rustfmt follows it
+/// into the new file.
+fn insert_mod_decl(src: &str, stem: &str) -> Result<String, String> {
+    let mut lines: Vec<&str> = src.lines().collect();
+    let start = lines
+        .iter()
+        .position(|l| l.starts_with(CENSUS_MODS_MARKER))
+        .ok_or_else(|| format!("no `{CENSUS_MODS_MARKER}` line to place the module under"))?
+        + 1;
+    let run = lines[start..]
+        .iter()
+        .take_while(|l| l.starts_with("pub mod "))
+        .count();
+    if run == 0 {
+        return Err("no existing module declarations to sort against".into());
+    }
+    let decl = format!("pub mod {stem};");
+    let members = &lines[start..start + run];
+    if members.contains(&decl.as_str()) {
+        return Err(format!("module declaration for {stem:?} already exists"));
+    }
+    let at = start + members.iter().take_while(|l| **l < decl.as_str()).count();
+    lines.insert(at, &decl);
+    let mut out = lines.join("\n");
+    if src.ends_with('\n') {
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 /// The module a line of the `operator_census!` block names, or `None` for any other line — the
 /// sort key `edit_mod` inserts against. Both entry forms are keyed by their module: `abs::*,` and
-/// `chord::{Chord},`. The plain `pub mod` declarations above the block are deliberately not
-/// members: an operator belongs in the census, not beside it.
+/// `chord::{Chord},`. The plain `pub mod` declarations above the block are not entries; `insert_mod_decl`
+/// places those.
 fn census_module(line: &str) -> Option<&str> {
     let (module, rest) = line.strip_suffix(',')?.split_once("::")?;
     let is_entry = rest == "*" || (rest.starts_with('{') && rest.ends_with('}'));
@@ -577,7 +613,12 @@ mod tests {
     fn wires_mod_rs_sorted() {
         // "tremolo" sorts between "transpose" and "trunc".
         let out = scaffold_real(r#"{ "type_name": "tremolo" }"#);
-        // One line does all three jobs: declare, re-export, register.
+        // The census line re-exports and registers; a plain `pub mod` declares.
+        assert!(
+            out.mod_rs.contains("\npub mod tremolo;\n"),
+            "{}",
+            out.mod_rs
+        );
         assert!(
             out.mod_rs.contains("    tremolo::{Tremolo},"),
             "{}",
@@ -587,6 +628,19 @@ mod tests {
         let mut sorted = mods.clone();
         sorted.sort();
         assert_eq!(mods, sorted, "census run must stay sorted: {mods:?}");
+        // The `pub mod` run the declaration joins names exactly the census's modules.
+        let decls = out
+            .mod_rs
+            .lines()
+            .skip_while(|l| !l.starts_with(CENSUS_MODS_MARKER))
+            .skip(1)
+            .take_while(|l| l.starts_with("pub mod "))
+            .map(|l| l.trim_start_matches("pub mod ").trim_end_matches(';'))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            decls, mods,
+            "declarations and census must list the same modules"
+        );
         assert!(
             mods.windows(2).all(|w| w[0] != w[1]),
             "no duplicate modules: {mods:?}"

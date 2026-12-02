@@ -282,10 +282,12 @@ never hand-writes symbol/index handling.
    `filter.rs` (`F32` controls with defaults + an enum), or `delay.rs` (input + state) as templates.
    (`reuben scaffold-operator` writes the skeleton — see the [create-operator
    skill](../../.claude/skills/create-operator/SKILL.md).)
-2. **Add one census line** to the `crate::operator_census!` block in
-   `crates/reuben-core/src/operators/mod.rs`, alphabetically: `<name>::{<Type>},`. That single line
-   declares the module, re-exports the type, and registers it — there is no definition-site
-   registration call and no second list. The block *is* the census: reading it enumerates every
+2. **Add two lines** to `crates/reuben-core/src/operators/mod.rs`, each alphabetical: a plain
+   `pub mod <name>;` in the run under the `// The census's modules` comment, and `<name>::{<Type>},`
+   in the `crate::operator_census!` block. The `pub mod` is a plain item so `cargo fmt` follows it
+   into your file; the census line re-exports the type and registers it — there is no
+   definition-site registration call. A `pub mod` with no census line (or the reverse) fails the
+   build or the census test. The block *is* the census: reading it enumerates every
    built-in. A module the block does not name is not a built-in (`pipe` is the deliberate case).
    A macro-generated family takes the other entry form, `<name>::*,`, which splices the module's own
    `OPERATORS` array — so adding a variant to an existing family stays a one-line edit in that
