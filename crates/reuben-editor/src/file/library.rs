@@ -1,4 +1,4 @@
-//! The instruments the start screen offers to play: what the server's `library` answers, fetched
+//! The instruments the Open dialog offers to play: what the server's `library` answers, fetched
 //! off the UI thread.
 
 use std::path::Path;
@@ -105,7 +105,7 @@ mod tests {
     }
 
     #[test]
-    fn the_start_screen_lists_the_servers_library() {
+    fn the_open_dialog_lists_the_servers_library() {
         within(HANG_SECS, || {
             let scratch = Scratch::new("library_server");
             let lib = scratch.library();

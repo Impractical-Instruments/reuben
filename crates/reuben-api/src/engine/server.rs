@@ -133,7 +133,7 @@ pub trait EngineHost: Send + Sync {
         Vec::new()
     }
 
-    /// The instruments a start screen offers, for [`Request::Library`]: names a [`Request::Open`]
+    /// The instruments a library picker offers, for [`Request::Library`]: names a [`Request::Open`]
     /// accepts. `open` is the source of the instrument now playing, when there is one. Defaults to
     /// nothing.
     fn library(&self, _open: Option<&str>) -> Vec<String> {

@@ -59,8 +59,8 @@ x86-64 builds need AVX2 and FMA (Intel Haswell / AMD Excavator or newer).
 - **OSC in** on UDP port 9000, and [attaching to a running engine](docs/attach.md), local or
   remote.
 
-Without a path the editor opens on a start screen: play an instrument from the library, create
-a new one, or reopen a recent file.
+Without a path the editor opens with an empty window; the File menu plays an instrument from the
+library, creates a new instrument or mixer, or reopens a recent file.
 
 ## Build from source
 

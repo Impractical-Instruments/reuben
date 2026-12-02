@@ -213,9 +213,9 @@ mod tests {
     use super::*;
     use crate::engine::test_support::{silent, HANG_SECS};
     use crate::engine::Engine;
+    use crate::file;
     use crate::session::test_support::Scratch;
     use crate::session::{Session, Status};
-    use crate::start;
 
     fn headless(mut config: EngineConfig) -> Result<RunningEngine, StartError> {
         config.osc_in = Some("127.0.0.1:0".to_string());
@@ -273,11 +273,11 @@ mod tests {
             editor
         }
 
-        /// What the editor does to open an instrument by name, from the start screen or from the
+        /// What the editor does to open an instrument by name, from the File menu or from the
         /// prompt, in the order it does it.
         fn open_file(&mut self, name: &str) {
             self.held.opened(Path::new(name));
-            self.session = start::open(name, &self.engine, || {}).expect("the server opens it");
+            self.session = file::open(name, &self.engine, || {}).expect("the server opens it");
             assert_eq!(self.session.status(), &Status::Current);
         }
 
