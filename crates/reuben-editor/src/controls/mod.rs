@@ -30,6 +30,7 @@
 mod arrange;
 mod editing;
 mod model;
+mod stored;
 mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,6 +46,7 @@ use self::arrange::Arranging;
 pub use self::editing::Write;
 use self::editing::{Asked, Draft, EditList};
 use self::model::{Control, Gesture, Kind, Panel};
+pub use self::stored::{Held, Moved, StoredPanel};
 use crate::engine::Engine;
 use crate::sends::{self, Replies};
 use crate::surface_edit::Action;
@@ -102,8 +104,9 @@ struct Loaded {
     list: Result<EditList, String>,
 }
 
-/// Build the panel for the instrument the server names `top`, which it has open, asking the server
-/// through `channel` for its boundary and, through `describe_instrument_surface`, its surface doc.
+/// Build the panel for the instrument the server names `top`, which it has open or which the open
+/// instrument plays, asking the server through `channel` for its boundary and, through
+/// `describe_instrument_surface`, its surface doc.
 ///
 /// `Err` is the instrument itself failing to load: it has no interface to build a panel from.
 fn load(channel: &Channel, top: &str) -> Result<Loaded, String> {
@@ -1095,8 +1098,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The server reads surface docs of the open instrument only: asked for another's, it refuses
-    /// and the panel is the generated one.
+    /// The server reads surface docs of the open instrument and those it plays only: asked for
+    /// another's, it refuses and the panel is the generated one.
     #[test]
     fn a_surface_doc_for_another_instrument_is_not_used() {
         let dir = scratch("other_surface");
@@ -1117,7 +1120,7 @@ mod tests {
             assert!(!loaded.from_surface);
             assert_eq!(loaded.panel.controls.len(), 2, "the generated panel");
             let warning = &loaded.panel.warnings[0];
-            assert!(warning.contains("only the open instrument"), "{warning}");
+            assert!(warning.contains("the instruments it plays"), "{warning}");
             assert!(warning.contains("generated panel"), "{warning}");
             engine.shutdown();
         });

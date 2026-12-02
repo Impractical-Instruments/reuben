@@ -237,21 +237,24 @@ fn field(node: &StructureNode, port: &PortInfo) -> Field {
 /// `inputs`: each value input it holds a literal for, or its default, and slot 0's that the node
 /// wires as fed. Audio and streams are the chain's, never a knob.
 pub fn slot_fields(node: &StructureNode, index: usize, inputs: &[PortInfo]) -> Vec<Field> {
-    let slot = node.slots.get(index);
     (inputs.iter())
         .filter(|port| !port.constant && (port.min.is_some() || !port.variants.is_empty()))
-        .map(|port| {
-            // Slot 0's inputs are the channel's face, which the node's own inputs can wire; a
-            // wire to a name the strip holds is the strip's.
-            let wired = (index == 0 && !on_strip(node, &port.name))
-                .then(|| node.inputs.iter().find(|i| i.name == port.name))
-                .flatten();
-            let held =
-                (slot.into_iter().flat_map(|s| s.inputs.iter())).find(|i| i.name == port.name);
-            let held = wired.or(held).map(|i| i.value.clone());
-            port_field(node, port, Reach::Slot(index), held)
-        })
+        .map(|port| slot_field(node, index, port))
         .collect()
+}
+
+/// The interface input `port` of the processor slot `index` of the `channel` node `node` plays:
+/// the literal the slot holds for it, or its default, or the node's wire to it on slot 0.
+pub fn slot_field(node: &StructureNode, index: usize, port: &PortInfo) -> Field {
+    // Slot 0's inputs are the channel's face, which the node's own inputs can wire; a wire to a
+    // name the strip holds is the strip's.
+    let wired = (index == 0 && !on_strip(node, &port.name))
+        .then(|| node.inputs.iter().find(|i| i.name == port.name))
+        .flatten();
+    let slot = node.slots.get(index);
+    let held = (slot.into_iter().flat_map(|s| s.inputs.iter())).find(|i| i.name == port.name);
+    let held = wired.or(held).map(|i| i.value.clone());
+    port_field(node, port, Reach::Slot(index), held)
 }
 
 fn port_field(

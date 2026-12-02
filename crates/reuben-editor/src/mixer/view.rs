@@ -6,18 +6,24 @@ use std::path::Path;
 use eframe::egui;
 use reuben_api::authoring::{
     InstrumentStructure, MixerChannel, MixerNonconformance, MixerRouteTarget, MixerRouteTo,
-    MixerView as Read, StructureNode,
+    MixerView as Read, PortInfo, StructureNode,
 };
 use reuben_api::engine::ProbeLevels;
 use reuben_api::surface::ChannelLook;
 
+use super::slots::SlotWindow;
 use super::{Ask, MixerEdit, MixerView};
-use crate::inspector::{self, fields, pipe_field, slot_fields, Control, Field, Holds, SlotEdit};
+use crate::controls::{Held, Moved};
+use crate::inspector::{self, fields, pipe_field, slot_field, Control, Field, Holds, SlotEdit};
 use crate::meter_strip::fraction;
 use crate::session::Session;
 
 /// How wide one channel strip is drawn.
 const STRIP_WIDTH: f32 = 150.0;
+/// How wide a slot window opens: four cells of the panel's grid.
+const SLOT_WINDOW_WIDTH: f32 = 330.0;
+/// How many slot windows open each a step further down and left before they start over.
+const CASCADE: u64 = 8;
 const FADER_HEIGHT: f32 = 140.0;
 const METER_WIDTH: f32 = 5.0;
 /// The most main channels a mixer takes.
@@ -64,6 +70,14 @@ pub fn show(
         return asks;
     };
     mixer.holds.begin();
+    let slots = (read.channels.iter())
+        .filter_map(|c| top.nodes.iter().find(|n| n.address == c.address))
+        .map(|node| {
+            let patches = node.slots.iter().map(|slot| slot.patch.clone()).collect();
+            (node.address.clone(), patches)
+        })
+        .collect();
+    mixer.windows.follow(&top.hash, slots);
     main_section(ui, mixer, &read, top, &mut asks);
     for warning in &read.warnings {
         ui.colored_label(ui.visuals().warn_fg_color, warning);
@@ -90,6 +104,7 @@ pub fn show(
             }
         });
     });
+    windows(ui, mixer, top, session, &mut asks);
     asks.extend(mixer.holds.end().map(Ask::Step));
     asks
 }
@@ -394,8 +409,8 @@ fn restyled(at: Strip<'_>, change: impl FnOnce(&mut ChannelLook)) -> Ask {
     }
 }
 
-/// The slots of a strip: each its processor, dragged onto another to move there, replaced, opened
-/// or removed, with its knobs; then a menu adding one at the end.
+/// The slots of a strip: each its processor, dragged onto another to move there, replaced, its
+/// window opened, its graph opened, or removed; then a menu adding one at the end.
 fn slots(
     ui: &mut egui::Ui,
     mixer: &mut MixerView,
@@ -405,21 +420,29 @@ fn slots(
 ) {
     let (node, address) = (at.node, &at.channel.address);
     let patches = inspector::patches(at.top);
-    let slot = |edit| {
-        Ask::Edit(MixerEdit::Slot {
-            channel: address.clone(),
-            edit,
-        })
-    };
+    let mut edits = Vec::new();
     for (index, held) in node.slots.iter().enumerate() {
         let row = ui.horizontal(|ui| {
             let id = egui::Id::new(("mixer slot", address, index));
-            ui.dnd_drag_source(id, index, |ui| {
-                ui.label(&held.patch)
-                    .on_hover_text("Drag onto another slot to move it there.")
-            });
+            let dragged = ui.dnd_drag_source(id, index, |ui| ui.label(&held.patch));
+            // Laid over the drag source: egui gives no click to a widget under one that senses
+            // drags only.
+            let title = ui
+                .interact(
+                    dragged.response.rect,
+                    id.with("click"),
+                    egui::Sense::click(),
+                )
+                .on_hover_text(
+                    "Drag onto another slot to move it there; double-click for its controls.",
+                );
+            name(
+                ui,
+                &title,
+                &format!("{address} slot {index}: {}", held.patch),
+            );
             let mut picked = held.patch.clone();
-            egui::ComboBox::from_id_salt(("mixer slot patch", address, index))
+            let combo = egui::ComboBox::from_id_salt(("mixer slot patch", address, index))
                 .selected_text("…")
                 .width(24.0)
                 .show_ui(ui, |ui| {
@@ -428,43 +451,47 @@ fn slots(
                             .on_hover_text(&entry.source);
                     }
                 });
+            name(
+                ui,
+                &combo.response,
+                &format!("Replace {address} slot {index}"),
+            );
             if picked != held.patch {
-                asks.push(slot(SlotEdit::Replace {
+                edits.push(SlotEdit::Replace {
                     index,
                     patch: picked,
-                }));
+                });
             }
-            let open = ui.small_button("open");
-            name(ui, &open, &format!("Open {address} slot {index}"));
+            let controls = ui.small_button("UI");
+            name(
+                ui,
+                &controls,
+                &format!("Controls of {address} slot {index}"),
+            );
+            if controls.clicked() || title.double_clicked() {
+                asks.push(Ask::OpenSlot {
+                    channel: address.clone(),
+                    index,
+                });
+            }
+            let open = ui.small_button("edit graph");
+            name(ui, &open, &format!("Edit graph of {address} slot {index}"));
             if open.clicked() {
                 asks.push(Ask::Enter(format!("{address}/s{index}")));
             }
             let remove = ui.small_button("×");
             name(ui, &remove, &format!("Remove {address} slot {index}"));
             if remove.clicked() {
-                asks.push(slot(SlotEdit::Remove(index)));
+                edits.push(SlotEdit::Remove(index));
             }
         });
         if let Some(from) = row.response.dnd_release_payload::<usize>() {
             if *from != index {
-                asks.push(slot(SlotEdit::Move {
+                edits.push(SlotEdit::Move {
                     from: *from,
                     to: index,
-                }));
+                });
             }
-        }
-        let inputs = session.viewed().slot_inputs(session.tree(), address, index);
-        for field in slot_fields(node, index, &inputs) {
-            let label = format!("{address} s{index} {}", field.target.name);
-            number(
-                ui,
-                &mut mixer.holds,
-                &field,
-                &at.top.hash,
-                &label,
-                false,
-                asks,
-            );
         }
     }
     let index = node.slots.len();
@@ -478,10 +505,10 @@ fn slots(
     let add = ui.menu_button("+ slot", |ui| {
         for entry in &patches {
             if ui.button(&entry.id).on_hover_text(&entry.source).clicked() {
-                asks.push(slot(SlotEdit::Insert {
+                edits.push(SlotEdit::Insert {
                     index,
                     patch: entry.id.clone(),
-                }));
+                });
                 ui.close();
             }
         }
@@ -497,9 +524,7 @@ fn slots(
                     }
                     ui.close();
                     match inspector::new_entry(at.top, dir, Path::new(name)) {
-                        Ok((id, patch)) => {
-                            asks.push(slot(SlotEdit::AddProcessor { index, id, patch }))
-                        }
+                        Ok((id, patch)) => edits.push(SlotEdit::AddProcessor { index, id, patch }),
                         Err(why) => mixer.notice = Some(why),
                     }
                 }
@@ -509,6 +534,13 @@ fn slots(
         }
     });
     name(ui, &add.response, &format!("Add slot to {address}"));
+    for edit in edits {
+        mixer.windows.asked(address, &edit);
+        asks.push(Ask::Edit(MixerEdit::Slot {
+            channel: address.clone(),
+            edit,
+        }));
+    }
 }
 
 /// Where one output of a strip goes, and a menu sending it elsewhere.
@@ -640,4 +672,159 @@ fn name(ui: &egui::Ui, response: &egui::Response, label: &str) {
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_label(label);
     });
+}
+
+/// Every slot window open, each its slot's controls, drawn over the strips.
+fn windows(
+    ui: &mut egui::Ui,
+    mixer: &mut MixerView,
+    top: &InstrumentStructure,
+    session: &Session,
+    asks: &mut Vec<Ask>,
+) {
+    let ctx = ui.ctx().clone();
+    let area = ui.max_rect();
+    let MixerView { windows, holds, .. } = mixer;
+    let mut closed = Vec::new();
+    for window in &mut windows.open {
+        let Some(node) = top.nodes.iter().find(|n| n.address == window.channel) else {
+            continue;
+        };
+        let viewed = session.viewed();
+        let inputs = viewed.slot_inputs(session.tree(), &window.channel, window.index);
+        let at = Opened {
+            window,
+            node,
+            inputs: &inputs,
+            hash: &top.hash,
+        };
+        let id = window_id(window.key);
+        // Cascaded down from the view's top right, clear of the first strips.
+        let step = (window.key % CASCADE) as f32 * 24.0;
+        let pos = area.right_top() + egui::vec2(-SLOT_WINDOW_WIDTH - 16.0 - step, 16.0 + step);
+        let mut open = true;
+        egui::Window::new(window.title())
+            .id(id)
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_pos(pos)
+            .default_width(SLOT_WINDOW_WIDTH)
+            .show(&ctx, |ui| slot_window(ui, at, holds, asks));
+        if std::mem::take(&mut window.front) {
+            ctx.move_to_top(layer(window.key));
+        }
+        if !open {
+            closed.push(window.key);
+        }
+    }
+    for key in closed {
+        windows.close(key);
+    }
+}
+
+fn window_id(key: u64) -> egui::Id {
+    egui::Id::new(("mixer slot window", key))
+}
+
+/// The layer the slot window `key` is drawn on.
+pub(super) fn layer(key: u64) -> egui::LayerId {
+    egui::LayerId::new(egui::Order::Middle, window_id(key))
+}
+
+/// One slot window and what it is drawn from.
+#[derive(Clone, Copy)]
+struct Opened<'a> {
+    window: &'a SlotWindow,
+    /// The slot's `channel` node as the session reads it, for the values the slot holds.
+    node: &'a StructureNode,
+    /// The interface inputs of the instrument the slot plays.
+    inputs: &'a [PortInfo],
+    /// The content hash of the mixer the values are set against.
+    hash: &'a str,
+}
+
+/// The body of a slot window: what its controls set, then the controls, each showing the value the
+/// slot holds and setting it as the strip's faders do.
+fn slot_window(ui: &mut egui::Ui, at: Opened<'_>, holds: &mut Holds, asks: &mut Vec<Ask>) {
+    let (window, index) = (at.window, at.window.index);
+    ui.label(format!(
+        "Saved with the mixer: each control sets the value slot {index} of {} holds, heard as it \
+         moves and written when let go.",
+        window.channel
+    ));
+    let panel = match &window.panel {
+        Ok(panel) => panel,
+        Err(why) => {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("Its controls could not be read: {why}"),
+            );
+            return;
+        }
+    };
+    let layout = match panel.has_surface_doc() {
+        true => "its surface doc",
+        false => "its interface inputs",
+    };
+    ui.weak(format!(
+        "Laid out from {layout}; open {} itself to change the layout.",
+        window.patch
+    ));
+    for warning in panel.warnings() {
+        ui.colored_label(ui.visuals().warn_fg_color, format!("warning: {warning}"));
+    }
+    let field = |bind: &str| {
+        let port = at.inputs.iter().find(|port| port.name == bind)?;
+        Some(slot_field(at.node, index, port))
+    };
+    let held = |bind: &str| {
+        let field = field(bind)?;
+        match field.control {
+            Control::Number { value, .. } => {
+                Some(Held::Number(holds.value(&field.target).unwrap_or(value)))
+            }
+            Control::Choice { value, .. } => Some(Held::Symbol(value)),
+            Control::Wired { from } => Some(Held::Wired(from)),
+            Control::Shown { .. } => None,
+        }
+    };
+    let moved = panel.show(ui, &held);
+    // One input several controls set is held, moved or let go of as one.
+    let mut numbers: Vec<(String, f64, bool, bool)> = Vec::new();
+    for moved in moved {
+        match moved {
+            Moved::Number {
+                bind,
+                value,
+                holding,
+                changed,
+            } => match numbers.iter_mut().find(|(b, ..)| *b == bind) {
+                Some(seen) => {
+                    seen.2 |= holding;
+                    if changed {
+                        (seen.1, seen.3) = (value, true);
+                    }
+                }
+                None => numbers.push((bind, value, holding, changed)),
+            },
+            Moved::Set { bind, value } => asks.push(Ask::Edit(MixerEdit::SlotInput {
+                channel: window.channel.clone(),
+                index,
+                input: bind,
+                value,
+            })),
+        }
+    }
+    for (bind, value, holding, changed) in numbers {
+        let Some(field) = field(&bind) else { continue };
+        let Control::Number {
+            value: document, ..
+        } = field.control
+        else {
+            continue;
+        };
+        let steps = holds.number(&field.target, (document, at.hash), value, holding, changed);
+        asks.extend(steps.into_iter().map(Ask::Step));
+    }
 }

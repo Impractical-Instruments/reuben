@@ -658,6 +658,9 @@ impl Editor {
                     Ok(()) => view(&mut self.canvas, &mut self.inspector, session),
                     Err(why) => self.mixer.answered(Some(why)),
                 },
+                mixer::Ask::OpenSlot { channel: at, index } => {
+                    self.mixer.open_slot(&at, index, session, &channel);
+                }
                 mixer::Ask::CopyToEditable => self.copy_to_editable(ctx),
                 mixer::Ask::Retry => self.mixer.reload(&top, &channel),
             }
