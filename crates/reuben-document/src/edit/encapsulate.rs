@@ -99,7 +99,7 @@ pub fn encapsulate_instrument_nodes(
     )];
     notes.append(&mut cut.notes);
     let applied = Applied {
-        renamed: None,
+        renamed: Vec::new(),
         echo: Echo::Nodes(Selection::names([cut.sub.as_str()])),
         notes,
     };
@@ -127,7 +127,7 @@ pub fn encapsulate_instrument_nodes(
     })?;
     result
         .notes
-        .extend(address_seeded(&before.graph, &cut.moved));
+        .extend(address_seeded(&before.graph, &after.graph, &cut.moved));
 
     match resolver
         .create_text(&child_id, &child_text)

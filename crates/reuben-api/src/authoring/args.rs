@@ -790,6 +790,166 @@ pub struct OutputTarget {
     pub output: String,
 }
 
+// --- batch ----------------------------------------------------------------------------------------
+
+/// Arguments for `edit_instrument_batch`: several edits to one document, landing together or not
+/// at all.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditInstrumentBatch {
+    /// The document to edit.
+    pub source: String,
+    /// The edits, applied in order; each may rely on the ones before it.
+    #[serde(deserialize_with = "indexed_steps")]
+    #[schemars(length(min = 1))]
+    pub steps: Vec<BatchStep>,
+    #[serde(default)]
+    pub expect: Option<String>,
+}
+
+/// `steps`, refusing one that describes no edit as "step <i> (<verb>): …", the form a step the
+/// edit itself refuses takes.
+fn indexed_steps<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<BatchStep>, D::Error> {
+    use serde::de::Error;
+    let steps = Vec::<serde_json::Value>::deserialize(deserializer)?;
+    (steps.into_iter().enumerate())
+        .map(|(index, step)| {
+            let verb = step.get("verb").and_then(serde_json::Value::as_str);
+            let at = match verb {
+                Some(verb) => format!("step {index} ({verb})"),
+                None => format!("step {index}"),
+            };
+            serde_json::from_value(step).map_err(|e| D::Error::custom(format!("{at}: {e}")))
+        })
+        .collect()
+}
+
+/// One batch step per in-place edit verb: the variant, the arguments struct it carries, and the
+/// verb name its `verb` tag spells.
+macro_rules! batch_steps {
+    ($($variant:ident($args:ident) = $verb:literal,)*) => {
+        /// One step of a batch: an edit verb's own arguments struct. On the wire it is that verb's
+        /// arguments, less `source` and `expect`, tagged with the verb's name as `verb`. A step's
+        /// `source` and `expect` are the batch's, so the ones its struct carries are never read.
+        #[derive(Debug, Clone)]
+        pub enum BatchStep {
+            $($variant($args),)*
+        }
+
+        impl BatchStep {
+            /// Every verb a step may name.
+            pub const VERBS: &'static [&'static str] = &[$($verb,)*];
+
+            /// The name of the verb this step is.
+            pub fn verb(&self) -> &'static str {
+                match self {
+                    $(BatchStep::$variant(_) => $verb,)*
+                }
+            }
+        }
+
+        impl Serialize for BatchStep {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::Error;
+                let value = match self {
+                    $(BatchStep::$variant(args) => serde_json::to_value(args),)*
+                }
+                .map_err(S::Error::custom)?;
+                let serde_json::Value::Object(mut map) = value else {
+                    return Err(S::Error::custom("a step's arguments are an object"));
+                };
+                map.remove("source");
+                map.remove("expect");
+                map.insert("verb".into(), self.verb().into());
+                map.serialize(serializer)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for BatchStep {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                use serde::de::Error;
+                let mut map = serde_json::Map::deserialize(deserializer)?;
+                let verb = match map.remove("verb") {
+                    Some(serde_json::Value::String(verb)) => verb,
+                    Some(_) => return Err(D::Error::custom("a step's `verb` is a string")),
+                    None => return Err(D::Error::missing_field("verb")),
+                };
+                if let Some(key) = ["source", "expect"].into_iter().find(|k| map.contains_key(*k)) {
+                    return Err(D::Error::custom(format!(
+                        "a step takes no `{key}`: the batch's applies to every step"
+                    )));
+                }
+                map.insert("source".into(), String::new().into());
+                let args = serde_json::Value::Object(map);
+                let step = match verb.as_str() {
+                    $($verb => serde_json::from_value(args).map(BatchStep::$variant),)*
+                    other => return Err(D::Error::unknown_variant(other, Self::VERBS)),
+                };
+                step.map_err(D::Error::custom)
+            }
+        }
+
+        // Open past `verb`: each verb's own arguments are advertised on its own tool, and a copy
+        // of every one here would advertise them all twice.
+        impl schemars::JsonSchema for BatchStep {
+            fn schema_name() -> Cow<'static, str> {
+                "BatchStep".into()
+            }
+
+            fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                schemars::json_schema!({
+                    "type": "object",
+                    "description": "One edit: `verb` names the edit, and the other keys are its \
+                        arguments, without `source` and `expect`.",
+                    "properties": { "verb": { "type": "string", "enum": Self::VERBS } },
+                    "required": ["verb"]
+                })
+            }
+        }
+    };
+}
+
+batch_steps! {
+    SetInstrumentName(SetInstrumentName) = "set_instrument_name",
+    SetInstrumentDescription(SetInstrumentDescription) = "set_instrument_description",
+    AddInstrumentNode(AddInstrumentNode) = "add_instrument_node",
+    RemoveInstrumentNode(RemoveInstrumentNode) = "remove_instrument_node",
+    RenameInstrumentNode(RenameInstrumentNode) = "rename_instrument_node",
+    ReplaceInstrumentNode(ReplaceInstrumentNode) = "replace_instrument_node",
+    SetInstrumentNodeDescription(SetInstrumentNodeDescription) = "set_instrument_node_description",
+    SetInstrumentInput(SetInstrumentInput) = "set_instrument_input",
+    SetInstrumentInputsByIntent(SetInstrumentInputsByIntent) = "set_instrument_inputs_by_intent",
+    WireInstrumentInput(WireInstrumentInput) = "wire_instrument_input",
+    UnwireInstrumentInput(UnwireInstrumentInput) = "unwire_instrument_input",
+    SetInstrumentConstant(SetInstrumentConstant) = "set_instrument_constant",
+    RemoveInstrumentConstant(RemoveInstrumentConstant) = "remove_instrument_constant",
+    AddInstrumentInterfaceInput(AddInstrumentInterfaceInput) = "add_instrument_interface_input",
+    AddInstrumentInterfaceOutput(AddInstrumentInterfaceOutput) = "add_instrument_interface_output",
+    RemoveInstrumentInterfaceInput(RemoveInstrumentInterfacePipe) =
+        "remove_instrument_interface_input",
+    RemoveInstrumentInterfaceOutput(RemoveInstrumentInterfacePipe) =
+        "remove_instrument_interface_output",
+    SetInstrumentInterfaceInputMeta(SetInstrumentInterfaceInputMeta) =
+        "set_instrument_interface_input_meta",
+    SetInstrumentInterfaceOutputMeta(SetInstrumentInterfaceOutputMeta) =
+        "set_instrument_interface_output_meta",
+    ClearInstrumentInterfaceMeta(ClearInstrumentInterfaceMeta) = "clear_instrument_interface_meta",
+    WireInstrumentInterfaceOutput(WireInstrumentInterfaceOutput) =
+        "wire_instrument_interface_output",
+    SetInstrumentLayout(SetInstrumentLayout) = "set_instrument_layout",
+    AddInstrumentResource(AddInstrumentResource) = "add_instrument_resource",
+    SetInstrumentResource(SetInstrumentResource) = "set_instrument_resource",
+    RemoveInstrumentResource(RemoveInstrumentResource) = "remove_instrument_resource",
+    AddInstrumentChannel(AddInstrumentChannel) = "add_instrument_channel",
+    SetInstrumentChannelSlot(SetInstrumentChannelSlot) = "set_instrument_channel_slot",
+    RemoveInstrumentChannelSlot(RemoveInstrumentChannelSlot) = "remove_instrument_channel_slot",
+    MoveInstrumentChannelSlot(MoveInstrumentChannelSlot) = "move_instrument_channel_slot",
+    SetInstrumentChannelSlotInput(SetInstrumentChannelSlotInput) =
+        "set_instrument_channel_slot_input",
+}
+
 // --- restore --------------------------------------------------------------------------------------
 
 /// Arguments for `restore_instrument`: put a document back to an earlier state of itself, named by

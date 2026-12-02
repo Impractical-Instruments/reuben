@@ -41,7 +41,7 @@ pub fn add_instrument_channel(
     })
 }
 
-fn add_instrument_channel_apply(
+pub(super) fn add_instrument_channel_apply(
     doc: &mut InstrumentDoc,
     address: &str,
     channels: Option<i32>,
@@ -80,7 +80,7 @@ pub fn set_instrument_channel_slot(
     })
 }
 
-fn set_instrument_channel_slot_apply(
+pub(super) fn set_instrument_channel_slot_apply(
     doc: &mut InstrumentDoc,
     channel: &str,
     index: usize,
@@ -109,7 +109,7 @@ fn set_instrument_channel_slot_apply(
         }
     }
     Ok(Applied {
-        renamed: None,
+        renamed: Vec::new(),
         echo: Echo::Nodes(Selection::names([channel])),
         notes,
     })
@@ -129,7 +129,7 @@ pub fn remove_instrument_channel_slot(
     })
 }
 
-fn remove_instrument_channel_slot_apply(
+pub(super) fn remove_instrument_channel_slot_apply(
     doc: &mut InstrumentDoc,
     channel: &str,
     index: usize,
@@ -155,7 +155,7 @@ pub fn move_instrument_channel_slot(
     })
 }
 
-fn move_instrument_channel_slot_apply(
+pub(super) fn move_instrument_channel_slot_apply(
     doc: &mut InstrumentDoc,
     channel: &str,
     from: usize,
@@ -186,7 +186,7 @@ pub fn set_instrument_channel_slot_input(
     })
 }
 
-fn set_instrument_channel_slot_input_apply(
+pub(super) fn set_instrument_channel_slot_input_apply(
     doc: &mut InstrumentDoc,
     channel: &str,
     index: usize,

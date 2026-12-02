@@ -5,8 +5,9 @@
 //! post-write hash plus the [`projection`](crate::projection) of what the verb touched. All
 //! engine-free — always-available pure tools, never reaching a live engine.
 //!
-//! There are no transactions: a lone unwired node loads clean and renders silence, so
-//! `new → add → add → wire → wire` is valid at every step. [`remove_instrument_node`] and
+//! Most sequences need no transaction: a lone unwired node loads clean and renders silence, so
+//! `new → add → add → wire → wire` is valid at every step. One that passes through an invalid
+//! state, or must land as one write, goes through [`edit_batch`]. [`remove_instrument_node`] and
 //! [`remove_instrument_interface_input`] delete an address the rest of the document may still name,
 //! so they cascade: they auto-unwire every consumer and report exactly what they broke in
 //! [`EditResult::notes`]; [`rename_instrument_node`] rewrites those refs instead of dropping them,
@@ -21,7 +22,7 @@
 //! pipe's seed came to be written by two different verbs. The witness is a reader, or the consumer
 //! that had to guess which verb it wanted.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::Serialize;
@@ -38,15 +39,17 @@ use crate::introspect::{validate_faulted, Fault};
 use crate::projection::{Projector, Rebased, Scalar, Selection};
 use crate::resources::{Created, ResolveError, ResourceResolver};
 use crate::vocabulary::Section;
-use reuben_core::graph::Graph;
+use reuben_core::graph::{Graph, Node, NodeKey};
 use reuben_core::message::Arg;
 use reuben_core::Registry;
 
+mod batch;
 mod channel;
 mod encapsulate;
 mod intent;
 mod replace_with_subpatch;
 
+pub use batch::{edit_batch, is_batch_step_refused, BatchOp};
 pub use channel::{
     add_instrument_channel, is_slot_index_out_of_range, move_instrument_channel_slot,
     remove_instrument_channel_slot, set_instrument_channel_slot, set_instrument_channel_slot_input,
@@ -105,6 +108,13 @@ pub enum EditError {
     /// The edit's structural precondition does not hold: the addressed node/pipe/resource is
     /// absent, already present, or the given value is the wrong shape for its slot.
     Target(String),
+    /// A step of an [`edit_batch`] could not run, so no step's edit was written. `index` counts
+    /// from 0, and `verb` is the step's verb.
+    BatchStep {
+        index: usize,
+        verb: &'static str,
+        inner: Box<EditError>,
+    },
 }
 
 impl fmt::Display for EditError {
@@ -114,6 +124,9 @@ impl fmt::Display for EditError {
             EditError::Write(e) => write!(f, "could not write the document: {e}"),
             EditError::Parse(e) => write!(f, "the source is not a loadable document: {e}"),
             EditError::Target(m) => write!(f, "{m}"),
+            EditError::BatchStep { index, verb, inner } => {
+                write!(f, "step {index} ({verb}): {inner}")
+            }
         }
     }
 }
@@ -170,16 +183,16 @@ impl ValueChange {
 struct Applied {
     echo: Echo,
     notes: Vec<String>,
-    /// A node address the mutation moved, `(from, to)`: the document before it names the node by
-    /// `from`, so its faults are read at `to` before they are matched.
-    renamed: Option<(String, String)>,
+    /// Each node address the mutation moved, `(from, to)`, in the order moved: the document before
+    /// it names the node by `from`, so its faults are read at `to` before they are matched.
+    renamed: Vec<(String, String)>,
 }
 
 impl Applied {
     /// A clean edit with no cascade to report.
     fn clean(echo: Echo) -> Self {
         Applied {
-            renamed: None,
+            renamed: Vec::new(),
             echo,
             notes: Vec::new(),
         }
@@ -203,8 +216,10 @@ fn edit_existing(
     // The hash of what is persisted right now — returned unchanged when the edit is rejected.
     let current_hash = content_hash(&current);
     let mut doc = current.into_inner();
+    let had: BTreeSet<String> = doc.nodes.iter().map(|n| n.address.clone()).collect();
     let applied = mutate(&mut doc)?;
-    finish(
+    let moved = composed(&applied.renamed, &had);
+    let mut result = finish(
         source,
         registry,
         resolver,
@@ -212,7 +227,32 @@ fn edit_existing(
         doc,
         applied,
         current_hash,
-    )
+    )?;
+    if result.written && !moved.is_empty() {
+        // Flattened, because a `pattern` under a renamed `subpatch` moves too.
+        let load = |text: &str| load_instrument(text, registry, &Undecoded(resolver)).ok();
+        let written = resolver.resolve_text(source).ok();
+        if let (Some(before), Some(after)) = (load(&json), written.as_deref().and_then(load)) {
+            (result.notes).extend(address_seeded(&before.graph, &after.graph, &moved));
+        }
+    }
+    Ok(result)
+}
+
+/// The moves in `renamed`, each from an address in `had`, the document's before the first of them,
+/// to the one it ends at, so `/a → /b` then `/b → /c` is the one move `/a → /c`. A move of an
+/// address no node had before, or of one whose node had already moved away, moves a node the
+/// edit made, which has no before to be moved from.
+fn composed(renamed: &[(String, String)], had: &BTreeSet<String>) -> Vec<(String, String)> {
+    let mut moved: Vec<(String, String)> = Vec::new();
+    for (from, to) in renamed {
+        if let Some((_, now)) = moved.iter_mut().find(|(_, now)| now == from) {
+            now.clone_from(to);
+        } else if had.contains(from) && !moved.iter().any(|(was, _)| was == from) {
+            moved.push((from.clone(), to.clone()));
+        }
+    }
+    moved
 }
 
 /// Re-normalize the edited document, validate it whole, write iff valid, and build the result. The
@@ -281,7 +321,7 @@ fn finish_at(
     let pre_existing = match before {
         Some(before) if !report.ok => {
             let (prior, mut found) = validate_faulted(before, registry, resolver);
-            if let Some((from, to)) = &applied.renamed {
+            for (from, to) in &applied.renamed {
                 found = (found.into_iter())
                     .map(|f| f.map(|f| f.renamed(from, to)))
                     .collect();
@@ -887,9 +927,13 @@ pub fn set_instrument_name(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        doc.instrument = name.to_string();
-        Ok(Applied::clean(Echo::Nodes(Selection::names(["/"]))))
+        set_instrument_name_apply(doc, name)
     })
+}
+
+fn set_instrument_name_apply(doc: &mut InstrumentDoc, name: &str) -> Result<Applied, EditError> {
+    doc.instrument = name.to_string();
+    Ok(Applied::clean(Echo::Nodes(Selection::names(["/"]))))
 }
 
 /// Set (or, with `None`, clear) the instrument's human/agent note (`doc` on disk, `description` in
@@ -901,9 +945,16 @@ pub fn set_instrument_description(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        doc.doc = description.map(str::to_string);
-        Ok(Applied::clean(Echo::Nodes(Selection::names(["/"]))))
+        set_instrument_description_apply(doc, description)
     })
+}
+
+fn set_instrument_description_apply(
+    doc: &mut InstrumentDoc,
+    description: Option<&str>,
+) -> Result<Applied, EditError> {
+    doc.doc = description.map(str::to_string);
+    Ok(Applied::clean(Echo::Nodes(Selection::names(["/"]))))
 }
 
 // --- node verbs ----------------------------------------------------------------------------------
@@ -997,14 +1048,21 @@ pub fn remove_instrument_node(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        let idx = node_index(doc, address)?;
-        doc.nodes.remove(idx);
-        let notes = cascade_unwire(doc, address);
-        Ok(Applied {
-            renamed: None,
-            echo: Echo::Index,
-            notes,
-        })
+        remove_instrument_node_apply(doc, address)
+    })
+}
+
+fn remove_instrument_node_apply(
+    doc: &mut InstrumentDoc,
+    address: &str,
+) -> Result<Applied, EditError> {
+    let idx = node_index(doc, address)?;
+    doc.nodes.remove(idx);
+    let notes = cascade_unwire(doc, address);
+    Ok(Applied {
+        renamed: Vec::new(),
+        echo: Echo::Index,
+        notes,
     })
 }
 
@@ -1020,120 +1078,128 @@ pub fn rename_instrument_node(
     registry: &Registry,
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
-    // Flattened, because a `pattern` under a renamed `subpatch` moves too.
-    let before = (resolver.resolve_text(source).ok())
-        .and_then(|json| load_instrument(&json, registry, &Undecoded(resolver)).ok());
-    let mut result = edit_existing(source, registry, resolver, |doc| {
-        // Source first: a rename of a node that isn't there must say *that*, not report the
-        // destination's precondition for an edit that could never have run.
-        let idx = node_index(doc, from)?;
-        if from == to {
-            return Ok(Applied {
-                renamed: None,
-                echo: Echo::Nodes(Selection::names([to])),
-                notes: vec![format!(
-                    "`{from}` is already its address; nothing to rename"
-                )],
-            });
-        }
-        if doc.nodes.iter().any(|n| n.address == to) {
-            return Err(EditError::Target(format!(
-                "a node already exists at address `{to}`"
-            )));
-        }
-        // The interface's input pipes mint `/<name>` into the same address namespace, so a
-        // collision there is the same precondition — caught here, where the message can name the
-        // pipe, rather than downstream as a bare `duplicate node address`.
-        if let Some(pipe) = to.strip_prefix('/') {
-            if doc
-                .interface
-                .as_ref()
-                .is_some_and(|i| i.inputs.contains_key(pipe))
-            {
-                return Err(EditError::Target(format!(
-                    "the interface input `{pipe}` already mints the address `{to}`"
-                )));
-            }
-        }
-        doc.nodes[idx].address = to.to_string();
-        let mut notes = Vec::new();
-        for node in &mut doc.nodes {
-            for (input, v) in node.inputs.iter_mut() {
-                if let InputValue::Wire { from: wf } = v {
-                    if let Some(new_ref) = rewrite_wire(wf, from, to) {
-                        notes.push(format!(
-                            "rewired {}.{input}: {wf} → {new_ref}",
-                            node.address
-                        ));
-                        *wf = new_ref;
-                    }
-                }
-            }
-        }
-        if let Some(iface) = &mut doc.interface {
-            for (name, e) in iface.outputs.iter_mut() {
-                if let InterfaceEntry::Feed(f) = e {
-                    if let Some(new_ref) = rewrite_wire(&f.from, from, to) {
-                        notes.push(format!(
-                            "rewired interface output `{name}`: {} → {new_ref}",
-                            f.from
-                        ));
-                        f.from = new_ref;
-                    }
-                }
-            }
-        }
-        Ok(Applied {
-            renamed: Some((from.to_string(), to.to_string())),
-            echo: Echo::Nodes(Selection::names([to])),
-            notes,
-        })
-    })?;
-    if let (true, Some(before)) = (result.written, before) {
-        let moved = [(from.to_string(), to.to_string())];
-        result.notes.extend(address_seeded(&before.graph, &moved));
-    }
-    Ok(result)
+    edit_existing(source, registry, resolver, |doc| {
+        rename_instrument_node_apply(doc, from, to)
+    })
 }
 
-/// A note for each `pattern` in the flattened `graph` whose address `moved` changes and whose
-/// choices may follow it: unseeded, the Operator seeds `?` and `|` from its full flattened address,
-/// so one spliced in under a moved `subpatch` changes seed too. A pattern's choices are fixed when
-/// it has a `seed`, or when nothing feeds its text and the text it holds draws nothing; a fed text
-/// can change live.
-fn address_seeded(graph: &Graph, moved: &[(String, String)]) -> Vec<String> {
-    let mut notes = Vec::new();
-    for (key, node) in &graph.nodes {
-        if node.descriptor.type_name != "pattern" {
-            continue;
+fn rename_instrument_node_apply(
+    doc: &mut InstrumentDoc,
+    from: &str,
+    to: &str,
+) -> Result<Applied, EditError> {
+    // Source first: a rename of a node that isn't there must say *that*, not report the
+    // destination's precondition for an edit that could never have run.
+    let idx = node_index(doc, from)?;
+    if from == to {
+        return Ok(Applied {
+            renamed: Vec::new(),
+            echo: Echo::Nodes(Selection::names([to])),
+            notes: vec![format!(
+                "`{from}` is already its address; nothing to rename"
+            )],
+        });
+    }
+    if doc.nodes.iter().any(|n| n.address == to) {
+        return Err(EditError::Target(format!(
+            "a node already exists at address `{to}`"
+        )));
+    }
+    // The interface's input pipes mint `/<name>` into the same address namespace, so a
+    // collision there is the same precondition — caught here, where the message can name the
+    // pipe, rather than downstream as a bare `duplicate node address`.
+    if let Some(pipe) = to.strip_prefix('/') {
+        if doc
+            .interface
+            .as_ref()
+            .is_some_and(|i| i.inputs.contains_key(pipe))
+        {
+            return Err(EditError::Target(format!(
+                "the interface input `{pipe}` already mints the address `{to}`"
+            )));
         }
-        let seeded = (node.descriptor.constant_index("seed"))
-            .is_some_and(|slot| node.constant_overrides.iter().any(|(s, _)| *s == slot));
-        if seeded {
+    }
+    doc.nodes[idx].address = to.to_string();
+    let mut notes = Vec::new();
+    for node in &mut doc.nodes {
+        for (input, v) in node.inputs.iter_mut() {
+            if let InputValue::Wire { from: wf } = v {
+                if let Some(new_ref) = rewrite_wire(wf, from, to) {
+                    notes.push(format!(
+                        "rewired {}.{input}: {wf} → {new_ref}",
+                        node.address
+                    ));
+                    *wf = new_ref;
+                }
+            }
+        }
+    }
+    if let Some(iface) = &mut doc.interface {
+        for (name, e) in iface.outputs.iter_mut() {
+            if let InterfaceEntry::Feed(f) = e {
+                if let Some(new_ref) = rewrite_wire(&f.from, from, to) {
+                    notes.push(format!(
+                        "rewired interface output `{name}`: {} → {new_ref}",
+                        f.from
+                    ));
+                    f.from = new_ref;
+                }
+            }
+        }
+    }
+    Ok(Applied {
+        renamed: vec![(from.to_string(), to.to_string())],
+        echo: Echo::Nodes(Selection::names([to])),
+        notes,
+    })
+}
+
+/// A note for each `pattern` in the flattened `before` graph whose address `moved` changes and
+/// whose choices follow it there and still do at its new address in `after`: unseeded, the Operator
+/// seeds `?` and `|` from its full flattened address, so one spliced in under a moved `subpatch`
+/// changes seed too. A pattern's choices are fixed when it has a `seed`, or when nothing feeds its
+/// text and the text it holds draws nothing; a fed text can change live.
+fn address_seeded(before: &Graph, after: &Graph, moved: &[(String, String)]) -> Vec<String> {
+    let mut notes = Vec::new();
+    for (key, node) in &before.nodes {
+        if !follows_address(before, key, node) {
             continue;
         }
         let to = renamed(&node.address, moved);
         if *to == *node.address {
             continue;
         }
-        let Some(pat) = node.descriptor.inputs.iter().position(|p| p.name == "pat") else {
-            continue;
-        };
-        let fed = (graph.connections.iter()).any(|c| c.dst == key && c.dst_port == pat);
-        let held = node.value_overrides.iter().find(|(port, _)| *port == pat);
-        let fixed = !fed
-            && match held {
-                None => true,
-                Some((_, Arg::Str(text))) => {
-                    !reuben_pattern::Pattern::new(text).is_ok_and(|p| p.is_random())
-                }
-                Some(_) => false,
-            };
-        if !fixed {
+        let still =
+            (after.nodes.iter()).any(|(k, n)| *n.address == *to && follows_address(after, k, n));
+        if still {
             notes.push(moved_seed_note(&node.address, &to));
         }
     }
     notes
+}
+
+/// Whether `node`, at `key` in `graph`, is a `pattern` whose `?` and `|` choices follow its
+/// address: it has no `seed`, and its text is fed or holds a choice.
+fn follows_address(graph: &Graph, key: NodeKey, node: &Node) -> bool {
+    if node.descriptor.type_name != "pattern" {
+        return false;
+    }
+    let seeded = (node.descriptor.constant_index("seed"))
+        .is_some_and(|slot| node.constant_overrides.iter().any(|(s, _)| *s == slot));
+    let Some(pat) = node.descriptor.inputs.iter().position(|p| p.name == "pat") else {
+        return false;
+    };
+    let fed = (graph.connections.iter()).any(|c| c.dst == key && c.dst_port == pat);
+    let held = node.value_overrides.iter().find(|(port, _)| *port == pat);
+    let fixed = !fed
+        && match held {
+            None => true,
+            Some((_, Arg::Str(text))) => {
+                !reuben_pattern::Pattern::new(text).is_ok_and(|p| p.is_random())
+            }
+            Some(_) => false,
+        };
+    !seeded && !fixed
 }
 
 /// `address` after the edit: a `moved` node's new address, carried to everything spliced under it.
@@ -1456,80 +1522,95 @@ pub fn replace_instrument_node(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        let idx = node_index_for(doc, address, |_| {
-            "Its type is declared with the pipe in `interface.inputs`, not chosen from the \
-             operators, so there is no operator type or resource reference here to replace."
-                .to_string()
-        })?;
-        let given = [sample, voice, patch];
-        if type_name.is_none() && given.iter().all(Option::is_none) {
-            return Err(EditError::Target(format!(
-                "name what replaces `{address}`'s: a `type`, or a `sample`, `voice` or `patch` \
-                 resource id"
-            )));
-        }
-        for id in given.into_iter().flatten() {
-            if !doc.resources.contains_key(id) {
-                return Err(EditError::Target(format!("no resource `{id}`")));
-            }
-        }
-        let echo = || Echo::Nodes(Selection::names([address]));
-        let old_ports = ports_in(doc, address, registry, resolver);
+        replace_instrument_node_apply(
+            doc, registry, resolver, address, type_name, sample, voice, patch,
+        )
+    })
+}
 
-        let node = &mut doc.nodes[idx];
-        let unchanged = type_name.is_none_or(|t| t == node.type_name)
-            && (RESOURCE_SLOTS.iter().zip(given)).all(|(slot, id)| {
-                id.is_none_or(|id| resource_slot(node, slot).as_deref() == Some(id))
-            });
-        if unchanged {
-            return Ok(Applied {
-                renamed: None,
-                echo: echo(),
-                notes: vec![format!(
-                    "`{address}` already is what was named; nothing to replace"
-                )],
-            });
+#[allow(clippy::too_many_arguments)]
+fn replace_instrument_node_apply(
+    doc: &mut InstrumentDoc,
+    registry: &Registry,
+    resolver: &dyn ResourceResolver,
+    address: &str,
+    type_name: Option<&str>,
+    sample: Option<&str>,
+    voice: Option<&str>,
+    patch: Option<&str>,
+) -> Result<Applied, EditError> {
+    let idx = node_index_for(doc, address, |_| {
+        "Its type is declared with the pipe in `interface.inputs`, not chosen from the \
+         operators, so there is no operator type or resource reference here to replace."
+            .to_string()
+    })?;
+    let given = [sample, voice, patch];
+    if type_name.is_none() && given.iter().all(Option::is_none) {
+        return Err(EditError::Target(format!(
+            "name what replaces `{address}`'s: a `type`, or a `sample`, `voice` or `patch` \
+             resource id"
+        )));
+    }
+    for id in given.into_iter().flatten() {
+        if !doc.resources.contains_key(id) {
+            return Err(EditError::Target(format!("no resource `{id}`")));
         }
-        if let Some(t) = type_name {
-            node.type_name = t.to_string();
-        }
-        for (slot, id) in RESOURCE_SLOTS.iter().zip(given) {
-            if let Some(id) = id {
-                *resource_slot(node, slot) = Some(id.to_string());
-            }
-        }
-        let mut notes = drop_undeclared(node, given, registry);
+    }
+    let echo = || Echo::Nodes(Selection::names([address]));
+    let old_ports = ports_in(doc, address, registry, resolver);
 
-        // Resolved once, after the node is what it will be: the wire checks below judge every
-        // connection against the new node's ports.
-        let replaced = NormalizedDoc::from_doc(doc.clone(), registry, Some(resolver)).ok();
-        let resolved = replaced
-            .as_ref()
-            .map(|d| WirePorts::resolve_partial(d, registry, resolver));
-        // Ports the new node's resolution could not name leave every connection standing, for the
-        // validation to report what made them unresolvable.
-        let Some((wires, new_ports)) = resolved.and_then(|(wires, errors)| {
-            notes.extend(drop_unbound_keys(&mut doc.nodes[idx], &errors));
-            let ports = wires.node_ports(address)?;
-            Some((wires, ports))
-        }) else {
-            return Ok(Applied {
-                renamed: None,
-                echo: echo(),
-                notes,
-            });
-        };
-        notes.extend(keep_own_inputs(&mut doc.nodes[idx], &new_ports, &wires));
-        let old = old_ports.as_ref();
-        notes.extend(keep_consumers(doc, address, old, &new_ports, &wires));
-        notes.extend(keep_interface_outputs(
-            doc, address, old, &new_ports, &wires,
-        ));
-        Ok(Applied {
-            renamed: None,
+    let node = &mut doc.nodes[idx];
+    let unchanged = type_name.is_none_or(|t| t == node.type_name)
+        && (RESOURCE_SLOTS.iter().zip(given))
+            .all(|(slot, id)| id.is_none_or(|id| resource_slot(node, slot).as_deref() == Some(id)));
+    if unchanged {
+        return Ok(Applied {
+            renamed: Vec::new(),
+            echo: echo(),
+            notes: vec![format!(
+                "`{address}` already is what was named; nothing to replace"
+            )],
+        });
+    }
+    if let Some(t) = type_name {
+        node.type_name = t.to_string();
+    }
+    for (slot, id) in RESOURCE_SLOTS.iter().zip(given) {
+        if let Some(id) = id {
+            *resource_slot(node, slot) = Some(id.to_string());
+        }
+    }
+    let mut notes = drop_undeclared(node, given, registry);
+
+    // Resolved once, after the node is what it will be: the wire checks below judge every
+    // connection against the new node's ports.
+    let replaced = NormalizedDoc::from_doc(doc.clone(), registry, Some(resolver)).ok();
+    let resolved = replaced
+        .as_ref()
+        .map(|d| WirePorts::resolve_partial(d, registry, resolver));
+    // Ports the new node's resolution could not name leave every connection standing, for the
+    // validation to report what made them unresolvable.
+    let Some((wires, new_ports)) = resolved.and_then(|(wires, errors)| {
+        notes.extend(drop_unbound_keys(&mut doc.nodes[idx], &errors));
+        let ports = wires.node_ports(address)?;
+        Some((wires, ports))
+    }) else {
+        return Ok(Applied {
+            renamed: Vec::new(),
             echo: echo(),
             notes,
-        })
+        });
+    };
+    notes.extend(keep_own_inputs(&mut doc.nodes[idx], &new_ports, &wires));
+    let old = old_ports.as_ref();
+    notes.extend(keep_consumers(doc, address, old, &new_ports, &wires));
+    notes.extend(keep_interface_outputs(
+        doc, address, old, &new_ports, &wires,
+    ));
+    Ok(Applied {
+        renamed: Vec::new(),
+        echo: echo(),
+        notes,
     })
 }
 
@@ -1542,10 +1623,18 @@ pub fn set_instrument_node_description(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        let idx = node_index(doc, address)?;
-        doc.nodes[idx].doc = description.map(str::to_string);
-        Ok(Applied::clean(Echo::Nodes(Selection::names([address]))))
+        set_instrument_node_description_apply(doc, address, description)
     })
+}
+
+fn set_instrument_node_description_apply(
+    doc: &mut InstrumentDoc,
+    address: &str,
+    description: Option<&str>,
+) -> Result<Applied, EditError> {
+    let idx = node_index(doc, address)?;
+    doc.nodes[idx].doc = description.map(str::to_string);
+    Ok(Applied::clean(Echo::Nodes(Selection::names([address]))))
 }
 
 // --- input verbs ---------------------------------------------------------------------------------
@@ -1571,53 +1660,39 @@ pub fn set_instrument_input(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        let v = literal_input(value)?;
-        let change = match address_target(doc, address)? {
-            AddressTarget::Node(idx) => {
-                let node = &mut doc.nodes[idx];
-                if let Some(InputValue::Wire { from }) = node.inputs.get(input) {
-                    return Err(EditError::Target(format!(
-                        "`{address}.{input}` is wired from `{from}`; setting a value here would \
-                         sever that wire, so it is refused. Call `unwire_instrument_input` first \
-                         if severing it is what you want."
-                    )));
-                }
-                let to = input_scalar(&v).expect("a literal input has a literal to report");
-                if let Some(inputs) = slot0_literals(node, input) {
-                    let from = inputs.insert(input.to_string(), v);
-                    ValueChange {
-                        address: address.to_string(),
-                        input: format!("s0/{input}"),
-                        from: from.as_ref().and_then(input_scalar),
-                        to,
-                    }
-                } else {
-                    let from = node.inputs.get(input).and_then(input_scalar);
-                    node.inputs.insert(input.to_string(), v);
-                    ValueChange {
-                        address: address.to_string(),
-                        input: input.to_string(),
-                        from,
-                        to,
-                    }
-                }
+        set_instrument_input_apply(doc, address, input, value)
+    })
+}
+
+fn set_instrument_input_apply(
+    doc: &mut InstrumentDoc,
+    address: &str,
+    input: &str,
+    value: Value,
+) -> Result<Applied, EditError> {
+    let v = literal_input(value)?;
+    let change = match address_target(doc, address)? {
+        AddressTarget::Node(idx) => {
+            let node = &mut doc.nodes[idx];
+            if let Some(InputValue::Wire { from }) = node.inputs.get(input) {
+                return Err(EditError::Target(format!(
+                    "`{address}.{input}` is wired from `{from}`; setting a value here would \
+                     sever that wire, so it is refused. Call `unwire_instrument_input` first \
+                     if severing it is what you want."
+                )));
             }
-            AddressTarget::Pipe(name) => {
-                if input != PIPE_INPUT_PORT {
-                    return Err(EditError::Target(format!(
-                        "`{address}` is an interface input pipe: a pass-through whose only input \
-                         is `{PIPE_INPUT_PORT}`, not `{input}`"
-                    )));
+            let to = input_scalar(&v).expect("a literal input has a literal to report");
+            if let Some(inputs) = slot0_literals(node, input) {
+                let from = inputs.insert(input.to_string(), v);
+                ValueChange {
+                    address: address.to_string(),
+                    input: format!("s0/{input}"),
+                    from: from.as_ref().and_then(input_scalar),
+                    to,
                 }
-                let seed = match v {
-                    InputValue::Number(n) => PipeDefault::Number(n),
-                    InputValue::Symbol(s) => PipeDefault::Symbol(s),
-                    InputValue::Wire { .. } => unreachable!("`literal_input` rejects a wire-ref"),
-                };
-                let pipe = input_pipe_mut(doc, &name);
-                let from = pipe.default.as_ref().map(seed_scalar);
-                let to = seed_scalar(&seed);
-                pipe.default = Some(seed);
+            } else {
+                let from = node.inputs.get(input).and_then(input_scalar);
+                node.inputs.insert(input.to_string(), v);
                 ValueChange {
                     address: address.to_string(),
                     input: input.to_string(),
@@ -1625,9 +1700,32 @@ pub fn set_instrument_input(
                     to,
                 }
             }
-        };
-        Ok(Applied::clean(Echo::Change(change)))
-    })
+        }
+        AddressTarget::Pipe(name) => {
+            if input != PIPE_INPUT_PORT {
+                return Err(EditError::Target(format!(
+                    "`{address}` is an interface input pipe: a pass-through whose only input \
+                     is `{PIPE_INPUT_PORT}`, not `{input}`"
+                )));
+            }
+            let seed = match v {
+                InputValue::Number(n) => PipeDefault::Number(n),
+                InputValue::Symbol(s) => PipeDefault::Symbol(s),
+                InputValue::Wire { .. } => unreachable!("`literal_input` rejects a wire-ref"),
+            };
+            let pipe = input_pipe_mut(doc, &name);
+            let from = pipe.default.as_ref().map(seed_scalar);
+            let to = seed_scalar(&seed);
+            pipe.default = Some(seed);
+            ValueChange {
+                address: address.to_string(),
+                input: input.to_string(),
+                from,
+                to,
+            }
+        }
+    };
+    Ok(Applied::clean(Echo::Change(change)))
 }
 
 /// Apply one **intent word** from the curated vocabulary — *warmer*, *looser*, *sadder* — as a
@@ -1648,13 +1746,23 @@ pub fn set_instrument_inputs_by_intent(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        let mut report = intent::apply(doc, registry, word, section, target)?;
-        let notes = std::mem::take(&mut report.notes);
-        Ok(Applied {
-            renamed: None,
-            echo: Echo::Intent(report),
-            notes,
-        })
+        set_instrument_inputs_by_intent_apply(doc, registry, word, section, target)
+    })
+}
+
+fn set_instrument_inputs_by_intent_apply(
+    doc: &mut InstrumentDoc,
+    registry: &Registry,
+    word: &str,
+    section: Option<Section>,
+    target: &[String],
+) -> Result<Applied, EditError> {
+    let mut report = intent::apply(doc, registry, word, section, target)?;
+    let notes = std::mem::take(&mut report.notes);
+    Ok(Applied {
+        renamed: Vec::new(),
+        echo: Echo::Intent(report),
+        notes,
     })
 }
 
@@ -1673,26 +1781,35 @@ pub fn wire_instrument_input(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        let idx = node_index_for(doc, address, |name| {
-            format!(
-                "A live send, a channel binding, or the host's wire onto this face when the \
-                 document is nested is what feeds it, so a wire from inside would stop it being a \
-                 boundary. Wire a consumer *from* `/{name}` instead (pass it as `from`), or set \
-                 its value with `set_instrument_input`."
-            )
-        })?;
-        let node = &mut doc.nodes[idx];
-        if let Some(literals) = slot0_literals(node, input) {
-            literals.remove(input);
-        }
-        node.inputs.insert(
-            input.to_string(),
-            InputValue::Wire {
-                from: from.to_string(),
-            },
-        );
-        Ok(Applied::clean(Echo::Nodes(Selection::names([address]))))
+        wire_instrument_input_apply(doc, address, input, from)
     })
+}
+
+fn wire_instrument_input_apply(
+    doc: &mut InstrumentDoc,
+    address: &str,
+    input: &str,
+    from: &str,
+) -> Result<Applied, EditError> {
+    let idx = node_index_for(doc, address, |name| {
+        format!(
+            "A live send, a channel binding, or the host's wire onto this face when the \
+             document is nested is what feeds it, so a wire from inside would stop it being a \
+             boundary. Wire a consumer *from* `/{name}` instead (pass it as `from`), or set \
+             its value with `set_instrument_input`."
+        )
+    })?;
+    let node = &mut doc.nodes[idx];
+    if let Some(literals) = slot0_literals(node, input) {
+        literals.remove(input);
+    }
+    node.inputs.insert(
+        input.to_string(),
+        InputValue::Wire {
+            from: from.to_string(),
+        },
+    );
+    Ok(Applied::clean(Echo::Nodes(Selection::names([address]))))
 }
 
 /// Unwire a node input, reverting it to the operator's descriptor default. A no-op input (nothing
@@ -1709,27 +1826,35 @@ pub fn unwire_instrument_input(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        let idx = node_index_for(doc, address, |_| {
-            "Nothing inside the graph feeds it, so it carries no wire to clear. Its value is \
-             `set_instrument_input`'s, and dropping the pipe altogether is \
-             `remove_instrument_interface_input`'s."
-                .to_string()
-        })?;
-        let node = &mut doc.nodes[idx];
-        let cleared = node.inputs.remove(input).is_some()
-            || slot0_literals(node, input).is_some_and(|l| l.remove(input).is_some());
-        let notes = if cleared {
-            Vec::new()
-        } else {
-            vec![format!(
-                "`{input}` was not set on `{address}`; nothing to unwire"
-            )]
-        };
-        Ok(Applied {
-            renamed: None,
-            echo: Echo::Nodes(Selection::names([address])),
-            notes,
-        })
+        unwire_instrument_input_apply(doc, address, input)
+    })
+}
+
+fn unwire_instrument_input_apply(
+    doc: &mut InstrumentDoc,
+    address: &str,
+    input: &str,
+) -> Result<Applied, EditError> {
+    let idx = node_index_for(doc, address, |_| {
+        "Nothing inside the graph feeds it, so it carries no wire to clear. Its value is \
+         `set_instrument_input`'s, and dropping the pipe altogether is \
+         `remove_instrument_interface_input`'s."
+            .to_string()
+    })?;
+    let node = &mut doc.nodes[idx];
+    let cleared = node.inputs.remove(input).is_some()
+        || slot0_literals(node, input).is_some_and(|l| l.remove(input).is_some());
+    let notes = if cleared {
+        Vec::new()
+    } else {
+        vec![format!(
+            "`{input}` was not set on `{address}`; nothing to unwire"
+        )]
+    };
+    Ok(Applied {
+        renamed: Vec::new(),
+        echo: Echo::Nodes(Selection::names([address])),
+        notes,
     })
 }
 
@@ -1748,26 +1873,35 @@ pub fn set_instrument_constant(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        let idx = node_index_for(doc, address, |pipe| {
-            format!(
-                "It is a loader-built pass-through with no `config` block, so it has no plan-time \
-                 constant to set. Its quantity contract is \
-                 `set_instrument_interface_input_meta` with the name `{pipe}`, and its value is \
-                 `set_instrument_input`'s."
-            )
-        })?;
-        let v = config_value(value)?;
-        let node = &mut doc.nodes[idx];
-        let from = node.config.get(name).map(config_scalar);
-        let to = config_scalar(&v);
-        node.config.insert(name.to_string(), v);
-        Ok(Applied::clean(Echo::Change(ValueChange {
-            address: address.to_string(),
-            input: name.to_string(),
-            from,
-            to,
-        })))
+        set_instrument_constant_apply(doc, address, name, value)
     })
+}
+
+fn set_instrument_constant_apply(
+    doc: &mut InstrumentDoc,
+    address: &str,
+    name: &str,
+    value: Value,
+) -> Result<Applied, EditError> {
+    let idx = node_index_for(doc, address, |pipe| {
+        format!(
+            "It is a loader-built pass-through with no `config` block, so it has no plan-time \
+             constant to set. Its quantity contract is \
+             `set_instrument_interface_input_meta` with the name `{pipe}`, and its value is \
+             `set_instrument_input`'s."
+        )
+    })?;
+    let v = config_value(value)?;
+    let node = &mut doc.nodes[idx];
+    let from = node.config.get(name).map(config_scalar);
+    let to = config_scalar(&v);
+    node.config.insert(name.to_string(), v);
+    Ok(Applied::clean(Echo::Change(ValueChange {
+        address: address.to_string(),
+        input: name.to_string(),
+        from,
+        to,
+    })))
 }
 
 /// Remove an instantiate-time constant from a node, so the operator's declared default for it
@@ -1786,35 +1920,44 @@ pub fn remove_instrument_constant(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        let idx = node_index_for(doc, address, |_| {
-            "It is a loader-built pass-through with no `config` block, so it has no plan-time \
-             constant to remove."
-                .to_string()
-        })?;
-        let node = &mut doc.nodes[idx];
-        if node.config.remove(name).is_some() {
-            return Ok(Applied::clean(Echo::Nodes(Selection::names([address]))));
-        }
-        let declared: Vec<&str> = (registry.get(&node.type_name).into_iter())
-            .flat_map(|entry| entry.descriptor.constants.iter().map(|port| port.name))
-            .collect();
-        if !declared.contains(&name) {
-            let constants = match declared.as_slice() {
-                [] => "it declares none".to_string(),
-                names => format!("its constants are `{}`", names.join("`, `")),
-            };
-            return Err(EditError::Target(format!(
-                "`{address}` ({}) has no constant `{name}`: {constants}",
-                node.type_name
-            )));
-        }
-        Ok(Applied {
-            echo: Echo::Nodes(Selection::names([address])),
-            notes: vec![format!(
-                "`{name}` was not set on `{address}`; nothing to remove"
-            )],
-            renamed: None,
-        })
+        remove_instrument_constant_apply(doc, registry, address, name)
+    })
+}
+
+fn remove_instrument_constant_apply(
+    doc: &mut InstrumentDoc,
+    registry: &Registry,
+    address: &str,
+    name: &str,
+) -> Result<Applied, EditError> {
+    let idx = node_index_for(doc, address, |_| {
+        "It is a loader-built pass-through with no `config` block, so it has no plan-time \
+         constant to remove."
+            .to_string()
+    })?;
+    let node = &mut doc.nodes[idx];
+    if node.config.remove(name).is_some() {
+        return Ok(Applied::clean(Echo::Nodes(Selection::names([address]))));
+    }
+    let declared: Vec<&str> = (registry.get(&node.type_name).into_iter())
+        .flat_map(|entry| entry.descriptor.constants.iter().map(|port| port.name))
+        .collect();
+    if !declared.contains(&name) {
+        let constants = match declared.as_slice() {
+            [] => "it declares none".to_string(),
+            names => format!("its constants are `{}`", names.join("`, `")),
+        };
+        return Err(EditError::Target(format!(
+            "`{address}` ({}) has no constant `{name}`: {constants}",
+            node.type_name
+        )));
+    }
+    Ok(Applied {
+        echo: Echo::Nodes(Selection::names([address])),
+        notes: vec![format!(
+            "`{name}` was not set on `{address}`; nothing to remove"
+        )],
+        renamed: Vec::new(),
     })
 }
 
@@ -1839,32 +1982,57 @@ pub fn add_instrument_interface_input(
     registry: &Registry,
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
+    edit_existing(source, registry, resolver, |doc| {
+        add_instrument_interface_input_apply(
+            doc,
+            name,
+            ty,
+            channel,
+            value,
+            min,
+            max,
+            curve_token,
+            unit,
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_instrument_interface_input_apply(
+    doc: &mut InstrumentDoc,
+    name: &str,
+    ty: &str,
+    channel: Option<usize>,
+    value: Option<Value>,
+    min: Option<f64>,
+    max: Option<f64>,
+    curve_token: Option<&str>,
+    unit: Option<&str>,
+) -> Result<Applied, EditError> {
     let default = value.map(pipe_default).transpose()?;
     let curve = curve_token.map(curve).transpose()?;
-    edit_existing(source, registry, resolver, |doc| {
-        let iface = interface_mut(doc);
-        if iface.inputs.contains_key(name) {
-            return Err(EditError::Target(format!(
-                "an interface input `{name}` already exists"
-            )));
-        }
-        iface.inputs.insert(
-            name.to_string(),
-            InterfaceEntry::Pipe(InputPipeDoc {
-                ty: ty.to_string(),
-                channel,
-                default,
-                min,
-                max,
-                curve,
-                unit: unit.map(str::to_string),
-                layout: None,
-                label: None,
-                widget: None,
-            }),
-        );
-        Ok(Applied::clean(Echo::Pipes(Selection::names([name]))))
-    })
+    let iface = interface_mut(doc);
+    if iface.inputs.contains_key(name) {
+        return Err(EditError::Target(format!(
+            "an interface input `{name}` already exists"
+        )));
+    }
+    iface.inputs.insert(
+        name.to_string(),
+        InterfaceEntry::Pipe(InputPipeDoc {
+            ty: ty.to_string(),
+            channel,
+            default,
+            min,
+            max,
+            curve,
+            unit: unit.map(str::to_string),
+            layout: None,
+            label: None,
+            widget: None,
+        }),
+    );
+    Ok(Applied::clean(Echo::Pipes(Selection::names([name]))))
 }
 
 /// Add an interface **output** pipe: a master tap fed from an internal port.
@@ -1881,27 +2049,39 @@ pub fn add_instrument_interface_output(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        let iface = interface_mut(doc);
-        if iface.outputs.contains_key(name) {
-            return Err(EditError::Target(format!(
-                "an interface output `{name}` already exists"
-            )));
-        }
-        iface.outputs.insert(
-            name.to_string(),
-            InterfaceEntry::Feed(OutputPipeDoc {
-                from: from.to_string(),
-                channel,
-                label: None,
-                unit: unit.map(str::to_string),
-                widget: None,
-                min,
-                max,
-                layout: None,
-            }),
-        );
-        Ok(Applied::clean(Echo::Pipes(Selection::names([name]))))
+        add_instrument_interface_output_apply(doc, name, from, channel, min, max, unit)
     })
+}
+
+fn add_instrument_interface_output_apply(
+    doc: &mut InstrumentDoc,
+    name: &str,
+    from: &str,
+    channel: Option<usize>,
+    min: Option<f64>,
+    max: Option<f64>,
+    unit: Option<&str>,
+) -> Result<Applied, EditError> {
+    let iface = interface_mut(doc);
+    if iface.outputs.contains_key(name) {
+        return Err(EditError::Target(format!(
+            "an interface output `{name}` already exists"
+        )));
+    }
+    iface.outputs.insert(
+        name.to_string(),
+        InterfaceEntry::Feed(OutputPipeDoc {
+            from: from.to_string(),
+            channel,
+            label: None,
+            unit: unit.map(str::to_string),
+            widget: None,
+            min,
+            max,
+            layout: None,
+        }),
+    );
+    Ok(Applied::clean(Echo::Pipes(Selection::names([name]))))
 }
 
 /// Remove an interface input pipe, **cascading** the breakage exactly as
@@ -1915,18 +2095,25 @@ pub fn remove_instrument_interface_input(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        let iface = interface_mut(doc);
-        if iface.inputs.remove(name).is_none() {
-            return Err(EditError::Target(format!(
-                "no interface input `{name}` to remove"
-            )));
-        }
-        let notes = cascade_unwire(doc, &format!("/{name}"));
-        Ok(Applied {
-            renamed: None,
-            echo: Echo::Pipes(Selection::All),
-            notes,
-        })
+        remove_instrument_interface_input_apply(doc, name)
+    })
+}
+
+fn remove_instrument_interface_input_apply(
+    doc: &mut InstrumentDoc,
+    name: &str,
+) -> Result<Applied, EditError> {
+    let iface = interface_mut(doc);
+    if iface.inputs.remove(name).is_none() {
+        return Err(EditError::Target(format!(
+            "no interface input `{name}` to remove"
+        )));
+    }
+    let notes = cascade_unwire(doc, &format!("/{name}"));
+    Ok(Applied {
+        renamed: Vec::new(),
+        echo: Echo::Pipes(Selection::All),
+        notes,
     })
 }
 
@@ -1938,14 +2125,21 @@ pub fn remove_instrument_interface_output(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        let iface = interface_mut(doc);
-        if iface.outputs.remove(name).is_none() {
-            return Err(EditError::Target(format!(
-                "no interface output `{name}` to remove"
-            )));
-        }
-        Ok(Applied::clean(Echo::Pipes(Selection::All)))
+        remove_instrument_interface_output_apply(doc, name)
     })
+}
+
+fn remove_instrument_interface_output_apply(
+    doc: &mut InstrumentDoc,
+    name: &str,
+) -> Result<Applied, EditError> {
+    let iface = interface_mut(doc);
+    if iface.outputs.remove(name).is_none() {
+        return Err(EditError::Target(format!(
+            "no interface output `{name}` to remove"
+        )));
+    }
+    Ok(Applied::clean(Echo::Pipes(Selection::All)))
 }
 
 /// Update an existing interface **input** pipe's *quantity contract*: its channel binding, range,
@@ -1966,32 +2160,44 @@ pub fn set_instrument_interface_input_meta(
     registry: &Registry,
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
-    let curve = curve_token.map(curve).transpose()?;
     edit_existing(source, registry, resolver, |doc| {
-        let iface = interface_mut(doc);
-        match iface.inputs.get_mut(name) {
-            Some(InterfaceEntry::Pipe(pipe)) => {
-                if channel.is_some() {
-                    pipe.channel = channel;
-                }
-                if min.is_some() {
-                    pipe.min = min;
-                }
-                if max.is_some() {
-                    pipe.max = max;
-                }
-                if curve.is_some() {
-                    pipe.curve = curve;
-                }
-                if unit.is_some() {
-                    pipe.unit = unit.map(str::to_string);
-                }
-                Ok(Applied::clean(Echo::Pipes(Selection::names([name]))))
-            }
-            Some(_) => Err(EditError::Target(format!("`{name}` is not an input pipe"))),
-            None => Err(EditError::Target(format!("no interface input `{name}`"))),
-        }
+        set_instrument_interface_input_meta_apply(doc, name, channel, min, max, curve_token, unit)
     })
+}
+
+fn set_instrument_interface_input_meta_apply(
+    doc: &mut InstrumentDoc,
+    name: &str,
+    channel: Option<usize>,
+    min: Option<f64>,
+    max: Option<f64>,
+    curve_token: Option<&str>,
+    unit: Option<&str>,
+) -> Result<Applied, EditError> {
+    let curve = curve_token.map(curve).transpose()?;
+    let iface = interface_mut(doc);
+    match iface.inputs.get_mut(name) {
+        Some(InterfaceEntry::Pipe(pipe)) => {
+            if channel.is_some() {
+                pipe.channel = channel;
+            }
+            if min.is_some() {
+                pipe.min = min;
+            }
+            if max.is_some() {
+                pipe.max = max;
+            }
+            if curve.is_some() {
+                pipe.curve = curve;
+            }
+            if unit.is_some() {
+                pipe.unit = unit.map(str::to_string);
+            }
+            Ok(Applied::clean(Echo::Pipes(Selection::names([name]))))
+        }
+        Some(_) => Err(EditError::Target(format!("`{name}` is not an input pipe"))),
+        None => Err(EditError::Target(format!("no interface input `{name}`"))),
+    }
 }
 
 /// Update the metadata of an existing interface **output** pipe. Each `Some` field is written; a
@@ -2008,27 +2214,38 @@ pub fn set_instrument_interface_output_meta(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        let iface = interface_mut(doc);
-        match iface.outputs.get_mut(name) {
-            Some(InterfaceEntry::Feed(pipe)) => {
-                if channel.is_some() {
-                    pipe.channel = channel;
-                }
-                if min.is_some() {
-                    pipe.min = min;
-                }
-                if max.is_some() {
-                    pipe.max = max;
-                }
-                if unit.is_some() {
-                    pipe.unit = unit.map(str::to_string);
-                }
-                Ok(Applied::clean(Echo::Pipes(Selection::names([name]))))
-            }
-            Some(_) => Err(EditError::Target(format!("`{name}` is not an output pipe"))),
-            None => Err(EditError::Target(format!("no interface output `{name}`"))),
-        }
+        set_instrument_interface_output_meta_apply(doc, name, channel, min, max, unit)
     })
+}
+
+fn set_instrument_interface_output_meta_apply(
+    doc: &mut InstrumentDoc,
+    name: &str,
+    channel: Option<usize>,
+    min: Option<f64>,
+    max: Option<f64>,
+    unit: Option<&str>,
+) -> Result<Applied, EditError> {
+    let iface = interface_mut(doc);
+    match iface.outputs.get_mut(name) {
+        Some(InterfaceEntry::Feed(pipe)) => {
+            if channel.is_some() {
+                pipe.channel = channel;
+            }
+            if min.is_some() {
+                pipe.min = min;
+            }
+            if max.is_some() {
+                pipe.max = max;
+            }
+            if unit.is_some() {
+                pipe.unit = unit.map(str::to_string);
+            }
+            Ok(Applied::clean(Echo::Pipes(Selection::names([name]))))
+        }
+        Some(_) => Err(EditError::Target(format!("`{name}` is not an output pipe"))),
+        None => Err(EditError::Target(format!("no interface output `{name}`"))),
+    }
 }
 
 /// Which half of the interface a pipe is declared in. The two are separate namespaces, so a name
@@ -2086,6 +2303,17 @@ pub fn clear_instrument_interface_meta(
     registry: &Registry,
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
+    edit_existing(source, registry, resolver, |doc| {
+        clear_instrument_interface_meta_apply(doc, name, direction, fields)
+    })
+}
+
+fn clear_instrument_interface_meta_apply(
+    doc: &mut InstrumentDoc,
+    name: &str,
+    direction: PipeDirection,
+    fields: &[MetaField],
+) -> Result<Applied, EditError> {
     if fields.is_empty() {
         return Err(EditError::Target(
             "name at least one metadata field to clear".to_string(),
@@ -2099,51 +2327,47 @@ pub fn clear_instrument_interface_meta(
         ));
     }
     let fields: std::collections::BTreeSet<MetaField> = fields.iter().copied().collect();
-    edit_existing(source, registry, resolver, |doc| {
-        let iface = interface_mut(doc);
-        let mut held = |field: MetaField| -> Result<bool, EditError> {
-            Ok(match direction {
-                PipeDirection::Input => match iface.inputs.get_mut(name) {
-                    Some(InterfaceEntry::Pipe(pipe)) => match field {
-                        MetaField::Channel => pipe.channel.take().is_some(),
-                        MetaField::Min => pipe.min.take().is_some(),
-                        MetaField::Max => pipe.max.take().is_some(),
-                        MetaField::Curve => pipe.curve.take().is_some(),
-                        MetaField::Unit => pipe.unit.take().is_some(),
-                    },
-                    Some(_) => {
-                        return Err(EditError::Target(format!("`{name}` is not an input pipe")))
-                    }
-                    None => return Err(EditError::Target(format!("no interface input `{name}`"))),
+    let iface = interface_mut(doc);
+    let mut held = |field: MetaField| -> Result<bool, EditError> {
+        Ok(match direction {
+            PipeDirection::Input => match iface.inputs.get_mut(name) {
+                Some(InterfaceEntry::Pipe(pipe)) => match field {
+                    MetaField::Channel => pipe.channel.take().is_some(),
+                    MetaField::Min => pipe.min.take().is_some(),
+                    MetaField::Max => pipe.max.take().is_some(),
+                    MetaField::Curve => pipe.curve.take().is_some(),
+                    MetaField::Unit => pipe.unit.take().is_some(),
                 },
-                PipeDirection::Output => match iface.outputs.get_mut(name) {
-                    Some(InterfaceEntry::Feed(pipe)) => match field {
-                        MetaField::Channel => pipe.channel.take().is_some(),
-                        MetaField::Min => pipe.min.take().is_some(),
-                        MetaField::Max => pipe.max.take().is_some(),
-                        MetaField::Unit => pipe.unit.take().is_some(),
-                        MetaField::Curve => unreachable!("refused before the document was read"),
-                    },
-                    Some(_) => {
-                        return Err(EditError::Target(format!("`{name}` is not an output pipe")))
-                    }
-                    None => return Err(EditError::Target(format!("no interface output `{name}`"))),
+                Some(_) => return Err(EditError::Target(format!("`{name}` is not an input pipe"))),
+                None => return Err(EditError::Target(format!("no interface input `{name}`"))),
+            },
+            PipeDirection::Output => match iface.outputs.get_mut(name) {
+                Some(InterfaceEntry::Feed(pipe)) => match field {
+                    MetaField::Channel => pipe.channel.take().is_some(),
+                    MetaField::Min => pipe.min.take().is_some(),
+                    MetaField::Max => pipe.max.take().is_some(),
+                    MetaField::Unit => pipe.unit.take().is_some(),
+                    MetaField::Curve => unreachable!("refused before any field is cleared"),
                 },
-            })
-        };
-        let mut notes = Vec::new();
-        for field in fields {
-            if !held(field)? {
-                notes.push(format!(
-                    "`{field}` was not set on {direction} pipe `{name}`; nothing to clear"
-                ));
-            }
-        }
-        Ok(Applied {
-            echo: Echo::Pipes(Selection::names([name])),
-            notes,
-            renamed: None,
+                Some(_) => {
+                    return Err(EditError::Target(format!("`{name}` is not an output pipe")))
+                }
+                None => return Err(EditError::Target(format!("no interface output `{name}`"))),
+            },
         })
+    };
+    let mut notes = Vec::new();
+    for field in fields {
+        if !held(field)? {
+            notes.push(format!(
+                "`{field}` was not set on {direction} pipe `{name}`; nothing to clear"
+            ));
+        }
+    }
+    Ok(Applied {
+        echo: Echo::Pipes(Selection::names([name])),
+        notes,
+        renamed: Vec::new(),
     })
 }
 
@@ -2159,16 +2383,24 @@ pub fn wire_instrument_interface_output(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        let iface = interface_mut(doc);
-        match iface.outputs.get_mut(name) {
-            Some(InterfaceEntry::Feed(pipe)) => {
-                pipe.from = from.to_string();
-                Ok(Applied::clean(Echo::Pipes(Selection::names([name]))))
-            }
-            Some(_) => Err(EditError::Target(format!("`{name}` is not an output pipe"))),
-            None => Err(EditError::Target(format!("no interface output `{name}`"))),
-        }
+        wire_instrument_interface_output_apply(doc, name, from)
     })
+}
+
+fn wire_instrument_interface_output_apply(
+    doc: &mut InstrumentDoc,
+    name: &str,
+    from: &str,
+) -> Result<Applied, EditError> {
+    let iface = interface_mut(doc);
+    match iface.outputs.get_mut(name) {
+        Some(InterfaceEntry::Feed(pipe)) => {
+            pipe.from = from.to_string();
+            Ok(Applied::clean(Echo::Pipes(Selection::names([name]))))
+        }
+        Some(_) => Err(EditError::Target(format!("`{name}` is not an output pipe"))),
+        None => Err(EditError::Target(format!("no interface output `{name}`"))),
+    }
 }
 
 // --- layout verb ---------------------------------------------------------------------------------
@@ -2206,6 +2438,15 @@ pub fn set_instrument_layout(
     registry: &Registry,
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
+    edit_existing(source, registry, resolver, |doc| {
+        set_instrument_layout_apply(doc, positions)
+    })
+}
+
+fn set_instrument_layout_apply(
+    doc: &mut InstrumentDoc,
+    positions: &[(LayoutTarget, Layout)],
+) -> Result<Applied, EditError> {
     for (i, (target, layout)) in positions.iter().enumerate() {
         if positions[..i].iter().any(|(earlier, _)| earlier == target) {
             return Err(EditError::Target(format!(
@@ -2219,28 +2460,26 @@ pub fn set_instrument_layout(
             )));
         }
     }
-    edit_existing(source, registry, resolver, |doc| {
-        for (target, layout) in positions {
-            let slot = match target {
-                LayoutTarget::Node(address) => match address_target(doc, address)? {
-                    AddressTarget::Node(idx) => &mut doc.nodes[idx].layout,
-                    AddressTarget::Pipe(name) => &mut input_pipe_mut(doc, &name).layout,
-                },
-                LayoutTarget::Output(name) => {
-                    match doc.interface.as_mut().and_then(|i| i.outputs.get_mut(name)) {
-                        Some(InterfaceEntry::Feed(pipe)) => &mut pipe.layout,
-                        _ => {
-                            return Err(EditError::Target(format!(
-                                "no interface output pipe `{name}`"
-                            )))
-                        }
+    for (target, layout) in positions {
+        let slot = match target {
+            LayoutTarget::Node(address) => match address_target(doc, address)? {
+                AddressTarget::Node(idx) => &mut doc.nodes[idx].layout,
+                AddressTarget::Pipe(name) => &mut input_pipe_mut(doc, &name).layout,
+            },
+            LayoutTarget::Output(name) => {
+                match doc.interface.as_mut().and_then(|i| i.outputs.get_mut(name)) {
+                    Some(InterfaceEntry::Feed(pipe)) => &mut pipe.layout,
+                    _ => {
+                        return Err(EditError::Target(format!(
+                            "no interface output pipe `{name}`"
+                        )))
                     }
                 }
-            };
-            *slot = Some(*layout);
-        }
-        Ok(Applied::clean(Echo::Layout(positions.to_vec())))
-    })
+            }
+        };
+        *slot = Some(*layout);
+    }
+    Ok(Applied::clean(Echo::Layout(positions.to_vec())))
 }
 
 fn render_layout(positions: &[(LayoutTarget, Layout)]) -> String {
@@ -2265,15 +2504,23 @@ pub fn add_instrument_resource(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        if doc.resources.contains_key(id) {
-            return Err(EditError::Target(format!(
-                "a resource `{id}` already exists"
-            )));
-        }
-        doc.resources
-            .insert(id.to_string(), resource_source.to_string());
-        Ok(Applied::clean(Echo::Resources))
+        add_instrument_resource_apply(doc, id, resource_source)
     })
+}
+
+fn add_instrument_resource_apply(
+    doc: &mut InstrumentDoc,
+    id: &str,
+    resource_source: &str,
+) -> Result<Applied, EditError> {
+    if doc.resources.contains_key(id) {
+        return Err(EditError::Target(format!(
+            "a resource `{id}` already exists"
+        )));
+    }
+    doc.resources
+        .insert(id.to_string(), resource_source.to_string());
+    Ok(Applied::clean(Echo::Resources))
 }
 
 /// Point the existing resource `id` at `resource_source`, leaving every node that references it as
@@ -2286,12 +2533,20 @@ pub fn set_instrument_resource(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        let Some(entry) = doc.resources.get_mut(id) else {
-            return Err(EditError::Target(format!("no resource `{id}` to repoint")));
-        };
-        *entry = resource_source.to_string();
-        Ok(Applied::clean(Echo::Resources))
+        set_instrument_resource_apply(doc, id, resource_source)
     })
+}
+
+fn set_instrument_resource_apply(
+    doc: &mut InstrumentDoc,
+    id: &str,
+    resource_source: &str,
+) -> Result<Applied, EditError> {
+    let Some(entry) = doc.resources.get_mut(id) else {
+        return Err(EditError::Target(format!("no resource `{id}` to repoint")));
+    };
+    *entry = resource_source.to_string();
+    Ok(Applied::clean(Echo::Resources))
 }
 
 /// Remove a resource from the document's id→source table.
@@ -2302,11 +2557,18 @@ pub fn remove_instrument_resource(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        if doc.resources.remove(id).is_none() {
-            return Err(EditError::Target(format!("no resource `{id}` to remove")));
-        }
-        Ok(Applied::clean(Echo::Resources))
+        remove_instrument_resource_apply(doc, id)
     })
+}
+
+fn remove_instrument_resource_apply(
+    doc: &mut InstrumentDoc,
+    id: &str,
+) -> Result<Applied, EditError> {
+    if doc.resources.remove(id).is_none() {
+        return Err(EditError::Target(format!("no resource `{id}` to remove")));
+    }
+    Ok(Applied::clean(Echo::Resources))
 }
 
 #[cfg(test)]

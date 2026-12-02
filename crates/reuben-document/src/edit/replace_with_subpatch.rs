@@ -103,7 +103,7 @@ pub fn replace_instrument_nodes_with_subpatch(
         held: RefCell::new(None),
     };
     let applied = Applied {
-        renamed: None,
+        renamed: Vec::new(),
         echo: Echo::Nodes(Selection::names(subs)),
         notes,
     };
@@ -150,7 +150,9 @@ pub fn replace_instrument_nodes_with_subpatch(
             "replacing these nodes would change what plays ({why}), so nothing was written"
         ))
     })?;
-    result.notes.extend(address_seeded(&before.graph, &moved));
+    result
+        .notes
+        .extend(address_seeded(&before.graph, &after.graph, &moved));
 
     if promoted {
         resolver
