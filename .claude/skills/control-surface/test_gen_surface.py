@@ -285,7 +285,9 @@ class SlotBindTest(unittest.TestCase):
         "interface": {"inputs": {"master": {"type": "f32", "default": 1.0, "min": 0.0,
                                             "max": 4.0}}},
         "nodes": [{"type": "channel", "address": "/vox",
-                   "slots": [{"patch": "tone"}, {"patch": "missing"}, {"patch": "tone"}]}],
+                   "slots": [{"patch": "tone"}, {"patch": "missing"},
+                             {"patch": "tone", "inputs": {"low_cut": 800.0}},
+                             {"patch": "tone", "inputs": {"low_cut": 9000.0}}]}],
     }
     TONE = {"format_version": 4, "instrument": "tone",
             "interface": {"inputs": {"low_cut": {"type": "f32", "default": 200.0, "min": 20.0,
@@ -299,7 +301,14 @@ class SlotBindTest(unittest.TestCase):
             return g.slot_pipes(self.MIXER, root / "mix.json")
 
     def test_every_readable_slot_processors_pipes_are_bindable_by_address(self):
-        self.assertEqual(sorted(self.slots()), ["/vox/s0/low_cut", "/vox/s2/low_cut"])
+        self.assertEqual(sorted(self.slots()),
+                         ["/vox/s0/low_cut", "/vox/s2/low_cut", "/vox/s3/low_cut"])
+
+    def test_a_slot_control_rests_at_the_literal_the_slot_sets(self):
+        doc = surface({"bind": "/vox/s0/low_cut"}, {"bind": "/vox/s2/low_cut"},
+                      {"bind": "/vox/s3/low_cut"}, instrument="mix")
+        widgets, _ = g.resolve_surface(self.MIXER, doc, "mix", self.slots())
+        self.assertEqual([w["default"] for w in widgets], [200.0, 800.0, 2000.0])
 
     def test_a_slot_control_sends_to_the_slot_inputs_in_port(self):
         doc = surface({"bind": "/vox/s2/low_cut"}, {"bind": "master"}, instrument="mix")

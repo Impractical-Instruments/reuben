@@ -946,3 +946,17 @@ fn a_screen_doc_that_cannot_be_rewritten_is_reported_and_the_slot_edit_stands() 
         "{ not a doc"
     );
 }
+
+#[test]
+fn a_slot_input_rests_at_the_literal_the_slot_sets_on_it() {
+    let dir = Dir::new("slot_bind_literal");
+    let mut s = Served::mixer(&dir);
+    tones(&mut s, &dir, 1);
+    let boundary = s.call("describe_boundary", json!({"source": dir.source()}));
+    let freq = &boundary["channels"][0]["slots"][0]["inputs"][0];
+    assert_eq!(freq["name"], "freq", "{boundary}");
+    assert_eq!(
+        freq["default"], 110.0,
+        "the slot's literal, not tone's 220: {boundary}"
+    );
+}

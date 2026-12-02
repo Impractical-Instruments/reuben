@@ -853,7 +853,13 @@ mod tests {
         let mut mixer = boundary(vec![ranged("master", "value", 1.0, 0.0, 4.0)]);
         mixer.channels = vec![reuben_api::authoring::ChannelSlots {
             address: "/vox".to_string(),
-            slots: vec![Vec::new(), vec![ranged("tone", "value", 0.5, 0.0, 1.0)]],
+            slots: vec![
+                reuben_api::authoring::SlotInputs::default(),
+                reuben_api::authoring::SlotInputs {
+                    inputs: vec![ranged("tone", "value", 0.5, 0.0, 1.0)],
+                    unread: None,
+                },
+            ],
         }];
         let panel = Panel::from_surface(&doc(r#"[{"bind":"/vox/s1/tone"}]"#), &mixer);
         assert!(panel.warnings.is_empty(), "{:?}", panel.warnings);

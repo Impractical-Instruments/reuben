@@ -405,11 +405,16 @@ pub(crate) fn rebind_slot_controls(
     let Ok(at) = locate_any(source, SurfaceKind::Screen, resources) else {
         return;
     };
+    let replaces = (changes.iter()).any(|change| matches!(change, SlotChange::Replace { .. }));
     let why = match read(&at, resources) {
         Ok(Stored::Missing) => return,
-        Ok(Stored::Parsed(doc)) => match boundary(source, resources) {
-            Ok(after) => {
-                let Some((doc, notes)) = rebind(&doc, changes, &after) else {
+        // Only a replaced slot is judged against the instrument, so a move or a removal follows
+        // its slots even while the instrument does not load.
+        Ok(Stored::Parsed(doc)) => match replaces.then(|| boundary(source, resources)) {
+            Some(Err(why)) => why,
+            after => {
+                let after = after.and_then(Result::ok);
+                let Some((doc, notes)) = rebind(&doc, changes, after.as_ref()) else {
                     return;
                 };
                 match resources.write_text(&at, &doc.to_file_text()) {
@@ -421,7 +426,6 @@ pub(crate) fn rebind_slot_controls(
                     Err(e) => e.to_string(),
                 }
             }
-            Err(why) => why,
         },
         Ok(Stored::Unparsed { error }) => error,
         Err(refusal) => refusal.message,

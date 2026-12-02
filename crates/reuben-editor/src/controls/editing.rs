@@ -101,8 +101,8 @@ impl EditList {
             .collect::<Vec<_>>();
         let own = (boundary.inputs.iter()).map(|port| (port.name.clone(), port));
         let slots = boundary.channels.iter().flat_map(|channel| {
-            (channel.slots.iter().enumerate()).flat_map(move |(index, inputs)| {
-                (inputs.iter())
+            (channel.slots.iter().enumerate()).flat_map(move |(index, slot)| {
+                (slot.inputs.iter())
                     .map(move |port| (slot_bind(&channel.address, index, &port.name), port))
             })
         });
@@ -899,10 +899,10 @@ mod tests {
         let mut mixer = boundary();
         mixer.channels = serde_json::from_value(json!([{
             "address": "/vox",
-            "slots": [[], [
+            "slots": [{"inputs": []}, {"inputs": [
                 {"name": "tone", "kind": "value", "min": 0.0, "max": 1.0},
                 {"name": "sidechain", "kind": "signal"}
-            ]]
+            ]}]
         }]))
         .expect("channels");
         mixer

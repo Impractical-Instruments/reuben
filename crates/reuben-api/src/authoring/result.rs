@@ -182,9 +182,19 @@ pub struct Boundary {
 pub struct ChannelSlots {
     /// The `channel` node's address.
     pub address: String,
-    /// Per slot, in chain order, its processor's interface inputs; empty for a processor that
-    /// does not read.
-    pub slots: Vec<Vec<PortInfo>>,
+    /// Per slot, in chain order.
+    pub slots: Vec<SlotInputs>,
+}
+
+/// The interface inputs of one channel slot's processor.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SlotInputs {
+    /// Each defaulting to the literal the slot sets on it, held in its range.
+    #[serde(default)]
+    pub inputs: Vec<PortInfo>,
+    /// Why the processor could not be read; it then lists no inputs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<String>,
 }
 
 impl Boundary {

@@ -132,6 +132,28 @@ fn fits(widget: &str, port: &PortInfo) -> bool {
     }
 }
 
+/// The widget a control with none drives `port` with: a fader for a value with no device channel,
+/// a selector for an enum with variants; `None` for every other input.
+fn default_widget(port: &PortInfo) -> Option<&'static str> {
+    if port.channel.is_none() && takes_a_value(port) {
+        Some("fader")
+    } else if picks_a_variant(port) {
+        Some("selector")
+    } else {
+        None
+    }
+}
+
+/// Whether `port`'s kind is no reason to skip `control`: its widget, or the default one, can drive
+/// it. A widget the schema does not name is a reason of its own, not the input's.
+pub(crate) fn drives(control: &SurfaceControl, port: &PortInfo) -> bool {
+    match control.widget.as_deref() {
+        Some(widget) if !WIDGETS.contains(&widget) => true,
+        Some(widget) => fits(widget, port),
+        None => default_widget(port).is_some(),
+    }
+}
+
 /// Checks one control of a screen doc against `boundary`. `Err` is why the control cannot be used;
 /// `Ok` carries the resolved control and a warning for each adjustment made to it.
 pub fn check_screen_control(
@@ -142,10 +164,8 @@ pub fn check_screen_control(
     let port = bound_input(boundary, bind)
         .map_err(|why| format!("surface control binds `{bind}`, {why} — skipped"))?;
     let label = control.label.clone().unwrap_or_else(|| default_label(bind));
-    let widget = match control.widget.as_deref() {
+    let widget = match control.widget.as_deref().or_else(|| default_widget(port)) {
         Some(widget) => widget,
-        None if port.channel.is_none() && takes_a_value(port) => "fader",
-        None if picks_a_variant(port) => "selector",
         None => {
             return Err(format!(
                 "surface control `{label}` binds `{bind}` ({}) with no `widget`, and that input \

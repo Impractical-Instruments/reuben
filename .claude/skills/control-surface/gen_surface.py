@@ -110,7 +110,8 @@ def default_label(name: str) -> str:
 def slot_pipes(instrument: dict, inst_path: Path) -> dict:
     """`slot bind -> pipe spec` for every input pipe of every slot processor of the instrument's
     `channel` nodes, each processor read from its `resources` path beside the instrument. A
-    processor that cannot be read has no pipes, so a control bound to one is skipped."""
+    processor that cannot be read has no pipes, so a control bound to one is skipped. A literal
+    the slot sets on a pipe is its default, held in its range: it is what plays."""
     resources = instrument.get("resources", {})
     pipes = {}
     for node in instrument.get("nodes", []):
@@ -124,7 +125,13 @@ def slot_pipes(instrument: dict, inst_path: Path) -> dict:
                 processor = json.loads((inst_path.parent / path).read_text())
             except (OSError, ValueError):
                 continue
+            literals = slot.get("inputs", {})
             for name, pipe in interface_pipes(processor).items():
+                literal = literals.get(name)
+                if isinstance(literal, (int, float)) and not isinstance(literal, bool):
+                    pipe = {**pipe, "default": _clamp(literal, pipe.get("min"), pipe.get("max"))}
+                elif literal is not None:
+                    pipe = {**pipe, "default": literal}
                 pipes[f"{node.get('address')}/s{index}/{name}"] = pipe
     return pipes
 

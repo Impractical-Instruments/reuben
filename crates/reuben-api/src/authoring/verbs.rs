@@ -29,8 +29,9 @@ use reuben_document::{content_hash, LoadError, NormalizedDoc};
 
 use super::args::*;
 use super::result::{
-    Boundary, ChannelSlots, Diag, DocumentView, EditResult, InstrumentStructure, InstrumentTree,
-    OperatorInfo, Operators, PortInfo, Report, TreeDocument, WireVerdict, WireVerdicts,
+    Boundary, ChannelSlots, Diag, DocumentView, EditResult, InputValue, InstrumentStructure,
+    InstrumentTree, OperatorInfo, Operators, PortInfo, Report, SlotInputs, TreeDocument,
+    WireVerdict, WireVerdicts,
 };
 use super::surface_verbs::rebind_slot_controls;
 use crate::resources::{has_mixer_surface, Adapter, Anchored, Resources};
@@ -197,7 +198,8 @@ pub fn describe_boundary(
 }
 
 /// Each `channel` node of the document at `source`, with the interface inputs of every slot's
-/// processor, each read from where that processor lives.
+/// processor, each read from where that processor lives, and defaulting to the literal the slot
+/// sets on it, which is what plays.
 fn channel_slots(source: &str, resources: &dyn Resources) -> Vec<ChannelSlots> {
     let read = ReadInstrument {
         source: source.to_string(),
@@ -205,9 +207,12 @@ fn channel_slots(source: &str, resources: &dyn Resources) -> Vec<ChannelSlots> {
     let Ok(Answer { output: top, .. }) = read_instrument(&read, resources) else {
         return Vec::new();
     };
-    let inputs = |patch: &str| -> Vec<PortInfo> {
+    let processor = |patch: &str| -> SlotInputs {
         let Some(entry) = top.resources.iter().find(|e| e.id == patch) else {
-            return Vec::new();
+            return SlotInputs {
+                inputs: Vec::new(),
+                unread: Some(format!("`{patch}` is not in the resources table")),
+            };
         };
         let anchored = Anchored {
             store: resources,
@@ -216,18 +221,49 @@ fn channel_slots(source: &str, resources: &dyn Resources) -> Vec<ChannelSlots> {
         let read = ReadInstrument {
             source: entry.canonical.clone(),
         };
-        (read_instrument(&read, &anchored).into_iter())
-            .flat_map(|answer| answer.output.inputs)
-            .map(|input| input.port)
-            .collect()
+        match read_instrument(&read, &anchored) {
+            Ok(answer) => SlotInputs {
+                inputs: (answer.output.inputs.into_iter())
+                    .map(|input| input.port)
+                    .collect(),
+                unread: None,
+            },
+            Err(refusal) => SlotInputs {
+                inputs: Vec::new(),
+                unread: Some(refusal.message),
+            },
+        }
     };
     (top.nodes.iter())
         .filter(|node| node.type_name == core_format::CHANNEL)
         .map(|node| ChannelSlots {
             address: node.address.clone(),
-            slots: node.slots.iter().map(|slot| inputs(&slot.patch)).collect(),
+            slots: (node.slots.iter())
+                .map(|slot| {
+                    let mut read = processor(&slot.patch);
+                    for port in &mut read.inputs {
+                        let set = (slot.inputs.iter()).find(|input| input.name == port.name);
+                        if let Some(InputValue::Literal { value }) = set.map(|input| &input.value) {
+                            port.default = Some(rest_at(value, port));
+                        }
+                    }
+                    read
+                })
+                .collect(),
         })
         .collect()
+}
+
+/// The value a slot's literal `value` on `port` plays at: a number held inside the port's range,
+/// anything else as written.
+fn rest_at(value: &serde_json::Value, port: &PortInfo) -> serde_json::Value {
+    match value.as_f64() {
+        Some(number) => {
+            let low = port.min.map_or(number, |min| number.max(min));
+            serde_json::Value::from(port.max.map_or(low, |max| low.min(max)))
+        }
+        None => value.clone(),
+    }
 }
 
 /// The engine's boundary description, with the one refusal both boundary reads share: a document

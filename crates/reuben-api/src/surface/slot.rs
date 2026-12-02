@@ -11,8 +11,8 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use crate::authoring::{Boundary, PortInfo};
-use crate::surface::screen::check_screen_control;
-use crate::surface::SurfaceDoc;
+use crate::surface::screen::drives;
+use crate::surface::{SurfaceControl, SurfaceDoc};
 
 /// The `bind` of input `input` of the processor in slot `index` of the channel at `channel`.
 pub fn slot_bind(channel: &str, index: usize, input: &str) -> String {
@@ -53,18 +53,57 @@ pub fn bound_input<'a>(boundary: &'a Boundary, bind: &str) -> Result<&'a PortInf
                 .to_string(),
         );
     };
-    let Some(found) = boundary.channels.iter().find(|c| c.address == channel) else {
-        return Err(format!("but the mixer has no channel `{channel}`"));
-    };
-    let Some(slot) = found.slots.get(index) else {
-        return Err(format!(
-            "but channel `{channel}` has {} slot(s)",
-            found.slots.len()
-        ));
-    };
-    (slot.iter().find(|p| p.name == input)).ok_or_else(|| {
-        format!("but the processor in slot {index} of `{channel}` has no input `{input}`")
+    slot_input(boundary, channel, index, input).map_err(|missing| match missing {
+        Missing::Channel => format!("but the mixer has no channel `{channel}`"),
+        Missing::Slot(slots) => format!("but channel `{channel}` has {slots} slot(s)"),
+        Missing::Unread(why) => {
+            format!("but the processor in slot {index} of `{channel}` could not be read: {why}")
+        }
+        Missing::Input => {
+            format!("but the processor in slot {index} of `{channel}` has no input `{input}`")
+        }
     })
+}
+
+/// Why a slot input is not in a boundary.
+enum Missing<'a> {
+    Channel,
+    /// The channel has this many slots.
+    Slot(usize),
+    /// The slot's processor could not be read, for this reason, so its inputs are unknown.
+    Unread(&'a str),
+    Input,
+}
+
+fn slot_input<'a>(
+    boundary: &'a Boundary,
+    channel: &str,
+    index: usize,
+    input: &str,
+) -> Result<&'a PortInfo, Missing<'a>> {
+    let found = (boundary.channels.iter())
+        .find(|c| c.address == channel)
+        .ok_or(Missing::Channel)?;
+    let slot = (found.slots.get(index)).ok_or(Missing::Slot(found.slots.len()))?;
+    if let Some(why) = &slot.unread {
+        return Err(Missing::Unread(why));
+    }
+    (slot.inputs.iter().find(|p| p.name == input)).ok_or(Missing::Input)
+}
+
+/// Why a control on a slot whose processor was just replaced cannot stay, as the replacing
+/// processor is in `after`; `None` when it can. A processor that could not be read says nothing
+/// against it, and neither does a reason to skip it that is not the input's: only a missing input,
+/// or one its widget cannot drive.
+fn cannot_take(control: &SurfaceControl, after: &Boundary) -> Option<String> {
+    let (channel, index, input) = split_slot_bind(&control.bind)?;
+    match slot_input(after, channel, index, input) {
+        Ok(port) => {
+            (!drives(control, port)).then(|| format!("it cannot drive a {} input", port.kind))
+        }
+        Err(Missing::Unread(_)) => None,
+        Err(_) => bound_input(after, &control.bind).err(),
+    }
 }
 
 /// One edit of a mixer channel's slot list, as it moves the slot inputs a control binds.
@@ -119,13 +158,14 @@ impl SlotChange {
 /// `doc` with every slot bind moved by `changes`, applied in order, and a note for each control
 /// rebound or dropped; `None` when no control changes.
 ///
-/// A control whose slot is gone is dropped. One whose slot's processor was replaced is kept only
-/// while it still checks against `after`, the instrument as the changes leave it: the new
-/// processor has an input of that name, and the control's widget can drive it.
+/// A control whose slot is gone is dropped. One whose slot's processor was replaced is dropped
+/// when `after`, the instrument as the changes leave it, shows the new processor has no input of
+/// that name, or one the control's widget cannot drive. `after` is read only for a replaced slot,
+/// so it may be `None` when `changes` replaces none.
 pub fn rebind(
     doc: &SurfaceDoc,
     changes: &[SlotChange],
-    after: &Boundary,
+    after: Option<&Boundary>,
 ) -> Option<(SurfaceDoc, Vec<String>)> {
     let mut rebound = doc.clone();
     rebound.controls.clear();
@@ -151,14 +191,15 @@ pub fn rebind(
         };
         let mut moved = control.clone();
         moved.bind = slot_bind(channel, now, input);
-        if replaced {
-            if let Err(why) = check_screen_control(&moved, after) {
-                notes.push(format!(
-                    "removed surface control `{bind}`: its slot's new processor cannot take it \
-                     ({why})"
-                ));
-                continue;
-            }
+        if let Some(why) = after
+            .filter(|_| replaced)
+            .and_then(|a| cannot_take(&moved, a))
+        {
+            notes.push(format!(
+                "removed surface control `{bind}`: its slot's new processor cannot take it \
+                 ({why})"
+            ));
+            continue;
         }
         if moved.bind != *bind {
             notes.push(format!(
@@ -174,7 +215,14 @@ pub fn rebind(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::authoring::ChannelSlots;
+    use crate::authoring::{ChannelSlots, SlotInputs};
+
+    fn read(inputs: Vec<PortInfo>) -> SlotInputs {
+        SlotInputs {
+            inputs,
+            unread: None,
+        }
+    }
     use crate::surface::SurfaceControl;
 
     fn port(name: &str, kind: &str) -> PortInfo {
@@ -184,8 +232,8 @@ mod tests {
         .expect("a port")
     }
 
-    /// A mixer with `master` and one channel `/vox` of three slots: `tone`, nothing, and `tone`
-    /// with `mode`.
+    /// A mixer with `master` and one channel `/vox` of four slots: `tone`, nothing, `tone` with
+    /// `mode`, and a processor that could not be read.
     fn boundary() -> Boundary {
         Boundary {
             instrument: "desk".to_string(),
@@ -197,9 +245,13 @@ mod tests {
             channels: Vec::from([ChannelSlots {
                 address: "/vox".to_string(),
                 slots: Vec::from([
-                    Vec::from([port("tone", "value")]),
-                    Vec::new(),
-                    Vec::from([port("tone", "value"), port("mode", "enum")]),
+                    read(Vec::from([port("tone", "value")])),
+                    read(Vec::new()),
+                    read(Vec::from([port("tone", "value"), port("mode", "enum")])),
+                    SlotInputs {
+                        inputs: Vec::new(),
+                        unread: Some("it is not a document".to_string()),
+                    },
                 ]),
             }]),
         }
@@ -243,7 +295,11 @@ mod tests {
             ("nope", "which is not an interface input"),
             ("/vox/tone", "nor a slot input"),
             ("/gtr/s0/tone", "no channel `/gtr`"),
-            ("/vox/s3/tone", "`/vox` has 3 slot(s)"),
+            ("/vox/s4/tone", "`/vox` has 4 slot(s)"),
+            (
+                "/vox/s3/tone",
+                "slot 3 of `/vox` could not be read: it is not a document",
+            ),
             ("/vox/s1/tone", "slot 1 of `/vox` has no input `tone`"),
         ] {
             let error = bound_input(&b, bind).expect_err(bind);
@@ -312,8 +368,8 @@ mod tests {
             ),
         ];
         for (change, want) in cases {
-            let (after, notes) = rebind(&before, core::slice::from_ref(&change), &boundary())
-                .expect("a control changes");
+            let (after, notes) =
+                rebind(&before, core::slice::from_ref(&change), None).expect("a control changes");
             assert_eq!(binds(&after), want, "{change:?}");
             assert!(!notes.is_empty(), "{change:?}");
         }
@@ -322,7 +378,7 @@ mod tests {
             from: 1,
             to: 1,
         };
-        assert_eq!(rebind(&before, &[unmoved], &boundary()), None);
+        assert_eq!(rebind(&before, &[unmoved], None), None);
     }
 
     #[test]
@@ -338,7 +394,7 @@ mod tests {
                 index: 0,
             },
         ];
-        let (after, _) = rebind(&before, &changes, &boundary()).expect("a control changes");
+        let (after, _) = rebind(&before, &changes, None).expect("a control changes");
         assert_eq!(binds(&after), ["/vox/s1/b"]);
     }
 
@@ -354,10 +410,22 @@ mod tests {
             channel: vox(),
             index: 2,
         };
-        let (after, notes) = rebind(&before, &[replaced], &boundary()).expect("controls drop");
+        let (after, notes) =
+            rebind(&before, &[replaced], Some(&boundary())).expect("controls drop");
         assert_eq!(binds(&after), ["/vox/s2/tone"]);
         assert_eq!(notes.len(), 2, "{notes:?}");
         assert!(notes[0].contains("`/vox/s2/gone`"), "{notes:?}");
         assert!(notes[1].contains("`/vox/s2/mode`"), "{notes:?}");
+    }
+
+    #[test]
+    fn a_replaced_slot_keeps_a_control_skipped_for_a_reason_that_is_not_its_input() {
+        let mut before = doc(&["/vox/s2/tone", "/vox/s3/anything"]);
+        before.controls[0].widget = Some("sparkle".to_string());
+        let changes = [2, 3].map(|index| SlotChange::Replace {
+            channel: vox(),
+            index,
+        });
+        assert_eq!(rebind(&before, &changes, Some(&boundary())), None);
     }
 }
