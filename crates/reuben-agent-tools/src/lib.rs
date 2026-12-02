@@ -206,6 +206,17 @@ roster! {
         authoring_prose::DESCRIBE_INSTRUMENT_MIXER_SURFACE;
     SET_INSTRUMENT_MIXER_SURFACE = "set_instrument_mixer_surface", Document,
         authoring_prose::SET_INSTRUMENT_MIXER_SURFACE;
+    // The mixer edits, each one batch, and the way out of the mixer shape.
+    NEW_MIXER = "new_mixer", Document, authoring_prose::NEW_MIXER;
+    ADD_MIXER_CHANNEL = "add_mixer_channel", Document, authoring_prose::ADD_MIXER_CHANNEL;
+    REMOVE_MIXER_CHANNEL = "remove_mixer_channel", Document, authoring_prose::REMOVE_MIXER_CHANNEL;
+    SET_MIXER_ROUTE = "set_mixer_route", Document, authoring_prose::SET_MIXER_ROUTE;
+    WIRE_MIXER_PORTS = "wire_mixer_ports", Document, authoring_prose::WIRE_MIXER_PORTS;
+    UNWIRE_MIXER_PORTS = "unwire_mixer_ports", Document, authoring_prose::UNWIRE_MIXER_PORTS;
+    SET_MIXER_MAIN_WIDTH = "set_mixer_main_width", Document, authoring_prose::SET_MIXER_MAIN_WIDTH;
+    ADD_MIXER_SOURCE = "add_mixer_source", Document, authoring_prose::ADD_MIXER_SOURCE;
+    REMOVE_MIXER_SOURCE = "remove_mixer_source", Document, authoring_prose::REMOVE_MIXER_SOURCE;
+    COPY_INSTRUMENT_TO_EDITABLE = "copy_instrument_to_editable", Document, authoring_prose::COPY_INSTRUMENT_TO_EDITABLE;
 
     // Host-only verbs: served by a host's dispatcher, advertised by no door.
     READ_INSTRUMENT = "read_instrument", Host, authoring_prose::READ_INSTRUMENT;

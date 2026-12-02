@@ -721,6 +721,47 @@ clashing name. The match is by prefix: `post_fx` and `mainly` clash too. A slot
 whose patch is missing or unreadable darkens the whole channel (a warning; nothing of it is
 spliced); a malformed one is fatal; a slot patch that reaches itself is a fatal `CyclicResource`.
 
+## Templates: the mixer <!-- lanes: skills,mcp -->
+
+A **mixer** is an instrument whose top level is only `channel` nodes and the summing that carries
+them to `main_0 … main_{N-1}`, kept that way by its **mixer surface** (`surfaces/<stem>.mixer.json`,
+above). The surface holds presentation only (channel order, labels, colours), but while it exists
+every edit must leave the instrument a mixer, and one that would not is refused with every reason.
+That is the lock: generic verbs still work when what they leave is a mixer (`set_instrument_input`
+on a channel's `gain` or `pan`, the channel slot verbs), and `describe_mixer` reads the whole mixer
+back, channels in the surface's order.
+
+Each mixer edit is one verb, written as one batch: one write, one Swap, one state to restore.
+
+- `new_mixer` makes the instrument (two main channels, an `f32` `master` input from 0 to 4,
+  default 1) and its mixer surface, and is refused when either exists.
+- `add_mixer_channel` and `remove_mixer_channel` add an empty channel routed to main, or take one
+  away. Both update the surface's order; a surface write that fails is reported and the
+  instrument edit stands.
+- `set_mixer_route` sends a channel's audio (`output: "main"`) to `"main"`, `"nowhere"`, or
+  `{"channel": "/bus"}`, and any other output it has to a channel or nowhere. A channel's audio
+  enters another channel's first audio input, and any other output enters its first input of the
+  same kind. A route into the channel itself, or one that would close a loop, is refused. Several
+  channels' audio routed into one channel is summed there; a second route of notes, values or text
+  into an input already fed is refused, since those can't be summed.
+- `wire_mixer_ports` and `unwire_mixer_ports` wire any channel output to any channel input, written
+  `<channel>.<port>`, when the limited routes do not say it.
+- `set_mixer_main_width` sets the number of main channels, 1 to 16. Every channel spreads across the
+  new width, and whatever a channel fed from an output past it goes with that output.
+- `add_mixer_source` adds a source input (audio bound to an input `channel`, notes, or any other
+  input type) and feeds it into channel `to`. `remove_mixer_source` removes one.
+
+The summing is hidden: per main channel `k`, `mix16` nodes `/sum<k>_0`, `/sum<k>_1`, … chained
+through their `in16` past 16 channels, under a `mul_f32_signal` `/master<k>` that `master` scales;
+and per channel input more than one channel's audio is routed into, a route sum chained the same
+way, `/sum_<channel>_<input>_0`, `_1`, … (`/sum_bus_in_l_0` into `/bus`'s `in_l`). The mixer verbs
+keep it laid out, so a mixer is never edited by those names.
+
+To work on a mixer as an ordinary graph, `copy_instrument_to_editable` copies it to any directory
+instruments can be created in. Its screen and MIDI surfaces come along; its mixer surface does
+not, so the copy has no lock. Relative resource paths are rewritten to reach the same files from
+the copy.
+
 ## Instrument reuse: the recipe-role and the library index <!-- lanes: skills,mcp,web -->
 
 There is one noun — **instrument**. A "recipe" is not a second kind of file: it is a role an

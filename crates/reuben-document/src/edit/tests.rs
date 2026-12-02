@@ -4715,3 +4715,27 @@ fn a_batch_reusing_a_moved_patterns_address_advises_only_the_moved_one() {
     assert_eq!(seeds.len(), 1, "{:?}", result.notes);
     assert!(seeds[0].starts_with("/drums will make different random choices (`?`, `|`) at /hats"));
 }
+
+#[test]
+fn a_relative_path_is_slash_separated_from_either_spelling() {
+    assert_eq!(
+        relative_path("/tmp/m/edit", "/tmp/m/tone.json"),
+        "../tone.json"
+    );
+    assert_eq!(
+        relative_path("/tmp/m", "/tmp/m/lib/tone.json"),
+        "lib/tone.json"
+    );
+    // A store on Windows spells its canonical ids with `\`, and its drive in either case.
+    assert_eq!(
+        relative_path(
+            r"C:\Users\RUNNER~1\AppData\Local\Temp\mix\edit",
+            r"c:\Users\RUNNER~1\AppData\Local\Temp\mix\tone.json"
+        ),
+        "../tone.json"
+    );
+    assert_eq!(
+        relative_path(r"C:\Temp\mix", "C:/Temp/mix/sub/tone.json"),
+        "sub/tone.json"
+    );
+}

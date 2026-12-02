@@ -3,7 +3,8 @@
 //!
 //! A mixer's top level holds only:
 //!
-//! - `channel` nodes, every one `channels` wide, the mixer's width N;
+//! - `channel` nodes, every one `channels` wide, the mixer's width N, none named as the nodes below
+//!   are;
 //! - interface outputs `main_0 … main_{N-1}`, `main_k` bound to channel `k` and fed by
 //!   `/master<k>.out`;
 //! - an `f32` interface input `master`, and any other interface inputs, its sources, each wired to
@@ -14,6 +15,13 @@
 //! - per main channel `k`, a tree of `mix16` summing nodes `/sum<k>_<j>` rooted at `/sum<k>_0`:
 //!   each `in*` is unset or wired from a channel's `main<k+1>` or from another `/sum<k>_<j>.out`,
 //!   no channel is summed twice, and every gain is left at its default.
+//!
+//! - per channel audio input that more than one channel's audio is routed into, a route sum: a
+//!   tree of `mix16` nodes `/sum_<target>_<input>_<j>` (`<target>` the channel's address without
+//!   its `/`), whose root `j = 0` alone feeds that input, whose other nodes each feed an `in*` of
+//!   one node of the same tree, and whose leaves are channels' `post_l` or `post_r` only, every
+//!   gain at its default. Each leaf's channel reads as routed to the target, as one wired straight
+//!   in would.
 //!
 //! The width N is read from the `main_k` outputs alone; a master gain or summing node named for a
 //! main channel at or past N is a stray. A channel whose `main*` reach some trees and not others is
@@ -28,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::Diag;
 use crate::format::channel::{audio_units, channel_width, Audio, ChannelPort};
-use crate::format::{InstrumentDoc, NormalizedDoc, CHANNEL};
+use crate::format::{InputPipeDoc, InstrumentDoc, NormalizedDoc, CHANNEL};
 use crate::introspect::PortInfo;
 use crate::resources::ResourceResolver;
 use crate::structure::{self, Input, Source};
@@ -59,9 +67,65 @@ pub fn sum_address(k: usize, j: usize) -> String {
     format!("/sum{k}_{j}")
 }
 
+/// What every route sum's address starts with. The `_` keeps it apart from a main channel's
+/// summing node, `/sum<k>_<j>`.
+pub const ROUTE_SUM_PREFIX: &str = "/sum_";
+
+/// Node `j` of the route sum into channel `target`'s `input`; `j == 0` is its root. Two
+/// target and input pairs can spell the same address (`/a_b` with `c`, `/a` with `b_c`).
+pub fn route_sum_address(target: &str, input: &str, j: usize) -> String {
+    format!(
+        "{ROUTE_SUM_PREFIX}{}_{input}_{j}",
+        target.strip_prefix('/').unwrap_or(target)
+    )
+}
+
+/// Whether `address` is one the mixer keeps for its own nodes: a summing node, a master gain or a
+/// route sum. No channel may take one.
+pub fn is_kept_address(address: &str) -> bool {
+    hidden(address).is_some() || address.starts_with(ROUTE_SUM_PREFIX)
+}
+
 /// The output of a channel that main channel `k`'s tree sums.
-fn channel_main(k: usize) -> String {
+pub fn channel_main(k: usize) -> String {
     format!("main{}", k + 1)
+}
+
+/// Whether `port` is audio as a channel's chain reads it: a signal with no declared range.
+pub fn is_audio(port: &PortInfo) -> bool {
+    port.is_audio()
+}
+
+/// The face inputs of a channel, `inputs`, that another channel's strip audio routed to it feeds:
+/// its first audio unit, `(left, Some(right))` for a pair and `(mono, None)` for a mono input.
+/// `None` when it has no audio input.
+pub fn strip_route_inputs(inputs: &[PortInfo]) -> Option<(&str, Option<&str>)> {
+    audio_units(inputs)
+        .into_iter()
+        .next()
+        .map(|unit| match unit {
+            Audio::Pair(l, r) => (l.name(), Some(r.name())),
+            Audio::Mono(m) => (m.name(), None),
+        })
+}
+
+/// The face input of a channel, among `inputs`, that a non-audio output of `kind` routed to it
+/// feeds: its first that is of that kind and neither audio, a constant nor the strip's own.
+pub fn route_input<'a>(inputs: &'a [PortInfo], kind: &str) -> Option<&'a PortInfo> {
+    inputs.iter().find(|p| {
+        !p.constant && !matches!(p.name.as_str(), "gain" | "pan") && !p.is_audio() && p.kind == kind
+    })
+}
+
+/// The port an interface input `name` of type `ty`, bound to audio input `channel`, mints: what a
+/// source routed to a channel is matched by.
+pub fn source_port(name: &str, ty: &str, channel: Option<usize>) -> PortInfo {
+    let pipe = InputPipeDoc {
+        ty: ty.to_string(),
+        channel,
+        ..Default::default()
+    };
+    PortInfo::from_pipe(name, &pipe)
 }
 
 /// What a mixer reads as.
@@ -241,9 +305,30 @@ pub fn read_mixer(
 
     let mut channels: Vec<&structure::Node> = Vec::new();
     let mut hiddens: BTreeMap<Hidden, &structure::Node> = BTreeMap::new();
+    let mut route_sums: Vec<&structure::Node> = Vec::new();
     for node in &read.nodes {
         if node.type_name == CHANNEL {
+            if is_kept_address(&node.address) {
+                found.push(Nonconformance::new(
+                    &node.address,
+                    "a channel can't take a name the mixer keeps for its summing and master gains",
+                ));
+            }
             channels.push(node);
+            continue;
+        }
+        if node.address.starts_with(ROUTE_SUM_PREFIX) {
+            if node.type_name == SUM {
+                route_sums.push(node);
+            } else {
+                found.push(Nonconformance::new(
+                    &node.address,
+                    format!(
+                        "is named as a route sum but is a `{}`, not a `{SUM}`",
+                        node.type_name
+                    ),
+                ));
+            }
             continue;
         }
         match hidden(&node.address) {
@@ -471,7 +556,9 @@ pub fn read_mixer(
         }
     }
 
-    // Every wire into a channel: from a source or another channel only.
+    let (roots, sole) = read_route_sums(&route_sums, &read.nodes, &is_channel, &mut found);
+
+    // Every wire into a channel: from a source, another channel, or the route sum into it.
     let mut consumers: BTreeMap<(String, String), Vec<Consumer>> = BTreeMap::new();
     let mut sources: BTreeMap<String, Vec<String>> = (read.inputs.iter())
         .filter(|p| p.port.name != MASTER_PIPE)
@@ -496,6 +583,12 @@ pub fn read_mixer(
                 } if is_channel(node) => {
                     (consumers.entry((node.clone(), port.clone())).or_default()).push(consumer);
                 }
+                // A route sum whose one consumer is this input is judged with the route sums,
+                // which name it.
+                Source::Output { node, .. }
+                    if sole
+                        .get(node.as_str())
+                        .is_some_and(|(t, i)| *t == channel.address && i == input) => {}
                 _ => found.push(Nonconformance::new(
                     consumer.render(),
                     format!(
@@ -504,6 +597,17 @@ pub fn read_mixer(
                     ),
                 )),
             }
+        }
+    }
+    for root in roots.values() {
+        for (channel, port) in &root.leaves {
+            (consumers
+                .entry((channel.clone(), port.clone()))
+                .or_default())
+            .push(Consumer::Input {
+                node: root.target.clone(),
+                input: root.input.clone(),
+            });
         }
     }
     for ((channel, k), _) in summed {
@@ -553,6 +657,178 @@ pub fn read_mixer(
     })
 }
 
+/// Each route sum whose one consumer is a channel input, with that `(channel, input)`.
+type SoleFeeds = BTreeMap<String, (String, String)>;
+
+/// One route sum, read from its root.
+struct RouteSum {
+    target: String,
+    input: String,
+    /// Each channel audio output it sums, `(channel, port)`.
+    leaves: Vec<(String, String)>,
+}
+
+/// Read every route sum among `sums`, each a `mix16` named as one, into the conforming ones by
+/// root address. Every reason one does not conform goes to `found`, naming the node.
+fn read_route_sums<'a>(
+    sums: &[&'a structure::Node],
+    nodes: &[structure::Node],
+    is_channel: &impl Fn(&str) -> bool,
+    found: &mut Vec<Nonconformance>,
+) -> (BTreeMap<&'a str, RouteSum>, SoleFeeds) {
+    let by_address: BTreeMap<&str, &structure::Node> =
+        sums.iter().map(|n| (n.address.as_str(), *n)).collect();
+    // What each sum's `out` feeds, as `(node, input)`.
+    let mut fed: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+    for node in nodes {
+        for (input, value) in &node.inputs {
+            if let Input::Wire(Source::Output { node: from, .. }) = value {
+                if let Some((address, _)) = by_address.get_key_value(from.as_str()) {
+                    (fed.entry(address).or_default()).push((&node.address, input));
+                }
+            }
+        }
+    }
+    // Each sum whose one consumer is a channel input, with that input: what may feed it.
+    let sole: SoleFeeds = (fed.iter())
+        .filter_map(|(sum, consumers)| match consumers.as_slice() {
+            [(target, input)] if is_channel(target) => {
+                Some((sum.to_string(), (target.to_string(), input.to_string())))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut roots = BTreeMap::new();
+    let mut walked: BTreeSet<&str> = BTreeSet::new();
+    for sum in sums {
+        let address = sum.address.as_str();
+        let [(target, input)] = fed.get(address).map_or(&[][..], Vec::as_slice) else {
+            continue;
+        };
+        if !is_channel(target) {
+            continue;
+        }
+        let wanted = route_sum_address(target, input, 0);
+        if address != wanted {
+            found.push(Nonconformance::new(
+                address,
+                format!("is the route sum into {target}.{input}, so it is named {wanted}"),
+            ));
+            walked.insert(address);
+            continue;
+        }
+        let prefix = wanted.strip_suffix('0').expect("a root address ends in 0");
+        let mut leaves: Vec<(String, String)> = Vec::new();
+        let mut stack = vec![*sum];
+        walked.insert(address);
+        while let Some(node) = stack.pop() {
+            for (in_port, value) in &node.inputs {
+                let site = format!("{}.{in_port}", node.address);
+                let source = match value {
+                    Input::Wire(source) if in_port.starts_with("in") => source,
+                    _ => {
+                        found.push(Nonconformance::new(
+                            site,
+                            "a route sum's inputs hold only wires, and its gains stay at their \
+                             default",
+                        ));
+                        continue;
+                    }
+                };
+                let Source::Output { node: from, port } = source else {
+                    found.push(Nonconformance::new(
+                        site,
+                        format!(
+                            "is fed by {}; a route sum sums only channels' audio",
+                            render(source)
+                        ),
+                    ));
+                    continue;
+                };
+                if let Some(child) = by_address.get(from.as_str()) {
+                    let named = (from.strip_prefix(prefix))
+                        .and_then(|j| j.parse::<usize>().ok().filter(|n| n.to_string() == j))
+                        .is_some_and(|j| j >= 1);
+                    if !named {
+                        walked.insert(&child.address);
+                        found.push(Nonconformance::new(
+                            from,
+                            format!(
+                                "is part of the route sum into {target}.{input}, so it is named \
+                                 {prefix}<j> for a j from 1"
+                            ),
+                        ));
+                    } else if walked.insert(&child.address) {
+                        let only_here = fed.get(from.as_str()).map_or(&[][..], Vec::as_slice)
+                            == [(node.address.as_str(), in_port.as_str())];
+                        if !only_here {
+                            found.push(Nonconformance::new(
+                                from,
+                                format!(
+                                    "is part of the route sum into {target}.{input}, so it feeds \
+                                     {site} and nothing else"
+                                ),
+                            ));
+                        }
+                        stack.push(child);
+                    } else {
+                        found.push(Nonconformance::new(
+                            site,
+                            format!("sums {from} a second time"),
+                        ));
+                    }
+                    continue;
+                }
+                match port.as_deref() {
+                    Some(p @ ("post_l" | "post_r")) if is_channel(from) => {
+                        let leaf = (from.clone(), p.to_string());
+                        if leaves.contains(&leaf) {
+                            found.push(Nonconformance::new(
+                                site,
+                                format!("sums {} a second time", render(source)),
+                            ));
+                        } else {
+                            leaves.push(leaf);
+                        }
+                    }
+                    _ => found.push(Nonconformance::new(
+                        site,
+                        format!(
+                            "is fed by {}; a route sum sums only channels' `post_l` and \
+                             `post_r` and its own summing nodes",
+                            render(source)
+                        ),
+                    )),
+                }
+            }
+        }
+        if leaves.len() < 2 {
+            found.push(Nonconformance::new(
+                address,
+                "a route sum sums at least two channels' audio; one alone is wired straight in",
+            ));
+        }
+        roots.insert(
+            address,
+            RouteSum {
+                target: target.to_string(),
+                input: input.to_string(),
+                leaves,
+            },
+        );
+    }
+    for sum in sums {
+        if !walked.contains(sum.address.as_str()) {
+            found.push(Nonconformance::new(
+                &sum.address,
+                "is named as a route sum but feeds no channel input as one: a route sum's root \
+                 feeds exactly one channel input, and each other node one of its own tree's",
+            ));
+        }
+    }
+    (roots, sole)
+}
+
 /// The route of `channel`'s strip audio, `fed` saying where each of its outputs goes.
 fn strip_route<'a>(
     channel: &str,
@@ -572,15 +848,7 @@ fn strip_route<'a>(
     }
     if no_main {
         if let [Consumer::Input { node, input }] = post_l {
-            let first = faces.get(node.as_str()).and_then(|ports| {
-                audio_units(ports)
-                    .into_iter()
-                    .next()
-                    .map(|unit| match unit {
-                        Audio::Pair(l, r) => (l.name(), Some(r.name())),
-                        Audio::Mono(m) => (m.name(), None),
-                    })
-            });
+            let first = (faces.get(node.as_str())).and_then(|ports| strip_route_inputs(ports));
             let matches = match (first, post_r) {
                 (
                     Some((l, Some(r))),
@@ -610,14 +878,7 @@ fn other_route(
     match fed {
         [] => RouteTarget::Nowhere,
         [Consumer::Input { node, input }] => {
-            let first = faces.get(node.as_str()).and_then(|ports| {
-                ports.iter().find(|p| {
-                    !p.constant
-                        && !matches!(p.name.as_str(), "gain" | "pan")
-                        && !p.is_audio()
-                        && p.kind == port.kind
-                })
-            });
+            let first = (faces.get(node.as_str())).and_then(|ports| route_input(ports, &port.kind));
             if first.is_some_and(|p| p.name == *input) {
                 RouteTarget::Channel(node.clone())
             } else {

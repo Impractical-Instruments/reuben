@@ -50,7 +50,7 @@ mod encapsulate;
 mod intent;
 mod replace_with_subpatch;
 
-pub use batch::{edit_batch, is_batch_step_refused, BatchOp};
+pub use batch::{edit_batch, is_batch_step_refused, new_instrument_batch, BatchOp};
 pub use channel::{
     add_instrument_channel, is_slot_index_out_of_range, move_instrument_channel_slot,
     remove_instrument_channel_slot, set_instrument_channel_slot, set_instrument_channel_slot_input,
@@ -813,12 +813,31 @@ pub fn new_instrument(
     registry: &Registry,
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
+    refuse_existing(source, resolver)?;
+    finish_at(
+        source,
+        registry,
+        resolver,
+        None,
+        empty_doc(name),
+        Applied::clean(Echo::Nodes(Selection::names(["/"]))),
+        String::new(),
+        Place::Create,
+    )
+}
+
+fn refuse_existing(source: &str, resolver: &dyn ResourceResolver) -> Result<(), EditError> {
     if resolver.resolve_text(source).is_ok() {
         return Err(EditError::Target(format!(
             "a document already exists at `{source}`; edit it, or choose a new source"
         )));
     }
-    let doc = InstrumentDoc {
+    Ok(())
+}
+
+/// The document [`new_instrument`] starts: `name`, and nothing else.
+fn empty_doc(name: &str) -> InstrumentDoc {
+    InstrumentDoc {
         format_version: FORMAT_VERSION,
         instrument: name.to_string(),
         doc: None,
@@ -828,17 +847,7 @@ pub fn new_instrument(
         outputs: Vec::new(),
         migration: Default::default(),
         bound: BTreeMap::new(),
-    };
-    finish_at(
-        source,
-        registry,
-        resolver,
-        None,
-        doc,
-        Applied::clean(Echo::Nodes(Selection::names(["/"]))),
-        String::new(),
-        Place::Create,
-    )
+    }
 }
 
 /// What [`copy_instrument`] canonicalizes against each document to learn whether a reference means
@@ -900,6 +909,109 @@ pub fn copy_instrument_rooted(
         )));
     }
     copy_to(from, &to_id, registry, resolver)
+}
+
+/// Write the document at `from` to the new source `to`, wherever `to` is: each relative resource
+/// path is rewritten to name, from `to`, the file it names from `from`, so the copy references
+/// what the original does. Refuses to overwrite a document at `to`, and a resource no spelling
+/// from `to` reaches.
+pub fn copy_instrument_to(
+    from: &str,
+    to: &str,
+    registry: &Registry,
+    resolver: &dyn ResourceResolver,
+) -> Result<EditResult, EditError> {
+    let from_id = resolver.canonical(from, None);
+    let to_id = resolver.canonical(to, None);
+    if resolver.resolve_text(&to_id).is_ok() {
+        return Err(EditError::Target(format!(
+            "a document already exists at `{to_id}`; choose a new source for the copy"
+        )));
+    }
+    let json = resolver.resolve_text(from).map_err(EditError::Read)?;
+    let at_from = Rebased {
+        inner: resolver,
+        referrer: from_id.clone(),
+    };
+    let mut doc = NormalizedDoc::from_json(&json, registry, Some(&at_from))
+        .map_err(|e| EditError::Parse(e.to_string()))?
+        .into_inner();
+    for (id, source) in &mut doc.resources {
+        *source = rebased(source, &from_id, &to_id, resolver).ok_or_else(|| {
+            EditError::Target(format!(
+                "the resource `{id}` (`{source}`) cannot be named from `{to}`; choose a \
+                 destination it can be"
+            ))
+        })?;
+    }
+    if let Some((id, _)) = doc
+        .resources
+        .iter()
+        .find(|(_, source)| resolver.canonical(source, Some(&to_id)) == to_id)
+    {
+        return Err(EditError::Target(format!(
+            "the document's resource `{id}` references `{to_id}`, so the copy would nest itself; \
+             choose another source for the copy"
+        )));
+    }
+    let at_to = Rebased {
+        inner: resolver,
+        referrer: to_id.clone(),
+    };
+    finish_at(
+        &to_id,
+        registry,
+        &at_to,
+        None,
+        doc,
+        Applied::clean(Echo::Nodes(Selection::names(["/"]))),
+        String::new(),
+        Place::Create,
+    )
+}
+
+/// `source`, a reference in the document at `from_id`, spelled to name the same file from the
+/// document at `to_id`: as it is when it already does, else relative to `to_id`'s directory, else
+/// as the file's canonical id. `None` when no spelling reaches it.
+fn rebased(
+    source: &str,
+    from_id: &str,
+    to_id: &str,
+    resolver: &dyn ResourceResolver,
+) -> Option<String> {
+    let target = resolver.canonical(source, Some(from_id));
+    let reaches = |spelling: &str| resolver.canonical(spelling, Some(to_id)) == target;
+    if reaches(source) {
+        return Some(source.to_string());
+    }
+    let dir = resolver.canonical(DIRECTORY_PROBE, Some(to_id));
+    [relative_path(&dir, &target), target.clone()]
+        .into_iter()
+        .find(|spelling| reaches(spelling))
+}
+
+/// The `/`-separated path from directory `dir` to `target`, both canonical ids spelled from the
+/// same root. Either separator splits them, since a store on Windows spells its ids with `\`, and a
+/// drive (`C:`) matches in either case. What is written into a document is `/`-separated on every
+/// OS; a caller confirms the result resolves before writing it.
+pub(crate) fn relative_path(dir: &str, target: &str) -> String {
+    let parts = |p: &'_ str| -> Vec<String> {
+        (p.split(['/', '\\']))
+            .filter(|s| !s.is_empty() && *s != ".")
+            .map(str::to_string)
+            .collect()
+    };
+    let (dir, target) = (parts(dir), parts(target));
+    let same = |(i, (a, b)): (usize, (&String, &String))| {
+        a == b || (i == 0 && a.ends_with(':') && a.eq_ignore_ascii_case(b))
+    };
+    let shared = (dir.iter().zip(&target).enumerate())
+        .take_while(|&pair| same(pair))
+        .count();
+    let up = std::iter::repeat_n("..".to_string(), dir.len() - shared);
+    up.chain(target[shared..].iter().cloned())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// The copy of `from` written at the canonical id `to_id`, which is known to hold nothing.

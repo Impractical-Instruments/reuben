@@ -95,6 +95,10 @@ pub fn named_sources(tool: &str, args: &Value) -> Option<Vec<Named>> {
             .into_iter()
             .filter_map(|key| text(key).map(Named::Document))
             .collect(),
+        "copy_instrument_to_editable" => ["source", "to"]
+            .into_iter()
+            .filter_map(|key| text(key).map(Named::Document))
+            .collect(),
         "add_instrument_resource" | "set_instrument_resource" => with_reference("resource_source"),
         "edit_instrument_batch" => {
             let mut named: Vec<Named> = document();
@@ -163,7 +167,16 @@ pub fn named_sources(tool: &str, args: &Value) -> Option<Vec<Named>> {
         | "set_instrument_surface_cols"
         | "describe_instrument_mixer_surface"
         | "set_instrument_mixer_surface"
-        | "describe_mixer" => document(),
+        | "describe_mixer"
+        | "new_mixer"
+        | "add_mixer_channel"
+        | "remove_mixer_channel"
+        | "set_mixer_route"
+        | "wire_mixer_ports"
+        | "unwire_mixer_ports"
+        | "set_mixer_main_width"
+        | "add_mixer_source"
+        | "remove_mixer_source" => document(),
         _ => return None,
     })
 }
@@ -435,6 +448,29 @@ pub(crate) fn call_across<R: Resources>(
             },
             |a| set_instrument_mixer_surface(a, res),
         ),
+
+        "new_mixer" => run::<NewMixer, _>(
+            args,
+            |a| CallKind::Create {
+                source: a.source.clone(),
+            },
+            |a| new_mixer(a, res),
+        ),
+        "copy_instrument_to_editable" => run::<CopyInstrumentToEditable, _>(
+            args,
+            |a| CallKind::Create {
+                source: a.to.clone(),
+            },
+            |a| copy_instrument_to_editable(a, res),
+        ),
+        "add_mixer_channel" => edit!(args, AddMixerChannel, add_mixer_channel),
+        "remove_mixer_channel" => edit!(args, RemoveMixerChannel, remove_mixer_channel),
+        "set_mixer_route" => edit!(args, SetMixerRoute, set_mixer_route),
+        "wire_mixer_ports" => edit!(args, WireMixerPorts, wire_mixer_ports),
+        "unwire_mixer_ports" => edit!(args, UnwireMixerPorts, unwire_mixer_ports),
+        "set_mixer_main_width" => edit!(args, SetMixerMainWidth, set_mixer_main_width),
+        "add_mixer_source" => edit!(args, AddMixerSource, add_mixer_source),
+        "remove_mixer_source" => edit!(args, RemoveMixerSource, remove_mixer_source),
 
         "send_live_controls"
         | "get_engine_status"

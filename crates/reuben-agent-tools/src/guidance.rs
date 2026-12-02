@@ -7,7 +7,7 @@
 
 use reuben_api::authoring::{
     is_batch_step_refused, is_breaks_the_mixer, is_cols_at_least_one, is_layout_not_set,
-    is_mixer_holds_no_controls, is_names_no_control, is_no_doc_to_edit, is_no_grid,
+    is_mixer_holds_no_controls, is_names_no_control, is_no_doc_to_edit, is_no_grid, is_not_a_mixer,
     is_slot_index_out_of_range, is_too_narrow, Answer, Refusal,
 };
 use reuben_api::engine::{
@@ -149,14 +149,43 @@ fn read_the_slots() -> String {
 
 /// The advice for an edit that would leave a mixer unreadable as one.
 fn keep_it_a_mixer() -> String {
-    format!(
-        "Edit this instrument through the channel slot verbs (`{}`, `{}`, `{}`, `{}`), or with \
-         edits that leave its top level a mixer, as `{}` describes it.",
+    let quoted = |verbs: &[&str]| {
+        (verbs.iter().map(|v| format!("`{v}`")))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mixer = quoted(&[
+        names::ADD_MIXER_CHANNEL,
+        names::REMOVE_MIXER_CHANNEL,
+        names::SET_MIXER_ROUTE,
+        names::WIRE_MIXER_PORTS,
+        names::UNWIRE_MIXER_PORTS,
+        names::SET_MIXER_MAIN_WIDTH,
+        names::ADD_MIXER_SOURCE,
+        names::REMOVE_MIXER_SOURCE,
+    ]);
+    let slots = quoted(&[
         names::SET_INSTRUMENT_CHANNEL_SLOT,
         names::REMOVE_INSTRUMENT_CHANNEL_SLOT,
         names::MOVE_INSTRUMENT_CHANNEL_SLOT,
         names::SET_INSTRUMENT_CHANNEL_SLOT_INPUT,
-        names::DESCRIBE_MIXER
+    ]);
+    format!(
+        "Edit this instrument through the mixer verbs ({mixer}) and the channel slot verbs \
+         ({slots}), or with edits that leave its top level a mixer, as `{}` describes it. To edit \
+         it as an ordinary instrument, `{}` makes a copy without the mixer surface.",
+        names::DESCRIBE_MIXER,
+        names::COPY_INSTRUMENT_TO_EDITABLE
+    )
+}
+
+/// The advice for a mixer edit of an instrument that does not read as a mixer.
+fn see_why_or_copy() -> String {
+    format!(
+        "Read every reason with `{}`. To edit it as an ordinary instrument, `{}` makes a copy \
+         without the mixer surface.",
+        names::DESCRIBE_MIXER,
+        names::COPY_INSTRUMENT_TO_EDITABLE
     )
 }
 
@@ -226,6 +255,8 @@ fn advised(message: &str) -> String {
         format!("{message}. {}", create_the_doc())
     } else if is_breaks_the_mixer(message) {
         format!("{message}. {}", keep_it_a_mixer())
+    } else if is_not_a_mixer(message) {
+        format!("{message}. {}", see_why_or_copy())
     } else if is_mixer_holds_no_controls(message) {
         format!("{message}. {}", use_the_mixer_surface_verbs())
     } else {

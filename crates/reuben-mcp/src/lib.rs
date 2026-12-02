@@ -1082,6 +1082,126 @@ impl ReubenServer {
             self.engine.channel(),
         ))
     }
+
+    #[tool(name = "new_mixer", output_schema = edit_result_schema())]
+    async fn new_mixer(
+        &self,
+        Parameters(p): Parameters<authoring::NewMixer>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::NEW_MIXER,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(name = "add_mixer_channel", output_schema = edit_result_schema())]
+    async fn add_mixer_channel(
+        &self,
+        Parameters(p): Parameters<authoring::AddMixerChannel>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::ADD_MIXER_CHANNEL,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(name = "remove_mixer_channel", output_schema = edit_result_schema())]
+    async fn remove_mixer_channel(
+        &self,
+        Parameters(p): Parameters<authoring::RemoveMixerChannel>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::REMOVE_MIXER_CHANNEL,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(name = "set_mixer_route", output_schema = edit_result_schema())]
+    async fn set_mixer_route(
+        &self,
+        Parameters(p): Parameters<authoring::SetMixerRoute>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::SET_MIXER_ROUTE,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(name = "wire_mixer_ports", output_schema = edit_result_schema())]
+    async fn wire_mixer_ports(
+        &self,
+        Parameters(p): Parameters<authoring::WireMixerPorts>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::WIRE_MIXER_PORTS,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(name = "unwire_mixer_ports", output_schema = edit_result_schema())]
+    async fn unwire_mixer_ports(
+        &self,
+        Parameters(p): Parameters<authoring::UnwireMixerPorts>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::UNWIRE_MIXER_PORTS,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(name = "set_mixer_main_width", output_schema = edit_result_schema())]
+    async fn set_mixer_main_width(
+        &self,
+        Parameters(p): Parameters<authoring::SetMixerMainWidth>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::SET_MIXER_MAIN_WIDTH,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(name = "add_mixer_source", output_schema = edit_result_schema())]
+    async fn add_mixer_source(
+        &self,
+        Parameters(p): Parameters<authoring::AddMixerSource>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::ADD_MIXER_SOURCE,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(name = "remove_mixer_source", output_schema = edit_result_schema())]
+    async fn remove_mixer_source(
+        &self,
+        Parameters(p): Parameters<authoring::RemoveMixerSource>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::REMOVE_MIXER_SOURCE,
+            &p,
+            self.engine.channel(),
+        ))
+    }
+
+    #[tool(name = "copy_instrument_to_editable", output_schema = edit_result_schema())]
+    async fn copy_instrument_to_editable(
+        &self,
+        Parameters(p): Parameters<authoring::CopyInstrumentToEditable>,
+    ) -> Result<CallToolResult, McpError> {
+        called(engine::call_tool(
+            names::COPY_INSTRUMENT_TO_EDITABLE,
+            &p,
+            self.engine.channel(),
+        ))
+    }
 }
 
 /// Write the roster's sentence onto every tool the router carries.

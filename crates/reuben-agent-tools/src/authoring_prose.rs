@@ -241,6 +241,43 @@ pub const SET_INSTRUMENT_MIXER_SURFACE: &str =
      one given replaces the stored one whole. Presentation only: what plays does not change. \
      Refused when the instrument has no mixer surface.";
 
+pub const NEW_MIXER: &str =
+    "Create a new instrument that is an empty mixer (two main channels and a `master` level) \
+     together with its mixer surface; refused when either exists.";
+
+pub const ADD_MIXER_CHANNEL: &str =
+    "Add an empty channel to a mixer, routed to main, at `index` in the mixer's order (last when \
+     omitted).";
+
+pub const REMOVE_MIXER_CHANNEL: &str =
+    "Remove a channel from a mixer; every route into it goes nowhere.";
+
+pub const SET_MIXER_ROUTE: &str =
+    "Send a mixer channel's audio (`output: \"main\"`) or one of its other outputs to `\"main\"`, \
+     `\"nowhere\"` or `{\"channel\": address}`, replacing where it went before; refused when it \
+     would loop.";
+
+pub const WIRE_MIXER_PORTS: &str =
+    "Wire any output of one mixer channel to any input of another, as `<channel>.<port>`; refused \
+     when it would loop.";
+
+pub const UNWIRE_MIXER_PORTS: &str =
+    "Remove the wire into a mixer channel's input, named `<channel>.<input>`.";
+
+pub const SET_MIXER_MAIN_WIDTH: &str =
+    "Set how many main channels (1 to 16) a mixer outputs; every channel spreads across that \
+     many.";
+
+pub const ADD_MIXER_SOURCE: &str =
+    "Add a source input (audio, notes or any other interface input type) to a mixer, fed into \
+     channel `to` when given.";
+
+pub const REMOVE_MIXER_SOURCE: &str = "Remove a mixer's source input and every wire it fed.";
+
+pub const COPY_INSTRUMENT_TO_EDITABLE: &str =
+    "Copy an instrument to `to` in any directory instruments can be created in, with its screen \
+     and MIDI surfaces but not its mixer surface, so the copy edits as an ordinary instrument.";
+
 pub const READ_INSTRUMENT: &str = "Read an instrument document back as a projection.";
 
 pub const READ_INSTRUMENT_TREE: &str =

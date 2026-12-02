@@ -1,25 +1,48 @@
 //! An instrument read as a mixer, with its mixer surface's presentation laid over the reader's
 //! model.
 
+use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+mod plan;
+
 use reuben_core::Registry;
+use reuben_document::edit as core_edit;
 use reuben_document::mixer::{read_mixer, RouteTarget};
 use reuben_document::{content_hash, NormalizedDoc};
 
-use super::args::DescribeMixer;
-use super::result::{
-    MixerChannel, MixerNonconformance, MixerRoute, MixerRouteTarget, MixerSource, MixerView,
+use super::args::{
+    AddMixerChannel, AddMixerSource, BatchStep, CopyInstrumentToEditable, DescribeMixer,
+    EditInstrumentBatch, NewMixer, RemoveMixerChannel, RemoveMixerSource,
+    SetInstrumentMixerSurface, SetMixerMainWidth, SetMixerRoute, UnwireMixerPorts, WireMixerPorts,
 };
-use super::surface_verbs::NO_MIXER_SURFACE;
-use super::verbs::{Answer, Refusal};
-use crate::resources::{Adapter, Resources};
-use crate::surface::{mixer_surface_hash, MixerSurface, SurfaceKind};
+use super::result::{
+    EditResult, MixerChannel, MixerNonconformance, MixerRoute, MixerRouteTarget, MixerSource,
+    MixerView,
+};
+use super::surface_verbs::{set_instrument_mixer_surface, NO_MIXER_SURFACE};
+use super::verbs::{
+    batch_op, edit_instrument_batch, edit_summary, expect_conflict, read_document, run_edit,
+    Answer, Refusal,
+};
+use crate::resources::{has_mixer_surface, Adapter, Created, Resources};
+use crate::surface::{mixer_surface_hash, ChannelLook, MixerSurface, SurfaceKind, MIXER_TEMPLATE};
+use plan::Desk;
 
 /// What the refusal of an edit that would leave a mixer unreadable as one says, before its
 /// reasons, each `<at>: <why>`.
 pub use reuben_document::mixer::BREAKS_THE_MIXER;
+
+/// What the refusal of a mixer edit of an instrument that does not read as a mixer says, before
+/// its reasons.
+pub use reuben_document::mixer::NOT_A_MIXER;
+
+/// Whether `message` refuses a mixer edit of an instrument that does not read as a mixer.
+pub fn is_not_a_mixer(message: &str) -> bool {
+    message.contains(NOT_A_MIXER)
+}
 
 /// Whether `message` refuses an edit that would leave a mixer unreadable as one.
 pub fn is_breaks_the_mixer(message: &str) -> bool {
@@ -144,4 +167,337 @@ fn target(to: RouteTarget) -> MixerRouteTarget {
         RouteTarget::Nowhere => MixerRouteTarget::Nowhere,
         RouteTarget::Custom(to) => MixerRouteTarget::Custom { to },
     }
+}
+
+// --- the mixer edits ------------------------------------------------------------------------------
+
+/// Make `source` an empty mixer, two main channels wide, and give it a mixer
+/// surface. The instrument is written first, while no surface holds it to the mixer shape, and
+/// then the surface; one that cannot be written is reported, and the instrument stays.
+pub fn new_mixer(
+    args: &NewMixer,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    let surface_at = resources
+        .surface_source(&resources.canonical(&args.source, None), SurfaceKind::Mixer)
+        .ok_or_else(|| Refusal::new("this store keeps no surface docs"))?;
+    if resources.read_text(&surface_at).is_ok() {
+        return Err(Refusal::new(format!(
+            "a mixer surface already exists at `{surface_at}`; choose a new source"
+        )));
+    }
+    let name = args.name.as_deref().unwrap_or(MIXER_TEMPLATE);
+    let ops = ops(&plan::plan_new_mixer())?;
+    let mut answer = run_edit(&args.source, &None, resources, |src, reg, res| {
+        core_edit::new_instrument_batch(src, name, &ops, reg, res)
+    })?;
+    if answer.output.written {
+        let created = resources
+            .create_text(&surface_at, &MixerSurface::new(name).to_file_text())
+            .map_err(|e| e.to_string())
+            .and_then(|created| match created {
+                Created::Written => Ok(()),
+                Created::Taken => Err("something is already there".to_string()),
+            });
+        if let Err(why) = created {
+            unsurfaced(&mut answer, &surface_at, &why);
+        }
+    }
+    Ok(answer)
+}
+
+/// Add a channel, as wide as the mixer and routed to main, and show it at `index` (last when
+/// omitted).
+pub fn add_mixer_channel(
+    args: &AddMixerChannel,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    let desk = match desk(&args.source, &args.expect, resources)? {
+        Ok(desk) => desk,
+        Err(conflict) => return Ok(conflict),
+    };
+    let mut order = shown(&desk, &args.source, resources);
+    if let Some(index) = args.index.filter(|i| *i > order.len()) {
+        return Err(Refusal::new(format!(
+            "index {index} is past the mixer's {} channel(s); give 0 to {} or omit it",
+            order.len(),
+            order.len()
+        )));
+    }
+    let steps = plan::plan_add_channel(&desk, &args.address)?;
+    let mut answer = batch(&args.source, &args.expect, steps, resources)?;
+    if answer.output.written {
+        let at = args.index.unwrap_or(order.len());
+        order.insert(at, args.address.clone());
+        restyle(&mut answer, &args.source, resources, Some(order), None);
+    }
+    Ok(answer)
+}
+
+/// Remove a channel; every route into it goes nowhere, and the mixer surface forgets it.
+pub fn remove_mixer_channel(
+    args: &RemoveMixerChannel,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    let desk = match desk(&args.source, &args.expect, resources)? {
+        Ok(desk) => desk,
+        Err(conflict) => return Ok(conflict),
+    };
+    let mut order = shown(&desk, &args.source, resources);
+    let steps = plan::plan_remove_channel(&desk, &args.channel)?;
+    let mut answer = batch(&args.source, &args.expect, steps, resources)?;
+    if answer.output.written {
+        order.retain(|a| *a != args.channel);
+        let looks = surface(&args.source, resources).map(|s| {
+            let mut channels = s.channels;
+            channels.remove(&args.channel);
+            channels
+        });
+        restyle(&mut answer, &args.source, resources, Some(order), looks);
+    }
+    Ok(answer)
+}
+
+/// Send a channel's audio (`main`) or one of its other outputs to main, to a channel, or nowhere.
+pub fn set_mixer_route(
+    args: &SetMixerRoute,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    planned(&args.source, &args.expect, resources, |desk| {
+        plan::plan_set_route(desk, &args.channel, &args.output, &args.to)
+    })
+}
+
+/// Wire one channel's output to another channel's input.
+pub fn wire_mixer_ports(
+    args: &WireMixerPorts,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    planned(&args.source, &args.expect, resources, |desk| {
+        plan::plan_wire_ports(desk, &args.from, &args.to)
+    })
+}
+
+/// Unwire a channel's input.
+pub fn unwire_mixer_ports(
+    args: &UnwireMixerPorts,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    planned(&args.source, &args.expect, resources, |desk| {
+        plan::plan_unwire_ports(desk, &args.to)
+    })
+}
+
+/// Make the mixer `width` main channels wide.
+pub fn set_mixer_main_width(
+    args: &SetMixerMainWidth,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    planned(&args.source, &args.expect, resources, |desk| {
+        plan::plan_set_width(desk, args.width)
+    })
+}
+
+/// Add a source, routed into a channel when `to` is given.
+pub fn add_mixer_source(
+    args: &AddMixerSource,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    planned(&args.source, &args.expect, resources, |desk| {
+        plan::plan_add_source(
+            desk,
+            &args.name,
+            &args.type_name,
+            args.channel,
+            args.to.as_deref(),
+        )
+    })
+}
+
+/// Remove a source and every wire it fed.
+pub fn remove_mixer_source(
+    args: &RemoveMixerSource,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    planned(&args.source, &args.expect, resources, |desk| {
+        plan::plan_remove_source(desk, &args.name)
+    })
+}
+
+/// Copy an instrument to `to`, in any directory instruments may be created in, with its screen
+/// and MIDI surfaces and without its mixer surface, so the copy is edited as an ordinary
+/// instrument. Its relative resource paths are rewritten to name the same files from `to`. The
+/// instrument is written first; a surface that cannot be written after it is reported, and the
+/// copy stays.
+pub fn copy_instrument_to_editable(
+    args: &CopyInstrumentToEditable,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    let from = resources.canonical(&args.source, None);
+    let to = resources.canonical(&args.to, None);
+    // A surface doc already at `to`, of any kind, would bind to the copy: a mixer surface would lock
+    // it, and a screen or MIDI one would present it.
+    for kind in SurfaceKind::ALL {
+        if let Some(at) = resources.surface_source(&to, kind) {
+            if resources.read_text(&at).is_ok() {
+                return Err(Refusal::new(format!(
+                    "a surface doc already exists at `{at}`; choose another name for the copy"
+                )));
+            }
+        }
+    }
+    let mut copies = Vec::new();
+    for kind in [SurfaceKind::Screen, SurfaceKind::Midi] {
+        let Some(text) =
+            (resources.surface_source(&from, kind)).and_then(|at| resources.read_text(&at).ok())
+        else {
+            continue;
+        };
+        let at = resources
+            .surface_source(&to, kind)
+            .ok_or_else(|| Refusal::new("this store keeps no surface docs"))?;
+        copies.push((at, text));
+    }
+    let mut answer = run_edit(&args.to, &None, resources, |to, reg, res| {
+        core_edit::copy_instrument_to(&args.source, to, reg, res)
+    })?;
+    if answer.output.written {
+        for (at, text) in copies {
+            if let Err(e) = resources.create_text(&at, &text) {
+                answer.output.notes.push(format!(
+                    "the surface doc `{at}` was not copied: {e}; the instrument copy stands"
+                ));
+            }
+        }
+        answer.summary = edit_summary(&answer.output);
+    }
+    Ok(answer)
+}
+
+/// Read `source` as a mixer to plan against: refused when it has no mixer surface or does not
+/// read as a mixer, and the ordinary answer to a missed `expect` as `Err`.
+fn desk(
+    source: &str,
+    expect: &Option<String>,
+    resources: &dyn Resources,
+) -> Result<Result<Desk, Answer<EditResult>>, Refusal> {
+    if !has_mixer_surface(source, resources) {
+        return Err(Refusal::new(format!(
+            "`{source}` {NO_MIXER_SURFACE}, so it is not edited as a mixer"
+        )));
+    }
+    let registry = Registry::builtin();
+    let resolver = Adapter(resources);
+    if let Some(conflict) = expect_conflict(expect, source, &registry, &resolver) {
+        return Ok(Err(conflict));
+    }
+    let json = read_document(source, resources)?;
+    let doc = NormalizedDoc::from_json(&json, &registry, Some(&resolver))
+        .map_err(|e| Refusal::new(format!("`{source}` is not a document: {e}")))?;
+    Desk::read(&doc, &registry, &resolver)
+        .map(Ok)
+        .map_err(|reasons| {
+            let reasons: Vec<String> = (reasons.iter())
+                .map(|r| format!("{}: {}", r.at, r.why))
+                .collect();
+            Refusal::new(format!("{NOT_A_MIXER}: {}", reasons.join("; ")))
+        })
+}
+
+/// A mixer edit that writes the instrument alone: plan against it, then apply the plan as one
+/// batch.
+fn planned(
+    source: &str,
+    expect: &Option<String>,
+    resources: &dyn Resources,
+    plan: impl FnOnce(&Desk) -> Result<Vec<BatchStep>, Refusal>,
+) -> Result<Answer<EditResult>, Refusal> {
+    match desk(source, expect, resources)? {
+        Ok(desk) => batch(source, expect, plan(&desk)?, resources),
+        Err(conflict) => Ok(conflict),
+    }
+}
+
+fn batch(
+    source: &str,
+    expect: &Option<String>,
+    steps: Vec<BatchStep>,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    if steps.is_empty() {
+        return Err(Refusal::new(
+            "the mixer is already as asked; nothing changed",
+        ));
+    }
+    let args = EditInstrumentBatch {
+        source: source.to_string(),
+        steps,
+        expect: expect.clone(),
+    };
+    edit_instrument_batch(&args, resources)
+}
+
+fn ops(steps: &[BatchStep]) -> Result<Vec<core_edit::BatchOp>, Refusal> {
+    (steps.iter().map(batch_op))
+        .collect::<Result<_, _>>()
+        .map_err(Refusal::new)
+}
+
+/// The mixer surface of `source`, when it has one that reads.
+fn surface(source: &str, resources: &dyn Resources) -> Option<MixerSurface> {
+    let at = resources.surface_source(&resources.canonical(source, None), SurfaceKind::Mixer)?;
+    MixerSurface::parse(&resources.read_text(&at).ok()?).ok()
+}
+
+/// The channels in the order the mixer shows them: those the surface orders, then the rest in
+/// document order.
+fn shown(desk: &Desk, source: &str, resources: &dyn Resources) -> Vec<String> {
+    let ordered = surface(source, resources)
+        .map(|s| s.order)
+        .unwrap_or_default();
+    let is_channel = |a: &String| desk.model.channels.iter().any(|c| c.address == *a);
+    let mut order: Vec<String> = ordered.into_iter().filter(is_channel).collect();
+    for c in &desk.model.channels {
+        if !order.contains(&c.address) {
+            order.push(c.address.clone());
+        }
+    }
+    order
+}
+
+/// Write `order` and `channels` to the mixer surface of the instrument an edit was just written
+/// to. A surface that cannot be written is reported on `answer`, whose instrument edit stays.
+fn restyle(
+    answer: &mut Answer<EditResult>,
+    source: &str,
+    resources: &dyn Resources,
+    order: Option<Vec<String>>,
+    channels: Option<BTreeMap<String, ChannelLook>>,
+) {
+    let args = SetInstrumentMixerSurface {
+        source: source.to_string(),
+        order,
+        channels,
+        advanced: None,
+        expect: None,
+    };
+    let at = (resources.surface_source(&resources.canonical(source, None), SurfaceKind::Mixer))
+        .unwrap_or_default();
+    let why = match set_instrument_mixer_surface(&args, resources) {
+        Ok(set) if set.output.written => return,
+        Ok(set) => (set.output.report.errors.iter())
+            .map(|e| e.message.clone())
+            .collect::<Vec<_>>()
+            .join("; "),
+        Err(refusal) => refusal.message,
+    };
+    unsurfaced(answer, &at, &why);
+}
+
+/// Report on `answer` that the mixer surface at `at` was not written, for `why`.
+fn unsurfaced(answer: &mut Answer<EditResult>, at: &str, why: &str) {
+    answer.output.notes.push(format!(
+        "the mixer surface `{at}` was not written: {why}; the instrument edit stands"
+    ));
+    answer.summary = edit_summary(&answer.output);
 }

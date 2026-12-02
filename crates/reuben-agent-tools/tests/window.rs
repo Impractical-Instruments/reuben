@@ -8,6 +8,7 @@ use reuben_agent_tools::guidance::{
     engine_unreachable, guide_message, guide_refusal, guide_status, guide_swap, START_THE_ENGINE,
 };
 use reuben_agent_tools::{names, ContractKind, CONTRACTS};
+use reuben_api::authoring;
 use reuben_api::authoring::{
     call, named_sources, Answer, DocumentHistory, Refusal, ResolveError, Resources, SampleBuffer,
 };
@@ -499,10 +500,17 @@ fn a_mixer_refusal_is_told_the_slot_verbs_wherever_it_is_listed() {
         assert!(told.starts_with(&message), "{told}");
         assert!(
             told.contains(
-                "Edit this instrument through the channel slot verbs \
+                "Edit this instrument through the mixer verbs (`add_mixer_channel`, \
+                 `remove_mixer_channel`, `set_mixer_route`, `wire_mixer_ports`, \
+                 `unwire_mixer_ports`, `set_mixer_main_width`, `add_mixer_source`, \
+                 `remove_mixer_source`) and the channel slot verbs \
                  (`set_instrument_channel_slot`, `remove_instrument_channel_slot`, \
                  `move_instrument_channel_slot`, `set_instrument_channel_slot_input`)"
             ),
+            "{told}"
+        );
+        assert!(
+            told.contains("`copy_instrument_to_editable` makes a copy"),
             "{told}"
         );
     }
@@ -522,6 +530,26 @@ fn a_control_verb_aimed_at_a_mixer_surface_is_told_its_own_verbs() {
         told.contains(
             "Read it with `describe_instrument_mixer_surface` and edit it with \
              `set_instrument_mixer_surface`."
+        ),
+        "{told}"
+    );
+}
+
+#[test]
+fn a_mixer_edit_of_an_instrument_that_is_not_a_mixer_is_told_why_and_the_way_out() {
+    let message = format!(
+        "{}: /lfo: a mixer holds only channels",
+        authoring::NOT_A_MIXER
+    );
+    let told = guide_refusal(Refusal {
+        message: message.clone(),
+    })
+    .message;
+    assert!(told.starts_with(&message), "{told}");
+    assert!(
+        told.contains(
+            "Read every reason with `describe_mixer`. To edit it as an ordinary instrument, \
+             `copy_instrument_to_editable` makes a copy without the mixer surface."
         ),
         "{told}"
     );
