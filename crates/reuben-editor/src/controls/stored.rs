@@ -62,6 +62,18 @@ impl StoredPanel {
         })
     }
 
+    #[cfg(test)]
+    pub fn empty() -> Self {
+        Self {
+            panel: Panel {
+                controls: Vec::new(),
+                cols: 4,
+                warnings: Vec::new(),
+            },
+            from_surface: false,
+        }
+    }
+
     /// Whether the layout is the instrument's own surface doc, not the generated one.
     pub fn has_surface_doc(&self) -> bool {
         self.from_surface
@@ -72,14 +84,18 @@ impl StoredPanel {
     }
 
     /// Draw every control in its cells, each showing what `held` says the document holds for its
-    /// input, and each with the menu that asks `learn` to learn MIDI onto it. A control whose input
-    /// holds no stored value, such as a note input, is shown as not set here.
+    /// input, and each with the menu that asks `learn` to learn MIDI onto it, or, unless a wire
+    /// feeds its input, to add the control to the mixer's controls. A control whose input holds no
+    /// stored value, such as a note input, is shown as not set here.
+    ///
+    /// Returns what was done to the controls, what was asked of MIDI learn, and the input of the
+    /// open instrument, as `learn` names it, whose control was asked to be added to the mixer's.
     pub fn show(
         &self,
         ui: &mut egui::Ui,
         held: &dyn Fn(&str) -> Option<Held>,
         learn: LearnAt<'_>,
-    ) -> (Vec<Moved>, Option<MidiAsk>) {
+    ) -> (Vec<Moved>, Option<MidiAsk>, Option<String>) {
         let panel = &self.panel;
         if panel.controls.is_empty() {
             ui.weak("This panel has no controls.");
@@ -97,13 +113,22 @@ impl StoredPanel {
         let (grid, _) = ui.allocate_exact_size(size, Sense::hover());
         let mut moved = Vec::new();
         let mut asked = None;
+        let mut add = None;
         for (index, control) in panel.controls.iter().enumerate() {
             let bind = &control.bind;
             let drives = (learn.drives)(bind);
             let learning = learning.filter(|learning| learning.bind == drives);
             let rect = cell_rect(grid.min, control.cells);
-            asked = asked.or(menu(ui, index, rect, &drives, &[], learning));
-            let setting = match (&control.kind, held(bind)) {
+            let held = held(bind);
+            // A wire feeds the input, so a control of it could send nothing it would take.
+            let wired = matches!(held, Some(Held::Wired(_)));
+            let mut added = false;
+            let offer = (!wired).then_some(&mut added);
+            asked = asked.or(menu(ui, index, rect, &drives, &[], learning, offer));
+            if added {
+                add = Some(drives.clone());
+            }
+            let setting = match (&control.kind, held) {
                 (Kind::Value { .. }, Some(Held::Number(value))) => Setting::Value(value),
                 (Kind::Toggle { .. }, Some(Held::Number(value))) => Setting::On(value >= 0.5),
                 (Kind::Choice { variants, .. }, Some(Held::Symbol(symbol))) => {
@@ -160,6 +185,67 @@ impl StoredPanel {
                 _ => {}
             }
         }
-        (moved, asked)
+        (moved, asked, add)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::kittest::Queryable;
+    use egui_kittest::Harness;
+    use reuben_api::surface::Cells;
+
+    use super::super::model::{Control, Shape};
+    use super::*;
+
+    /// Whether the menu of a fader bound to `amount`, its input held as `held`, offers to add it
+    /// to the mixer's controls.
+    fn offers_add(held: Held) -> bool {
+        let control = Control {
+            bind: "amount".to_string(),
+            label: "Amount".to_string(),
+            cells: Cells::new([0, 0], [1, 2]),
+            kind: Kind::Value {
+                shape: Shape::Fader,
+                min: Some(0.0),
+                max: Some(1.0),
+                rest: 0.5,
+                integer: false,
+                exponential: false,
+                unit: String::new(),
+            },
+        };
+        let panel = StoredPanel {
+            panel: Panel {
+                controls: vec![control],
+                cols: 4,
+                warnings: Vec::new(),
+            },
+            from_surface: false,
+        };
+        let mut harness = Harness::new_ui(move |ui| {
+            let drives = |bind: &str| format!("/c0/s0/{bind}");
+            let learn = LearnAt {
+                drives: &drives,
+                learning: None,
+            };
+            let held = held.clone();
+            panel.show(ui, &move |_| Some(held.clone()), learn);
+        });
+        harness.run();
+        let shown = harness
+            .query_by_label("Amount")
+            .or_else(|| harness.query_by_label_contains("Amount:"))
+            .expect("the control");
+        shown.click_secondary();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Learn MIDI…").is_some());
+        harness.query_by_label("Add to mixer controls").is_some()
+    }
+
+    #[test]
+    fn a_control_of_an_input_a_wire_feeds_is_not_offered_to_the_mixers_controls() {
+        assert!(offers_add(Held::Number(0.5)));
+        assert!(!offers_add(Held::Wired("/lfo.out".to_string())));
     }
 }
