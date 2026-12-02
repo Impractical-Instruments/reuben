@@ -446,6 +446,10 @@ pub const ONLY_THE_OPEN_SURFACES: &str =
 
 /// What the refusal of `describe_instrument_surface` naming an instrument the open one does not
 /// play says.
+///
+/// What it plays is the tree of the last install that loaded, not what the document names now:
+/// while the open instrument does not load, an instrument an edit since then made it name, such as
+/// a mixer slot's newly added processor, is refused with this too, until the document loads again.
 const OUTSIDE_THE_OPEN_TREE: &str =
     "only the surface docs of the open instrument and of the instruments it plays can be read";
 
