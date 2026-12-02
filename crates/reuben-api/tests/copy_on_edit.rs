@@ -808,6 +808,31 @@ fn a_second_subscriber_hears_a_built_in_child_move_when_the_top_did_not() {
 }
 
 #[test]
+fn a_subscriber_hears_a_calls_moves_before_its_change() {
+    let dirs = Dirs::new("moved_before_changed");
+    let project = dirs.0.join("proj").join("proj.json");
+    write(&project, PROJECT);
+    let s = Served::released(&dirs);
+    let child = dirs.builtin().join("voices").join("hat.json");
+    s.open(&project);
+    let events = s.state.subscribe();
+    let output = s.call(
+        "set_instrument_input",
+        json!({"source": name(&child), "address": "/gain", "input": "b", "value": 0.1}),
+    );
+    assert_eq!(output["written"], true, "{output}");
+    let heard: Vec<Event> = events.try_iter().collect();
+    let moved = heard.iter().position(|e| matches!(e, Event::Moved { .. }));
+    let changed = heard
+        .iter()
+        .position(|e| matches!(e, Event::Changed { .. }));
+    assert!(
+        moved.is_some() && moved < changed,
+        "the Moved comes before the Changed: {heard:?}"
+    );
+}
+
+#[test]
 fn a_plain_edit_publishes_no_move() {
     let dirs = Dirs::new("no_moved_event");
     let s = Served::released(&dirs);

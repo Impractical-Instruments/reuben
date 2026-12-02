@@ -1529,6 +1529,38 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_frame_between_a_moved_and_its_changed_keeps_the_trail_of_a_project() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::project_over_builtin("moved_then_changed", "acid-techno.json");
+            rig.session.enter("/kick_v").expect("a voicer");
+            let builtin_voice = rig.session.viewed().source.clone();
+            let top = rig.top_source();
+            let edit = SetInstrumentDescription {
+                source: builtin_voice,
+                description: Some("edited elsewhere".to_string()),
+                expect: None,
+            };
+            client_writes(&rig, names::SET_INSTRUMENT_DESCRIPTION, json!(edit));
+
+            // The server sends the Moved first; a frame may draw between it and the Changed.
+            let heard = rig.events(2);
+            assert!(matches!(heard[0], Event::Moved { .. }), "{heard:?}");
+            assert!(matches!(heard[1], Event::Changed { .. }), "{heard:?}");
+            let channel = rig.channel_source();
+            let copy = match &heard[0] {
+                Event::Moved { to, .. } => to.clone(),
+                _ => unreachable!(),
+            };
+            for event in heard {
+                rig.session.poll(&[event], &channel);
+            }
+            assert_eq!(rig.session.trail().len(), 1, "the trail was not cut");
+            assert_eq!(rig.session.viewed().source, copy);
+            assert_eq!(rig.session.top(), top);
+        });
+    }
+
     /// An engine serving `top` over TCP on `addr`, as `reuben play` does.
     fn served(top: &Path, addr: &str) -> RunningEngine {
         start_headless(EngineConfig {

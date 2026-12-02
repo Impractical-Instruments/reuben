@@ -21,6 +21,7 @@ use crate::surface::SurfaceKind;
 
 use reuben_document::coordinator::Coordinator;
 
+use super::super::events::Hold;
 use super::super::wire::{Event, LibraryOrigin, Response};
 use super::call::NoSamples;
 use super::{read_tree, ChannelState, Poisoned, Tree};
@@ -79,6 +80,7 @@ impl Moved {
         self,
         state: &ChannelState,
         coordinator: &Coordinator,
+        hold: Hold<'_>,
         answer: Response,
     ) -> Response {
         if self.moved.is_empty() && self.made.is_empty() {
@@ -99,14 +101,17 @@ impl Moved {
                             });
                     fields.insert("moved".to_string(), Value::Array(moved.collect()));
                 }
+                // Ahead of the verb's own events, so a client that reads the tree on the
+                // `Changed` that follows has already followed the copies.
                 let hash = state.playing_hash(coordinator);
-                for (from, to) in &self.moved {
-                    state.events.publish(Event::Moved {
+                let heard = (self.moved.iter())
+                    .map(|(from, to)| Event::Moved {
                         from: from.clone(),
                         to: to.clone(),
                         hash: hash.clone(),
-                    });
-                }
+                    })
+                    .collect();
+                hold.release(heard);
                 Response::Called { output, summary }
             }
             answer => {
