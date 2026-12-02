@@ -1191,3 +1191,175 @@ fn a_midi_map_that_cannot_be_rewritten_is_reported_and_the_slot_edit_stands() {
         "{ not a doc"
     );
 }
+
+/// Every document of the mixer at `dir` an edit can write, each read as JSON: the instrument, its
+/// mixer surface, its screen doc and its MIDI map.
+fn every_doc(dir: &Dir) -> Vec<Value> {
+    let surfaces = dir.0.join("surfaces");
+    [
+        dir.doc(),
+        dir.surface(),
+        surfaces.join("mix.json"),
+        surfaces.join("mix.midi.json"),
+    ]
+    .iter()
+    .map(|path| serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap())
+    .collect()
+}
+
+/// The restore that undoes `done`, an edit of the mixer at `dir` made from the instrument state
+/// `before`: the instrument and every document `done` wrote beside it.
+fn undo_args(dir: &Dir, before: &Value, done: &Value) -> Value {
+    let beside: Vec<Value> = (done["beside"].as_array().into_iter().flatten())
+        .map(|b| json!({"source": b["source"], "to": b["before"], "expect": b["after"]}))
+        .collect();
+    json!({"source": dir.source(), "to": before, "expect": done["hash"], "beside": beside})
+}
+
+/// [`three_slot_binds`] with the same three slot binds in the MIDI map, and two channels' looks
+/// on the mixer surface.
+fn three_slot_binds_everywhere(dir: &Dir) -> Served {
+    let mut s = three_slot_binds(dir);
+    for (index, label) in ["A", "B", "C"].into_iter().enumerate() {
+        s.edit(
+            dir,
+            "set_instrument_surface_control",
+            json!({"surface": "midi",
+                   "control": {"bind": format!("/c1/s{index}/freq"), "label": label,
+                               "midi": {"kind": "cc", "channel": 1, "cc": index + 1}}}),
+        );
+    }
+    s.edit(dir, "add_mixer_channel", json!({"address": "/c2"}));
+    s.edit(
+        dir,
+        "set_instrument_mixer_surface",
+        json!({"channels": {"/c1": {"label": "One", "colour": "#ff0000"},
+                            "/c2": {"label": "Two"}}}),
+    );
+    s
+}
+
+#[test]
+fn undoing_each_slot_and_channel_verb_restores_every_document_it_wrote() {
+    let dir = Dir::new("undo_beside");
+    let mut s = three_slot_binds_everywhere(&dir);
+    std::fs::write(dir.0.join("tone2.json"), TONE).unwrap();
+    s.edit(
+        &dir,
+        "add_instrument_resource",
+        json!({"id": "tone2", "resource_source": "tone2.json"}),
+    );
+    let pitch = TONE
+        .replace(r#""freq":{"type""#, r#""pitch":{"type""#)
+        .replace(r#"{"from":"/freq"}"#, r#"{"from":"/pitch"}"#);
+    std::fs::write(dir.0.join("pitch.json"), pitch).unwrap();
+    s.edit(
+        &dir,
+        "add_instrument_resource",
+        json!({"id": "pitch", "resource_source": "pitch.json"}),
+    );
+    let verbs = [
+        (
+            "move_instrument_channel_slot",
+            json!({"channel": "/c1", "from": 0, "to": 2}),
+            ["screen", "midi"].as_slice(),
+        ),
+        (
+            "remove_instrument_channel_slot",
+            json!({"channel": "/c1", "index": 1}),
+            &["screen", "midi"],
+        ),
+        (
+            "set_instrument_channel_slot",
+            json!({"channel": "/c1", "index": 0, "patch": "tone2", "mode": "insert"}),
+            &["screen", "midi"],
+        ),
+        (
+            "set_instrument_channel_slot",
+            json!({"channel": "/c1", "index": 1, "patch": "pitch", "mode": "replace"}),
+            &["screen", "midi"],
+        ),
+        (
+            "edit_instrument_batch",
+            json!({"steps": [{"verb": "move_instrument_channel_slot", "channel": "/c1",
+                              "from": 2, "to": 0}]}),
+            &["screen", "midi"],
+        ),
+        (
+            "remove_mixer_channel",
+            json!({"channel": "/c1"}),
+            &["mixer", "screen", "midi"],
+        ),
+        (
+            "add_mixer_channel",
+            json!({"address": "/c3", "index": 0}),
+            &["mixer"],
+        ),
+    ];
+    for (verb, args, wrote) in verbs {
+        let before = s.mixer_view(&dir)["hash"].clone();
+        let docs = every_doc(&dir);
+        let done = s.edit(&dir, verb, args);
+        let beside = done["beside"].as_array().cloned().unwrap_or_default();
+        assert_eq!(beside.len(), wrote.len(), "{verb}: {done}");
+        assert_ne!(every_doc(&dir)[1..], docs[1..], "{verb} wrote beside");
+
+        let events = s.state.subscribe();
+        let undone = s.call("restore_instrument", undo_args(&dir, &before, &done));
+        assert_eq!(undone["written"], true, "{verb}: {undone}");
+        assert_eq!(every_doc(&dir), docs, "{verb}: one restore undoes it all");
+        let heard: Vec<Event> = events.try_iter().collect();
+        for surface in wrote {
+            let kind = match *surface {
+                "mixer" => SurfaceKind::Mixer,
+                "screen" => SurfaceKind::Screen,
+                _ => SurfaceKind::Midi,
+            };
+            assert!(
+                (heard.iter()).any(
+                    |e| matches!(e, Event::SurfaceChanged { surface, .. } if *surface == kind)
+                ),
+                "{verb}: the {surface} doc's readers hear the restore"
+            );
+        }
+
+        let redo: Vec<Value> = (beside.iter())
+            .map(|b| json!({"source": b["source"], "to": b["after"], "expect": b["before"]}))
+            .collect();
+        let redone = s.call(
+            "restore_instrument",
+            json!({"source": dir.source(), "to": done["hash"], "expect": before,
+                   "beside": redo}),
+        );
+        assert_eq!(redone["written"], true, "{verb}: {redone}");
+        let undone = s.call("restore_instrument", undo_args(&dir, &before, &done));
+        assert_eq!(undone["written"], true, "{verb}: {undone}");
+        assert_eq!(every_doc(&dir), docs, "{verb}: undone again after a redo");
+    }
+}
+
+#[test]
+fn a_restore_whose_beside_doc_changed_since_writes_nothing() {
+    let dir = Dir::new("undo_beside_stale");
+    let mut s = three_slot_binds_everywhere(&dir);
+    let before = s.mixer_view(&dir)["hash"].clone();
+    let done = s.edit(
+        &dir,
+        "move_instrument_channel_slot",
+        json!({"channel": "/c1", "from": 0, "to": 2}),
+    );
+    s.edit(
+        &dir,
+        "set_instrument_surface_control",
+        json!({"surface": "screen", "control": {"bind": "master", "label": "M"}}),
+    );
+    let docs = every_doc(&dir);
+    let refused = s.call("restore_instrument", undo_args(&dir, &before, &done));
+    assert_eq!(refused["written"], false, "{refused}");
+    assert_eq!(refused["hash"], done["hash"], "the instrument is unchanged");
+    assert!(
+        refused.to_string().contains("mix.json"),
+        "the refusal names the screen doc: {refused}"
+    );
+    assert_eq!(every_doc(&dir), docs, "nothing was written");
+}

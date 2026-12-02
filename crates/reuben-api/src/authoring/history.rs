@@ -17,9 +17,10 @@ use reuben_document::edit as core_edit;
 use reuben_document::{content_hash, NormalizedDoc};
 
 use super::args::RestoreInstrument;
-use super::result::EditResult;
-use super::result::Report;
-use super::verbs::{edit_summary, expect_conflict, expect_miss, Answer, Refusal};
+use super::result::{EditResult, Report, WrittenBeside};
+use super::verbs::{
+    edit_summary, expect_conflict, expect_miss, expect_miss_because, Answer, Refusal,
+};
 use crate::resources::{Adapter, Created, ResolveError, Resources, SampleBuffer};
 use crate::surface::{
     mixer_surface_hash, render_mixer_surface, render_surface, surface_hash, MixerSurface,
@@ -212,7 +213,7 @@ impl<R: Resources> Resources for DocumentHistory<R> {
     }
 }
 
-/// Put `source` back to the state whose content hash is `to`.
+/// Put `source` back to the state whose content hash is `to`, and each of `beside` back to its own.
 ///
 /// The same pipeline as every document verb — re-normalize, validate whole, write only if valid —
 /// so a prior document that no longer validates (a file it references has changed since) answers
@@ -223,9 +224,13 @@ impl<R: Resources> Resources for DocumentHistory<R> {
 /// A held surface doc is restored without Instrument validation — only the `expect` guard applies —
 /// because an undo must not be stranded by controls the Instrument lacks.
 ///
-/// Refuses a `to` that `resources` does not hold for this source — never written through it there,
-/// or evicted — and a source whose current text is not a document, which has no hash for `expect`
-/// to match.
+/// `beside` are the other documents the edit being undone wrote: surface docs, each guarded by its
+/// own `expect`. Every guard is checked before anything is written, so a miss on any of them writes
+/// nothing; each is written only once `source` is.
+///
+/// Refuses a `to` that `resources` does not hold for its source — never written through it there,
+/// or evicted — a source whose current text is not a document, which has no hash for `expect` to
+/// match, and a `beside` state that is not a surface doc.
 ///
 /// Not a roster verb.
 pub fn restore_instrument<R: Resources>(
@@ -243,80 +248,181 @@ pub(crate) fn restore_instrument_through<R: Resources>(
     history: &DocumentHistory<R>,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
-    let prior = history.text_at(&args.source, &args.to).ok_or_else(|| {
-        Refusal::new(format!(
-            "no document with content hash {} is held for `{}`: it was never written there \
-             through this store, or it has been evicted",
-            args.to, args.source
-        ))
-    })?;
-    if let Ok(held) = MixerSurface::parse(&prior) {
-        return restore_mixer_surface(args, &held, resources);
-    }
-    if let Ok(held) = SurfaceDoc::parse(&prior) {
-        return restore_surface(args, &held, resources);
-    }
+    let prior = held(history, &args.source, &args.to)?;
+    let surface = HeldSurface::parse(&prior, &args.source);
     let registry = Registry::builtin();
     let resolver = Adapter(resources);
     let expect = Some(args.expect.clone());
-    if let Some(conflict) = expect_conflict(&expect, &args.source, &registry, &resolver) {
-        return Ok(conflict);
-    }
-    let restored = core_edit::restore_instrument(
-        &args.source,
-        &prior,
-        &args.to,
-        &args.expect,
-        &registry,
-        &resolver,
-    )
-    .map_err(|why| Refusal::new(why.to_string()))?;
-    match restored {
-        Some(result) => {
-            let output = EditResult::from_core(result);
-            let summary = edit_summary(&output);
-            Ok(Answer { output, summary })
+    match &surface {
+        Some(held) => {
+            let (actual, zoom) = held.now(&args.source, resources)?;
+            if actual != args.expect {
+                return Ok(expect_miss(actual, &args.expect, zoom));
+            }
         }
-        // The source changed after the guard's own read: answer as the guard would have.
-        None => expect_conflict(&expect, &args.source, &registry, &resolver).ok_or_else(|| {
+        None => {
+            if let Some(conflict) = expect_conflict(&expect, &args.source, &registry, &resolver) {
+                return Ok(conflict);
+            }
+        }
+    }
+    let mut beside = Vec::new();
+    for other in &args.beside {
+        let held = HeldSurface::parse(&held(history, &other.source, &other.to)?, &other.source)
+            .ok_or_else(|| {
+                Refusal::new(format!(
+                    "`{}` is restored beside `{}` only as a surface doc, and the state {} held \
+                     for it is not one",
+                    other.source, args.source, other.to
+                ))
+            })?;
+        let (actual, _) = held.now(&other.source, resources)?;
+        if actual != other.expect {
+            let now = format!("`{}` is now {actual}", other.source);
+            return Ok(expect_miss_because(
+                &now,
+                args.expect.clone(),
+                &other.expect,
+                String::new(),
+            ));
+        }
+        beside.push((other, held));
+    }
+    let mut answer = match surface {
+        Some(held) => restore_surface(args, &held, resources)?,
+        None => {
+            let restored = core_edit::restore_instrument(
+                &args.source,
+                &prior,
+                &args.to,
+                &args.expect,
+                &registry,
+                &resolver,
+            )
+            .map_err(|why| Refusal::new(why.to_string()))?;
+            match restored {
+                Some(result) => {
+                    let output = EditResult::from_core(result);
+                    let summary = edit_summary(&output);
+                    Answer { output, summary }
+                }
+                // The source changed after the guard's own read: answer as the guard would have.
+                None => {
+                    return expect_conflict(&expect, &args.source, &registry, &resolver).ok_or_else(
+                        || {
+                            Refusal::new(format!(
+                                "`{}` changed while it was being restored; read it again and \
+                                 retry",
+                                args.source
+                            ))
+                        },
+                    )
+                }
+            }
+        }
+    };
+    if answer.output.written && !beside.is_empty() {
+        for (other, held) in beside {
+            match resources.write_text(&other.source, &held.text()) {
+                Ok(()) => answer.output.beside.push(WrittenBeside {
+                    source: other.source.clone(),
+                    before: other.expect.clone(),
+                    after: other.to.clone(),
+                }),
+                Err(e) => answer.output.notes.push(format!(
+                    "`{}` was not restored: {e}; `{}` was",
+                    other.source, args.source
+                )),
+            }
+        }
+        answer.summary = edit_summary(&answer.output);
+    }
+    Ok(answer)
+}
+
+/// The text `history` holds for `source` at `hash`, or the refusal saying it holds none.
+fn held<R: Resources>(
+    history: &DocumentHistory<R>,
+    source: &str,
+    hash: &str,
+) -> Result<String, Refusal> {
+    history.text_at(source, hash).ok_or_else(|| {
+        Refusal::new(format!(
+            "no document with content hash {hash} is held for `{source}`: it was never written \
+             there through this store, or it has been evicted"
+        ))
+    })
+}
+
+/// A surface doc a restore returns to.
+enum HeldSurface {
+    Mixer(MixerSurface),
+    Controls(SurfaceDoc, SurfaceKind),
+}
+
+impl HeldSurface {
+    /// `text` held for `source`, when it is a surface doc. A screen doc and a MIDI map are told
+    /// apart only by the source's suffix, which picks how one is drawn and nothing else.
+    fn parse(text: &str, source: &str) -> Option<Self> {
+        if let Ok(doc) = MixerSurface::parse(text) {
+            return Some(Self::Mixer(doc));
+        }
+        let kind = if source.ends_with(".midi.json") {
+            SurfaceKind::Midi
+        } else {
+            SurfaceKind::Screen
+        };
+        SurfaceDoc::parse(text)
+            .ok()
+            .map(|doc| Self::Controls(doc, kind))
+    }
+
+    fn text(&self) -> String {
+        match self {
+            Self::Mixer(doc) => doc.to_file_text(),
+            Self::Controls(doc, _) => doc.to_file_text(),
+        }
+    }
+
+    fn zoom(&self) -> String {
+        match self {
+            Self::Mixer(doc) => render_mixer_surface(doc),
+            Self::Controls(doc, kind) => render_surface(doc, *kind),
+        }
+    }
+
+    /// The hash and zoom of what `source` holds now, read as a doc of this one's kind; refused when
+    /// it does not read as one, since then there is no hash for `expect` to match.
+    fn now(&self, source: &str, resources: &dyn Resources) -> Result<(String, String), Refusal> {
+        let text = resources
+            .read_text(source)
+            .map_err(|e| Refusal::new(format!("could not read `{source}`: {e}")))?;
+        let unread = |e: &dyn core::fmt::Display| {
             Refusal::new(format!(
-                "`{}` changed while it was being restored; read it again and retry",
-                args.source
+                "`{source}` {e}, so there is no hash for `expect` to match"
             ))
-        }),
+        };
+        match self {
+            Self::Mixer(_) => MixerSurface::parse(&text)
+                .map(|doc| (mixer_surface_hash(&doc), render_mixer_surface(&doc)))
+                .map_err(|e| unread(&e)),
+            Self::Controls(_, kind) => SurfaceDoc::parse(&text)
+                .map(|doc| (surface_hash(&doc), render_surface(&doc, *kind)))
+                .map_err(|e| unread(&e)),
+        }
     }
 }
 
-/// The restore of a surface doc: no Instrument validation, because a surface doc is allowed to
-/// name controls its Instrument lacks, and refusing the way back to one would strand an undo.
+/// The restore of a surface doc whose guard has passed: no Instrument validation, because a surface
+/// doc is allowed to name controls its Instrument lacks, and refusing the way back to one would
+/// strand an undo.
 fn restore_surface(
     args: &RestoreInstrument,
-    held: &SurfaceDoc,
+    held: &HeldSurface,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
-    let kind = if args.source.ends_with(".midi.json") {
-        SurfaceKind::Midi
-    } else {
-        SurfaceKind::Screen
-    };
-    let current = resources
-        .read_text(&args.source)
-        .map_err(|e| Refusal::new(format!("could not read `{}`: {e}", args.source)))
-        .and_then(|text| {
-            SurfaceDoc::parse(&text).map_err(|e| {
-                Refusal::new(format!(
-                    "`{}` {e}, so there is no hash for `expect` to match",
-                    args.source
-                ))
-            })
-        })?;
-    let actual = surface_hash(&current);
-    if actual != args.expect {
-        let zoom = render_surface(&current, kind);
-        return Ok(expect_miss(actual, &args.expect, zoom));
-    }
     resources
-        .write_text(&args.source, &held.to_file_text())
+        .write_text(&args.source, &held.text())
         .map_err(|e| Refusal::new(format!("could not write `{}`: {e}", args.source)))?;
     let output = EditResult {
         report: Report {
@@ -328,7 +434,8 @@ fn restore_surface(
         written: true,
         hash: args.to.clone(),
         notes: Vec::new(),
-        zoom: render_surface(held, kind),
+        zoom: held.zoom(),
+        beside: Vec::new(),
     };
     let summary = edit_summary(&output);
     Ok(Answer { output, summary })
@@ -337,50 +444,6 @@ fn restore_surface(
 /// Whether `text` is a surface doc of any kind.
 pub(crate) fn is_surface_doc(text: &str) -> bool {
     MixerSurface::parse(text).is_ok() || SurfaceDoc::parse(text).is_ok()
-}
-
-/// [`restore_surface`] for a mixer surface: only the `expect` guard applies.
-fn restore_mixer_surface(
-    args: &RestoreInstrument,
-    held: &MixerSurface,
-    resources: &dyn Resources,
-) -> Result<Answer<EditResult>, Refusal> {
-    let current = resources
-        .read_text(&args.source)
-        .map_err(|e| Refusal::new(format!("could not read `{}`: {e}", args.source)))
-        .and_then(|text| {
-            MixerSurface::parse(&text).map_err(|e| {
-                Refusal::new(format!(
-                    "`{}` {e}, so there is no hash for `expect` to match",
-                    args.source
-                ))
-            })
-        })?;
-    let actual = mixer_surface_hash(&current);
-    if actual != args.expect {
-        return Ok(expect_miss(
-            actual,
-            &args.expect,
-            render_mixer_surface(&current),
-        ));
-    }
-    resources
-        .write_text(&args.source, &held.to_file_text())
-        .map_err(|e| Refusal::new(format!("could not write `{}`: {e}", args.source)))?;
-    let output = EditResult {
-        report: Report {
-            ok: true,
-            errors: Vec::new(),
-            warnings: Vec::new(),
-        },
-        pre_existing: Vec::new(),
-        written: true,
-        hash: args.to.clone(),
-        notes: Vec::new(),
-        zoom: render_mixer_surface(held),
-    };
-    let summary = edit_summary(&output);
-    Ok(Answer { output, summary })
 }
 
 #[cfg(test)]

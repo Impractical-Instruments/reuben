@@ -74,6 +74,20 @@ pub struct EditResult {
     /// changed pipe, the index after a removal, or a value edit's from -> to line. The agent's read
     /// of the result, in the same compact grammar it reads the rest of the document through.
     pub zoom: String,
+    // Each other document the edit wrote beside `hash`'s, with its hashes either side of the write:
+    // what a host's undo step must hold to put them all back with one restore. Left out of the
+    // advertised schema, since no agent verb takes it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub beside: Vec<WrittenBeside>,
+}
+
+/// One more document an edit wrote, named by its content hashes before and after the write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WrittenBeside {
+    pub source: String,
+    pub before: String,
+    pub after: String,
 }
 
 /// One port, flattened for agent grounding. Inputs and outputs share this shape;
@@ -641,6 +655,7 @@ impl EditResult {
             hash: r.hash,
             notes: r.notes,
             zoom: r.zoom,
+            beside: Vec::new(),
         }
     }
 }
