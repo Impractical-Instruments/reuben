@@ -238,6 +238,11 @@ pub trait EngineHost: Send + Sync {
     /// The installed Plan's probe slots, handed over once for the initial install and again after
     /// every successful swap. A host that keeps its chosen paths re-resolves them against these, so
     /// the choice carries across a swap.
+    ///
+    /// Called exactly once per committed install, the probes changed or not, after the installed
+    /// source and tree are the new install's, so a host may take the call as its install signal:
+    /// an install whose top document's content hash did not move (only a document it reaches
+    /// changed) is otherwise invisible to it.
     fn install_probes(&self, _probes: Arc<ProbeSlots>) {}
 
     /// Publish the render config for the just-installed engine with `logical` output channels and
