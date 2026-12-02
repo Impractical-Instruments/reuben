@@ -97,12 +97,13 @@ fn wired_watching(
     (state, FakeCallback::spawn(side, control_rx), base_hash)
 }
 
-/// A directory the host offers, holding the documents an open names. Removed on drop.
-struct Library(std::path::PathBuf);
+/// A directory the host offers, holding the documents an open names, inside a case directory
+/// that is removed on drop.
+struct Library(std::path::PathBuf, std::path::PathBuf);
 
 impl Drop for Library {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        let _ = std::fs::remove_dir_all(&self.1);
     }
 }
 
@@ -125,14 +126,25 @@ impl Library {
 /// [`wired`] with `doc` playing from a [`Library`] the host offers and the server's store reads,
 /// so a client can open what it writes there. `case` keeps concurrent tests apart.
 fn wired_library(doc: &str, case: &str) -> (ChannelState, FakeCallback, String, Library) {
+    wired_library_in(doc, case, "")
+}
+
+/// [`wired_library`] with the library at `sub` inside the case directory, so a test can lay
+/// directories beside it.
+fn wired_library_in(
+    doc: &str,
+    case: &str,
+    sub: &str,
+) -> (ChannelState, FakeCallback, String, Library) {
     use reuben_api::resources::Resources;
     use reuben_api::staged::Staged;
     use reuben_api::FsResolver;
 
     let dir = std::env::temp_dir().join(format!("reuben_wire_{case}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("case dir");
-    let library = Library(dir);
+    let root = dir.join(sub);
+    std::fs::create_dir_all(&root).expect("case dir");
+    let library = Library(root, dir);
     let top = library.0.join("base.json");
     std::fs::write(&top, doc).expect("seed what plays");
     let staged: Staged<Box<dyn Resources + Send + Sync>> =
@@ -437,6 +449,36 @@ fn open_over_the_wire_installs_via_the_mailbox_with_real_survivor_stats() {
         }
         other => panic!("expected Document, got {other:?}"),
     }
+
+    server.shutdown();
+    cb.stop();
+}
+
+#[test]
+fn new_mixer_writes_its_surface_into_a_surfaces_dir_beside_the_library() {
+    // The repo's own layout: `instruments/` is the library root and `surfaces/` sits beside it,
+    // outside every directory the host offers.
+    let (state, cb, _, library) = wired_library_in(BASE_DOC, "new_mixer_beside", "instruments");
+    let surfaces = library.1.join("surfaces");
+    std::fs::create_dir_all(&surfaces).expect("surfaces dir");
+    let server = ChannelServer::bind("127.0.0.1:0", state).expect("bind");
+    let client = TcpStream::connect(server.local_addr()).expect("connect");
+    let mut writer = client.try_clone().unwrap();
+    let mut reader = BufReader::new(client);
+
+    send(
+        &mut writer,
+        &Request::Call {
+            tool: "new_mixer".to_string(),
+            args: serde_json::json!({"source": library.name("desk.json")}),
+        },
+    );
+    match read_response(&mut reader) {
+        Response::Called { output, .. } => assert_eq!(output["written"], true, "{output}"),
+        other => panic!("expected a called answer, got {other:?}"),
+    }
+    assert!(library.0.join("desk.json").is_file());
+    assert!(surfaces.join("desk.mixer.json").is_file());
 
     server.shutdown();
     cb.stop();
