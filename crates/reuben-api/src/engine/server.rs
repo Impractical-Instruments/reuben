@@ -1134,9 +1134,16 @@ fn handle_list(state: &ChannelState, what: ListWhat) -> Response {
         Ok(source) => source.clone(),
         Err(poisoned) => return poisoned.into(),
     };
-    Response::Listed {
-        names: state.host.offered(what, open.as_deref()),
-    }
+    let names = state.host.offered(what, open.as_deref());
+    // Samples are not instruments: only an instrument name has a copy to shadow it.
+    let names = match what {
+        ListWhat::Instruments => copy_on_edit::with_origins(state, names)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect(),
+        ListWhat::Samples => names,
+    };
+    Response::Listed { names }
 }
 
 /// The documents an install read, or referenced and could not read.

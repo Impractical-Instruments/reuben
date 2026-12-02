@@ -60,6 +60,12 @@ struct Host {
 }
 
 impl EngineHost for Host {
+    fn offered(&self, what: reuben_api::engine::ListWhat, open: Option<&str>) -> Vec<String> {
+        match what {
+            reuben_api::engine::ListWhat::Instruments => self.library(open),
+            reuben_api::engine::ListWhat::Samples => Vec::new(),
+        }
+    }
     /// The JSON files directly in each library, the user's first.
     fn library(&self, _open: Option<&str>) -> Vec<String> {
         let mut names = Vec::new();
@@ -627,6 +633,37 @@ fn library_lists_shadowed_name_once() {
             ),
         ]
     );
+}
+
+#[test]
+fn list_names_a_shadowed_instrument_once_and_opens_the_copy() {
+    let dirs = Dirs::new("list");
+    write(&dirs.user().join("a.json"), A);
+    let s = Served::new(
+        vec![dirs.user(), dirs.builtin()],
+        Host {
+            builtin: Some(name(&dirs.builtin())),
+            user: Some(name(&dirs.user())),
+        },
+    );
+    let line = Request::List {
+        what: reuben_api::engine::ListWhat::Instruments,
+    }
+    .to_ndjson();
+    let Response::Listed { names } = dispatch(&s.state, &line) else {
+        panic!("expected a listing");
+    };
+    let copy = dirs.user().join("a.json");
+    let builtin = dirs.builtin().join("a.json");
+    let (copy, builtin) = (name(&copy), name(&builtin));
+    let a_named: Vec<&String> = names
+        .iter()
+        .filter(|n| **n == copy || **n == builtin)
+        .collect();
+    assert_eq!(a_named, [&copy], "{names:?}");
+
+    s.open(Path::new(a_named[0]));
+    assert_eq!(s.document().source.as_deref(), Some(copy.as_str()));
 }
 
 #[test]
