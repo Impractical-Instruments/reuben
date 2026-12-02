@@ -143,10 +143,10 @@ impl SlotChange {
     }
 
     /// The change that takes a slot list back from after this change to before it, as far as
-    /// [`relocate`] reads one: a removed channel comes back with nothing that played before the
-    /// undo at its addresses, so it moves nothing.
-    fn undone(&self) -> Option<Self> {
-        Some(match self.clone() {
+    /// [`relocate`] reads one. A removed channel's undo is itself: the channel comes back, and
+    /// nothing that played at its addresses before the undo is its.
+    fn undone(&self) -> Self {
+        match self.clone() {
             Self::Insert { channel, index } => Self::Remove { channel, index },
             Self::Remove { channel, index } => Self::Insert { channel, index },
             Self::Move { channel, from, to } => Self::Move {
@@ -154,9 +154,8 @@ impl SlotChange {
                 from: to,
                 to: from,
             },
-            replace @ Self::Replace { .. } => replace,
-            Self::RemoveChannel { .. } => return None,
-        })
+            same @ (Self::Replace { .. } | Self::RemoveChannel { .. }) => same,
+        }
     }
 
     /// Where slot `index` of the channel at `channel` is after this change, `None` when it is
@@ -190,11 +189,7 @@ impl SlotChange {
 
 /// The changes that undo `changes`, an edit's in order: each one undone, last first.
 pub fn undone(changes: &[SlotChange]) -> Vec<SlotChange> {
-    changes
-        .iter()
-        .rev()
-        .filter_map(SlotChange::undone)
-        .collect()
+    changes.iter().rev().map(SlotChange::undone).collect()
 }
 
 /// Where slot `index` of the channel at `channel` is after `changes`, applied in order, `None` when
@@ -548,9 +543,9 @@ mod tests {
             "the slot the changes inserted, then shifted up, is gone after the undo"
         );
         assert_eq!(
-            relocate(&back, "/gtr/s0/x").as_deref(),
-            Some("/gtr/s0/x"),
-            "a removed channel comes back moving nothing"
+            relocate(&back, "/gtr/s0/x"),
+            None,
+            "nothing at a removed channel's addresses before the undo is the channel's"
         );
     }
 

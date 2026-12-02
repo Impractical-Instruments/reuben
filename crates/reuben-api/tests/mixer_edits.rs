@@ -1424,7 +1424,7 @@ fn undoing_a_slot_removal_carries_the_live_values_of_the_later_ones_back_up() {
     let done = s.edit(
         &dir,
         "remove_instrument_channel_slot",
-        json!({"channel": "/c1", "index": 0}),
+        json!({"channel": "/c1", "index": 0, "expect": before}),
     );
     assert_heard(&mut s, 550.0, "C shifted down, with its live value");
     let undone = s.call("restore_instrument", undo_args(&dir, &before, &done));
@@ -1476,6 +1476,68 @@ fn a_slot_move_in_a_mixer_played_through_a_subpatch_carries_the_live_values() {
         &mut s,
         550.0,
         "the undo puts C back last under `/sub`, with its live value",
+    );
+    let redone = s.call("restore_instrument", redo_args(&dir, &before, &done));
+    assert_eq!(redone["written"], true, "{redone}");
+    assert_heard(
+        &mut s,
+        330.0,
+        "the redo moves A last under `/sub` again, with its live value",
+    );
+}
+
+#[test]
+fn a_slot_move_in_a_mixer_played_as_a_channel_slot_carries_the_live_values() {
+    let dir = Dir::new("live_in_slot");
+    let mut s = three_live_slots(&dir);
+    let top = name(&dir.0.join("top.json"));
+    let edit_top = |s: &mut Served, tool: &str, mut args: Value| {
+        args["source"] = json!(top);
+        let output = s.call(tool, args.clone());
+        assert_eq!(output["written"], true, "{tool} {args}: {output}");
+    };
+    let made = s.call("new_mixer", json!({"source": top}));
+    assert_eq!(made["written"], true, "{made}");
+    s.open_named(top.clone());
+    edit_top(
+        &mut s,
+        "add_instrument_resource",
+        json!({"id": "mix", "resource_source": "mix.json"}),
+    );
+    edit_top(&mut s, "add_mixer_channel", json!({"address": "/c1"}));
+    edit_top(
+        &mut s,
+        "set_instrument_channel_slot",
+        json!({"channel": "/c1", "index": 0, "patch": "mix", "mode": "insert"}),
+    );
+    for (index, hz) in [330.0, 440.0, 550.0].into_iter().enumerate() {
+        send_freq_under(&mut s, "/c1/s0", index, hz);
+    }
+    assert_heard(&mut s, 550.0, "C plays last");
+    let before = s.mixer_view(&dir)["hash"].clone();
+    let done = s.edit(
+        &dir,
+        "move_instrument_channel_slot",
+        json!({"channel": "/c1", "from": 0, "to": 2}),
+    );
+    assert_heard(
+        &mut s,
+        330.0,
+        "A moved last under `/c1/s0`, with its live value",
+    );
+    let undone = s.call("restore_instrument", undo_args(&dir, &before, &done));
+    assert_eq!(undone["written"], true, "{undone}");
+    assert_heard(
+        &mut s,
+        550.0,
+        "the undo puts C back last under `/c1/s0`, with its live value",
+    );
+    let redone = s.call("restore_instrument", redo_args(&dir, &before, &done));
+    assert_eq!(redone["written"], true, "{redone}");
+    assert_heard(
+        &mut s,
+        330.0,
+        "the redo moves A last under `/c1/s0` again, with its live value",
     );
 }
 

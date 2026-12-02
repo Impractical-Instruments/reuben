@@ -239,11 +239,18 @@ fn run_answer(
         return Response::Refused { message };
     }
     // A slot edit's changes are kept with the states on either side of it, so a restore between
-    // them moves live values as the edit did. The state before is read before the verb stages.
+    // them moves live values as the edit did. The state before is the one the edit's `expect`
+    // guards, or else is read before the verb stages.
     let slot_edit_from = (tool != "restore_instrument" && !slot_changes.is_empty())
         .then(|| args.get("source").and_then(Value::as_str))
         .flatten()
-        .and_then(|source| Some((source.to_string(), state.store.hash_now(source)?)));
+        .and_then(|source| {
+            let expect = args.get("expect").and_then(Value::as_str);
+            let before = expect
+                .map(str::to_string)
+                .or_else(|| state.store.hash_now(source))?;
+            Some((source.to_string(), before))
+        });
     let staged = state.store.inner();
     // The first name a verb takes is the document whose references a load resolves.
     let documents: Vec<String> = authoring::named_sources(tool, &args)
