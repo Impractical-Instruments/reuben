@@ -88,8 +88,9 @@ pub struct RenderScratch {
     out_scratch: Vec<Vec<AudioSample>>,
     /// Per-block message routing, one entry per node. Reused; inner Vecs cleared per block.
     routes: Vec<NodeRoute>,
-    /// Block-lifetime pool of operator-emitted Messages. Routed events borrow
-    /// from it, so it is grown once and only cleared (never freed) per block.
+    /// Block-lifetime pool of operator-emitted Messages. Routed events index into it and an
+    /// [`Io`]'s event reads borrow it, so it is grown once and only cleared (never freed) per
+    /// block.
     emitted: Vec<Emit>,
     /// One node's emissions for the current node, drained into `emitted` after it runs.
     emit_scratch: Vec<Emit>,
@@ -810,6 +811,7 @@ impl TestStreams {
         t
     }
 
+    /// The events, borrowed for [`Io::with_streams`](crate::operator::Io::with_streams).
     pub(crate) fn streams(&self) -> Streams<'_> {
         Streams {
             events: &self.events,
@@ -1379,16 +1381,20 @@ mod tests {
     use crate::AudioConfig;
 
     /// The per-node scratch is reserved to the Plan's widest node at build and keeps that
-    /// capacity across blocks: rendering fills it in place rather than growing it.
+    /// capacity across blocks, events routed included: rendering fills it in place rather than
+    /// growing it.
     #[test]
     fn render_scratch_keeps_its_reserved_capacity() {
         use crate::graph::Graph;
         use crate::operators::{Mix, Pan};
+        use crate::vocab::pitch::{Note, Pitch};
+        use probe::echo::EventEcho;
 
         let mut g = Graph::new();
         let mix = g.add("/mix", Mix::<16>);
         let pan = g.add("/pan", Pan);
         g.connect(mix, 0usize, pan, 0usize);
+        g.add("/echo", EventEcho);
         let cfg = AudioConfig::new(48_000.0, 64);
         let mut plan = Plan::instantiate(g, cfg).expect("instantiate");
         let widest_in = plan.nodes().iter().map(|n| n.descriptor.inputs.len()).max();
@@ -1405,10 +1411,18 @@ mod tests {
         };
         assert_eq!(capacities(&r.scratch), (33, 2, EMIT_POOL_CAP));
         let mut out = vec![0.0; cfg.block_size];
-        r.render_block(&mut plan, &[], &mut out);
-        assert_eq!(capacities(&r.scratch), (33, 2, EMIT_POOL_CAP));
-        r.render_block(&mut plan, &[], &mut out);
-        assert_eq!(capacities(&r.scratch), (33, 2, EMIT_POOL_CAP));
+        let notes: Vec<Message> = (0..4)
+            .map(|f| {
+                let note = Note::new(Pitch::Absolute(60.0), 1.0);
+                Message::new("/echo/a", Arg::Note(note), f * 8)
+            })
+            .collect();
+        for _ in 0..2 {
+            r.render_block(&mut plan, &notes, &mut out);
+            // The echo re-emits each note it read, so every one went through `seg_events`.
+            assert_eq!(r.scratch.emitted.len(), notes.len());
+            assert_eq!(capacities(&r.scratch), (33, 2, EMIT_POOL_CAP));
+        }
     }
 
     /// An `i32` value port quantizes a runtime message — round to nearest, then clamp
