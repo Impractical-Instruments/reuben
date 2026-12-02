@@ -267,9 +267,19 @@ fn run_answer(
             message: String::new(),
         };
     }
+    // A create may give its new instrument a surface doc. The store places that doc, possibly
+    // outside every offered directory, and the instrument is not open yet, so `OpenSurfaces`
+    // cannot vouch for it; the instrument itself passed `unoffered_name` above.
+    let created_surfaces: Vec<String> = match (&kind, named.first()) {
+        (CallKind::Create { .. }, Some((_, target))) => (SurfaceKind::ALL.into_iter())
+            .filter_map(|surface| state.store.surface_source(target, surface))
+            .collect(),
+        _ => Vec::new(),
+    };
     // Every document the verb staged, not only those its arguments name: an edit may also write
     // one it reached through a resource row, which `unoffered_name` above never saw.
     let writes: Vec<(String, String)> = (staged.pending().into_iter())
+        .filter(|key| !created_surfaces.contains(key))
         .map(|key| (key.clone(), key))
         .collect();
     match unoffered_name(state, &writes, open.as_ref().filter(|_| reaches_surfaces)) {
@@ -1222,6 +1232,18 @@ mod tests {
             Response::Refused { .. }
         ));
         assert_eq!(s.files.get("fresh.json"), None);
+    }
+
+    #[test]
+    fn a_new_mixer_writes_its_surface_where_the_store_keeps_surfaces_outside_the_offer() {
+        let s = serving_with(Host {
+            only: Some("lib/"),
+            ..Host::default()
+        });
+        let (output, _) = call(&s, "new_mixer", json!({"source": "lib/desk.json"}));
+        assert_eq!(output["written"], true, "{output}");
+        assert!(s.files.get("lib/desk.json").is_some());
+        assert!(s.files.get("surfaces/lib/desk.mixer.json").is_some());
     }
 
     #[test]

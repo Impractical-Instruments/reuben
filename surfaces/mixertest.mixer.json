@@ -1,0 +1,14 @@
+{
+  "template": "mixer",
+  "surface_version": 1,
+  "instrument": "mixertest",
+  "order": [
+    "/balls"
+  ],
+  "channels": {
+    "/balls": {
+      "colour": "#d04a3c"
+    }
+  },
+  "advanced": false
+}
