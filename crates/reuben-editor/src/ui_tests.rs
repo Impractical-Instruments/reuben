@@ -637,7 +637,7 @@ fn the_help_menu_holds_the_repo_link() {
     assert!(opened);
 }
 
-/// Step frames until `done` holds of the harness, failing after five seconds.
+/// [`step_until`], for a `done` that looks at what the harness draws.
 fn wait_for(
     harness: &mut Harness<'_, Editor>,
     what: &str,
@@ -805,18 +805,100 @@ fn file_open_recent_reopens_the_last_instrument() {
 }
 
 #[test]
-fn file_open_file_is_offered_to_an_embedded_engine_and_greyed_when_attached() {
+fn file_open_file_is_offered_only_while_the_editors_own_engine_runs() {
     let scratch = Scratch::new("ui_file_open_file");
     let config = TempConfig::new();
     let top = instrument(&scratch);
-    let mut embedded = harness(editor(&top, &config));
-    open_menu(&mut embedded, "File");
-    assert!(!greyed(&embedded, "Open File…"));
-    embedded.state_mut().engine.shutdown();
+    let mut harness = harness(editor(&top, &config));
+    open_menu(&mut harness, "File");
+    assert!(!greyed(&harness, "Open File…"));
 
-    let mut attached = harness(attached("127.0.0.1:1".to_string(), &config, None));
-    open_menu(&mut attached, "File");
-    assert!(greyed(&attached, "Open File…"));
+    // The engine is read afresh each frame: swapped, the same menu follows it.
+    harness.state_mut().engine.shutdown();
+    harness.state_mut().engine = Engine::not_started("io-map does-not-exist.json: no such file");
+    harness.run_steps(2);
+    assert!(greyed(&harness, "Open File…"));
+
+    harness.state_mut().engine = attached("127.0.0.1:1".to_string(), &config, None).engine;
+    harness.run_steps(2);
+    assert!(greyed(&harness, "Open File…"));
+}
+
+#[test]
+fn an_open_the_server_refuses_is_said_in_the_strip() {
+    let scratch = Scratch::new("ui_file_open_refused");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = emptied(&top, &config);
+    // The recent list still holds it, but the server no longer offers it.
+    std::fs::remove_file(&top).expect("remove the instrument");
+
+    open_menu(&mut harness, "File");
+    wait_for(&mut harness, "offered the recent list", |h| {
+        !greyed(h, "Open Recent")
+    });
+    harness.get_by_label_contains("Open Recent").click();
+    harness.run_steps(3);
+    harness.get_by_label("ui").click();
+    harness.run_steps(4);
+
+    harness.get_by_label_contains("was not opened");
+    assert!(harness.state().session.is_none());
+    harness.get_by_label(EMPTY_WINDOW);
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn the_edit_shortcuts_do_not_reach_the_instrument_under_a_file_dialog() {
+    use reuben_agent_tools::names;
+    use reuben_api::authoring::SetInstrumentDescription;
+
+    let scratch = Scratch::new("ui_file_dialog_shortcuts");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    {
+        let editor = harness.state_mut();
+        let session = editor.session.as_mut().expect("a session");
+        let engine = &editor.engine;
+        let source = top.display().to_string();
+        let edited = crate::edit::write(session, &|| engine.channel(), &source, |expect| {
+            crate::edit::Verb::of(
+                names::SET_INSTRUMENT_DESCRIPTION,
+                &SetInstrumentDescription {
+                    source: source.clone(),
+                    description: Some("edited".to_string()),
+                    expect,
+                },
+            )
+        })
+        .expect("the verb ran");
+        assert!(edited.written, "{:?}", edited.report);
+    }
+    let edited = std::fs::read(&top).expect("read");
+    harness.run_steps(3);
+
+    open_menu(&mut harness, "File");
+    harness.get_by_label("Open…").click();
+    harness.run_steps(3);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    harness.run_steps(4);
+    assert_eq!(
+        std::fs::read(&top).expect("read"),
+        edited,
+        "undone under the dialog"
+    );
+    assert!(harness.query_by_label("Appearance").is_none());
+
+    // The same key, with the dialog gone, does undo.
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(3);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    wait_for(&mut harness, "undone", |_| {
+        std::fs::read(&top).is_ok_and(|now| now != edited)
+    });
+    harness.state_mut().engine.shutdown();
 }
 
 #[test]
@@ -1007,12 +1089,7 @@ fn installed_level(played: &reuben_native::engine::RunningEngine) -> serde_json:
 /// Step the harness until `done`, sleeping between steps so the link's thread and the session's
 /// Swap get to run.
 fn step_until(harness: &mut Harness<'_, Editor>, what: &str, done: impl Fn(&Editor) -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !done(harness.state()) {
-        assert!(std::time::Instant::now() < deadline, "never {what}");
-        harness.run_steps(1);
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    wait_for(harness, what, |harness| done(harness.state()));
 }
 
 #[test]
@@ -2673,13 +2750,12 @@ fn assert_empty_window(harness: &Harness<'_, Editor>) {
 fn with_no_instrument_the_window_is_empty_but_for_its_one_line() {
     let config = TempConfig::new();
     // Nothing listens there: no engine, no session, and the controls panel never loaded.
-    let harness = harness(attached("127.0.0.1:1".to_string(), &config, None));
+    let mut harness = harness(attached("127.0.0.1:1".to_string(), &config, None));
     assert_empty_window(&harness);
-    // The top bar's engine-link row stays.
-    assert!(harness
-        .query_all_by_label_contains("engine on 127.0.0.1:1")
-        .next()
-        .is_some());
+    // Nothing but the line is drawn in the central area: where the engine is lives on its indicator.
+    assert!(harness.query_by_label_contains("engine on").is_none());
+    hover_indicator(&mut harness, "Engine");
+    harness.get_by_label_contains("127.0.0.1:1");
 }
 
 #[test]
@@ -2700,14 +2776,20 @@ fn closing_an_open_instrument_empties_the_whole_window() {
 }
 
 #[test]
-fn an_engine_that_failed_to_start_shows_its_error_in_the_empty_window() {
+fn an_engine_that_failed_to_start_says_why_on_its_indicator_not_in_the_empty_window() {
     let scratch = Scratch::new("ui_takeover_engine_error");
     let config = TempConfig::new();
     let top = instrument(&scratch);
     let mut editor = editor(&top, &config);
     editor.engine = Engine::not_started("io-map does-not-exist.json: no such file");
     editor.session = None;
-    let harness = harness(editor);
+    let mut harness = harness(editor);
+    assert!(harness
+        .query_by_label_contains("does-not-exist.json")
+        .is_none());
+    harness.get_by_label(EMPTY_WINDOW);
+
+    hover_indicator(&mut harness, "Engine");
     harness.get_by_label_contains("does-not-exist.json: no such file");
 }
 
@@ -4912,11 +4994,11 @@ fn gap_under_menu(harness: &Harness<'_, Editor>) -> f32 {
 }
 
 #[test]
-fn the_menu_row_is_one_row_tall_and_nothing_sits_between_it_and_the_canvas_without_a_strip() {
+fn the_menu_row_is_one_row_tall_and_is_the_only_top_panel() {
     let scratch = Scratch::new("ui_menu_row_height");
     let config = TempConfig::new();
     let top = instrument(&scratch);
-    let harness = harness(editor(&top, &config));
+    let mut harness = harness(editor(&top, &config));
 
     let file = harness.get_by_label("File").rect();
     let osc = harness.get_by_label("OSC").rect();
@@ -4927,13 +5009,17 @@ fn the_menu_row_is_one_row_tall_and_nothing_sits_between_it_and_the_canvas_witho
         osc.height(),
         file.height()
     );
-    // Between the menu row and the canvas: the menu panel's margin and the canvas head's own, and
-    // no row.
-    let gap = gap_under_menu(&harness);
+    // The empty window's line and the canvas both sit directly under the menu row's panel and the
+    // central panel's margin, so they start at the same height; a panel between the menu and the
+    // canvas that shows only with an instrument open would push the canvas below the line.
+    let in_session = gap_under_menu(&harness);
+    file_close(&mut harness);
+    let empty = harness.get_by_label(EMPTY_WINDOW).rect().top() - file.bottom();
     assert!(
-        gap < 2.0 * file.height(),
-        "{gap} between the menu row and the canvas"
+        (in_session - empty).abs() < 2.0,
+        "the canvas starts {in_session} under the menu row, the empty window's line {empty}"
     );
+    harness.state_mut().engine.shutdown();
 }
 
 #[test]

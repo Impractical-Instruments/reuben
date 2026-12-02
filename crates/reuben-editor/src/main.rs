@@ -60,7 +60,7 @@ use crate::audio::AudioSettings;
 use crate::canvas::Canvas;
 use crate::config::ConfigDir;
 use crate::controls::{Controls, Learning, MidiAsk, MidiTags};
-use crate::engine::{Engine, Level};
+use crate::engine::Engine;
 use crate::file::{Choice, Files};
 use crate::follow::Follow;
 use crate::held_swap::HeldSwaps;
@@ -844,18 +844,6 @@ fn learning(learn: &MidiLearn) -> Option<Learning<'_>> {
     Some(Learning { bind, text, armed })
 }
 
-/// Draw the engine's report lines, each in the color of its level.
-fn report_lines(ui: &mut egui::Ui, engine: &Engine) {
-    for line in engine.report() {
-        let color = match line.level {
-            Level::Info => ui.visuals().text_color(),
-            Level::Warning => ui.visuals().warn_fg_color,
-            Level::Error => ui.visuals().error_fg_color,
-        };
-        ui.colored_label(color, line.to_string());
-    }
-}
-
 /// How many names "Copy to editable graph" tries for the copy before it gives up.
 const COPY_NAMES: usize = 20;
 
@@ -924,7 +912,7 @@ impl eframe::App for Editor {
         let empty = self.session.is_none();
         let readings = indicators::read(&self.engine, self.session.as_ref().map(Session::status));
         // Read from the engine each frame: it is replaced when it restarts or is reached anew.
-        let embedded = self.engine.link().is_none();
+        let embedded = self.engine.is_running() && self.engine.link().is_none();
         let menu = menu::show(ui, self.session.as_ref(), &mut self.files, embedded, |ui| {
             indicators::show(ui, &readings)
         });
@@ -936,11 +924,11 @@ impl eframe::App for Editor {
         if let (Some(why), false) = (self.close_refused.clone(), empty) {
             let refused = &mut self.close_refused;
             strip.row(move |ui| {
-                ui.horizontal(|ui| {
-                    ui.colored_label(warn, why);
+                ui.horizontal_wrapped(|ui| {
                     if ui.button("Dismiss").clicked() {
                         *refused = None;
                     }
+                    ui.colored_label(warn, why);
                 });
             });
         }
@@ -957,6 +945,8 @@ impl eframe::App for Editor {
         if let Some(dialog) = menu.dialog {
             self.files.ask(dialog);
         }
+        // A dialog over the window owns the keyboard: the shortcuts must not reach what is under it.
+        let modal = self.files.dialog_open();
         let mut chosen = menu.recent;
         if menu.open_file {
             let dir = self.files.first_dir();
@@ -971,7 +961,7 @@ impl eframe::App for Editor {
             }
             None => {}
         }
-        if menu.settings || settings::shortcut(ui.ctx()) {
+        if menu.settings || (!modal && settings::shortcut(ui.ctx())) {
             self.settings.show_window();
         }
         self.settings.show(
@@ -995,7 +985,12 @@ impl eframe::App for Editor {
             .poll(Instant::now(), self.engine.channel(), probes);
         self.learn_frame(ui.ctx(), empty);
         if let (Some(session), false) = (&mut self.session, empty) {
-            let asked = session::shortcut(ui.ctx()).or(menu.step);
+            let shortcut = if modal {
+                None
+            } else {
+                session::shortcut(ui.ctx())
+            };
+            let asked = shortcut.or(menu.step);
             if let Some(direction) = asked {
                 edit::restore(session, &|| self.engine.channel(), direction);
                 // The reload it made is taken in by the next frame's poll.
@@ -1031,7 +1026,6 @@ impl eframe::App for Editor {
         // frame paints the theme's fill instead.
         let gestures = egui::Frame::central_panel(ui.style()).show(ui, |ui| {
             if empty {
-                report_lines(ui, &self.engine);
                 ui.weak(EMPTY_WINDOW);
                 return Vec::new();
             }
@@ -1123,6 +1117,7 @@ mod tests {
     use super::*;
     use crate::audio::tests::two_devices;
     use crate::config::test_support::TempConfig;
+    use crate::engine::Level;
 
     /// The config `main` starts its engine with for `args`, or the engine it reports instead.
     fn started(args: &[&str], swap_hold: Option<SwapHold>) -> (Option<EngineConfig>, Engine) {

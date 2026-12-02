@@ -105,7 +105,7 @@ mod tests {
     }
 
     #[test]
-    fn the_start_screen_lists_the_servers_library() {
+    fn the_open_dialog_lists_the_servers_library() {
         within(HANG_SECS, || {
             let scratch = Scratch::new("library_server");
             let lib = scratch.library();

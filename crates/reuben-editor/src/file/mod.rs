@@ -42,7 +42,7 @@ pub const RESTARTED: &str = "Undo history cleared: the engine restarted.";
 
 /// Have `engine`'s server open the instrument it names `name`, unloading whatever played, and open
 /// a session on its tree. A document that does not load still opens, playing nothing until it
-/// does. `Err` says, why nothing was opened: no engine runs, the server
+/// does. `Err` says why nothing was opened: no engine runs, the server
 /// does not offer `name`, or it held or refused the open.
 ///
 /// `wake` is called from another thread whenever the session has news off the UI thread.
@@ -82,7 +82,7 @@ pub fn open(
 }
 
 /// Have `engine`'s server close `name`, the instrument it has open, so it plays nothing and the
-/// engine keeps running. `Err` says, why it was not closed: no engine runs,
+/// engine keeps running. `Err` says why it was not closed: no engine runs,
 /// or the server could not install the silence.
 pub fn close(name: &str, engine: &Engine) -> Result<(), String> {
     let Some(channel) = engine.channel() else {
@@ -109,7 +109,7 @@ fn is_open(channel: &Channel, name: &str) -> bool {
     (channel.get_document()).is_ok_and(|document| document.source.as_deref() == Some(name))
 }
 
-/// The second half of "Open file…", once the dialog has answered `path`: offer its directory to
+/// The second half of "Open File…", once the dialog has answered `path`: offer its directory to
 /// `engine`'s server, and return the name to [`open`] it by.
 pub fn offer_file(path: &Path, engine: &mut Engine) -> String {
     let name = name_of(path);
@@ -292,6 +292,12 @@ impl Files {
     pub fn ask(&mut self, dialog: Dialog) {
         self.dialog = Some(dialog);
         self.filter.clear();
+        self.new_name.clear();
+    }
+
+    /// Whether a dialog is showing over the window.
+    pub fn dialog_open(&self) -> bool {
+        self.dialog.is_some()
     }
 
     /// Add what this has to say to `strip`: why the last open was refused, and a recent list that
@@ -419,6 +425,7 @@ impl Files {
         });
         if modal.should_close() || close || chosen.is_some() || self.dialog != Some(dialog) {
             self.dialog = None;
+            self.new_name.clear();
         }
         chosen
     }
@@ -607,7 +614,7 @@ mod tests {
     #[test]
     fn opening_by_name_plays_it() {
         within(HANG_SECS, || {
-            let scratch = Scratch::new("start_by_name");
+            let scratch = Scratch::new("file_by_name");
             let lib = scratch.library();
             let mut engine = launched(&lib);
             assert_eq!(playing(&engine), (None, String::new()));
@@ -627,7 +634,7 @@ mod tests {
     #[test]
     fn a_name_the_server_does_not_offer_is_refused() {
         within(HANG_SECS, || {
-            let scratch = Scratch::new("start_not_offered");
+            let scratch = Scratch::new("file_not_offered");
             let lib = scratch.library();
             let elsewhere = scratch.path("elsewhere");
             std::fs::create_dir_all(&elsewhere).unwrap();
@@ -662,7 +669,7 @@ mod tests {
     #[test]
     fn opening_with_an_engine_running_swaps_the_new_instrument_in() {
         within(HANG_SECS, || {
-            let scratch = Scratch::new("start_second");
+            let scratch = Scratch::new("file_second");
             let lib = scratch.library();
             let mut engine = launched(&lib);
             let first = lib.join("default.json");
@@ -711,7 +718,7 @@ mod tests {
     #[test]
     fn opening_an_instrument_that_reads_input_restarts_an_engine_with_no_input_stream() {
         within(HANG_SECS, || {
-            let scratch = Scratch::new("start_input");
+            let scratch = Scratch::new("file_input");
             let lib = scratch.library();
             let mut engine = launched(&lib);
             let _first = opened(&lib.join("default.json"), &engine);
@@ -739,7 +746,7 @@ mod tests {
     #[test]
     fn an_external_write_that_adds_an_input_pipe_restarts_the_engine_on_it() {
         within(HANG_SECS, || {
-            let scratch = Scratch::new("start_input_reload");
+            let scratch = Scratch::new("file_input_reload");
             let lib = scratch.library();
             let mut engine = launched(&lib);
             let path = lib.join("default.json");
@@ -771,7 +778,7 @@ mod tests {
     #[test]
     fn opening_an_instrument_with_no_input_restarts_an_engine_whose_input_stream_runs() {
         within(HANG_SECS, || {
-            let scratch = Scratch::new("start_input_reverse");
+            let scratch = Scratch::new("file_input_reverse");
             let lib = scratch.library();
             let mut engine = launched(&lib);
             let mic = lib.join("mic-space.json");
@@ -817,7 +824,7 @@ mod tests {
     #[test]
     fn a_refused_input_restart_is_not_retried_every_frame_but_is_once_the_files_change() {
         within(HANG_SECS, || {
-            let (_scratch, mic, mut session, mut engine) = mic_swapped_in("start_refit_refused");
+            let (_scratch, mic, mut session, mut engine) = mic_swapped_in("file_refit_refused");
             let text = std::fs::read_to_string(&mic).unwrap();
 
             std::fs::write(&mic, BROKEN).unwrap();
@@ -848,7 +855,7 @@ mod tests {
     #[test]
     fn a_refused_input_restart_is_retried_when_another_document_is_installed() {
         within(HANG_SECS, || {
-            let (_scratch, mic, mut session, mut engine) = mic_swapped_in("start_refit_new_hash");
+            let (_scratch, mic, mut session, mut engine) = mic_swapped_in("file_refit_new_hash");
             let text = std::fs::read_to_string(&mic).unwrap();
             std::fs::write(&mic, BROKEN).unwrap();
             follow(&mut session, &mut engine, false, |_| panic!("not loadable"));
@@ -886,7 +893,7 @@ mod tests {
     #[test]
     fn a_failed_input_restart_leaves_the_session_saying_nothing_plays() {
         within(HANG_SECS, || {
-            let (_scratch, _mic, mut session, mut engine) = mic_swapped_in("start_refit_failed");
+            let (_scratch, _mic, mut session, mut engine) = mic_swapped_in("file_refit_failed");
             // A engine address off loopback is refused before anything starts.
             follow(&mut session, &mut engine, false, |mut config| {
                 config.osc_in = Some("127.0.0.1:0".to_string());
@@ -901,7 +908,7 @@ mod tests {
     #[test]
     fn the_engine_follows_what_a_sidecar_opened_not_the_file_the_session_had_open() {
         within(HANG_SECS, || {
-            let scratch = Scratch::new("start_sidecar_open");
+            let scratch = Scratch::new("file_sidecar_open");
             let lib = scratch.library();
             let mut engine = launched(&lib);
             let mut session = opened(&lib.join("default.json"), &engine);
@@ -945,7 +952,7 @@ mod tests {
     #[test]
     fn an_undo_after_opening_another_instrument_does_not_touch_the_first() {
         within(HANG_SECS, || {
-            let scratch = Scratch::new("start_undo");
+            let scratch = Scratch::new("file_undo");
             let lib = scratch.library();
             let mut engine = launched(&lib);
             let first = lib.join("default.json");
@@ -973,7 +980,7 @@ mod tests {
     #[test]
     fn a_restart_clears_undo_and_says_so() {
         within(HANG_SECS, || {
-            let scratch = Scratch::new("start_restart_undo");
+            let scratch = Scratch::new("file_restart_undo");
             let lib = scratch.library();
             let elsewhere = scratch.path("elsewhere");
             std::fs::create_dir_all(&elsewhere).unwrap();
@@ -1005,7 +1012,7 @@ mod tests {
     #[test]
     fn a_restart_with_a_document_that_does_not_load_open_opens_it_again() {
         within(HANG_SECS, || {
-            let scratch = Scratch::new("start_restart_broken");
+            let scratch = Scratch::new("file_restart_broken");
             let lib = scratch.library();
             let broken = lib.join("broken.json");
             std::fs::write(&broken, BROKEN).unwrap();
@@ -1023,7 +1030,7 @@ mod tests {
     #[test]
     fn an_engine_started_without_its_device_survives_an_input_refit() {
         within(HANG_SECS, || {
-            let scratch = Scratch::new("start_refit_no_device");
+            let scratch = Scratch::new("file_refit_no_device");
             let lib = scratch.library();
             let no_device = |_: EngineConfig| -> Result<RunningEngine, StartError> {
                 Err(StartError::Audio(
@@ -1065,7 +1072,7 @@ mod tests {
     #[test]
     fn a_new_instrument_is_created_in_an_offered_dir_and_opened() {
         within(HANG_SECS, || {
-            let scratch = Scratch::new("start_new");
+            let scratch = Scratch::new("file_new");
             let lib = scratch.library();
             // A cold start: nothing is open.
             let mut engine = launched(&lib);
@@ -1086,7 +1093,7 @@ mod tests {
     #[test]
     fn creating_over_an_existing_document_is_refused_and_leaves_it() {
         within(HANG_SECS, || {
-            let scratch = Scratch::new("start_new_exists");
+            let scratch = Scratch::new("file_new_exists");
             let lib = scratch.library();
             let mut engine = launched(&lib);
             let path = lib.join("default.json");
@@ -1099,7 +1106,7 @@ mod tests {
 
     #[test]
     fn creating_with_no_engine_running_is_refused_and_writes_nothing() {
-        let scratch = Scratch::new("start_new_no_engine");
+        let scratch = Scratch::new("file_new_no_engine");
         let path = scratch.path("my-synth.json");
         assert!(create(&name(&path), "my-synth", &|| None).is_err());
         assert!(!path.exists());
@@ -1109,7 +1116,7 @@ mod tests {
     fn a_recent_file_reopens_into_the_engine() {
         within(HANG_SECS, || {
             let temp = TempConfig::new();
-            let scratch = Scratch::new("start_recent");
+            let scratch = Scratch::new("file_recent");
             let lib = scratch.library();
             let mut files = Files::new(temp.dir());
             files.opened(&name(&lib.join("default.json")));
@@ -1127,7 +1134,7 @@ mod tests {
     #[test]
     fn an_instrument_that_does_not_load_opens_silent_and_plays_once_fixed() {
         within(HANG_SECS, || {
-            let scratch = Scratch::new("start_unloadable");
+            let scratch = Scratch::new("file_unloadable");
             let lib = scratch.library();
             let path = lib.join("broken.json");
             std::fs::write(&path, BROKEN).unwrap();
@@ -1156,7 +1163,7 @@ mod tests {
     #[test]
     fn open_file_offers_its_directory_then_opens_it() {
         within(HANG_SECS, || {
-            let scratch = Scratch::new("start_open_file");
+            let scratch = Scratch::new("file_open_file");
             let lib = scratch.library();
             let elsewhere = scratch.path("elsewhere");
             std::fs::create_dir_all(&elsewhere).unwrap();
@@ -1181,7 +1188,7 @@ mod tests {
     #[test]
     fn a_dot_dot_path_is_named_as_the_library_and_the_server_name_it() {
         within(HANG_SECS, || {
-            let scratch = Scratch::new("start_dot_dot");
+            let scratch = Scratch::new("file_dot_dot");
             let lib = scratch.library();
             let mut engine = launched(&lib);
             let path = lib.join("voices").join("..").join("groovebox.json");
@@ -1204,7 +1211,7 @@ mod tests {
     fn a_failed_fetch_is_asked_again_once_an_engine_answers() {
         within(HANG_SECS, || {
             let temp = TempConfig::new();
-            let scratch = Scratch::new("start_refetch");
+            let scratch = Scratch::new("file_refetch");
             let lib = scratch.library();
             let ctx = egui::Context::default();
             let mut files = Files::new(temp.dir());
@@ -1241,7 +1248,7 @@ mod tests {
     #[test]
     fn the_instrument_root_reaches_both_the_files_and_the_engine() {
         within(HANG_SECS, || {
-            let scratch = Scratch::new("start_root");
+            let scratch = Scratch::new("file_root");
             let lib = scratch.library();
             // Its voice is found only under the library root, not beside it.
             let elsewhere = scratch.path("elsewhere");
@@ -1268,7 +1275,7 @@ mod tests {
     #[test]
     fn a_second_instrument_that_does_not_load_is_opened_with_nothing_playing() {
         within(HANG_SECS, || {
-            let scratch = Scratch::new("start_second_broken");
+            let scratch = Scratch::new("file_second_broken");
             let lib = scratch.library();
             let mut engine = launched(&lib);
             let _first = opened(&lib.join("default.json"), &engine);
