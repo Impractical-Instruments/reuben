@@ -714,9 +714,9 @@ impl Editor {
     }
 
     /// Write the edit the controls panel asked for to the open instrument's surface doc, and say
-    /// why it was not written. Edit mode says it beside the control too while `beside`; a write
+    /// why it was not written. Edit mode says it at the control too while `at_control`; a write
     /// asked from elsewhere says it where it was asked.
-    fn surface_edit(&mut self, ctx: &egui::Context, beside: bool) -> Option<String> {
+    fn surface_edit(&mut self, ctx: &egui::Context, at_control: bool) -> Option<String> {
         let (Some(write), Some(session)) = (self.controls.take_asked(), &mut self.session) else {
             return None;
         };
@@ -764,7 +764,7 @@ impl Editor {
                 }
             }
         };
-        let said = why.clone().filter(|_| beside);
+        let said = why.clone().filter(|_| at_control);
         self.controls.answered(&write, written, said);
         // A tree that does not load keeps the panel of the instrument still playing, as `poll`
         // does. Otherwise the panel reads the doc again whatever came of the write: what was

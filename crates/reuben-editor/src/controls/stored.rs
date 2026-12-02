@@ -85,8 +85,8 @@ impl StoredPanel {
 
     /// Draw every control in its cells, each showing what `held` says the document holds for its
     /// input, and each with the menu that asks `learn` to learn MIDI onto it, or, unless a wire
-    /// feeds its input, to add the control to the mixer's controls. A control whose input holds no stored value, such as a
-    /// note input, is shown as not set here.
+    /// feeds its input, to add the control to the mixer's controls. A control whose input holds no
+    /// stored value, such as a note input, is shown as not set here.
     ///
     /// Returns what was done to the controls, what was asked of MIDI learn, and the input of the
     /// open instrument, as `learn` names it, whose control was asked to be added to the mixer's.
