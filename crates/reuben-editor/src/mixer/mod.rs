@@ -101,8 +101,14 @@ impl MixerView {
         let source = |at: &str, index: usize| {
             (document.reference(&format!("{at}/s{index}"))).map(|entry| entry.canonical.clone())
         };
+        let hash = document
+            .read
+            .as_ref()
+            .ok()
+            .map(|structure| structure.hash.as_str());
         let reread = std::mem::take(&mut self.panels);
-        (self.windows).reload(reread, source, |source| StoredPanel::load(&channel, source));
+        let load = |source: &str| StoredPanel::load(&channel, source);
+        (self.windows).reload(hash, reread, source, load);
     }
 
     fn read(&mut self, top: &str, channel: &Channel) {

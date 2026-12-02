@@ -62,7 +62,6 @@ impl StoredPanel {
         })
     }
 
-    /// A panel with no controls.
     #[cfg(test)]
     pub fn empty() -> Self {
         Self {
@@ -85,8 +84,8 @@ impl StoredPanel {
     }
 
     /// Draw every control in its cells, each showing what `held` says the document holds for its
-    /// input, and each with the menu that asks `learn` to learn MIDI onto it, or to add the
-    /// control to the mixer's controls. A control whose input holds no stored value, such as a
+    /// input, and each with the menu that asks `learn` to learn MIDI onto it, or, unless a wire
+    /// feeds its input, to add the control to the mixer's controls. A control whose input holds no stored value, such as a
     /// note input, is shown as not set here.
     ///
     /// Returns what was done to the controls, what was asked of MIDI learn, and the input of the
@@ -120,20 +119,16 @@ impl StoredPanel {
             let drives = (learn.drives)(bind);
             let learning = learning.filter(|learning| learning.bind == drives);
             let rect = cell_rect(grid.min, control.cells);
+            let held = held(bind);
+            // A wire feeds the input, so a control of it could send nothing it would take.
+            let wired = matches!(held, Some(Held::Wired(_)));
             let mut added = false;
-            asked = asked.or(menu(
-                ui,
-                index,
-                rect,
-                &drives,
-                &[],
-                learning,
-                Some(&mut added),
-            ));
+            let offer = (!wired).then_some(&mut added);
+            asked = asked.or(menu(ui, index, rect, &drives, &[], learning, offer));
             if added {
                 add = Some(drives.clone());
             }
-            let setting = match (&control.kind, held(bind)) {
+            let setting = match (&control.kind, held) {
                 (Kind::Value { .. }, Some(Held::Number(value))) => Setting::Value(value),
                 (Kind::Toggle { .. }, Some(Held::Number(value))) => Setting::On(value >= 0.5),
                 (Kind::Choice { variants, .. }, Some(Held::Symbol(symbol))) => {
@@ -191,5 +186,66 @@ impl StoredPanel {
             }
         }
         (moved, asked, add)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::kittest::Queryable;
+    use egui_kittest::Harness;
+    use reuben_api::surface::Cells;
+
+    use super::super::model::{Control, Shape};
+    use super::*;
+
+    /// Whether the menu of a fader bound to `amount`, its input held as `held`, offers to add it
+    /// to the mixer's controls.
+    fn offers_add(held: Held) -> bool {
+        let control = Control {
+            bind: "amount".to_string(),
+            label: "Amount".to_string(),
+            cells: Cells::new([0, 0], [1, 2]),
+            kind: Kind::Value {
+                shape: Shape::Fader,
+                min: Some(0.0),
+                max: Some(1.0),
+                rest: 0.5,
+                integer: false,
+                exponential: false,
+                unit: String::new(),
+            },
+        };
+        let panel = StoredPanel {
+            panel: Panel {
+                controls: vec![control],
+                cols: 4,
+                warnings: Vec::new(),
+            },
+            from_surface: false,
+        };
+        let mut harness = Harness::new_ui(move |ui| {
+            let drives = |bind: &str| format!("/c0/s0/{bind}");
+            let learn = LearnAt {
+                drives: &drives,
+                learning: None,
+            };
+            let held = held.clone();
+            panel.show(ui, &move |_| Some(held.clone()), learn);
+        });
+        harness.run();
+        let shown = harness
+            .query_by_label("Amount")
+            .or_else(|| harness.query_by_label_contains("Amount:"))
+            .expect("the control");
+        shown.click_secondary();
+        harness.run_steps(2);
+        assert!(harness.query_by_label("Learn MIDI…").is_some());
+        harness.query_by_label("Add to mixer controls").is_some()
+    }
+
+    #[test]
+    fn a_control_of_an_input_a_wire_feeds_is_not_offered_to_the_mixers_controls() {
+        assert!(offers_add(Held::Number(0.5)));
+        assert!(!offers_add(Held::Wired("/lfo.out".to_string())));
     }
 }
