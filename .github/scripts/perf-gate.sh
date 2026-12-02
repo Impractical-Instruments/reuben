@@ -39,7 +39,9 @@
 # several hundred %). Each side must read JSON valid for ITS OWN engine, so we hold the
 # *semantic* workload fixed (same instrument, same notes) while letting code AND its data
 # representation move together. For non-format PRs the fixtures are byte-identical across
-# refs, so this is a no-op and the comparison is unchanged.
+# refs, so this is a no-op and the comparison is unchanged. A fixture only HEAD has stays in place for
+# the baseline build, and that build leaves one its engine cannot load out of the codegen instead of
+# failing on it (see checkout_swap_set).
 #
 # `.cargo/config.toml` moves with `src/` too, so a build-config perf change (e.g. raising
 # `target-cpu`, tuning a `[profile]` rustflag) is A/B'd rather than applied to BOTH sides and thus
@@ -68,6 +70,9 @@
 #
 # Arg 1: baseline commit SHA (empty => no comparison, just run once).
 set -uo pipefail
+# The baseline loop exports this for its own builds; one inherited from the caller would reach every
+# HEAD build too, including the paths that never run a baseline (see checkout_swap_set).
+unset REUBEN_CODEGEN_SKIP_UNLOADABLE
 
 BASE_SHA="${1:-}"
 # The crate the bench *targets* live in. Not the crate they measure: every realistic workload is an
@@ -170,6 +175,14 @@ run_bench() { local bench="$1"; shift; cargo bench -p "$PKG" --features "$FEATUR
 # turn that layer into a compile-failure skip. The overlay also keeps git's fail-before-write on a
 # pathspec the ref lacks, which swap_tree's hard-fail relies on; no-overlay would delete that path
 # instead.
+#
+# The overlay has one cost: reuben-codegen-check's build script generates code for every document in
+# `instruments/` and the bench fixtures, and fails the build on one the engine under build cannot
+# load. A document the PR adds in a format newer than the baseline engine would therefore fail every
+# layer's baseline build, since that crate is a bench dev-dependency. The baseline builds run with
+# REUBEN_CODEGEN_SKIP_UNLOADABLE set, under which the build script leaves such a document out with a
+# `cargo:warning`; every workload the baseline can load is still built and compared. The HEAD builds
+# run without it, so there the build script stays strict.
 checkout_swap_set() {
   local ref="$1" p paths=()
   for p in "${SWAP_SET[@]}"; do
@@ -384,6 +397,24 @@ head_unrun=0
 declare -A BASE_STATE=()
 declare -A BASE_NOTE=()
 
+# The documents reuben-codegen-check's build script left out of the baseline build (see
+# checkout_swap_set), from a captured baseline log: each one once per gate run, as a notice and in the
+# summary. Every layer's build replays the same warning, so the ones already reported are remembered.
+# Leaving a document out is harmless only while no bench uses it, and this is the one place that
+# records which ones the baseline did not carry.
+declare -A CODEGEN_SKIPS=()
+surface_codegen_skips() {
+  local line esc
+  esc="$(printf '\033')"
+  while IFS= read -r line; do
+    [ -n "${CODEGEN_SKIPS[$line]:-}" ] && continue
+    CODEGEN_SKIPS[$line]=1
+    printf '::notice title=Baseline build left a document out::%s\n' "$line"
+    note "_Baseline build left out a document its engine cannot load: ${line}_"
+    note ""
+  done < <(sed "s/${esc}\[[0-9;]*m//g" "$1" | grep -o 'reuben-codegen-check@[^:]*: skipped .*' | sed 's/^[^:]*: //' | LC_ALL=C sort -u)
+}
+
 # Baseline run for one layer, over the already-swapped baseline tree: old src + fixtures, PR harness,
 # saved as gungraun baseline "base".
 #
@@ -397,14 +428,18 @@ declare -A BASE_NOTE=()
 #     classify on compile, not library-build, because a runtime crash (e.g. an operator missing from
 #     the baseline registry) leaves the library perfectly buildable yet must still fail, not skip.
 #     PR-new operators are removed from this failure mode upstream: REUBEN_MICRO_BENCH_SKIP excludes
-#     them so they never reach the baseline registry lookup.
+#     them so they never reach the baseline registry lookup. A workload the harness names directly
+#     (a macro fixture, the construct layer's codegen instrument) that the baseline engine cannot load
+#     lands here too, and is reported broken.
 #
 # The run compares against nothing, so its per-case output is noise: it is captured and surfaced only
-# on failure, where the compile errors or the panic matter.
+# on failure, where the compile errors or the panic matter. The one exception is the documents the
+# codegen left out of the baseline build, surfaced on success as well (see surface_codegen_skips).
 baseline_one() {
   local bench="$1" baselog probelog
   baselog="$(mktemp)"
   if run_bench "$bench" --save-baseline=base >"$baselog" 2>&1; then
+    surface_codegen_skips "$baselog"
     rm -f "$baselog"
     BASE_STATE[$bench]=ok
     return 0
@@ -550,7 +585,10 @@ if [ "$IDENTICAL" -eq 0 ]; then
     done
   else
     swap_tree "$BASE_SHA"
+    # Baseline builds only: see checkout_swap_set.
+    export REUBEN_CODEGEN_SKIP_UNLOADABLE=1
     for b in "${BENCHES[@]}"; do baseline_one "$b"; done
+    unset REUBEN_CODEGEN_SKIP_UNLOADABLE
     swap_tree HEAD
   fi
 fi

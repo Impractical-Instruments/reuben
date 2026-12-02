@@ -63,6 +63,7 @@ seen=""
 [ -e crates/reuben-core/src/added.rs ] && seen="$seen added"
 echo "$* |$seen" >>"$PERF_GATE_TEST_LOG"
 [ -n "$PERF_GATE_TEST_SKIP_LOG" ] && echo "${REUBEN_MICRO_BENCH_SKIP-unset}" >>"$PERF_GATE_TEST_SKIP_LOG"
+[ -n "$PERF_GATE_TEST_CODEGEN_LOG" ] && echo "$* |${REUBEN_CODEGEN_SKIP_UNLOADABLE-unset}" >>"$PERF_GATE_TEST_CODEGEN_LOG"
 [ -n "$PERF_GATE_TEST_SLEEP" ] && sleep "$PERF_GATE_TEST_SLEEP"
 rc="${PERF_GATE_TEST_RC:-1}"
 case "$*" in
@@ -70,7 +71,10 @@ case "$*" in
     rc="${PERF_GATE_TEST_RC_PROBE:-$rc}"
     [ -n "$PERF_GATE_TEST_PROBE_SAYS" ] && echo "$PERF_GATE_TEST_PROBE_SAYS"
     ;;
-  *--save-baseline*) rc="${PERF_GATE_TEST_RC_SAVE:-$rc}" ;;
+  *--save-baseline*)
+    rc="${PERF_GATE_TEST_RC_SAVE:-$rc}"
+    [ -n "$PERF_GATE_TEST_SAVE_SAYS" ] && echo "$PERF_GATE_TEST_SAVE_SAYS"
+    ;;
 esac
 exit "$rc"
 """
@@ -78,6 +82,9 @@ exit "$rc"
 _STUB_KNOBS = (
     "PERF_GATE_TEST_SLEEP",
     "PERF_GATE_TEST_SKIP_LOG",
+    "PERF_GATE_TEST_CODEGEN_LOG",
+    "PERF_GATE_TEST_SAVE_SAYS",
+    "REUBEN_CODEGEN_SKIP_UNLOADABLE",
     "PERF_GATE_TEST_RC",
     "PERF_GATE_TEST_RC_PROBE",
     "PERF_GATE_TEST_RC_SAVE",
@@ -312,7 +319,68 @@ class PerfGateWorkingTree(unittest.TestCase):
         )
         self._assert_exactly_head()
 
-    # -- how a failed baseline run is classified ----------------------------------------------------
+    def _codegen_modes(self) -> list[str]:
+        log = pathlib.Path(self._tmp.name) / "codegen.log"
+        self.env["PERF_GATE_TEST_CODEGEN_LOG"] = str(log)
+        proc = self._run_gate()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        return log.read_text().splitlines()
+
+    def test_only_the_baseline_builds_let_the_codegen_skip_an_unloadable_document(self) -> None:
+        """The baseline build carries HEAD's documents its engine may not load, so it may skip them;
+        a HEAD build must stay strict, or a document HEAD cannot load would pass unnoticed."""
+        self.env["PERF_GATE_TEST_RC"] = "0"
+        calls = self._codegen_modes()
+        self.assertEqual(len(calls), 6, calls)
+        for call in calls[:3]:
+            self.assertIn("--save-baseline=base", call)
+            self.assertTrue(call.endswith("|1"), call)
+        for call in calls[3:]:
+            self.assertIn("--baseline=base", call)
+            self.assertTrue(call.endswith("|unset"), call)
+
+    def test_the_compile_probe_runs_in_the_baseline_codegen_mode(self) -> None:
+        """The probe must build what the failed baseline run built, or it misclassifies the failure."""
+        self.env["PERF_GATE_TEST_RC_SAVE"] = "1"
+        self.env["PERF_GATE_TEST_RC_PROBE"] = "1"
+        probes = [c for c in self._codegen_modes() if "--no-run" in c]
+        self.assertEqual(len(probes), 3, probes)
+        for call in probes:
+            self.assertTrue(call.endswith("|1"), call)
+
+    def test_an_inherited_skip_mode_never_reaches_a_head_build(self) -> None:
+        """With the engine identical there is no baseline loop to unset it after, so a value the caller
+        exported would make HEAD's own build skip a document HEAD cannot load."""
+        self.env["PERF_GATE_TEST_RC"] = "0"
+        self.env["REUBEN_CODEGEN_SKIP_UNLOADABLE"] = "1"
+        log = pathlib.Path(self._tmp.name) / "codegen.log"
+        self.env["PERF_GATE_TEST_CODEGEN_LOG"] = str(log)
+        proc = self._run_gate(self._commit_outside_the_swap_set())
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        calls = log.read_text().splitlines()
+        self.assertEqual(len(calls), 3, calls)
+        for call in calls:
+            self.assertTrue(call.endswith("|unset"), call)
+
+    def test_a_document_the_baseline_left_out_is_reported_once(self) -> None:
+        """Every layer's baseline build replays the build script's warning; the reader gets it once."""
+        self.env["PERF_GATE_TEST_RC"] = "0"
+        self.env["PERF_GATE_TEST_SAVE_SAYS"] = (
+            "\x1b[33mwarning\x1b[0m: reuben-codegen-check@0.0.0: skipped new.json: cannot generate"
+            " `new.json`: the document does not load"
+        )
+        proc = self._run_gate()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(
+            proc.stdout.count(
+                "::notice title=Baseline build left a document out::skipped new.json: cannot"
+                " generate `new.json`: the document does not load\n"
+            ),
+            1,
+            proc.stdout,
+        )
+        self.assertEqual(proc.stdout.count("Baseline build left out a document"), 1, proc.stdout)
+
 
     def _compare_calls(self) -> list[str]:
         return [c for c in self._cargo_calls() if "--baseline=base" in c]
