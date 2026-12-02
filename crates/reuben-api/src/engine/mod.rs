@@ -73,7 +73,7 @@ pub use send::{
 pub use server::{
     dispatch, dispatch_request, ChannelState, EngineHost, InProcess, IngressClosed, Installed,
     ServerStore, SwapInFlight, BUILTIN_READ_ONLY, COORDINATOR_POISONED, IN_PROCESS_ENDPOINT,
-    NO_MIDI, SILENCE,
+    NO_MIDI, ONLY_THE_OPEN_SURFACES, SILENCE,
 };
 
 /// The off-thread end of the retire queue a Coordinator's Engines retire into, as

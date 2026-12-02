@@ -5,6 +5,8 @@ use reuben_api::authoring::{InputValue, PortInfo, StructureNode, WireSource};
 use reuben_api::engine::ControlSendMessage;
 use serde_json::{json, Value};
 
+pub use crate::session::CHANNEL;
+
 /// Significant figures a number is kept to on its way to the engine and the file. A slider's raw
 /// position carries float noise below what anyone can hear or read; five figures resolve 20 Hz to
 /// 20 kHz to a hundredth of a hertz at the bottom and 1 Hz at the top.
@@ -19,20 +21,45 @@ pub struct Target {
     pub constant: bool,
     /// The port is an integer, so its value is written as one.
     pub integer: bool,
-    /// The node is a `subpatch`, whose ports are its child's interface pipes.
-    pub pipe: bool,
+    /// Where in the Plan the input is, which is what a live send names.
+    pub reach: Reach,
+}
+
+/// Where a [`Target`]'s input sits once its node is built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// An operator's own input, at `/<node>/<input>`.
+    Operator,
+    /// A `subpatch` node's port: the child's interface pipe, a node of its own at `/<node>/<pipe>`
+    /// that takes control on its `in`.
+    Pipe,
+    /// A `channel` node's face input that is its strip's (`gain`, `pan`, and with no slots
+    /// `in_l`/`in_r`, the strip's `l`/`r`), at `/<node>/strip/<port>`.
+    Strip,
+    /// Any other face input of a `channel` node: slot 0's pipe, at `/<node>/s0/<pipe>/in`.
+    Face,
+    /// The interface pipe of slot `i` of a `channel` node, at `/<node>/s<i>/<pipe>/in`. Written
+    /// to the slot, never to the node's own `inputs`.
+    Slot(usize),
 }
 
 impl Target {
     /// The live control message that sets this input to `value`, or `None` for a constant.
-    ///
-    /// An operator's input is addressed `/<node>/<input>`. A subpatch's port is the child's
-    /// interface pipe, a node of its own at `/<node>/<pipe>` that takes control on its `in`.
     pub fn live(&self, value: f64) -> Option<ControlSendMessage> {
-        let address = if self.pipe {
-            format!("{}/{}/in", self.address, self.name)
-        } else {
-            format!("{}/{}", self.address, self.name)
+        let (node, name) = (&self.address, &self.name);
+        let address = match self.reach {
+            Reach::Operator => format!("{node}/{name}"),
+            Reach::Pipe => format!("{node}/{name}/in"),
+            Reach::Strip => {
+                let port = match name.as_str() {
+                    "in_l" => "l",
+                    "in_r" => "r",
+                    other => other,
+                };
+                format!("{node}/strip/{port}")
+            }
+            Reach::Face => format!("{node}/s0/{name}/in"),
+            Reach::Slot(i) => format!("{node}/s{i}/{name}/in"),
         };
         (!self.constant).then(|| ControlSendMessage {
             address,
@@ -176,13 +203,17 @@ pub fn fields(node: &StructureNode) -> Vec<Field> {
         .collect()
 }
 
+/// Whether the face input `name` of the `channel` node `node` is its strip's rather than slot 0's.
+fn on_strip(node: &StructureNode, name: &str) -> bool {
+    matches!(name, "gain" | "pan") || (node.slots.is_empty() && matches!(name, "in_l" | "in_r"))
+}
+
 fn field(node: &StructureNode, port: &PortInfo) -> Field {
-    let target = Target {
-        address: node.address.clone(),
-        name: port.name.clone(),
-        constant: port.constant,
-        integer: port.kind == "int",
-        pipe: node.type_name == "subpatch",
+    let reach = match node.type_name.as_str() {
+        "subpatch" => Reach::Pipe,
+        CHANNEL if on_strip(node, &port.name) => Reach::Strip,
+        CHANNEL => Reach::Face,
+        _ => Reach::Operator,
     };
     let held = if port.constant {
         (node.constants.iter())
@@ -191,9 +222,50 @@ fn field(node: &StructureNode, port: &PortInfo) -> Field {
                 value: c.value.clone(),
             })
     } else {
-        (node.inputs.iter())
-            .find(|i| i.name == port.name)
-            .map(|i| i.value.clone())
+        let wired = (node.inputs.iter()).find(|i| i.name == port.name);
+        // A channel keeps slot 0's literals on the slot; only a wire to them is the node's.
+        let slot = (reach == Reach::Face)
+            .then(|| node.slots.first())
+            .flatten()
+            .and_then(|slot| slot.inputs.iter().find(|i| i.name == port.name));
+        wired.or(slot).map(|i| i.value.clone())
+    };
+    port_field(node, port, reach, held)
+}
+
+/// The knobs of slot `index` of the `channel` node `node`, whose processor's interface inputs are
+/// `inputs`: each value input it holds a literal for, or its default, and slot 0's that the node
+/// wires as fed. Audio and streams are the chain's, never a knob.
+pub fn slot_fields(node: &StructureNode, index: usize, inputs: &[PortInfo]) -> Vec<Field> {
+    let slot = node.slots.get(index);
+    (inputs.iter())
+        .filter(|port| !port.constant && (port.min.is_some() || !port.variants.is_empty()))
+        .map(|port| {
+            // Slot 0's inputs are the channel's face, which the node's own inputs can wire; a
+            // wire to a name the strip holds is the strip's.
+            let wired = (index == 0 && !on_strip(node, &port.name))
+                .then(|| node.inputs.iter().find(|i| i.name == port.name))
+                .flatten();
+            let held =
+                (slot.into_iter().flat_map(|s| s.inputs.iter())).find(|i| i.name == port.name);
+            let held = wired.or(held).map(|i| i.value.clone());
+            port_field(node, port, Reach::Slot(index), held)
+        })
+        .collect()
+}
+
+fn port_field(
+    node: &StructureNode,
+    port: &PortInfo,
+    reach: Reach,
+    held: Option<InputValue>,
+) -> Field {
+    let target = Target {
+        address: node.address.clone(),
+        name: port.name.clone(),
+        constant: port.constant,
+        integer: port.kind == "int",
+        reach,
     };
     let set = held.is_some();
     let control = match held {
@@ -226,7 +298,7 @@ pub fn pipe_field(pipe: &PortInfo) -> Field {
         name: PIPE_INPUT.to_string(),
         constant: false,
         integer: pipe.kind == "int",
-        pipe: false,
+        reach: Reach::Operator,
     };
     let control = match &pipe.default {
         Some(value) => literal_control(pipe, value),
@@ -299,7 +371,7 @@ fn unported(node: &StructureNode) -> Vec<Field> {
                 name: name.to_string(),
                 constant,
                 integer: false,
-                pipe: false,
+                reach: Reach::Operator,
             },
             kind: String::new(),
             control: Control::Shown {
@@ -568,7 +640,7 @@ impl Drafts {
 
 #[cfg(test)]
 mod tests {
-    use reuben_api::authoring::{NodeConstant, NodeInput, NodePorts};
+    use reuben_api::authoring::{NodeConstant, NodeInput, NodePorts, NodeSlot};
 
     use super::*;
 
@@ -631,6 +703,7 @@ mod tests {
             ],
             resources: Vec::new(),
             bind: Vec::new(),
+            slots: Vec::new(),
             ports: NodePorts {
                 inputs: vec![
                     port("audio", "signal"),
@@ -667,7 +740,7 @@ mod tests {
             name: "cutoff".to_string(),
             constant: false,
             integer: false,
-            pipe: false,
+            reach: Reach::Operator,
         }
     }
 
@@ -677,7 +750,7 @@ mod tests {
             name: "voices".to_string(),
             constant: true,
             integer: true,
-            pipe: false,
+            reach: Reach::Operator,
         }
     }
 
@@ -790,9 +863,92 @@ mod tests {
             .find(|f| f.target.name == "cutoff")
             .expect("a cutoff port")
             .target;
-        assert!(cutoff.pipe);
+        assert_eq!(cutoff.reach, Reach::Pipe);
         let live = cutoff.live(440.0).expect("a runtime input");
         assert_eq!(live.address, "/filter/cutoff/in");
+    }
+
+    #[test]
+    fn a_channel_port_goes_live_at_its_strip_or_its_slot() {
+        let mut node = filter();
+        node.address = "/ch".to_string();
+        node.type_name = CHANNEL.to_string();
+        // A channel's own inputs hold only wires to slot 0's face inputs.
+        node.inputs.clear();
+        node.ports.inputs.push(PortInfo {
+            min: Some(0.0),
+            max: Some(4.0),
+            default: Some(json!(1.0)),
+            ..port("gain", "signal")
+        });
+        node.slots = vec![
+            NodeSlot {
+                patch: "a".to_string(),
+                inputs: vec![NodeInput {
+                    name: "cutoff".to_string(),
+                    value: InputValue::Literal { value: json!(90.0) },
+                }],
+                bind: Vec::new(),
+            },
+            NodeSlot {
+                patch: "b".to_string(),
+                inputs: Vec::new(),
+                bind: Vec::new(),
+            },
+        ];
+        let face = fields(&node);
+        let live = |name: &str| {
+            let field = face.iter().find(|f| f.target.name == name).expect(name);
+            field.target.live(1.0).expect("a runtime input").address
+        };
+        assert_eq!(live("gain"), "/ch/strip/gain");
+        assert_eq!(live("resonance"), "/ch/s0/resonance/in");
+        let cutoff = face.iter().find(|f| f.target.name == "cutoff").unwrap();
+        assert!(
+            matches!(cutoff.control, Control::Number { value, .. } if value == 90.0),
+            "slot 0's literal is its face input's: {:?}",
+            cutoff.control
+        );
+
+        // Slot 0's inputs are the face's: one the channel wires is fed, not a knob to turn.
+        node.inputs.push(NodeInput {
+            name: "resonance".to_string(),
+            value: InputValue::Wire {
+                from: WireSource::InterfaceInput {
+                    name: "q".to_string(),
+                },
+            },
+        });
+        // A wire into the channel's `gain` is the strip's, so slot 0's own `gain` stays free.
+        node.inputs.push(NodeInput {
+            name: "gain".to_string(),
+            value: InputValue::Wire {
+                from: WireSource::InterfaceInput {
+                    name: "fader".to_string(),
+                },
+            },
+        });
+        let first = slot_fields(&node, 0, &node.ports.inputs);
+        let gain = first.iter().find(|f| f.target.name == "gain").unwrap();
+        assert!(
+            matches!(gain.control, Control::Number { .. }),
+            "{:?}",
+            gain.control
+        );
+        let resonance = first.iter().find(|f| f.target.name == "resonance").unwrap();
+        assert_eq!(
+            resonance.control,
+            Control::Wired {
+                from: "/q".to_string()
+            }
+        );
+
+        let knobs = slot_fields(&node, 1, &node.ports.inputs);
+        let names: Vec<&str> = knobs.iter().map(|f| f.target.name.as_str()).collect();
+        assert_eq!(names, ["cutoff", "resonance", "mode", "gain"], "no audio");
+        assert_eq!(knobs[0].target.reach, Reach::Slot(1));
+        let live = knobs[0].target.live(1.0).expect("a runtime input");
+        assert_eq!(live.address, "/ch/s1/cutoff/in");
     }
 
     fn live(value: f64) -> Step {

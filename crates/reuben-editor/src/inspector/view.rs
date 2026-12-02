@@ -2,11 +2,13 @@
 //! [`Step`]s and [`Edit`]s.
 
 use eframe::egui;
-use reuben_api::authoring::{Diag, InstrumentStructure, StructureNode};
+use reuben_api::authoring::{Diag, InstrumentStructure, PortInfo, StructureNode};
 use reuben_api::engine::Channel;
 
-use super::model::{drag_speed, fields, widget, Control, Field, Step, Typing, Widget};
-use super::{interface, resources, Edit, Inspector};
+use super::model::{
+    drag_speed, fields, slot_fields, widget, Control, Field, Step, Typing, Widget, CHANNEL,
+};
+use super::{interface, resources, Edit, Inspector, SlotEdit};
 use crate::canvas::Item;
 use crate::feedback::Feedback;
 use crate::sends::Live;
@@ -26,7 +28,8 @@ pub(super) enum Ask {
 }
 
 /// Draw the inspector into `ui`, the side area, for `selection` in the document the session views,
-/// and carry out what was done to it.
+/// and carry out what was done to it. A `read_only` inspector shows the values and offers no edit,
+/// only to open a channel's slots.
 pub fn show(
     ui: &mut egui::Ui,
     inspector: &mut Inspector,
@@ -34,6 +37,7 @@ pub fn show(
     channel: &dyn Fn() -> Option<Channel>,
     live: &dyn Fn() -> Option<Live>,
     selection: Option<&Item>,
+    read_only: bool,
 ) {
     inspector.heard();
     let mut asks = Vec::new();
@@ -61,7 +65,10 @@ pub fn show(
             let problems = problems(top, rejected, selection);
             inspector.holds.begin();
             inspector.drafts.begin();
-            match selection {
+            if read_only {
+                ui.weak("Read-only: a mixer is edited in the Mixer view.");
+            }
+            ui.add_enabled_ui(!read_only, |ui| match selection {
                 None => {
                     instrument(ui, inspector, top, &problems, &mut asks);
                     interface::list(ui, inspector, top, &mut asks);
@@ -72,7 +79,21 @@ pub fn show(
                     match top.nodes.iter().find(|n| &n.address == address) {
                         Some(node) => {
                             self::node(ui, inspector, node, &top.hash, &problems, &mut asks);
-                            resources::slots(ui, node, top, &mut asks);
+                            // A read-only channel's slots are drawn below, out of the disabled
+                            // part, so that they can still be opened.
+                            if node.type_name == CHANNEL && !read_only {
+                                let inputs = |index| {
+                                    session.viewed().slot_inputs(session.tree(), address, index)
+                                };
+                                let slots = (0..node.slots.len()).map(inputs).collect();
+                                let at = (node, top);
+                                channel_slots(ui, inspector, at, slots, &problems, &mut asks);
+                                let document = std::path::Path::new(&session.viewed().source);
+                                let at = (node, top, document);
+                                resources::library_slot(ui, inspector, at, channel, &mut asks);
+                            } else if node.type_name != CHANNEL {
+                                resources::slots(ui, node, top, &mut asks);
+                            }
                         }
                         None => {
                             ui.weak(format!("{address} is not in the document."));
@@ -85,10 +106,21 @@ pub fn show(
                 Some(Item::Output(name)) => {
                     interface::output(ui, inspector, top, name, &problems, &mut asks)
                 }
+            });
+            let channel_node = |address: &str| {
+                (top.nodes.iter()).find(|n| n.address == address && n.type_name == CHANNEL)
+            };
+            if let (true, Some(Item::Node(address))) = (read_only, selection) {
+                if let Some(node) = channel_node(address) {
+                    opened_slots(ui, inspector, node);
+                }
             }
             asks.extend(inspector.holds.end().map(Ask::Step));
             inspector.drafts.end();
         });
+    if read_only {
+        asks.clear();
+    }
     for ask in asks {
         match ask {
             Ask::Step(step) => inspector.step(step, session, channel, live),
@@ -223,6 +255,109 @@ fn node(
                 }
             });
     }
+}
+
+/// The slots of the `channel` node `node`, each with a button opening its processor and nothing
+/// that edits them.
+fn opened_slots(ui: &mut egui::Ui, inspector: &mut Inspector, node: &StructureNode) {
+    ui.separator();
+    crate::theme::section(ui, "Slots");
+    for (index, held) in node.slots.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(format!("slot {index}: {}", held.patch));
+            if ui.button(format!("Open slot {index}")).clicked() {
+                inspector.entered = Some(format!("{}/s{index}", node.address));
+            }
+        });
+    }
+}
+
+/// The slots of the `channel` node `at`, in the document it is read from: each a row naming its
+/// processor, dragged onto another row to move there, with its processor picked from the
+/// document's patches, opened or removed, and its knobs below it, `inputs` holding each slot's
+/// processor's interface inputs. Then a menu adding a slot at the end.
+fn channel_slots(
+    ui: &mut egui::Ui,
+    inspector: &mut Inspector,
+    at: (&StructureNode, &InstrumentStructure),
+    inputs: Vec<Vec<PortInfo>>,
+    problems: &[Problem<'_>],
+    asks: &mut Vec<Ask>,
+) {
+    let (node, top) = at;
+    let patches = resources::offered(top, "patch");
+    let slot = |edit| {
+        let edit = Edit::Slot {
+            channel: node.address.clone(),
+            edit,
+        };
+        Ask::Edit(edit, Some(top.hash.clone()))
+    };
+    ui.separator();
+    crate::theme::section(ui, "Slots");
+    for (index, (held, inputs)) in node.slots.iter().zip(&inputs).enumerate() {
+        let row = ui.horizontal(|ui| {
+            let id = egui::Id::new(("channel slot", &node.address, index));
+            ui.dnd_drag_source(id, index, |ui| {
+                ui.label(format!("slot {index}: {}", held.patch))
+                    .on_hover_text("Drag onto another slot to move it there.")
+            });
+            let mut picked = held.patch.clone();
+            egui::ComboBox::from_id_salt(("slot patch", &node.address, index))
+                .selected_text("replace")
+                .show_ui(ui, |ui| {
+                    for entry in &patches {
+                        ui.selectable_value(&mut picked, entry.id.clone(), &entry.id)
+                            .on_hover_text(&entry.source);
+                    }
+                });
+            if picked != held.patch {
+                asks.push(slot(SlotEdit::Replace {
+                    index,
+                    patch: picked,
+                }));
+            }
+            if ui.button(format!("Open slot {index}")).clicked() {
+                inspector.entered = Some(format!("{}/s{index}", node.address));
+            }
+            if ui.button(format!("Remove slot {index}")).clicked() {
+                asks.push(slot(SlotEdit::Remove(index)));
+            }
+        });
+        if let Some(from) = row.response.dnd_release_payload::<usize>() {
+            if *from != index {
+                asks.push(slot(SlotEdit::Move {
+                    from: *from,
+                    to: index,
+                }));
+            }
+        }
+        let knobs = slot_fields(node, index, inputs);
+        egui::Grid::new(("slot knobs", &node.address, index))
+            .num_columns(2)
+            .striped(true)
+            .show(ui, |ui| {
+                for field in &knobs {
+                    let label = format!("s{index} {}", field.target.name);
+                    labelled_row(ui, inspector, &label, field, &top.hash, problems, asks);
+                    ui.end_row();
+                }
+            });
+    }
+    ui.menu_button("Add slot", |ui| {
+        if patches.is_empty() {
+            ui.weak("Add a patch to the resources table first.");
+        }
+        for entry in &patches {
+            if ui.button(&entry.id).on_hover_text(&entry.source).clicked() {
+                asks.push(slot(SlotEdit::Insert {
+                    index: node.slots.len(),
+                    patch: entry.id.clone(),
+                }));
+                ui.close();
+            }
+        }
+    });
 }
 
 /// A button on a constant the node sets, to remove it so the operator's default applies again.

@@ -1162,22 +1162,30 @@ pub fn read_instrument_tree(
                         .map(|e| e.canonical.clone())
                 };
                 let mut reads_here = BTreeSet::new();
-                for node in &structure.nodes {
-                    let Some(slot) = (node.resources.iter())
-                        .find(|slot| DOCUMENT_SLOTS.contains(&slot.slot.as_str()))
-                    else {
-                        continue;
-                    };
-                    reads_here.insert(slot.id.clone());
-                    let Some(child) = canonical_of(&slot.id) else {
+                // Each document a node reads, by `(slot, id)`, with the bindings it reads it
+                // under: a `channel` node's every processor, each slot with its own.
+                let documents_read = structure.nodes.iter().flat_map(|node| {
+                    let first = (node.slots.is_empty())
+                        .then(|| {
+                            (node.resources.iter())
+                                .find(|slot| DOCUMENT_SLOTS.contains(&slot.slot.as_str()))
+                                .map(|slot| (slot.slot.as_str(), &slot.id, &node.bind))
+                        })
+                        .flatten();
+                    let slots = (node.slots.iter()).map(|slot| ("patch", &slot.patch, &slot.bind));
+                    first.into_iter().chain(slots)
+                });
+                for (slot, id, bind) in documents_read {
+                    reads_here.insert(id.clone());
+                    let Some(child) = canonical_of(id) else {
                         continue;
                     };
                     follow(&child, &mut queue);
-                    if slot.slot != "patch" {
+                    if slot != "patch" {
                         continue;
                     }
                     let child_key = resources.canonical(&child, None);
-                    for b in &node.bind {
+                    for b in bind {
                         let Some(bound) = canonical_of(&b.id) else {
                             continue;
                         };
@@ -2432,6 +2440,65 @@ mod tests {
         assert_eq!(tree.documents[0].source, "inst.json");
         assert!(tree.documents[1].source.ends_with("fx.json"));
         assert!(tree.documents.iter().all(|d| d.structure.is_some()));
+    }
+
+    #[test]
+    fn a_read_reports_a_channels_slots_with_their_literals() {
+        let store = MemoryStore::with(
+            "inst.json",
+            r#"{ "format_version": 4, "instrument": "strip",
+                 "resources": { "fx": "fx.json" },
+                 "nodes": [ { "type": "channel", "address": "/ch",
+                              "slots": [ { "patch": "fx" },
+                                         { "patch": "fx", "inputs": { "amount": 0.25 } } ] } ] }"#,
+        );
+        store.texts.borrow_mut().insert(
+            "fx.json".to_string(),
+            r#"{ "format_version": 4, "instrument": "fx",
+                 "interface": {
+                     "inputs": { "in": { "type": "f32_buffer" },
+                                 "amount": { "type": "f32", "default": 0.5, "min": 0.0, "max": 1.0 } },
+                     "outputs": { "out": { "from": "/sat.audio" } } },
+                 "nodes": [ { "type": "saturator", "address": "/sat",
+                              "inputs": { "audio": { "from": "/in" } } } ] }"#
+                .to_string(),
+        );
+        let doc = read("inst.json", &store);
+        let slots = &node(&doc, "/ch").slots;
+        assert_eq!(slots.len(), 2, "{slots:?}");
+        assert_eq!(slots[0].patch, "fx");
+        assert!(slots[0].inputs.is_empty());
+        assert_eq!(
+            slots[1].inputs,
+            vec![NodeInput {
+                name: "amount".to_string(),
+                value: InputValue::Literal {
+                    value: serde_json::json!(0.25)
+                },
+            }]
+        );
+    }
+
+    #[test]
+    fn a_tree_reaches_the_processor_of_every_slot_of_a_channel() {
+        let store = MemoryStore::with(
+            "inst.json",
+            r#"{ "format_version": 4, "instrument": "strip",
+                 "resources": { "a": "a.json", "b": "b.json" },
+                 "nodes": [ { "type": "channel", "address": "/ch",
+                              "slots": [ { "patch": "a" }, { "patch": "b" } ] } ] }"#,
+        );
+        for key in ["a.json", "b.json"] {
+            store
+                .texts
+                .borrow_mut()
+                .insert(key.to_string(), WIRE_CHILD.to_string());
+        }
+        let tree = read_tree("inst.json", &store);
+        let sources: Vec<&str> = tree.documents.iter().map(|d| d.source.as_str()).collect();
+        assert_eq!(sources.len(), 3, "{sources:?}");
+        assert!(sources[1].ends_with("a.json"), "{sources:?}");
+        assert!(sources[2].ends_with("b.json"), "{sources:?}");
     }
 
     #[test]

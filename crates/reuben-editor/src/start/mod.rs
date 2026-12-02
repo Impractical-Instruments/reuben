@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use reuben_agent_tools::names;
-use reuben_api::authoring::NewInstrument;
+use reuben_api::authoring::{NewInstrument, NewMixer};
 use reuben_api::engine::wire::Library;
 use reuben_api::engine::{Channel, SwapOutcome};
 use reuben_native::engine::{EngineConfig, RunningEngine, StartError};
@@ -154,17 +154,36 @@ pub fn create(
     name: &str,
     channel: &dyn Fn() -> Option<Channel>,
 ) -> Result<(), String> {
-    let made = edit::call(
-        channel,
-        Verb::of(
-            names::NEW_INSTRUMENT,
-            &NewInstrument {
-                source: source.to_string(),
-                name: name.to_string(),
-            },
-        ),
-    )
-    .map_err(|refusal| refusal.message)?;
+    let verb = Verb::of(
+        names::NEW_INSTRUMENT,
+        &NewInstrument {
+            source: source.to_string(),
+            name: name.to_string(),
+        },
+    );
+    made(verb, channel)
+}
+
+/// [`create`], making an empty mixer and its mixer surface in place of a plain instrument.
+pub fn create_mixer(
+    source: &str,
+    name: &str,
+    channel: &dyn Fn() -> Option<Channel>,
+) -> Result<(), String> {
+    let verb = Verb::of(
+        names::NEW_MIXER,
+        &NewMixer {
+            source: source.to_string(),
+            name: Some(name.to_string()),
+        },
+    );
+    made(verb, channel)
+}
+
+/// Call `verb`, which makes a new document, on `channel`'s server: why it was not made, if it was
+/// not.
+fn made(verb: Verb, channel: &dyn Fn() -> Option<Channel>) -> Result<(), String> {
+    let made = edit::call(channel, verb).map_err(|refusal| refusal.message)?;
     if made.written {
         return Ok(());
     }
@@ -378,19 +397,27 @@ impl Start {
                         ui.selectable_value(&mut self.new_dir, i, dir);
                     }
                 });
-            let made = (dirs.get(self.new_dir)).and_then(|dir| new_source(dir, &self.new_name));
-            if ui
-                .add_enabled(made.is_some(), egui::Button::new("Create"))
-                .clicked()
-            {
-                if let Some((source, name)) = made {
-                    match create(&source, &name, channel) {
-                        Ok(()) => {
-                            self.new_name.clear();
-                            *chosen = Some(Choice::Open(source));
-                        }
-                        Err(e) => self.error = Some(format!("{source}: {e}")),
+            let named = (dirs.get(self.new_dir)).and_then(|dir| new_source(dir, &self.new_name));
+            let create_one = ui
+                .add_enabled(named.is_some(), egui::Button::new("Create"))
+                .clicked();
+            let mixer = ui
+                .add_enabled(named.is_some(), egui::Button::new("New mixer"))
+                .on_hover_text(
+                    "Create an empty mixer in its place: channel strips, each routed to main.",
+                )
+                .clicked();
+            if let (true, Some((source, name))) = (create_one || mixer, named) {
+                let made = match mixer {
+                    true => create_mixer(&source, &name, channel),
+                    false => create(&source, &name, channel),
+                };
+                match made {
+                    Ok(()) => {
+                        self.new_name.clear();
+                        *chosen = Some(Choice::Open(source));
                     }
+                    Err(e) => self.error = Some(format!("{source}: {e}")),
                 }
             }
         });

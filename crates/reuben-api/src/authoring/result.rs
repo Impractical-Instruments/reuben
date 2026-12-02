@@ -281,6 +281,9 @@ pub struct StructureNode {
     /// A `subpatch` node's bindings: which of its child's resources read this document's instead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bind: Vec<NodeBinding>,
+    /// A `channel` node's slots, in chain order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slots: Vec<NodeSlot>,
     /// The ports a wire can name on this node: the operator's own, or for a `subpatch` node its
     /// child's interface. Empty when the type is unknown or a `subpatch` child did not load.
     pub ports: NodePorts,
@@ -351,6 +354,19 @@ pub struct NodeBinding {
     pub child: String,
     /// The id in this document's `resources` table the child reads instead.
     pub id: String,
+}
+
+/// One slot of a `channel` node: the processor it plays and what it sets on it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct NodeSlot {
+    /// The resource id of the processor's patch.
+    pub patch: String,
+    /// The literals the slot sets on the processor's interface inputs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<NodeInput>,
+    /// The slot's bindings, as a `subpatch` node's `bind`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bind: Vec<NodeBinding>,
 }
 
 /// One interface input pipe.
@@ -742,21 +758,7 @@ impl StructureNode {
                     value: literal(value),
                 })
                 .collect(),
-            inputs: n
-                .inputs
-                .iter()
-                .map(|(name, input)| NodeInput {
-                    name: name.clone(),
-                    value: match input {
-                        core_structure::Input::Literal(value) => InputValue::Literal {
-                            value: literal(value),
-                        },
-                        core_structure::Input::Wire(from) => InputValue::Wire {
-                            from: wire_source(from),
-                        },
-                    },
-                })
-                .collect(),
+            inputs: node_inputs(&n.inputs),
             resources: n
                 .resources
                 .iter()
@@ -765,16 +767,41 @@ impl StructureNode {
                     id: id.clone(),
                 })
                 .collect(),
-            bind: n
-                .bind
-                .iter()
-                .map(|(child, id)| NodeBinding {
-                    child: child.clone(),
-                    id: id.clone(),
+            bind: bindings(&n.bind),
+            slots: (n.slots.iter())
+                .map(|slot| NodeSlot {
+                    patch: slot.patch.clone(),
+                    inputs: node_inputs(&slot.inputs),
+                    bind: bindings(&slot.bind),
                 })
                 .collect(),
             ports: NodePorts::from_core(&n.ports),
             child: n.child.as_ref().map(NodePorts::from_core),
         }
     }
+}
+
+fn node_inputs(inputs: &[(String, core_structure::Input)]) -> Vec<NodeInput> {
+    (inputs.iter())
+        .map(|(name, input)| NodeInput {
+            name: name.clone(),
+            value: match input {
+                core_structure::Input::Literal(value) => InputValue::Literal {
+                    value: literal(value),
+                },
+                core_structure::Input::Wire(from) => InputValue::Wire {
+                    from: wire_source(from),
+                },
+            },
+        })
+        .collect()
+}
+
+fn bindings(bind: &[(String, String)]) -> Vec<NodeBinding> {
+    (bind.iter())
+        .map(|(child, id)| NodeBinding {
+            child: child.clone(),
+            id: id.clone(),
+        })
+        .collect()
 }

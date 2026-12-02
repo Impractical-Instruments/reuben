@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use reuben_api::engine::{Channel, Event};
 use reuben_native::tree_watch::LONGEST_WAIT;
 
-pub use self::tree::{nested, Document, Tree};
+pub use self::tree::{nested, Document, Tree, CHANNEL};
 pub use self::undo::{Direction, Step, Undo};
 use self::users::users;
 pub use self::view::{bar, bounded, shortcut, trail, TrailAsk};
@@ -156,8 +156,10 @@ impl Session {
     }
 
     /// View the document the node at `address` of the viewed document references as its voice or
-    /// its patch.
+    /// its patch, or the processor of a `channel` node's slot, its address `<channel>/s<i>`. A
+    /// `channel` node's own address enters its slot 0.
     pub fn enter(&mut self, address: &str) -> Result<(), String> {
+        let address = &self.viewed().entry(address);
         let Some(source) = self.viewed().nested(address) else {
             return Err(format!("{address} references no voice or patch"));
         };

@@ -21,7 +21,7 @@ use reuben_api::authoring::{
 use reuben_api::engine::{Channel, ListWhat};
 
 use super::view::Ask;
-use super::{Edit, Inspector};
+use super::{Edit, Inspector, SlotEdit};
 use crate::chooser;
 use crate::edit::Verb;
 use crate::names::lexical;
@@ -155,6 +155,8 @@ pub struct Draft {
     id: String,
     document: PathBuf,
     choosing: Option<Choosing>,
+    /// The chooser of an instrument for a channel's new slot, while open.
+    slot: Option<Choosing>,
 }
 
 /// A chooser open for what a button asked, over the names the server offers of its kind.
@@ -266,6 +268,16 @@ pub fn relative_source(dir: &Path, picked: &Path) -> Result<String, String> {
     Ok(parts.ok_or_else(unnamed)?.join("/"))
 }
 
+/// The entry a new resource naming `picked` gets in `top`, the document at `dir`: an id made from
+/// the file's name that `top` does not have yet, and its source relative to `dir`.
+pub(crate) fn new_entry(
+    top: &InstrumentStructure,
+    dir: &Path,
+    picked: &Path,
+) -> Result<(String, String), String> {
+    Ok((free_id(top, picked), relative_source(dir, picked)?))
+}
+
 /// The file's name without its extension, as an id `top` does not have: `testvox`, else
 /// `testvox_2`, `testvox_3`, ….
 fn free_id(top: &InstrumentStructure, picked: &Path) -> String {
@@ -305,12 +317,15 @@ const LISTED_READERS: usize = 3;
 enum Want {
     Add(Kind),
     Repoint(String, Kind),
+    /// An instrument for a new slot of the channel at this address.
+    Slot(String),
 }
 
 impl Want {
     fn kind(&self) -> Kind {
         match self {
             Want::Add(kind) | Want::Repoint(_, kind) => *kind,
+            Want::Slot(_) => Kind::Document,
         }
     }
 }
@@ -395,6 +410,7 @@ pub fn list(
         (Want::Add(_), Kind::Sample) => "Add which sample?".to_string(),
         (Want::Add(_), Kind::Document) => "Add which instrument?".to_string(),
         (Want::Repoint(id, _), _) => format!("Point {id} at which file?"),
+        (Want::Slot(_), _) => "Play which instrument in a new slot?".to_string(),
     });
     let picked = match &choosing.offered {
         Offered::Listing(_) => {
@@ -426,9 +442,66 @@ pub fn list(
     let edit = match want {
         Want::Add(_) => inspector.resource.add(top, dir, picked),
         Want::Repoint(id, _) => repoint(&id, dir, picked),
+        Want::Slot(_) => return,
     };
     asks.push(match edit {
         Ok(edit) => Ask::Edit(Edit::Resource(edit), None),
+        Err(why) => Ask::Refuse(why),
+    });
+}
+
+/// A button choosing any instrument the server offers for a new last slot of the `channel` node
+/// of `at`, `(node, its document read, that document's name)`, and its chooser once open. What is picked is
+/// added to the resources table and played by the slot in one batch. Listed through `channel`.
+pub(super) fn library_slot(
+    ui: &mut egui::Ui,
+    inspector: &mut Inspector,
+    at: (&StructureNode, &InstrumentStructure, &Path),
+    channel: &dyn Fn() -> Option<Channel>,
+    asks: &mut Vec<Ask>,
+) {
+    let (node, top, document) = at;
+    inspector.resource.viewing(document);
+    if ui.button("Add slot from the library…").clicked() {
+        let want = Want::Slot(node.address.clone());
+        inspector.resource.slot = Some(Choosing::ask(want, channel(), ui.ctx().clone()));
+    }
+    let (Some(choosing), Some(dir)) = (&mut inspector.resource.slot, document.parent()) else {
+        return;
+    };
+    choosing.heard();
+    let picked = match &choosing.offered {
+        Offered::Listing(_) => {
+            ui.weak("Listing what the server offers…");
+            None
+        }
+        Offered::Listed(Err(e)) => {
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("The server could not list them: {e}"),
+            );
+            None
+        }
+        Offered::Listed(Ok(names)) => {
+            let id = ui.id().with(("slot chooser", &choosing.want));
+            chooser::show(ui, id, names, &dir.display().to_string())
+        }
+    };
+    let cancelled = ui.button("Cancel").clicked();
+    if picked.is_some() || cancelled {
+        inspector.resource.slot = None;
+    }
+    let Some(picked) = picked else { return };
+    let edit = new_entry(top, dir, Path::new(&picked)).map(|(id, patch)| Edit::Slot {
+        channel: node.address.clone(),
+        edit: SlotEdit::AddProcessor {
+            index: node.slots.len(),
+            id,
+            patch,
+        },
+    });
+    asks.push(match edit {
+        Ok(edit) => Ask::Edit(edit, Some(top.hash.clone())),
         Err(why) => Ask::Refuse(why),
     });
 }
@@ -470,7 +543,7 @@ fn node_slots(node: &StructureNode) -> Vec<(String, Option<String>)> {
 }
 
 /// The entries of `top` a node's `slot` can read: samples for `sample`, documents otherwise.
-fn offered<'a>(top: &'a InstrumentStructure, slot: &str) -> Vec<&'a ResourceEntry> {
+pub(super) fn offered<'a>(top: &'a InstrumentStructure, slot: &str) -> Vec<&'a ResourceEntry> {
     let kind = Kind::read_by(slot);
     (top.resources.iter())
         .filter(|entry| Kind::of(&entry.source) == kind)

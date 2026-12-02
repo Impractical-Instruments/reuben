@@ -9,7 +9,7 @@ use reuben_api::engine::{PortLevel, ProbeLevels, MAX_PROBES};
 
 use super::graph::{Graph, Item, Port, PortKind};
 use crate::meter_strip::{self, fraction, CLIP_DBFS, SCALE_FLOOR_DBFS};
-use crate::session::{Session, Tree};
+use crate::session::{Session, Tree, CHANNEL};
 use crate::theme;
 
 const BAR_WIDTH: f32 = 4.0;
@@ -39,20 +39,38 @@ pub fn width(bars: usize) -> f32 {
 /// What each of `graph`'s boxes meters, indexed as its boxes: a [`Tap`] per Signal output of a
 /// node. A `subpatch` node is spliced away in the Plan, so its box reads the inner node feeding
 /// each of its outputs instead, followed down through nested patches; an output fed straight from
-/// one of the patch's own inputs has no node to read and no bar.
+/// one of the patch's own inputs has no node to read and no bar. A `channel` node is spliced away
+/// too: its strip's outputs read the strip at `<node>/strip`, and the rest are its last slot's.
 pub fn taps(graph: &Graph, session: &Session) -> Vec<Vec<Tap>> {
     let viewed = session.viewed();
+    let slots = |address: &str| {
+        let structure = viewed.read.as_ref().ok()?;
+        let node = structure.nodes.iter().find(|n| n.address == address)?;
+        (node.type_name == CHANNEL).then_some(node.slots.len())
+    };
     (graph.boxes.iter())
         .map(|b| {
             let Item::Node(address) = &b.item else {
                 return Vec::new();
             };
-            let at = session.probe_path(address);
-            let patch = viewed.nested(address).filter(|_| !viewed.hosts(address));
+            let mut at = session.probe_path(address);
+            let mut patch = viewed.nested(address).filter(|_| !viewed.hosts(address));
+            let channel = slots(address);
+            if let Some(last) = channel.and_then(|n| n.checked_sub(1)) {
+                let slot = format!("{address}/s{last}");
+                patch = viewed.nested(&slot);
+                at = session.probe_path(&slot);
+            }
             (b.outputs.iter())
                 .filter(|output| output.kind == PortKind::Signal)
                 .filter_map(|output| {
+                    let strip = channel.is_some() && strip_output(&output.name);
                     let (path, port) = match patch {
+                        _ if strip => {
+                            let mut path = session.probe_path(address);
+                            path.last_mut()?.push_str("/strip");
+                            (path, output.name.clone())
+                        }
                         Some(source) => {
                             through(session.tree(), source, at.clone(), &output.name, DEEPEST)?
                         }
@@ -67,6 +85,11 @@ pub fn taps(graph: &Graph, session: &Session) -> Vec<Vec<Tap>> {
                 .collect()
         })
         .collect()
+}
+
+/// Whether a `channel` node's face output `name` is its strip's: `post_*` and `main*`.
+fn strip_output(name: &str) -> bool {
+    name.starts_with("post_") || name.starts_with("main")
 }
 
 /// The node and port feeding output `output` of the patch at `source`, spliced in at `at`.
@@ -486,6 +509,66 @@ mod tests {
             .flat_map(|(_, taps)| taps)
             .map(|tap| tap.path)
             .collect();
+        within(crate::engine::test_support::HANG_SECS, move || {
+            let played = start_headless(crate::engine::test_support::config(top))
+                .expect("the engine starts");
+            let resolved = played.channel().set_probes(paths.clone());
+            reuben_native::diagnostics::log_snapshot(&played.shutdown());
+            assert_eq!(resolved.expect("set_probes"), paths);
+        });
+    }
+
+    /// A `channel` node `/ch` with one slot.
+    fn channelled(scratch: &Scratch) -> std::path::PathBuf {
+        let lib = scratch.path("lib");
+        std::fs::create_dir_all(&lib).expect("create the library directory");
+        let patch = serde_json::json!({
+            "format_version": 4, "instrument": "fx",
+            "interface": {
+                "inputs": {"in": {"type": "f32_buffer"}},
+                "outputs": {"out": {"from": "/sat.audio"}}
+            },
+            "nodes": [
+                {"type": "saturator", "address": "/sat", "inputs": {"audio": {"from": "/in"}}}
+            ]
+        });
+        std::fs::write(lib.join("fx.json"), patch.to_string()).expect("write the patch");
+        let top = lib.join("strip.json");
+        let doc = serde_json::json!({
+            "format_version": 4, "instrument": "strip",
+            "resources": {"fx": "fx.json"},
+            "interface": {"outputs": {"main": {"from": "/ch.post_l"}}},
+            "nodes": [{"type": "channel", "address": "/ch", "slots": [{"patch": "fx"}]}]
+        });
+        std::fs::write(&top, doc.to_string()).expect("write the instrument");
+        top
+    }
+
+    #[test]
+    fn a_channel_box_meters_its_strip() {
+        let scratch = Scratch::new("node_taps_channel");
+        let top = channelled(&scratch);
+        let rig = Rig::on(scratch, top.clone());
+        let tap = |p: &str, port: &str| Tap {
+            path: path(&[p]),
+            port: port.to_string(),
+            output: port.to_string(),
+        };
+        let strip = |port| tap("/ch/strip", port);
+        let tapped = tapped(&rig.session);
+        assert_eq!(
+            tapped,
+            [(
+                "/ch".to_string(),
+                vec![
+                    strip("post_l"),
+                    strip("post_r"),
+                    strip("main1"),
+                    strip("main2"),
+                ]
+            )]
+        );
+        let paths = probe_set(&[tapped[0].1.clone()]);
         within(crate::engine::test_support::HANG_SECS, move || {
             let played = start_headless(crate::engine::test_support::config(top))
                 .expect("the engine starts");

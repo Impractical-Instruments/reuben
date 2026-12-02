@@ -71,6 +71,7 @@ use super::messages::NOT_OFFERED;
 
 mod call;
 mod copy_on_edit;
+pub use call::ONLY_THE_OPEN_SURFACES;
 use call::{diag, handle_call, handle_library, read_tree};
 pub use copy_on_edit::BUILTIN_READ_ONLY;
 

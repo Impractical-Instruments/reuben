@@ -36,8 +36,8 @@ pub use result::{
     Boundary, ControlView, DeclaredMeta, Diag, DocumentView, EditResult, InputValue,
     InstrumentStructure, InstrumentTree, InterfaceInput, InterfaceOutput, MixerChannel,
     MixerNonconformance, MixerRoute, MixerRouteTarget, MixerSource, MixerSurfaceView, MixerView,
-    NodeBinding, NodeConstant, NodeInput, NodePorts, NodeResource, OperatorInfo, Operators,
-    PortInfo, Position, Report, ResourceEntry, StructureNode, SurfaceView, TreeDocument,
+    NodeBinding, NodeConstant, NodeInput, NodePorts, NodeResource, NodeSlot, OperatorInfo,
+    Operators, PortInfo, Position, Report, ResourceEntry, StructureNode, SurfaceView, TreeDocument,
     WireVerdict, WireVerdicts,
 };
 pub use surface_verbs::*;
