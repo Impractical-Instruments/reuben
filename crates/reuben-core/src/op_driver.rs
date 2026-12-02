@@ -119,8 +119,8 @@ impl OpDriver {
     }
 
     /// Queue a transient event (a `Note`) on a Stream input at a **global** frame. Delivered via the
-    /// real message router (built into a `"<addr>/<port>"` Message), so it lands as a zero-copy
-    /// `io.read` event in the block that contains `frame`.
+    /// real message router (built into a `"<addr>/<port>"` Message), so it lands as an `io.read`
+    /// event, an index to its payload, in the block that contains `frame`.
     pub fn push(
         &mut self,
         port: impl PortIndex,

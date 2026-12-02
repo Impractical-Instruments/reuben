@@ -276,22 +276,6 @@ pub struct Emit {
     pub frame: usize,
 }
 
-/// A routed event handed to an operator for one (sub)block. A zero-copy view onto the
-/// originating block [`Message`]: the address *local* to the receiving node, a borrowed
-/// reference to the one [`Arg`], and a segment-relative frame. The Render loop builds these in
-/// place (no allocation), keeping Render realtime-safe while delivering events.
-///
-/// This is the raw delivered form; the Event handle read (`io.read` on an `In<Event<Note>>`) decodes the borrowed
-/// `Arg` into the operator's requested payload type. Carries **no address**: a
-/// delivered event is identified by the input port it lands on (the wired connection), not a name.
-#[derive(Debug, Clone, Copy)]
-pub struct Event<'a> {
-    /// The single typed payload, borrowed from the source Message.
-    pub arg: &'a Arg,
-    /// Sample offset within the current (sub)block at which this event applies.
-    pub frame: usize,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

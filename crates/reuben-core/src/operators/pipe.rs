@@ -143,15 +143,13 @@ mod tests {
     #[test]
     fn signal_pipe_copies_its_input() {
         let mut pipe = Pipe::new(PortKind::Signal);
-        let src = [0.5_f32, -0.25, 1.0];
-        let mut out = [0.0_f32; 3];
+        let arena = [vec![0.5_f32, -0.25, 1.0]];
+        let mut outputs = [vec![0.0_f32; 3]];
         {
-            let inputs = [Some(&src[..])];
-            let mut outputs = [&mut out[..]];
-            let mut io = Io::new(48_000.0, 3, &inputs, &mut outputs);
+            let mut io = Io::new(48_000.0, 3).with_signals(&arena, &[Some(0)], &mut outputs, 0);
             pipe.process(&mut io);
         }
-        assert_eq!(out, src);
+        assert_eq!(outputs, arena);
     }
 
     #[test]
@@ -161,7 +159,7 @@ mod tests {
         let run = |pipe: &mut Pipe, v: f32| -> Vec<Emit> {
             let mut sink: Vec<Emit> = Vec::new();
             let latch = [Arg::F32(v)];
-            let mut io = Io::new(48_000.0, 8, &[None], &mut [])
+            let mut io = Io::new(48_000.0, 8)
                 .with_latched(&latch)
                 .with_emit(&mut sink, 0);
             pipe.process(&mut io);
@@ -181,17 +179,16 @@ mod tests {
 
     #[test]
     fn event_pipe_reemits_every_event_at_its_frame() {
-        use crate::message::Event;
+        use crate::render::TestStreams;
         use crate::vocab::pitch::{Note, Pitch};
         let mut pipe = Pipe::new(PortKind::Event);
         let n0 = Arg::Note(Note::new(Pitch::from_midi(60.0), 1.0));
         let n1 = Arg::Note(Note::new(Pitch::from_midi(64.0), 0.5));
-        let events = [Event { arg: &n0, frame: 3 }, Event { arg: &n1, frame: 7 }];
-        let streams: [&[Event]; 1] = [&events];
+        let streams = TestStreams::new(&[&[(3, n0.clone()), (7, n1.clone())]]);
         let mut sink: Vec<Emit> = Vec::new();
         {
-            let mut io = Io::new(48_000.0, 16, &[None], &mut [])
-                .with_streams(&streams)
+            let mut io = Io::new(48_000.0, 16)
+                .with_streams(streams.streams())
                 .with_emit(&mut sink, 0);
             pipe.process(&mut io);
         }
@@ -207,7 +204,7 @@ mod tests {
         let run = |pipe: &mut dyn Operator, v: f32| -> Vec<Emit> {
             let mut sink: Vec<Emit> = Vec::new();
             let latch = [Arg::F32(v)];
-            let mut io = Io::new(48_000.0, 8, &[None], &mut [])
+            let mut io = Io::new(48_000.0, 8)
                 .with_latched(&latch)
                 .with_emit(&mut sink, 0);
             pipe.process(&mut io);
@@ -237,7 +234,7 @@ mod tests {
     fn forward(pipe: &mut dyn Operator, latch: Arg) -> Vec<Emit> {
         let mut sink: Vec<Emit> = Vec::new();
         let latch = [latch];
-        let mut io = Io::new(48_000.0, 8, &[None], &mut [])
+        let mut io = Io::new(48_000.0, 8)
             .with_latched(&latch)
             .with_emit(&mut sink, 0);
         pipe.process(&mut io);

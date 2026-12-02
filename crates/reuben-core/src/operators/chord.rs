@@ -188,8 +188,9 @@ impl Operator for Chord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::{Arg, Emit, Event};
+    use crate::message::{Arg, Emit};
     use crate::op_driver::OpDriver;
+    use crate::render::TestStreams;
 
     const SR: f32 = 48_000.0;
 
@@ -499,19 +500,17 @@ mod tests {
     /// (see `release_matches_press_size_even_if_size_changed_mid_hold`): it threads the same `Chord`
     /// instance across calls with no re-fired events, which the `OpDriver` push model can't express.
     fn run_io(chord: &mut Chord, n: usize, size: f32, events: &[(usize, Note)]) -> Vec<Emit> {
-        let args: Vec<Arg> = events.iter().map(|(_, nt)| Arg::Note(*nt)).collect();
-        let evs: Vec<Event> = events
+        let notes: Vec<(usize, Arg)> = events
             .iter()
-            .zip(&args)
-            .map(|((frame, _), arg)| Event { arg, frame: *frame })
+            .map(|(frame, nt)| (*frame, Arg::Note(*nt)))
             .collect();
         let latched = [Arg::F32(0.0), Arg::F32(size)];
-        let streams: [&[Event]; 2] = [&evs, &[]];
+        let streams = TestStreams::new(&[&notes, &[]]);
         let mut emits: Vec<Emit> = Vec::new();
         {
-            let mut io = Io::new(SR, n, &[None, None], &mut [])
+            let mut io = Io::new(SR, n)
                 .with_latched(&latched)
-                .with_streams(&streams)
+                .with_streams(streams.streams())
                 .with_emit(&mut emits, 0);
             chord.process(&mut io);
         }

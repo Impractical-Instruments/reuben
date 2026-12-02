@@ -4,8 +4,8 @@
 //! routed to its input ports by the port's [`PortKind`]: a **Value** control (scalar / enum /
 //! `Harmony`) drives **block-slicing** (the block is split at its change frames so
 //! [`Operator::process`](crate::operator::Operator::process) always sees a constant held value,
-//! read via `io.read` on a `Held<T>` handle); an **Event** (`Note`) is delivered as a zero-copy
-//! [`Event`] on its port (read via an `Event<Note>` handle); a **Signal**
+//! read via `io.read` on a `Held<T>` handle); an **Event** (`Note`) is delivered on its port as
+//! an index to its payload (read via an `Event<Note>` handle); a **Signal**
 //! [`Buffer`](crate::descriptor::PortType::F32Buffer) input fed by a scalar is **materialized** ZOH
 //! into its arena buffer (read via a `SignalF32` handle).
 //!
@@ -14,9 +14,10 @@
 //!
 //! **Realtime-safe.** A [`Renderer`] preallocates its edge-buffer arena and every piece
 //! of per-block scratch at construction, and reuses them; steady-state [`Renderer::render_block`]
-//! performs no heap allocation (verified by `tests/rt_safe.rs`). Per-port buffer wiring
-//! fills view lists reserved to the Plan's widest node; routed events are zero-copy views onto the
-//! caller's Messages.
+//! performs no heap allocation (verified by `tests/rt_safe.rs`). An Operator's [`Io`] holds the
+//! arena, the node's own arena slots and the segment's range, and slices a Signal port's buffer
+//! when the port is read or written; a routed event is an index into the caller's Messages or the
+//! block's emit pool, looked up as the Operator iterates its port.
 //!
 //! The [`Executor`] trait is the pluggable-executor seam.
 
@@ -27,11 +28,11 @@ use num_traits::Float;
 use crate::coordinator::retire::{retire_to, RetireQueue};
 use crate::descriptor::{Port, PortType};
 use crate::engine::PENDING_CAP;
-use crate::message::{Arg, Emit, Event, Message};
+use crate::message::{Arg, Emit, Message};
 use crate::meter::Block;
 use crate::operator::{Io, OperatorCounts};
 use crate::plan::{InterfaceOutput, Plan, PlanNode, PortKind};
-use crate::signal::{AudioSample, BlockMut, BlockView};
+use crate::signal::{AudioSample, BlockMut};
 
 /// Decides the order in which nodes are processed for a block.
 ///
@@ -87,8 +88,9 @@ pub struct RenderScratch {
     out_scratch: Vec<Vec<AudioSample>>,
     /// Per-block message routing, one entry per node. Reused; inner Vecs cleared per block.
     routes: Vec<NodeRoute>,
-    /// Block-lifetime pool of operator-emitted Messages. Routed events borrow
-    /// from it, so it is grown once and only cleared (never freed) per block.
+    /// Block-lifetime pool of operator-emitted Messages. Routed events index into it and an
+    /// [`Io`]'s event reads borrow it, so it is grown once and only cleared (never freed) per
+    /// block.
     emitted: Vec<Emit>,
     /// One node's emissions for the current node, drained into `emitted` after it runs.
     emit_scratch: Vec<Emit>,
@@ -97,21 +99,12 @@ pub struct RenderScratch {
     /// Execution order for the block, refilled by the executor into reused capacity.
     order: Vec<usize>,
     /// One node segment's Stream events, grouped by input port: port `p`'s events are
-    /// `seg_events[seg_starts[p]..seg_starts[p + 1]]`. Held between blocks only while empty (see
-    /// [`recycle`]), so the capacity a burst grows it to is kept rather than rebuilt per
-    /// segment.
-    seg_events: Vec<Event<'static>>,
-    /// Port boundaries into `seg_events`, `n_inputs + 1` long for the node being stepped.
+    /// `seg_events[seg_starts[p]..seg_starts[p + 1]]`. Each names its payload by index, so the
+    /// capacity a burst grows it to is kept across blocks rather than rebuilt per segment.
+    seg_events: Vec<SegEvent>,
+    /// Port boundaries into `seg_events`, `n_inputs + 1` long for the node being stepped;
+    /// reserved to the widest node's input count.
     seg_starts: Vec<usize>,
-    /// One segment's input views, in input-port order. Like `seg_events`, held between segments
-    /// only while empty (see [`recycle`]); reserved to the widest node's input count.
-    in_views: Vec<Option<BlockView<'static>>>,
-    /// One segment's signal-output views, in signal-output port order; reserved to the widest
-    /// node's signal-output count.
-    out_views: Vec<BlockMut<'static>>,
-    /// One segment's per-input-port event slices into `seg_events`, in input-port order; reserved
-    /// to the widest node's input count.
-    stream_refs: Vec<&'static [Event<'static>]>,
 }
 
 impl RenderScratch {
@@ -144,9 +137,6 @@ impl RenderScratch {
             order: Vec::with_capacity(plan.nodes.len()),
             seg_events: Vec::with_capacity(EMIT_POOL_CAP),
             seg_starts: Vec::with_capacity(max_inputs + 1),
-            in_views: Vec::with_capacity(max_inputs),
-            out_views: Vec::with_capacity(max_out_bufs),
-            stream_refs: Vec::with_capacity(max_inputs),
         }
     }
 }
@@ -462,9 +452,6 @@ fn render_inbound<E: Executor>(
         order,
         seg_events,
         seg_starts,
-        in_views,
-        out_views,
-        stream_refs,
     } = scratch;
 
     for &i in order.iter() {
@@ -475,11 +462,6 @@ fn render_inbound<E: Executor>(
             bounds,
             seg_events,
             seg_starts,
-            PortViews {
-                inputs: in_views,
-                outputs: out_views,
-                streams: stream_refs,
-            },
             &mut routes[i],
             &mut plan.nodes[i],
             messages,
@@ -521,8 +503,8 @@ fn render_inbound<E: Executor>(
         // Route this node's emissions: each goes into the block-lifetime
         // pool, and is delivered to every wired `(dst node, dst input port)` — which run later
         // in topo order, so they see it. The dst input port's [`PortKind`] decides how it
-        // lands: a Value input latches + re-slices (the former context publish unifies here), a
-        // Event input gets a zero-copy event, a Signal input materializes ZOH.
+        // lands: a Value input latches + re-slices (the former context publish unifies here), an
+        // Event input gets the payload's pool index, a Signal input materializes ZOH.
         for e in emit_scratch.drain(..) {
             let port = e.port;
             let pool_idx = emitted.len();
@@ -638,9 +620,6 @@ impl<E: Executor> Renderer<E> {
             bounds,
             seg_events,
             seg_starts,
-            in_views,
-            out_views,
-            stream_refs,
             ..
         } = &mut self.scratch;
         emit_scratch.clear();
@@ -650,11 +629,6 @@ impl<E: Executor> Renderer<E> {
             bounds,
             seg_events,
             seg_starts,
-            PortViews {
-                inputs: in_views,
-                outputs: out_views,
-                streams: stream_refs,
-            },
             &mut routes[node_idx],
             &mut plan.nodes[node_idx],
             messages,
@@ -727,10 +701,9 @@ fn is_unprepared(p: &Port, arg: &Arg) -> bool {
 }
 
 /// Where a routed event's payload lives: an external block-input Message, or a Message an
-/// upstream operator emitted this block. Either way delivery is zero-copy — the
-/// [`Event`] borrows the source.
+/// upstream operator emitted this block. Either way an index, so routing copies no payload.
 #[derive(Clone, Copy)]
-enum EventSrc {
+pub(crate) enum EventSrc {
     /// Index into the block `messages` slice. The event delivers by the wired input port, so only
     /// the payload (and frame) are carried forward — the external address is not.
     External { msg: usize },
@@ -739,10 +712,116 @@ enum EventSrc {
 }
 
 /// One routed Stream event: which dst input port it lands on, and where its payload lives.
-/// Turning it into an [`Event`] at delivery allocates nothing.
 struct RoutedEvent {
     dst_port: usize,
     src: EventSrc,
+}
+
+/// One Stream event of the segment being processed: where its payload lives, and its
+/// segment-relative frame. It borrows nothing, so [`RenderScratch`] keeps a list of them across
+/// blocks.
+#[derive(Clone, Copy)]
+pub(crate) struct SegEvent {
+    pub(crate) src: EventSrc,
+    pub(crate) frame: usize,
+}
+
+/// Where the payloads an [`EventSrc`] names live for one block.
+#[derive(Clone, Copy)]
+pub(crate) struct Payloads<'a> {
+    messages: Inbound<'a>,
+    emitted: &'a [Emit],
+}
+
+impl<'a> Payloads<'a> {
+    /// The payload `src` names, and its block frame.
+    pub(crate) fn get(self, src: EventSrc) -> (&'a Arg, usize) {
+        match src {
+            EventSrc::External { msg } => self.messages.get(msg),
+            EventSrc::Emitted(idx) => {
+                let e = &self.emitted[idx];
+                (&e.arg, e.frame)
+            }
+        }
+    }
+}
+
+/// One segment's Stream events for one node, grouped by input port: port `p`'s are
+/// `events[starts[p]..starts[p + 1]]`.
+#[derive(Clone, Copy)]
+pub(crate) struct Streams<'a> {
+    events: &'a [SegEvent],
+    starts: &'a [usize],
+    payloads: Payloads<'a>,
+}
+
+impl<'a> Streams<'a> {
+    /// No events on any port.
+    pub(crate) const NONE: Streams<'static> = Streams {
+        events: &[],
+        starts: &[],
+        payloads: Payloads {
+            messages: Inbound::Addressed(&[]),
+            emitted: &[],
+        },
+    };
+
+    /// Port `port`'s events, empty for a port past the node's inputs, and where their payloads
+    /// live.
+    pub(crate) fn port(self, port: usize) -> (&'a [SegEvent], Payloads<'a>) {
+        let events = match (self.starts.get(port), self.starts.get(port + 1)) {
+            (Some(&start), Some(&end)) => &self.events[start..end],
+            _ => &[],
+        };
+        (events, self.payloads)
+    }
+}
+
+/// Owned Stream events for an [`Io`](crate::operator::Io) a test builds by hand.
+#[cfg(test)]
+pub(crate) struct TestStreams {
+    emitted: Vec<Emit>,
+    events: Vec<SegEvent>,
+    starts: Vec<usize>,
+}
+
+#[cfg(test)]
+impl TestStreams {
+    /// Each input port's `(segment-relative frame, payload)` events, in input-port order.
+    pub(crate) fn new(ports: &[&[(usize, Arg)]]) -> Self {
+        let mut t = TestStreams {
+            emitted: Vec::new(),
+            events: Vec::new(),
+            starts: vec![0],
+        };
+        for (port, events) in ports.iter().enumerate() {
+            for (frame, arg) in events.iter() {
+                t.events.push(SegEvent {
+                    src: EventSrc::Emitted(t.emitted.len()),
+                    frame: *frame,
+                });
+                t.emitted.push(Emit {
+                    port,
+                    arg: arg.clone(),
+                    frame: *frame,
+                });
+            }
+            t.starts.push(t.events.len());
+        }
+        t
+    }
+
+    /// The events, borrowed for [`Io::with_streams`](crate::operator::Io::with_streams).
+    pub(crate) fn streams(&self) -> Streams<'_> {
+        Streams {
+            events: &self.events,
+            starts: &self.starts,
+            payloads: Payloads {
+                messages: Inbound::Addressed(&[]),
+                emitted: &self.emitted,
+            },
+        }
+    }
 }
 
 /// The fewest routed changes a [`NodeRoute`] bucket is presized for: a gesture of a few controls
@@ -1077,18 +1156,16 @@ pub(crate) fn local_address<'a>(addr: &'a str, node_addr: &str) -> Option<&'a st
 }
 
 /// Process one node for the block: materialize scalar-fed Buffer inputs, block-slice at Held
-/// change frames, and run the operator on each segment. Allocation-free in steady state:
-/// per-port views fill the reusable lists in `views`, output buffers are swapped through the
-/// reusable `out_scratch`, and events are zero-copy views grouped in the reusable `seg_events`.
-/// Each list in `views` holds at least this node's port count; [`RenderScratch::new`] sizes them.
+/// change frames, and run the operator on each segment. Allocation-free in steady state: output
+/// buffers are swapped through the reusable `out_scratch`, and events are payload indices grouped
+/// in the reusable `seg_events`.
 #[allow(clippy::too_many_arguments)]
 fn process_node(
     arena: &mut [Vec<AudioSample>],
     out_scratch: &mut Vec<Vec<AudioSample>>,
     bounds: &mut Vec<usize>,
-    seg_events_slot: &mut Vec<Event<'static>>,
+    seg_events: &mut Vec<SegEvent>,
     seg_starts: &mut Vec<usize>,
-    views: PortViews<'_>,
     route: &mut NodeRoute,
     node: &mut PlanNode,
     messages: Inbound<'_>,
@@ -1199,26 +1276,18 @@ fn process_node(
         out_scratch.push(core::mem::take(&mut arena[bi]));
     }
     let n_inputs = node.descriptor.inputs.len();
-    // `RenderScratch::new` reserved each list to the Plan's widest node; a scratch sized to another
-    // Plan would grow one here, on the render thread.
+    // `RenderScratch::new` reserved `seg_starts` to the Plan's widest node; a scratch sized to
+    // another Plan would grow it here, on the render thread.
     debug_assert!(
-        views.inputs.capacity() >= n_inputs,
-        "input views undersized"
-    );
-    debug_assert!(
-        views.streams.capacity() >= n_inputs,
-        "stream views undersized"
-    );
-    debug_assert!(
-        views.outputs.capacity() >= node.outputs.len(),
-        "output views undersized"
+        seg_starts.capacity() > n_inputs,
+        "segment port starts undersized"
     );
 
     // A segment's events are a subset of this node's routed events, so after this reserve the
     // segment loop never grows `seg_events`. It allocates only when a block routes more events to
     // one node than any block before it did, and the grown capacity is kept.
-    let mut seg_events: Vec<Event<'_>> = recycle(core::mem::take(seg_events_slot));
     seg_events.reserve(route.events.len());
+    let payloads = Payloads { messages, emitted };
 
     for w in bounds.windows(2) {
         let (seg_start, seg_end) = (w[0], w[1]);
@@ -1237,44 +1306,44 @@ fn process_node(
             }
         }
 
-        // Per-input-port Stream events whose frame falls in this segment, as zero-copy views with
-        // segment-relative frames, grouped by port with a counting sort. Filling in `route.events`
-        // order keeps each port's events in delivery order.
+        // Per-input-port Stream events whose frame falls in this segment, with segment-relative
+        // frames, grouped by port with a counting sort. Filling in `route.events` order keeps each
+        // port's events in delivery order.
         seg_events.clear();
         seg_starts.clear();
         seg_starts.resize(n_inputs + 1, 0);
-        let in_segment = |re: &RoutedEvent| -> Option<Event<'_>> {
-            let (arg, frame): (&Arg, usize) = match re.src {
-                EventSrc::External { msg } => messages.get(msg),
-                EventSrc::Emitted(idx) => {
-                    let e = &emitted[idx];
-                    (&e.arg, e.frame)
-                }
-            };
-            (frame >= seg_start && frame < seg_end).then(|| Event {
-                arg,
+        let in_segment = |re: &RoutedEvent| -> Option<SegEvent> {
+            let (_, frame) = payloads.get(re.src);
+            (frame >= seg_start && frame < seg_end).then(|| SegEvent {
+                src: re.src,
                 frame: frame - seg_start,
             })
         };
         // Count into `seg_starts[p + 1]`, then turn the counts into each port's start, held one
         // slot to the right so the fill below can use it as port `p`'s write cursor. After the
         // fill, `seg_starts[p + 1]` has advanced to port `p`'s end, which is port `p + 1`'s start.
-        let mut first = None;
+        let mut any = false;
         for re in route.events.iter() {
-            if let Some(ev) = in_segment(re) {
-                first.get_or_insert(ev);
+            if in_segment(re).is_some() {
+                any = true;
                 seg_starts[re.dst_port + 1] += 1;
             }
         }
-        if let Some(first) = first {
+        if any {
             let mut start = 0;
             for slot in &mut seg_starts[1..] {
                 let count = *slot;
                 *slot = start;
                 start += count;
             }
-            // Every slot is overwritten by the fill; `first` is only a valid placeholder value.
-            seg_events.resize(start, first);
+            // Every slot is overwritten by the fill.
+            seg_events.resize(
+                start,
+                SegEvent {
+                    src: EventSrc::Emitted(0),
+                    frame: 0,
+                },
+            );
             for re in route.events.iter() {
                 if let Some(ev) = in_segment(re) {
                     let cursor = &mut seg_starts[re.dst_port + 1];
@@ -1283,42 +1352,22 @@ fn process_node(
                 }
             }
         }
-        // Each list is refilled within the capacity `RenderScratch::new` reserved, so these
-        // extends never allocate.
-        let mut stream_refs: Vec<&[Event]> = recycle(core::mem::take(views.streams));
-        stream_refs.extend(seg_starts.windows(2).map(|w| &seg_events[w[0]..w[1]]));
-
-        let mut inputs: Vec<Option<BlockView>> = recycle(core::mem::take(views.inputs));
-        inputs.extend(
-            node.inputs
-                .iter()
-                .map(|src| src.map(|bi| &arena[bi][seg_start..seg_end])),
-        );
-
-        // Output slices for this segment, in signal-output port order.
-        let mut outputs: Vec<BlockMut> = recycle(core::mem::take(views.outputs));
-        outputs.extend(
-            out_scratch
-                .iter_mut()
-                .map(|buf| &mut buf[seg_start..seg_end]),
-        );
 
         // Emitted frames are stamped block-absolute by adding this segment's start.
-        let mut io = Io::new(sample_rate, seg_end - seg_start, &inputs, &mut outputs)
+        let mut io = Io::new(sample_rate, seg_end - seg_start)
+            .with_signals(arena, &node.inputs, out_scratch, seg_start)
             .with_latched(&node.latch)
-            .with_streams(&stream_refs)
+            .with_streams(Streams {
+                events: seg_events,
+                starts: seg_starts,
+                payloads,
+            })
             .with_varying(&node.varying)
             .with_emit(&mut *emit_scratch, seg_start)
             .with_retire(retire);
         node.op.process(&mut io);
         *counts += io.take_counts();
-
-        *views.outputs = recycle(outputs);
-        *views.streams = recycle(stream_refs);
-        *views.inputs = recycle(inputs);
     }
-
-    *seg_events_slot = recycle(seg_events);
 
     // Return the signal-output buffers to the arena, same order they were taken.
     for (k, &bi) in node.outputs.iter().enumerate() {
@@ -1326,50 +1375,26 @@ fn process_node(
     }
 }
 
-/// The per-segment view lists [`process_node`] fills: borrowed from [`RenderScratch`], each held
-/// empty between segments.
-struct PortViews<'s> {
-    inputs: &'s mut Vec<Option<BlockView<'static>>>,
-    outputs: &'s mut Vec<BlockMut<'static>>,
-    streams: &'s mut Vec<&'static [Event<'static>]>,
-}
-
-/// Empty `v` and hand its allocation to a Vec of `B`. `A` and `B` must have the same size and
-/// alignment, checked at compile time; every caller passes one view type at two lifetimes. The
-/// per-segment views borrow this block's arena, Messages and emit pool, so the lists holding them
-/// cannot outlive one segment — but their capacity can, as an empty Vec, which carries no borrow.
-fn recycle<A, B>(mut v: Vec<A>) -> Vec<B> {
-    const {
-        assert!(size_of::<A>() == size_of::<B>());
-        assert!(align_of::<A>() == align_of::<B>());
-    }
-    v.clear();
-    let mut v = core::mem::ManuallyDrop::new(v);
-    let (ptr, cap) = (v.as_mut_ptr(), v.capacity());
-    // SAFETY: `ptr`/`cap` come from a live Vec whose ownership `ManuallyDrop` gives up, so the
-    // allocation is freed exactly once, by the returned Vec. `A` and `B` have the same size and
-    // alignment (asserted above at compile time), so the allocation's layout is the one a
-    // `Vec<B>` of capacity `cap` frees. Length 0: no element is reinterpreted, so no borrow is
-    // extended.
-    unsafe { Vec::from_raw_parts(ptr.cast::<B>(), 0, cap) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::AudioConfig;
 
-    /// The per-call port-view lists are reserved to the Plan's widest node at build and keep that
-    /// capacity across blocks: rendering fills them in place rather than growing them.
+    /// The per-node scratch is reserved to the Plan's widest node at build and keeps that
+    /// capacity across blocks, events routed included: rendering fills it in place rather than
+    /// growing it.
     #[test]
-    fn io_views_reuse_scratch_capacity() {
+    fn render_scratch_keeps_its_reserved_capacity() {
         use crate::graph::Graph;
         use crate::operators::{Mix, Pan};
+        use crate::vocab::pitch::{Note, Pitch};
+        use probe::echo::EventEcho;
 
         let mut g = Graph::new();
         let mix = g.add("/mix", Mix::<16>);
         let pan = g.add("/pan", Pan);
         g.connect(mix, 0usize, pan, 0usize);
+        g.add("/echo", EventEcho);
         let cfg = AudioConfig::new(48_000.0, 64);
         let mut plan = Plan::instantiate(g, cfg).expect("instantiate");
         let widest_in = plan.nodes().iter().map(|n| n.descriptor.inputs.len()).max();
@@ -1379,17 +1404,25 @@ mod tests {
         let mut r = Renderer::new(&plan);
         let capacities = |s: &RenderScratch| {
             (
-                s.in_views.capacity(),
-                s.out_views.capacity(),
-                s.stream_refs.capacity(),
+                s.seg_starts.capacity(),
+                s.out_scratch.capacity(),
+                s.seg_events.capacity(),
             )
         };
-        assert_eq!(capacities(&r.scratch), (32, 2, 32));
+        assert_eq!(capacities(&r.scratch), (33, 2, EMIT_POOL_CAP));
         let mut out = vec![0.0; cfg.block_size];
-        r.render_block(&mut plan, &[], &mut out);
-        assert_eq!(capacities(&r.scratch), (32, 2, 32));
-        r.render_block(&mut plan, &[], &mut out);
-        assert_eq!(capacities(&r.scratch), (32, 2, 32));
+        let notes: Vec<Message> = (0..4)
+            .map(|f| {
+                let note = Note::new(Pitch::Absolute(60.0), 1.0);
+                Message::new("/echo/a", Arg::Note(note), f * 8)
+            })
+            .collect();
+        for _ in 0..2 {
+            r.render_block(&mut plan, &notes, &mut out);
+            // The echo re-emits each note it read, so every one went through `seg_events`.
+            assert_eq!(r.scratch.emitted.len(), notes.len());
+            assert_eq!(capacities(&r.scratch), (33, 2, EMIT_POOL_CAP));
+        }
     }
 
     /// An `i32` value port quantizes a runtime message — round to nearest, then clamp
