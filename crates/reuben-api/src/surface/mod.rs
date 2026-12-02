@@ -38,7 +38,7 @@ pub use screen::{
 };
 pub use slot::{
     bindable_inputs, bound_input, input_address, rebind, relocate, slot_bind, split_slot_bind,
-    SlotChange,
+    undone, SlotChange,
 };
 
 /// The one `surface_version` this reader knows.

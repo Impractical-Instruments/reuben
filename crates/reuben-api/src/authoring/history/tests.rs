@@ -795,3 +795,60 @@ fn a_surface_restore_is_not_checked_against_any_instrument() {
     assert!(back.written, "{back:?}");
     assert_eq!(history.inner().read(MAP), a);
 }
+
+fn moved(from: usize, to: usize) -> SlotChange {
+    SlotChange::Move {
+        channel: "/c1".to_string(),
+        from,
+        to,
+    }
+}
+
+#[test]
+fn a_slot_edit_is_found_forward_and_undone_in_reverse() {
+    let history = history();
+    let edit = [
+        moved(0, 2),
+        SlotChange::Insert {
+            channel: "/c1".to_string(),
+            index: 1,
+        },
+    ];
+    history.record_slot_changes("./inst.json", "a".into(), "b".into(), edit.to_vec());
+    assert_eq!(history.slot_changes_between(SRC, "a", "b"), edit);
+    assert_eq!(
+        history.slot_changes_between(SRC, "b", "a"),
+        crate::surface::undone(&edit)
+    );
+    assert!(history.slot_changes_between(SRC, "a", "c").is_empty());
+    assert!(history
+        .slot_changes_between("other.json", "a", "b")
+        .is_empty());
+}
+
+#[test]
+fn a_slot_edit_that_left_the_hash_as_it_was_is_not_kept() {
+    let history = history();
+    history.record_slot_changes(SRC, "a".into(), "a".into(), vec![moved(0, 1)]);
+    assert!(history.slot_changes_between(SRC, "a", "a").is_empty());
+}
+
+#[test]
+fn a_slot_edit_between_the_same_states_replaces_the_one_kept() {
+    let history = history();
+    history.record_slot_changes(SRC, "a".into(), "b".into(), vec![moved(0, 1)]);
+    history.record_slot_changes(SRC, "a".into(), "b".into(), vec![moved(1, 2)]);
+    assert_eq!(history.slot_changes_between(SRC, "a", "b"), [moved(1, 2)]);
+    assert_eq!(history.slot_edits().len(), 1);
+}
+
+#[test]
+fn slot_edits_past_the_bound_evict_the_oldest() {
+    let history = DocumentHistory::with_capacity(MemoryStore::with(SRC, &seed()), 2);
+    for (before, after) in [("a", "b"), ("b", "c"), ("c", "d")] {
+        history.record_slot_changes(SRC, before.into(), after.into(), vec![moved(0, 1)]);
+    }
+    assert!(history.slot_changes_between(SRC, "a", "b").is_empty());
+    assert_eq!(history.slot_changes_between(SRC, "b", "c"), [moved(0, 1)]);
+    assert_eq!(history.slot_changes_between(SRC, "d", "c"), [moved(1, 0)]);
+}

@@ -162,6 +162,42 @@ pub enum SlotChange {
 }
 
 impl SlotChange {
+    /// This change to the same mixer played under the address prefix `prefix`.
+    pub fn under(&self, prefix: &str) -> Self {
+        let mut prefixed = self.clone();
+        if let Self::RenameChannel { to, .. } = &mut prefixed {
+            to.insert_str(0, prefix);
+        }
+        let (Self::Insert { channel, .. }
+        | Self::Replace { channel, .. }
+        | Self::Remove { channel, .. }
+        | Self::Move { channel, .. }
+        | Self::RemoveChannel { channel }
+        | Self::RenameChannel { channel, .. }) = &mut prefixed;
+        channel.insert_str(0, prefix);
+        prefixed
+    }
+
+    /// The change that takes a slot list back from after this change to before it, as far as
+    /// [`relocate`] reads one. A removed channel's undo is itself: the channel comes back, and
+    /// nothing that played at its addresses before the undo is its.
+    fn undone(&self) -> Self {
+        match self.clone() {
+            Self::Insert { channel, index } => Self::Remove { channel, index },
+            Self::Remove { channel, index } => Self::Insert { channel, index },
+            Self::Move { channel, from, to } => Self::Move {
+                channel,
+                from: to,
+                to: from,
+            },
+            Self::RenameChannel { channel, to } => Self::RenameChannel {
+                channel: to,
+                to: channel,
+            },
+            same @ (Self::Replace { .. } | Self::RemoveChannel { .. }) => same,
+        }
+    }
+
     /// The address of the channel this change edits, as it is before the change.
     fn channel(&self) -> &str {
         let (Self::Insert { channel, .. }
@@ -197,6 +233,11 @@ impl SlotChange {
         };
         (now.map(|now| (channel, now)), replaced)
     }
+}
+
+/// The changes that undo `changes`, an edit's in order: each one undone, last first.
+pub fn undone(changes: &[SlotChange]) -> Vec<SlotChange> {
+    changes.iter().rev().map(SlotChange::undone).collect()
 }
 
 /// Where slot `index` of the channel at `channel` is after `changes`, applied in order: its
@@ -533,6 +574,98 @@ mod tests {
             relocate(&[renamed], "/gtr/s0/x").as_deref(),
             Some("/gtr/s0/x")
         );
+    }
+
+    #[test]
+    fn undone_changes_take_every_surviving_address_back_where_it_was() {
+        let changes = [
+            SlotChange::Remove {
+                channel: vox(),
+                index: 0,
+            },
+            SlotChange::Insert {
+                channel: vox(),
+                index: 2,
+            },
+            SlotChange::Move {
+                channel: vox(),
+                from: 3,
+                to: 0,
+            },
+            SlotChange::Replace {
+                channel: vox(),
+                index: 1,
+            },
+            SlotChange::RemoveChannel {
+                channel: "/gtr".to_string(),
+            },
+        ];
+        let back = undone(&changes);
+        for address in [
+            "/vox/s1/x",
+            "/vox/s2",
+            "/vox/s3/y/in",
+            "/vox/s4/z",
+            "/vox/strip",
+        ] {
+            let after = relocate(&changes, address).expect("the slot survives");
+            assert_eq!(
+                relocate(&back, &after).as_deref(),
+                Some(address),
+                "{address} by {after}"
+            );
+        }
+        assert_eq!(relocate(&changes, "/vox/s0/x"), None);
+        assert_eq!(
+            relocate(&back, "/vox/s3/x"),
+            None,
+            "the slot the changes inserted, then shifted up, is gone after the undo"
+        );
+        assert_eq!(
+            relocate(&back, "/gtr/s0/x"),
+            None,
+            "nothing at a removed channel's addresses before the undo is the channel's"
+        );
+    }
+
+    /// A rename is undone by the rename back, and under a prefix both its ends take the prefix,
+    /// so a recorded rename undoes to the address it came from wherever the mixer plays.
+    #[test]
+    fn a_channel_rename_undoes_to_the_rename_back_and_takes_a_prefix_at_both_ends() {
+        let rename = |channel: &str, to: &str| SlotChange::RenameChannel {
+            channel: channel.to_string(),
+            to: to.to_string(),
+        };
+        assert_eq!(
+            undone(&[rename("/vox", "/lead")]),
+            [rename("/lead", "/vox")]
+        );
+        assert_eq!(
+            rename("/vox", "/lead").under("/sub"),
+            rename("/sub/vox", "/sub/lead")
+        );
+    }
+
+    #[test]
+    fn a_change_under_a_prefix_moves_only_addresses_under_it() {
+        let moved = SlotChange::Move {
+            channel: vox(),
+            from: 0,
+            to: 1,
+        };
+        let changes = [moved.under("/a"), moved.under("/b/s0")];
+        for (address, want) in [
+            ("/a/vox/s0/x", "/a/vox/s1/x"),
+            ("/b/s0/vox/s1/x", "/b/s0/vox/s0/x"),
+            ("/vox/s0/x", "/vox/s0/x"),
+            ("/c/vox/s0/x", "/c/vox/s0/x"),
+        ] {
+            assert_eq!(
+                relocate(&changes, address).as_deref(),
+                Some(want),
+                "{address}"
+            );
+        }
     }
 
     #[test]
