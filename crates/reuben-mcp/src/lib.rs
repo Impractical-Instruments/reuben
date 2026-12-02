@@ -111,8 +111,8 @@ const INSTRUCTIONS: &str = "reuben authoring sidecar. The instrument document is
      else `instruments/` where it starts) and beside the one it plays (`reuben play <file>`), \
      and `new_instrument` creates only there. Built-in instruments are read-only: the first edit \
      to one copies it into the library directory and plays the copy (named under `moved`; use \
-     that path from then on), and `new_instrument` aimed at the built-ins lands there too. The loop: `list_instruments` gives the names it \
-     offers (or `new_instrument` lands a \
+     that path from then on), and `new_instrument` aimed at the built-ins lands there too. The \
+     loop: `list_instruments` gives the names it offers (or `new_instrument` lands a \
      guaranteed-valid seed at a new one); `open_instrument` opens one, and you must open an \
      instrument before editing it; then each accepted edit is live at once — there is no separate \
      step to make it heard. Every edit re-validates the whole instrument and is refused, with \
