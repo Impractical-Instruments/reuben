@@ -22,12 +22,12 @@ use super::result::{Boundary, ControlView, Diag, EditResult, Report, SurfaceView
 use super::verbs::{
     describe_boundary, edit_summary, expect_miss, expect_miss_because, Answer, Refusal,
 };
-use crate::resources::{ResolveError, Resources, Undecoded};
+use crate::resources::{has_mixer_surface, ResolveError, Resources, Undecoded};
 use crate::surface::grid::{first_free, footprint, Cells};
 use crate::surface::screen::{displaced, pin_unplaced};
 use crate::surface::{
-    check_midi_control, check_screen_control, check_screen_doc, place, render_surface, set_cols,
-    surface_hash, Moved, Placed, SurfaceControl, SurfaceDoc, SurfaceKind,
+    check_midi_control, check_screen_control, check_screen_doc, place, rebind, render_surface,
+    set_cols, surface_hash, Moved, Placed, SlotChange, SurfaceControl, SurfaceDoc, SurfaceKind,
 };
 
 /// What every refusal of a set that would move or resize a control says.
@@ -387,6 +387,50 @@ fn moved_note(moved: &Moved) -> String {
         ),
         None => format!("control {} placed at {col},{row}", moved.index),
     }
+}
+
+/// Move the slot binds on the screen doc of `source`, a mixer an edit was just written to, by
+/// `changes`, in the same edit. Each control rebound or dropped is a note on `answer`, and so is a
+/// doc that could not be rewritten; the instrument edit stands either way. An instrument with no
+/// mixer surface, or no screen doc, has no slot binds to move.
+pub(crate) fn rebind_slot_controls(
+    answer: &mut Answer<EditResult>,
+    source: &str,
+    changes: &[SlotChange],
+    resources: &dyn Resources,
+) {
+    if !answer.output.written || changes.is_empty() || !has_mixer_surface(source, resources) {
+        return;
+    }
+    let Ok(at) = locate_any(source, SurfaceKind::Screen, resources) else {
+        return;
+    };
+    let why = match read(&at, resources) {
+        Ok(Stored::Missing) => return,
+        Ok(Stored::Parsed(doc)) => match boundary(source, resources) {
+            Ok(after) => {
+                let Some((doc, notes)) = rebind(&doc, changes, &after) else {
+                    return;
+                };
+                match resources.write_text(&at, &doc.to_file_text()) {
+                    Ok(()) => {
+                        answer.output.notes.extend(notes);
+                        answer.summary = edit_summary(&answer.output);
+                        return;
+                    }
+                    Err(e) => e.to_string(),
+                }
+            }
+            Err(why) => why,
+        },
+        Ok(Stored::Unparsed { error }) => error,
+        Err(refusal) => refusal.message,
+    };
+    answer.output.notes.push(format!(
+        "the surface doc `{at}` was not rewritten to follow the slots: {why}; the instrument edit \
+         stands"
+    ));
+    answer.summary = edit_summary(&answer.output);
 }
 
 // --- the shared edit pipeline ---------------------------------------------------------------------

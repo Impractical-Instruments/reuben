@@ -548,7 +548,7 @@ impl NodeDoc {
 }
 
 /// The type name of the node a [`slots`](NodeDoc::slots) list is valid on.
-pub(crate) const CHANNEL: &str = "channel";
+pub const CHANNEL: &str = "channel";
 
 /// One processor in a `channel` node's [`slots`](NodeDoc::slots): a patch inlined as a `subpatch`
 /// would be, with that `subpatch`'s `inputs` literals and `bind`.

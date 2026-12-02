@@ -79,8 +79,13 @@ Semantics (full schema in `surfaces/surface.schema.json`):
   left to right. The list index only addresses a control for the verbs.
 - Several controls may bind one pipe (chord-player puts 7 `chord-button`s on its one note pipe,
   degrees 0–6).
+- On a mixer, a control may bind an input of a channel slot's processor by its address,
+  `/<channel>/s<i>/<input>` (`/vox/s1/tone`), sending to `/vox/s1/tone/in`. The slot verbs move
+  those binds when slots move; `gen_surface.py emit` reads each slot's processor from the
+  mixer's `resources`.
 - `label` defaults to the pipe name, underscores as spaces, each word's first letter uppercased
-  (`kick_step1` → "Kick Step1") — pinned so both resolvers agree byte-for-byte.
+  (`kick_step1` → "Kick Step1"; a slot input `/vox/s1/low_cut` → "Vox S1 Low Cut") — pinned so
+  both resolvers agree byte-for-byte.
 - `widget` defaults to the type inference (`f32` or ranged `f32_buffer` → fader; an enum pipe with
   variants → selector, which TouchOSC does not render); a message pipe has no inferable widget,
   so binding one requires an explicit widget.

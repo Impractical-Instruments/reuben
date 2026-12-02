@@ -9,8 +9,8 @@
 use eframe::egui;
 use reuben_api::authoring::{Boundary, SurfaceView};
 use reuben_api::surface::{
-    check_screen_doc, default_label, picks_a_variant, place, set_cols, takes_a_value, Placement,
-    SurfaceControl, SurfaceDoc,
+    check_screen_doc, default_label, picks_a_variant, place, set_cols, slot_bind, split_slot_bind,
+    takes_a_value, Placement, SurfaceControl, SurfaceDoc,
 };
 
 use super::model::{self, Arranged, Control, Kind, Panel};
@@ -60,7 +60,8 @@ pub struct Cell {
 pub struct EditList {
     pub doc: Doc,
     pub cells: Vec<Cell>,
-    /// One control for each interface input no control binds, that a control could drive.
+    /// One control for each input no control binds, that a control could drive: the interface
+    /// inputs, then each mixer channel slot's, by channel and slot.
     pub unbound: Vec<SurfaceControl>,
     /// The doc as the server holds it; with no doc, as the generated panel's creation writes it.
     surface: SurfaceDoc,
@@ -98,9 +99,16 @@ impl EditList {
                 control,
             })
             .collect::<Vec<_>>();
-        let unbound = (boundary.inputs.iter())
-            .filter(|port| !cells.iter().any(|cell| cell.control.bind == port.name))
-            .filter_map(|port| {
+        let own = (boundary.inputs.iter()).map(|port| (port.name.clone(), port));
+        let slots = boundary.channels.iter().flat_map(|channel| {
+            (channel.slots.iter().enumerate()).flat_map(move |(index, inputs)| {
+                (inputs.iter())
+                    .map(move |port| (slot_bind(&channel.address, index, &port.name), port))
+            })
+        });
+        let unbound = (own.chain(slots))
+            .filter(|(bind, _)| !cells.iter().any(|cell| cell.control.bind == *bind))
+            .filter_map(|(bind, port)| {
                 // A value and an enum take their default widget; a note input has none.
                 let widget =
                     if (port.channel.is_none() && takes_a_value(port)) || picks_a_variant(port) {
@@ -111,7 +119,7 @@ impl EditList {
                         return None;
                     };
                 Some(SurfaceControl {
-                    bind: port.name.clone(),
+                    bind,
                     widget,
                     ..SurfaceControl::default()
                 })
@@ -493,14 +501,27 @@ fn set(cell: &Cell, at: usize, change: impl FnOnce(&mut SurfaceControl)) -> Opti
     }))
 }
 
-/// The `+ add` button: a menu of the inputs no control binds; the edit appending the one picked,
-/// which the server places in the first free cell it fits.
+/// The `+ add` button: a menu of the inputs no control binds, a mixer channel slot's under a
+/// heading naming its channel and slot; the edit appending the one picked, which the server places
+/// in the first free cell it fits.
 pub fn add(ui: &mut egui::Ui, unbound: &[SurfaceControl]) -> Option<Action> {
     let mut added = None;
     ui.add_enabled_ui(!unbound.is_empty(), |ui| {
         ui.menu_button("+ add", |ui| {
+            let mut heading = None;
             for control in unbound {
-                if ui.button(&control.bind).clicked() {
+                let name = match split_slot_bind(&control.bind) {
+                    Some((channel, index, input)) => {
+                        if heading != Some((channel, index)) {
+                            heading = Some((channel, index));
+                            ui.separator();
+                            ui.weak(format!("{channel} slot {index}"));
+                        }
+                        input
+                    }
+                    None => &control.bind,
+                };
+                if ui.button(name).clicked() {
                     added = Some(Action::Set {
                         index: None,
                         control: Box::new(control.clone()),
@@ -510,7 +531,7 @@ pub fn add(ui: &mut egui::Ui, unbound: &[SurfaceControl]) -> Option<Action> {
             }
         })
         .response
-        .on_disabled_hover_text("Every interface input a control can drive has one.");
+        .on_disabled_hover_text("Every input a control can drive has one.");
     });
     added
 }
@@ -870,6 +891,70 @@ mod tests {
             [("mode", None), ("notes", Some("keyboard"))],
             "an input a control can drive and none binds; no harmony or channel input"
         );
+    }
+
+    /// [`boundary`] as a mixer: one channel `/vox` whose slot 1 plays a processor with a `tone`
+    /// and an audio input, after an empty slot 0.
+    fn mixer() -> Boundary {
+        let mut mixer = boundary();
+        mixer.channels = serde_json::from_value(json!([{
+            "address": "/vox",
+            "slots": [[], [
+                {"name": "tone", "kind": "value", "min": 0.0, "max": 1.0},
+                {"name": "sidechain", "kind": "signal"}
+            ]]
+        }]))
+        .expect("channels");
+        mixer
+    }
+
+    #[test]
+    fn a_mixer_offers_each_slot_input_no_control_binds_after_its_own() {
+        let list = EditList::new(
+            &view(true, json!([{"control": {"bind": "cutoff"}}])),
+            &mixer(),
+        );
+        assert_eq!(
+            binds(&list.unbound),
+            [
+                ("mode", None),
+                ("notes", Some("keyboard")),
+                ("/vox/s1/tone", None)
+            ]
+        );
+        let bound = EditList::new(
+            &view(true, json!([{"control": {"bind": "/vox/s1/tone"}}])),
+            &mixer(),
+        );
+        assert!(bound.cells[0].resolved.is_ok(), "{:?}", bound.cells[0]);
+        assert!(!binds(&bound.unbound).contains(&("/vox/s1/tone", None)));
+    }
+
+    #[test]
+    fn the_add_menu_lists_a_slots_inputs_under_its_channel_and_slot() {
+        use egui_kittest::kittest::Queryable;
+        use egui_kittest::Harness;
+        let unbound = EditList::new(&view(true, json!([])), &mixer()).unbound;
+        let mut harness = Harness::new_ui_state(
+            move |ui, added: &mut Option<Action>| {
+                *added = add(ui, &unbound).or(added.take());
+            },
+            None,
+        );
+        harness.run();
+        harness.get_by_label("+ add").click();
+        harness.run();
+        harness.get_by_label("/vox slot 1");
+        harness.get_by_label("tone").click();
+        harness.run();
+        let Some(Action::Set {
+            index: None,
+            control,
+        }) = harness.state().clone()
+        else {
+            panic!("an append");
+        };
+        assert_eq!(control.bind, "/vox/s1/tone");
     }
 
     #[test]

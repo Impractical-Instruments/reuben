@@ -181,7 +181,9 @@ pub const DESCRIBE_INSTRUMENT_SURFACE: &str =
      `bend`, `pressure`, `program`; `channel` 1-16 and `cc`, for kind `cc` only, 0-127, each an \
      integer or a pattern string of `*`, ranges and lists such as `\"1-4,10\"`), and an optional \
      `min`/`max` narrowing; a screen control reads `bind`, `label`, `widget`, `at`, `span`, \
-     `min`, `max`, `note`, `velocity` and `degree`. A screen doc is a grid `cols` cells wide \
+     `min`, `max`, `note`, `velocity` and `degree`; on a mixer, a screen control's `bind` may \
+     name a channel slot processor's input by its address, `/<channel>/s<i>/<input>`, which the \
+     slot verbs keep pointed at that input as slots move. A screen doc is a grid `cols` cells wide \
      (default 4) that grows downward: `at` is a control's top-left cell `[col, row]` and `span` \
      the cells it covers `[w, h]`, by default 1x2 for a `fader`, the full width by 1 for a \
      `keyboard`, and 1x1 otherwise. Reading order is row by row; list order is only the index \

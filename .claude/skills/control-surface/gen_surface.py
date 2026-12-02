@@ -30,7 +30,9 @@ Two subcommands:
 
 OSC addressing: a control bound to pipe `name` sends to `/<name>/in` — the pipe
 node minted at `/<name>`, its `in` port — the same address `describe` and the `boundary`
-subcommand use. Note pipes take a `[note|degree, gate]` payload at that same port.
+subcommand use. Note pipes take a `[note|degree, gate]` payload at that same port. On a mixer, a
+control may bind an input of a channel slot's processor by its address, `/<channel>/s<i>/<input>`,
+and sends to `/<channel>/s<i>/<input>/in`.
 """
 
 
@@ -71,13 +73,60 @@ def interface_pipes(instrument: dict) -> dict:
             if isinstance(spec, dict) and "type" in spec}
 
 
+def split_slot_bind(bind) -> tuple | None:
+    """`(channel, index, input)` for a mixer channel slot input's bind, `/<channel>/s<i>/<input>`,
+    else `None`. The index is read only as written with no leading zero, as the engine reads it."""
+    if not isinstance(bind, str) or "/" not in bind:
+        return None
+    slot, _, name = bind.rpartition("/")
+    channel, sep, index = slot.rpartition("/s")
+    if not sep or not index.isdigit() or str(int(index)) != index:
+        return None
+    if len(channel) < 2 or not channel.startswith("/") or not name:
+        return None
+    return channel, int(index), name
+
+
+def input_address(bind: str) -> str:
+    """The OSC address a control bound to `bind` sends to: an interface input pipe's
+    `/<name>/in`, or a mixer channel slot input's `/<channel>/s<i>/<input>/in`."""
+    return f"{bind}/in" if bind.startswith("/") else f"/{bind}/in"
+
+
 def default_label(name: str) -> str:
     """The pinned default-label algorithm (shared with the JS twin): replace "_" with " ", split
     on spaces, uppercase the first character of each word — "kick_step1" -> "Kick Step1".
     Deliberately NOT str.title(): title() also uppercases a letter following a digit
-    ("mix2out" -> "Mix2Out"), which the shared semantics do not."""
+    ("mix2out" -> "Mix2Out"), which the shared semantics do not. A slot input's address reads as
+    its channel, slot and input — "/vox/s1/low_cut" -> "Vox S1 Low Cut"."""
+    slot = split_slot_bind(name)
+    if slot is not None:
+        channel, index, pipe = slot
+        return default_label(f"{channel.lstrip('/').replace('/', ' ')} s{index} {pipe}")
     words = str(name).replace("_", " ").split(" ")
     return " ".join(w[:1].upper() + w[1:] for w in words)
+
+
+def slot_pipes(instrument: dict, inst_path: Path) -> dict:
+    """`slot bind -> pipe spec` for every input pipe of every slot processor of the instrument's
+    `channel` nodes, each processor read from its `resources` path beside the instrument. A
+    processor that cannot be read has no pipes, so a control bound to one is skipped."""
+    resources = instrument.get("resources", {})
+    pipes = {}
+    for node in instrument.get("nodes", []):
+        if node.get("type") != "channel":
+            continue
+        for index, slot in enumerate(node.get("slots", [])):
+            path = resources.get(slot.get("patch"))
+            if not isinstance(path, str):
+                continue
+            try:
+                processor = json.loads((inst_path.parent / path).read_text())
+            except (OSError, ValueError):
+                continue
+            for name, pipe in interface_pipes(processor).items():
+                pipes[f"{node.get('address')}/s{index}/{name}"] = pipe
+    return pipes
 
 
 def infer_widget(pipe: dict) -> str | None:
@@ -129,9 +178,11 @@ def _clamp(v, lo, hi):
     return v
 
 
-def resolve_surface(instrument: dict, surface: dict, instrument_name: str | None = None) -> tuple:
-    """Resolve a surface doc against the instrument's interface pipes into the concrete widget
-    list the emitter (and the JS twin) consume. Returns `(widgets, warnings)`.
+def resolve_surface(instrument: dict, surface: dict, instrument_name: str | None = None,
+                    slots: dict | None = None) -> tuple:
+    """Resolve a surface doc against the instrument's interface pipes, and a mixer's slot input
+    pipes `slots` (from `slot_pipes`), into the concrete widget list the emitter (and the JS twin)
+    consume. Returns `(widgets, warnings)`.
 
     Pinned shared semantics (the JS twin implements these identically):
       - `surface_version` != 1 is a hard error; an instrument-name mismatch is a warning only.
@@ -145,8 +196,9 @@ def resolve_surface(instrument: dict, surface: dict, instrument_name: str | None
         override; absent -> the pipe's). default = the pipe default clamped into the effective
         [min, max]; a pipe without a default rests at min. unit/curve come from the PIPE only;
         `at`/`span` from the control. Keys are omitted when absent.
-      - OSC address = `/<bind>/in`. note-toggle payload: `note` (required) + `velocity`
-        (?? 1.0); chord-button payload: `degree` (required). Several controls may bind one pipe.
+      - OSC address = `/<bind>/in`, and a slot input's `/<channel>/s<i>/<input>/in`. note-toggle
+        payload: `note` (required) + `velocity` (?? 1.0); chord-button payload: `degree`
+        (required). Several controls may bind one pipe.
     """
     version = surface.get("surface_version")
     if version != 1:
@@ -158,7 +210,7 @@ def resolve_surface(instrument: dict, surface: dict, instrument_name: str | None
         warnings.append(f"surface doc names instrument {declared!r} but is resolving against "
                         f"{instrument_name!r}")
 
-    pipes = interface_pipes(instrument)
+    pipes = {**interface_pipes(instrument), **(slots or {})}
     widgets = []
     for control in surface.get("controls", []):
         bind = control.get("bind")
@@ -208,7 +260,7 @@ def resolve_surface(instrument: dict, surface: dict, instrument_name: str | None
         default = lo if default is None else _clamp(default, lo, hi)
 
         c = {"kind": kind, "widget": widget, "bind": bind,
-             "address": f"/{bind}/in", "label": label}
+             "address": input_address(bind), "label": label}
         # An integer control detents onto whole values: the fader/radial grid marks
         # each integer in [lo, hi] so the knob reads as stepped. The engine quantizes regardless
         # (the i32 pipe rounds live input), so this is presentation — a continuous drag still
@@ -757,7 +809,8 @@ def main(argv=None):
     else:
         surface, warnings = derive_surface(instrument, name)
         source = "the derived default surface (no surface doc found)"
-    controls, resolve_warnings = resolve_surface(instrument, surface, name)
+    slots = slot_pipes(instrument, inst_path)
+    controls, resolve_warnings = resolve_surface(instrument, surface, name, slots)
     cols = args.cols if args.cols is not None else surface.get("cols", DEFAULT_COLS)
     _, layout_warnings = layout_grid(controls, cols)
     for w in warnings + resolve_warnings + layout_warnings:

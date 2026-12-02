@@ -29,10 +29,12 @@ use reuben_document::{content_hash, LoadError, NormalizedDoc};
 
 use super::args::*;
 use super::result::{
-    Boundary, Diag, DocumentView, EditResult, InstrumentStructure, InstrumentTree, OperatorInfo,
-    Operators, Report, TreeDocument, WireVerdict, WireVerdicts,
+    Boundary, ChannelSlots, Diag, DocumentView, EditResult, InstrumentStructure, InstrumentTree,
+    OperatorInfo, Operators, PortInfo, Report, TreeDocument, WireVerdict, WireVerdicts,
 };
+use super::surface_verbs::rebind_slot_controls;
 use crate::resources::{has_mixer_surface, Adapter, Anchored, Resources};
+use crate::surface::SlotChange;
 
 /// A verb's answer: the payload a door advertises to its caller, and the one-line gloss it shows a
 /// human reading the transcript.
@@ -187,10 +189,45 @@ pub fn describe_boundary(
     let json = read_document(&args.source, resources)?;
     let boundary = boundary_of(&json, &Registry::builtin(), &resolver)?;
     let summary = describe_boundary_summary(&boundary);
-    Ok(Answer {
-        output: Boundary::from_core(&boundary),
-        summary,
-    })
+    let mut output = Boundary::from_core(&boundary);
+    if has_mixer_surface(&args.source, resources) {
+        output.channels = channel_slots(&args.source, resources);
+    }
+    Ok(Answer { output, summary })
+}
+
+/// Each `channel` node of the document at `source`, with the interface inputs of every slot's
+/// processor, each read from where that processor lives.
+fn channel_slots(source: &str, resources: &dyn Resources) -> Vec<ChannelSlots> {
+    let read = ReadInstrument {
+        source: source.to_string(),
+    };
+    let Ok(Answer { output: top, .. }) = read_instrument(&read, resources) else {
+        return Vec::new();
+    };
+    let inputs = |patch: &str| -> Vec<PortInfo> {
+        let Some(entry) = top.resources.iter().find(|e| e.id == patch) else {
+            return Vec::new();
+        };
+        let anchored = Anchored {
+            store: resources,
+            referrer: entry.canonical.clone(),
+        };
+        let read = ReadInstrument {
+            source: entry.canonical.clone(),
+        };
+        (read_instrument(&read, &anchored).into_iter())
+            .flat_map(|answer| answer.output.inputs)
+            .map(|input| input.port)
+            .collect()
+    };
+    (top.nodes.iter())
+        .filter(|node| node.type_name == core_format::CHANNEL)
+        .map(|node| ChannelSlots {
+            address: node.address.clone(),
+            slots: node.slots.iter().map(|slot| inputs(&slot.patch)).collect(),
+        })
+        .collect()
 }
 
 /// The engine's boundary description, with the one refusal both boundary reads share: a document
@@ -451,12 +488,13 @@ pub fn add_instrument_channel(
     })
 }
 
-/// Insert a slot into a channel, or replace one.
+/// Insert a slot into a channel, or replace one. On a mixer, the screen doc's controls bound to
+/// the channel's slots follow them; one the replacing processor cannot take is dropped.
 pub fn set_instrument_channel_slot(
     args: &SetInstrumentChannelSlot,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
-    run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+    let mut answer = run_edit(&args.source, &args.expect, resources, |src, reg, res| {
         core_edit::set_instrument_channel_slot(
             src,
             &args.channel,
@@ -466,7 +504,10 @@ pub fn set_instrument_channel_slot(
             reg,
             res,
         )
-    })
+    })?;
+    let change = slot_change(&BatchStep::SetInstrumentChannelSlot(args.clone()));
+    rebind_slot_controls(&mut answer, &args.source, change.as_slice(), resources);
+    Ok(answer)
 }
 
 fn slot_mode(mode: SlotMode) -> core_edit::SlotMode {
@@ -476,23 +517,57 @@ fn slot_mode(mode: SlotMode) -> core_edit::SlotMode {
     }
 }
 
-/// Remove a slot from a channel.
+/// Remove a slot from a channel. On a mixer, the screen doc's controls bound to the slot are
+/// dropped, and those bound to the slots after it follow them.
 pub fn remove_instrument_channel_slot(
     args: &RemoveInstrumentChannelSlot,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
-    run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+    let mut answer = run_edit(&args.source, &args.expect, resources, |src, reg, res| {
         core_edit::remove_instrument_channel_slot(src, &args.channel, args.index, reg, res)
-    })
+    })?;
+    let change = slot_change(&BatchStep::RemoveInstrumentChannelSlot(args.clone()));
+    rebind_slot_controls(&mut answer, &args.source, change.as_slice(), resources);
+    Ok(answer)
 }
 
-/// Move a channel's slot to another position.
+/// Move a channel's slot to another position. On a mixer, the screen doc's controls bound to the
+/// channel's slots follow them.
 pub fn move_instrument_channel_slot(
     args: &MoveInstrumentChannelSlot,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
-    run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+    let mut answer = run_edit(&args.source, &args.expect, resources, |src, reg, res| {
         core_edit::move_instrument_channel_slot(src, &args.channel, args.from, args.to, reg, res)
+    })?;
+    let change = slot_change(&BatchStep::MoveInstrumentChannelSlot(args.clone()));
+    rebind_slot_controls(&mut answer, &args.source, change.as_slice(), resources);
+    Ok(answer)
+}
+
+/// How `step` changes a channel's slot list, when it does.
+fn slot_change(step: &BatchStep) -> Option<SlotChange> {
+    Some(match step {
+        BatchStep::SetInstrumentChannelSlot(a) => match a.mode {
+            SlotMode::Insert => SlotChange::Insert {
+                channel: a.channel.clone(),
+                index: a.index,
+            },
+            SlotMode::Replace => SlotChange::Replace {
+                channel: a.channel.clone(),
+                index: a.index,
+            },
+        },
+        BatchStep::RemoveInstrumentChannelSlot(a) => SlotChange::Remove {
+            channel: a.channel.clone(),
+            index: a.index,
+        },
+        BatchStep::MoveInstrumentChannelSlot(a) => SlotChange::Move {
+            channel: a.channel.clone(),
+            from: a.from,
+            to: a.to,
+        },
+        _ => return None,
     })
 }
 
@@ -827,12 +902,14 @@ fn layout_positions(positions: &[LayoutPosition]) -> Vec<(core_edit::LayoutTarge
 }
 
 /// Apply `steps` to one document as one edit: one validation and one write. A step that cannot run
-/// refuses the batch, naming its index and verb, and nothing is written.
+/// refuses the batch, naming its index and verb, and nothing is written. On a mixer, the screen
+/// doc's controls bound to channel slots follow the batch's slot steps, as each slot verb moves
+/// them.
 pub fn edit_instrument_batch(
     args: &EditInstrumentBatch,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
-    run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+    let mut answer = run_edit(&args.source, &args.expect, resources, |src, reg, res| {
         let steps = (args.steps.iter().enumerate())
             .map(|(index, step)| {
                 batch_op(step).map_err(|why| EditError::BatchStep {
@@ -843,7 +920,10 @@ pub fn edit_instrument_batch(
             })
             .collect::<Result<Vec<_>, _>>()?;
         core_edit::edit_batch(src, &steps, reg, res)
-    })
+    })?;
+    let changes: Vec<SlotChange> = args.steps.iter().filter_map(slot_change).collect();
+    rebind_slot_controls(&mut answer, &args.source, &changes, resources);
+    Ok(answer)
 }
 
 /// The engine's edit for `step`, or why its arguments describe none.

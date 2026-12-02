@@ -33,7 +33,7 @@ pub use mixer::{
     NOT_A_MIXER,
 };
 pub use result::{
-    Boundary, ControlView, DeclaredMeta, Diag, DocumentView, EditResult, InputValue,
+    Boundary, ChannelSlots, ControlView, DeclaredMeta, Diag, DocumentView, EditResult, InputValue,
     InstrumentStructure, InstrumentTree, InterfaceInput, InterfaceOutput, MixerChannel,
     MixerNonconformance, MixerRoute, MixerRouteTarget, MixerSource, MixerSurfaceView, MixerView,
     NodeBinding, NodeConstant, NodeInput, NodePorts, NodeResource, NodeSlot, OperatorInfo,

@@ -170,6 +170,21 @@ pub struct Boundary {
     /// localized the same way.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<Diag>,
+    /// A mixer's channels, in document order, each with the interface inputs of every slot's
+    /// processor: what a screen surface control binds by a slot input's address. No part of the
+    /// face a host wires against, and empty for an instrument with no mixer surface.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<ChannelSlots>,
+}
+
+/// One mixer channel's slots, for a surface control to bind one of their inputs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ChannelSlots {
+    /// The `channel` node's address.
+    pub address: String,
+    /// Per slot, in chain order, its processor's interface inputs; empty for a processor that
+    /// does not read.
+    pub slots: Vec<Vec<PortInfo>>,
 }
 
 impl Boundary {
@@ -646,6 +661,7 @@ impl Boundary {
             dark_inputs: b.dark_inputs.clone(),
             dark_outputs: b.dark_outputs.clone(),
             warnings: b.warnings.iter().map(Diag::from_core).collect(),
+            channels: Vec::new(),
         }
     }
 }
