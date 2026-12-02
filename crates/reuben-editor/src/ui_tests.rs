@@ -553,6 +553,23 @@ fn a_device_rate_and_buffer_picked_in_settings_are_chosen_and_kept() {
 }
 
 #[test]
+fn each_audio_setting_sits_on_its_own_line() {
+    let scratch = Scratch::new("ui_settings_rows");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor_without_engine(&top, &config));
+    open_settings(&mut harness);
+
+    let rects: Vec<_> = ["Output", "Sample rate", "Buffer size"]
+        .iter()
+        .map(|label| harness.get_by_label(label).rect())
+        .collect();
+    for pair in rects.windows(2) {
+        assert!(pair[1].top() >= pair[0].bottom(), "{pair:?}");
+    }
+}
+
+#[test]
 fn an_attached_editor_is_told_who_owns_the_audio_device_and_offers_no_choice() {
     let config = TempConfig::new();
     let mut harness = harness(attached("127.0.0.1:9".to_string(), &config, None));

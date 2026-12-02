@@ -88,7 +88,7 @@ fn sections(
     }
     ui.add_space(12.0);
     ui.heading("Appearance");
-    ui.horizontal(|ui| appearance.switch(ui));
+    appearance.switch(ui);
     if let Some(notice) = appearance.notice() {
         ui.colored_label(ui.visuals().warn_fg_color, notice);
     }
