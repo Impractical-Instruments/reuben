@@ -655,14 +655,15 @@ fn list_names_a_shadowed_instrument_once_and_opens_the_copy() {
     };
     let copy = dirs.user().join("a.json");
     let builtin = dirs.builtin().join("a.json");
-    assert_eq!(names.iter().filter(|n| n.ends_with("/a.json")).count(), 1);
-    assert!(names.contains(&name(&copy)), "{names:?}");
-    assert!(!names.contains(&name(&builtin)), "{names:?}");
+    let (copy, builtin) = (name(&copy), name(&builtin));
+    let a_named: Vec<&String> = names
+        .iter()
+        .filter(|n| **n == copy || **n == builtin)
+        .collect();
+    assert_eq!(a_named, [&copy], "{names:?}");
 
-    s.open(Path::new(
-        &names[names.iter().position(|n| n.ends_with("/a.json")).unwrap()],
-    ));
-    assert_eq!(s.document().source.as_deref(), Some(name(&copy).as_str()));
+    s.open(Path::new(a_named[0]));
+    assert_eq!(s.document().source.as_deref(), Some(copy.as_str()));
 }
 
 #[test]
