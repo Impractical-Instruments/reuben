@@ -23,16 +23,22 @@ pub struct Asked {
     pub settings: bool,
     /// Edit › Undo or Redo.
     pub step: Option<Direction>,
+    /// Engine › Connect to Engine….
+    pub connect: bool,
+    /// Engine › Disconnect.
+    pub disconnect: bool,
 }
 
 /// Draw the menu bar in a panel of its own along the top of the window, with `right` drawn at its
 /// right end. `embedded` is whether the engine is the editor's own, the only one File › Open File…
-/// can offer a directory to.
+/// can offer a directory to; `attached` whether it is one the editor attached to, the only one
+/// Engine › Disconnect leaves.
 pub fn show(
     ui: &mut egui::Ui,
     session: Option<&Session>,
     files: &mut Files,
     embedded: bool,
+    attached: bool,
     right: impl FnOnce(&mut egui::Ui),
 ) -> Asked {
     let mut asked = Asked::default();
@@ -40,6 +46,7 @@ pub fn show(
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| file(ui, &mut asked, files, embedded));
             ui.menu_button("Edit", |ui| asked.step = session::edit_menu(ui, session));
+            ui.menu_button("Engine", |ui| engine(ui, &mut asked, attached));
             ui.menu_button("Help", help);
             right(ui);
         });
@@ -100,6 +107,20 @@ fn recent(ui: &mut egui::Ui, asked: &mut Asked, files: &mut Files, embedded: boo
             }
         });
     });
+}
+
+fn engine(ui: &mut egui::Ui, asked: &mut Asked, attached: bool) {
+    if ui.button("Connect to Engine…").clicked() {
+        asked.connect = true;
+        ui.close();
+    }
+    let disconnect = ui
+        .add_enabled(attached, egui::Button::new("Disconnect"))
+        .on_disabled_hover_text("Not attached to an engine.");
+    if disconnect.clicked() {
+        asked.disconnect = true;
+        ui.close();
+    }
 }
 
 fn help(ui: &mut egui::Ui) {

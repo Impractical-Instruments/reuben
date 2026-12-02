@@ -339,6 +339,16 @@ impl Files {
         library.dirs.first().map(PathBuf::from)
     }
 
+    /// Drop what the last engine's server answered, and any answer still on its way: the next
+    /// showing asks the engine there is now.
+    pub fn forget_engine(&mut self) {
+        self.library = None;
+        self.fetching = None;
+        self.offered = None;
+        self.listing = None;
+        self.failed_at = None;
+    }
+
     /// Take in what the server answered while the File menu or a dialog shows, and ask it whatever
     /// is not known yet. Once neither shows, what was learned is dropped, so the next showing asks
     /// again. Called every frame, after the menu is drawn.
@@ -347,11 +357,7 @@ impl Files {
         if wanted {
             self.fetch(channel, ctx);
         } else {
-            self.library = None;
-            self.fetching = None;
-            self.offered = None;
-            self.listing = None;
-            self.failed_at = None;
+            self.forget_engine();
         }
     }
 

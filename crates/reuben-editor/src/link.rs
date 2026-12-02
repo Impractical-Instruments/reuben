@@ -74,6 +74,17 @@ impl Link {
         let transport = TcpTransport::resolved(&addr, DEFAULT_CONNECT_TIMEOUT)
             .unwrap_or_else(|_| TcpTransport::new(&addr, DEFAULT_CONNECT_TIMEOUT))
             .with_token(token);
+        Self::over(addr, transport, wake)
+    }
+
+    /// [`dial`](Self::dial) over `transport`, already resolved and carrying its token, so a name
+    /// lookup that blocks was paid off the UI thread.
+    pub fn over(
+        addr: impl Into<String>,
+        transport: TcpTransport,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        let addr = addr.into();
         let wake = Arc::new(wake);
         let sends = Sends::start(
             Channel::with_read_timeout(transport.clone(), SEND_READ_TIMEOUT),
@@ -156,6 +167,14 @@ impl Link {
     /// What the probe found changed since the last call, oldest first. Never waits.
     pub fn changes(&self) -> Vec<Change> {
         self.changes.try_iter().collect()
+    }
+}
+
+impl Drop for Link {
+    /// A subscription opened through the link's channel would block on the engine's next event
+    /// for as long as that engine runs: it is closed with the link.
+    fn drop(&mut self) {
+        self.transport.close_subscriptions();
     }
 }
 

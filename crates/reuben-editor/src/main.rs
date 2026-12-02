@@ -10,6 +10,7 @@ mod audio;
 mod canvas;
 mod chooser;
 mod config;
+mod connect;
 mod controls;
 mod edit;
 mod engine;
@@ -49,6 +50,7 @@ use std::time::Instant;
 
 use clap::{CommandFactory, Parser};
 use eframe::egui;
+use reuben_api::engine::ENGINE_TOKEN_ENV;
 use reuben_api::engine::{Channel, Event};
 use reuben_api::surface::SurfaceKind;
 use reuben_native::cli::{EngineFlags, InstrumentRoot, LibraryRoots};
@@ -59,12 +61,14 @@ use crate::appearance::Appearance;
 use crate::audio::AudioSettings;
 use crate::canvas::Canvas;
 use crate::config::ConfigDir;
+use crate::connect::{Connect, Reached};
 use crate::controls::{Controls, Learning, MidiAsk, MidiTags};
 use crate::engine::Engine;
 use crate::file::{Choice, Files};
 use crate::follow::Follow;
 use crate::held_swap::HeldSwaps;
 use crate::inspector::Inspector;
+use crate::link::Link;
 use crate::meter_strip::MeterStrip;
 use crate::midi_learn::{MidiLearn, Origin, Outcome};
 use crate::midi_map::MidiMap;
@@ -144,19 +148,13 @@ fn main() -> eframe::Result {
                 let ctx = cc.egui_ctx.clone();
                 move || ctx.request_repaint()
             };
-            let roots = args.instrument_root.clone().roots();
+            let launch = Launch::of(&args);
             let mut files = Files::new(ConfigDir::user());
             let held = HeldSwaps::new(wake.clone());
             let mut audio = AudioSettings::load(ConfigDir::user());
             let mut engine = match args.attach.clone() {
                 Some(addr) => Engine::attach(addr, token.clone(), wake.clone()),
-                None => start(
-                    &args,
-                    roots,
-                    &mut audio,
-                    Some(held.swap_hold()),
-                    Engine::start,
-                ),
+                None => start(&launch, &mut audio, Some(held.swap_hold()), launch.start),
             };
             let session = (args.path.as_deref()).and_then(|path| {
                 match launched(path, &mut engine, &held, wake.clone()) {
@@ -200,23 +198,49 @@ fn main() -> eframe::Result {
                 latest,
                 title: String::new(),
                 settings: Settings::default(),
+                connect: Connect::new(ConfigDir::user(), std::env::var(ENGINE_TOKEN_ENV).ok()),
+                launch,
             }))
         }),
     )
 }
 
-/// The standalone editor's own engine, which `args` configure, on the stored audio choice unless
-/// `args` name an `--io-map`: started with nothing open, its library rooted at `root`, so the
-/// Open dialog lists it and an instrument is opened on it by name. `start_engine` is
-/// [`Engine::start`], or a test's stand-in that opens no device.
-fn start(
-    args: &Args,
+/// What the editor's own engine is started from: at launch, and again by Engine › Disconnect.
+struct Launch {
+    flags: EngineFlags,
     roots: LibraryRoots,
+    /// [`Engine::start`], or a test's stand-in that opens no device and binds no port.
+    start: fn(EngineConfig) -> Engine,
+}
+
+impl Launch {
+    fn of(args: &Args) -> Self {
+        // With --attach the engine flags given are the attached engine's, its --token among them:
+        // the editor's own engine starts as it would with no --attach.
+        let flags = match args.attach {
+            Some(_) => EngineFlags::default(),
+            None => args.engine.clone(),
+        };
+        Self {
+            flags,
+            roots: args.instrument_root.clone().roots(),
+            start: Engine::start,
+        }
+    }
+}
+
+/// The standalone editor's own engine, which `launch` configures, on the stored audio choice
+/// unless it names an `--io-map`: started with nothing open, its library rooted at the launch's
+/// root, so the Open dialog lists it and an instrument is opened on it by name. `start_engine` is
+/// [`Launch::start`], or a test's stand-in.
+fn start(
+    launch: &Launch,
     audio: &mut AudioSettings,
     swap_hold: Option<SwapHold>,
     start_engine: impl FnOnce(EngineConfig) -> Engine,
 ) -> Engine {
-    match audio.engine_config(&args.engine, Instrument::Silent, roots.user) {
+    let roots = launch.roots.clone();
+    match audio.engine_config(&launch.flags, Instrument::Silent, roots.user) {
         Ok(config) => start_engine(EngineConfig {
             swap_hold,
             builtin_root: roots.builtin,
@@ -317,6 +341,8 @@ struct Editor {
     /// The window title last sent, so one is sent only when it changes.
     title: String,
     settings: Settings,
+    connect: Connect,
+    launch: Launch,
 }
 
 impl Editor {
@@ -414,6 +440,50 @@ impl Editor {
         self.midi_map = MidiMap::open(None, &|| self.engine.channel());
         self.mixer = MixerView::default();
         self.learn.reset();
+    }
+
+    /// Put `next` in place of the engine: the old one is stopped, or let go when attached, and
+    /// what is open is dropped without asking its server to close it. Everything that held the old
+    /// engine's channel past a frame starts over on the new one.
+    fn switch_engine(&mut self, next: Engine, ctx: &egui::Context) {
+        let wake = || {
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        };
+        // Before the old engine goes: the old follow's thread, woken by its subscription ending,
+        // must find itself stopped rather than subscribe to the old engine again.
+        (self.follow, self.latest) = follower(next.channel(), wake());
+        self.engine.shutdown();
+        self.closed();
+        self.engine = next;
+        self.meters = MeterStrip::new(wake());
+        self.files.forget_engine();
+        ctx.request_repaint();
+    }
+
+    /// Attach to the engine the Connect dialog reached, in place of whatever engine there is.
+    fn attach(&mut self, reached: Reached, ctx: &egui::Context) {
+        let wake = {
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        };
+        let link = Link::over(reached.addr, reached.transport, wake);
+        self.switch_engine(Engine::attached(link), ctx);
+    }
+
+    /// Let the attached engine go and start the editor's own again, as it launched, on the audio
+    /// choice stored now, with nothing open.
+    fn disconnect(&mut self, ctx: &egui::Context) {
+        if self.engine.link().is_none() {
+            return;
+        }
+        let next = start(
+            &self.launch,
+            &mut self.audio,
+            Some(self.held.swap_hold()),
+            self.launch.start,
+        );
+        self.switch_engine(next, ctx);
     }
 
     /// Follow what the attached engine plays, as it changes: open the document it names, with no
@@ -913,14 +983,24 @@ impl eframe::App for Editor {
         let readings = indicators::read(&self.engine, self.session.as_ref().map(Session::status));
         // Read from the engine each frame: it is replaced when it restarts or is reached anew.
         let embedded = self.engine.is_running() && self.engine.link().is_none();
-        let menu = menu::show(ui, self.session.as_ref(), &mut self.files, embedded, |ui| {
-            indicators::show(ui, &readings)
-        });
+        let attached = self.engine.link().is_some();
+        let menu = menu::show(
+            ui,
+            self.session.as_ref(),
+            &mut self.files,
+            embedded,
+            attached,
+            |ui| indicators::show(ui, &readings),
+        );
+        if menu.connect {
+            self.connect.open();
+        }
         let leave = menu.close;
         let warn = ui.visuals().warn_fg_color;
         let mut strip = Strip::default();
         self.files
             .say(&mut strip, warn, ui.visuals().error_fg_color);
+        self.connect.say(&mut strip, warn);
         if let (Some(why), false) = (self.close_refused.clone(), empty) {
             let refused = &mut self.close_refused;
             strip.row(move |ui| {
@@ -946,7 +1026,7 @@ impl eframe::App for Editor {
             self.files.ask(dialog);
         }
         // A dialog over the window owns the keyboard: the shortcuts must not reach what is under it.
-        let modal = self.files.dialog_open();
+        let modal = self.files.dialog_open() || self.connect.shown();
         let mut chosen = menu.recent;
         if menu.open_file {
             let dir = self.files.first_dir();
@@ -970,6 +1050,14 @@ impl eframe::App for Editor {
             &mut self.engine,
             &mut self.appearance,
         );
+        let reached = self.connect.show(ui.ctx(), self.engine.engine_addr());
+        if reached.is_some() || menu.disconnect {
+            match reached {
+                Some(reached) => self.attach(reached, ui.ctx()),
+                None => self.disconnect(ui.ctx()),
+            }
+            return;
+        }
         if leave {
             self.close();
             ui.ctx().request_repaint();
@@ -1125,16 +1213,14 @@ mod tests {
         let temp = TempConfig::new();
         let mut audio = AudioSettings::load_with(temp.dir(), two_devices);
         let mut config = None;
-        let engine = start(
-            &args,
-            LibraryRoots::default(),
-            &mut audio,
-            swap_hold,
-            |asked| {
-                config = Some(asked);
-                Engine::idle()
-            },
-        );
+        let launch = Launch {
+            roots: LibraryRoots::default(),
+            ..Launch::of(&args)
+        };
+        let engine = start(&launch, &mut audio, swap_hold, |asked| {
+            config = Some(asked);
+            Engine::idle()
+        });
         (config, engine)
     }
 
@@ -1215,6 +1301,31 @@ mod tests {
             assert!(!left_closed(&[], &channel));
             engine.shutdown();
         });
+    }
+
+    #[test]
+    fn an_attached_launch_starts_its_own_engine_as_one_without_attach_would() {
+        let args = Args::parse_from([
+            "reuben-editor",
+            "--attach",
+            "127.0.0.1:9124",
+            "--token",
+            "s3cret",
+            "--instrument-root",
+            "/somewhere",
+        ]);
+        let launch = Launch::of(&args);
+        assert_eq!(
+            launch.flags.token, None,
+            "the attach token is not the local server's"
+        );
+        assert_eq!(
+            launch.roots,
+            Args::parse_from(["reuben-editor", "--instrument-root", "/somewhere"])
+                .instrument_root
+                .roots(),
+            "the library root is kept"
+        );
     }
 
     #[test]

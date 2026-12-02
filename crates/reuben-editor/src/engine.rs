@@ -128,7 +128,11 @@ impl Engine {
         token: Option<Token>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        let link = Link::dial(addr, token, wake);
+        Self::attached(Link::dial(addr, token, wake))
+    }
+
+    /// Attached through `link`, starting nothing.
+    pub fn attached(link: Link) -> Self {
         let line = Line::new(
             Level::Info,
             format!("attached to the engine on {}", link.addr()),
@@ -690,6 +694,11 @@ impl Engine {
         self.running
             .as_ref()
             .map(|running| Live::Now(running.channel()))
+    }
+
+    /// The address the embedded engine's engine channel is bound to, when it is.
+    pub fn engine_addr(&self) -> Option<std::net::SocketAddr> {
+        self.running.as_ref()?.engine_addr()
     }
 
     /// Whether an embedded engine is running, with or without an audio device.
