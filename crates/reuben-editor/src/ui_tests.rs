@@ -334,7 +334,7 @@ fn a_closed_side_area_leaves_a_strip_of_tabs_that_reopens_it() {
     editor.canvas.select(Some(Item::Input("gain".to_string())));
     let mut harness = harness(editor);
 
-    // Open: the tabs head the panel, which is on the right, below the top bar.
+    // Open: the tabs head the panel, which is on the right, below the menu row.
     let open = harness.get_by_label("Inspector").rect();
     assert!(open.left() > 600.0, "the tabs are in the side area");
     assert!(open.width() > open.height(), "the tabs read across");
@@ -384,7 +384,7 @@ fn the_edit_banner_leaves_the_inspector_uncovered() {
     let mut harness = harness(editor);
     harness.run_steps(2);
 
-    // The banner is in the top bar, so it stops above the inspector's heading, the selected
+    // The banner is in the message strip, so it stops above the inspector's heading, the selected
     // pipe's name.
     let inspector = harness.get_by_label("gain").rect().top();
     for part in ["did not land", "Dismiss"] {
@@ -403,7 +403,7 @@ fn the_edit_banner_leaves_the_inspector_uncovered() {
 
 #[test]
 fn undo_in_the_edit_menu_steps_the_session_back() {
-    let scratch = Scratch::new("ui_top_bar_undo");
+    let scratch = Scratch::new("ui_menu_row_undo");
     let config = TempConfig::new();
     let top = instrument(&scratch);
     let mut editor = editor(&top, &config);
@@ -424,8 +424,8 @@ fn undo_in_the_edit_menu_steps_the_session_back() {
 }
 
 #[test]
-fn the_top_bar_says_nothing_of_playing_and_no_files_are_listed() {
-    let scratch = Scratch::new("ui_top_bar_status");
+fn the_menu_row_says_nothing_of_playing_and_no_files_are_listed() {
+    let scratch = Scratch::new("ui_menu_row_status");
     let config = TempConfig::new();
     let top = instrument(&scratch);
     let harness = harness(editor(&top, &config));
@@ -458,8 +458,8 @@ fn file_close(harness: &mut Harness<'_, Editor>) {
 }
 
 #[test]
-fn the_bar_draws_no_undo_buttons_of_its_own() {
-    let scratch = Scratch::new("ui_top_bar_no_buttons");
+fn the_menu_row_draws_no_undo_buttons_of_its_own() {
+    let scratch = Scratch::new("ui_menu_row_no_buttons");
     let config = TempConfig::new();
     let top = instrument(&scratch);
     let harness = harness(editor(&top, &config));
@@ -938,6 +938,23 @@ fn the_edit_shortcuts_do_not_reach_the_instrument_under_a_file_dialog() {
         "undone under the dialog"
     );
     assert!(harness.query_by_label("Appearance").is_none());
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(3);
+
+    // The Connect dialog owns the keyboard as well.
+    open_menu(&mut harness, "Engine");
+    harness.get_by_label("Connect to Engine…").click();
+    harness.run_steps(3);
+    assert!(connect_dialog_shown(&harness));
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    harness.run_steps(4);
+    assert_eq!(
+        std::fs::read(&top).expect("read"),
+        edited,
+        "undone under the connect dialog"
+    );
+    assert!(harness.query_by_label("Appearance").is_none());
 
     // The same key, with the dialog gone, does undo.
     harness.get_by_label("Cancel").click();
@@ -961,6 +978,8 @@ fn file_close_closes_the_session() {
     harness.get_by_label("Close").click();
     harness.run_steps(4);
     assert!(harness.state().session.is_none());
+    open_menu(&mut harness, "File");
+    assert!(harness.get_by_label("Close").accesskit_node().is_disabled());
 }
 
 #[test]
@@ -2729,8 +2748,8 @@ fn the_pattern_panel_is_not_offered_with_nothing_open() {
 }
 
 #[test]
-fn the_session_feedback_is_in_the_top_bar() {
-    let scratch = Scratch::new("ui_global_top_bar");
+fn the_session_feedback_is_in_the_message_strip() {
+    let scratch = Scratch::new("ui_message_strip_feedback");
     let config = TempConfig::new();
     let top = instrument(&scratch);
     let mut editor = editor(&top, &config);
@@ -2749,7 +2768,7 @@ fn the_session_feedback_is_in_the_top_bar() {
 }
 
 #[test]
-fn many_rejection_details_do_not_grow_the_top_bar_without_bound() {
+fn many_rejection_details_do_not_grow_the_message_strip_without_bound() {
     let scratch = Scratch::new("ui_feedback_bounded");
     let config = TempConfig::new();
     let top = instrument(&scratch);
@@ -2779,7 +2798,7 @@ fn many_rejection_details_do_not_grow_the_top_bar_without_bound() {
 }
 
 /// The labels of everything the instrument view draws around the canvas.
-const AROUND: [&str; 5] = ["Inspector", "Pattern", "MIDI map", "CONTROLS", "Undo"];
+const AROUND: [&str; 4] = ["Inspector", "Pattern", "MIDI map", "CONTROLS"];
 
 /// Assert that none of the instrument view's panels, tabs or rows is drawn, and that the window
 /// holds its one quiet line.
@@ -2792,8 +2811,25 @@ fn assert_empty_window(harness: &Harness<'_, Editor>) {
     }
     assert!(harness.query_by_label_contains("Meters:").is_none());
     assert!(harness.query_by_label("PATTERN FILE").is_none());
-    assert!(harness.query_by_label_contains("Start screen").is_none());
     harness.get_by_label(EMPTY_WINDOW);
+}
+
+#[test]
+fn with_nothing_open_close_undo_and_redo_are_greyed() {
+    let config = TempConfig::new();
+    let mut harness = harness(attached("127.0.0.1:1".to_string(), &config, None));
+    open_menu(&mut harness, "File");
+    assert!(harness.get_by_label("Close").accesskit_node().is_disabled());
+    open_menu(&mut harness, "Edit");
+    for item in ["Undo", "Redo"] {
+        assert!(
+            harness
+                .get_by_label_contains(item)
+                .accesskit_node()
+                .is_disabled(),
+            "{item} is live with nothing open"
+        );
+    }
 }
 
 #[test]
@@ -3449,7 +3485,7 @@ fn a_widget_whose_footprint_does_not_fit_is_refused_beside_the_picker() {
     assert!(harness.state().controls.popup_open());
     let picker = harness.get_by_label("fader").rect();
     let remove = harness.get_by_label("Remove").rect();
-    // The session's feedback in the top bar says it too.
+    // The session's feedback in the message strip says it too.
     let said: Vec<egui::Rect> = (harness.get_all_by_label_contains("no place on the grid"))
         .map(|node| node.rect())
         .collect();
@@ -5435,6 +5471,65 @@ fn a_refused_token_keeps_the_dialog_open_with_the_reason() {
 }
 
 #[test]
+fn a_refused_open_does_not_outlast_the_engine_it_was_refused_by() {
+    let scratch = Scratch::new("ui_refused_open_switch");
+    let other = Scratch::new("ui_refused_open_switch_b");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let played_top = echoing(&other, 0.2);
+
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let played = played(&played_top);
+        let addr = played.engine_addr().expect("bound").to_string();
+        let mut harness = emptied(&top, &config);
+        std::fs::remove_file(&top).expect("remove the instrument");
+        open_menu(&mut harness, "File");
+        wait_for(&mut harness, "offered the recent list", |h| {
+            !greyed(h, "Open Recent")
+        });
+        harness.get_by_label_contains("Open Recent").click();
+        harness.run_steps(3);
+        harness.get_by_label("ui").click();
+        harness.run_steps(4);
+        harness.get_by_label_contains("was not opened");
+
+        connect_to(&mut harness, &addr, None);
+        wait_attached(&mut harness, &addr, &played_top);
+        assert!(harness.query_by_label_contains("was not opened").is_none());
+
+        harness.state_mut().engine.shutdown();
+        reuben_native::diagnostics::log_snapshot(&played.shutdown());
+    });
+}
+
+#[test]
+fn enter_in_the_connect_dialog_connects() {
+    let scratch = Scratch::new("ui_connect_enter");
+    let other = Scratch::new("ui_connect_enter_b");
+    let config = TempConfig::new();
+    let local_top = instrument(&scratch);
+    let played_top = echoing(&other, 0.2);
+
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let played = played(&played_top);
+        let addr = played.engine_addr().expect("bound").to_string();
+        let mut harness = harness(editor(&local_top, &config));
+        open_menu(&mut harness, "Engine");
+        harness.get_by_label("Connect to Engine…").click();
+        harness.run_steps(3);
+        harness.get_by_label("Address").focus();
+        harness.run_steps(1);
+        replace_text(&mut harness, "Address", &addr);
+        harness.key_press(egui::Key::Enter);
+        wait_attached(&mut harness, &addr, &played_top);
+        assert!(!connect_dialog_shown(&harness));
+
+        harness.state_mut().engine.shutdown();
+        reuben_native::diagnostics::log_snapshot(&played.shutdown());
+    });
+}
+
+#[test]
 fn disconnect_returns_to_a_local_engine_with_nothing_open() {
     let scratch = Scratch::new("ui_disconnect");
     let config = TempConfig::new();
@@ -5733,7 +5828,7 @@ fn an_engine_that_answers_after_cancel_is_never_attached_to() {
         // Answers well inside the attempt's ping budget, but only after the user has cancelled.
         let slow = Proxy::before(
             a.engine_addr().expect("bound").to_string(),
-            std::time::Duration::from_millis(400),
+            std::time::Duration::from_millis(800),
         );
         let b_addr = b.engine_addr().expect("bound").to_string();
         let mut harness = harness(editor(&local_top, &config));
@@ -5747,7 +5842,7 @@ fn an_engine_that_answers_after_cancel_is_never_attached_to() {
         wait_attached(&mut harness, &b_addr, &b_top);
 
         let a_name = a_top.display().to_string();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1200);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1600);
         while std::time::Instant::now() < deadline {
             harness.run_steps(1);
             let editor = harness.state();

@@ -13,13 +13,11 @@ use reuben_api::engine::{Channel, ChannelError, TcpTransport, Token, DEFAULT_CON
 use serde::{Deserialize, Serialize};
 
 use crate::config::ConfigDir;
+use crate::latest::Latest;
 use crate::strip::Strip;
 use crate::theme;
 
 const FILE: &str = "engines.json";
-
-/// How many addresses the list keeps. Reaching one more drops the oldest.
-pub const KEEP: usize = 10;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -31,7 +29,7 @@ struct Stored {
 /// in.
 pub struct History {
     dir: ConfigDir,
-    addresses: Vec<String>,
+    addresses: Latest,
     /// What loading or the last save reported, for the message strip.
     pub warning: Option<String>,
 }
@@ -41,35 +39,27 @@ impl History {
     /// and a warning.
     pub fn load(dir: ConfigDir) -> Self {
         let (stored, warning) = dir.load::<Stored>(FILE);
-        let mut addresses: Vec<String> = Vec::with_capacity(KEEP);
-        for address in stored.addresses {
-            if !addresses.contains(&address) && addresses.len() < KEEP {
-                addresses.push(address);
-            }
-        }
         Self {
             dir,
-            addresses,
+            addresses: Latest::load(stored.addresses, |a, b| a == b),
             warning: warning.map(|w| format!("the engine addresses: {w}")),
         }
     }
 
     /// Most recent first.
     pub fn addresses(&self) -> &[String] {
-        &self.addresses
+        self.addresses.items()
     }
 
     /// Put `address` first and store the list.
     pub fn reached(&mut self, address: &str) {
-        self.addresses.retain(|a| a != address);
-        self.addresses.insert(0, address.to_string());
-        self.addresses.truncate(KEEP);
+        self.addresses.put(address);
         self.warning = self
             .dir
             .save(
                 FILE,
                 &Stored {
-                    addresses: self.addresses.clone(),
+                    addresses: self.addresses.items().to_vec(),
                 },
             )
             .err()
@@ -130,17 +120,7 @@ impl Connect {
 
     /// Add why the address list did not load or save to `strip`, until it is dismissed.
     pub fn say<'a>(&'a mut self, strip: &mut Strip<'a>, warn: egui::Color32) {
-        if let Some(warning) = self.history.warning.clone() {
-            let dismissed = &mut self.history.warning;
-            strip.row(move |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Dismiss").clicked() {
-                        *dismissed = None;
-                    }
-                    ui.colored_label(warn, warning);
-                });
-            });
-        }
+        strip.dismissable(warn, &mut self.history.warning);
     }
 
     /// Draw the dialog if it shows, and take in its attempt's answer. Returns the engine reached,
@@ -173,6 +153,7 @@ impl Connect {
         }
         let mut cancel = false;
         let mut connect = false;
+        let mut entered = false;
         let modal = egui::Modal::new(egui::Id::new("connect_dialog")).show(ctx, |ui| {
             ui.set_width(420.0);
             theme::section(ui, "Connect to Engine");
@@ -180,7 +161,7 @@ impl Connect {
             ui.add_enabled_ui(!reaching, |ui| {
                 ui.horizontal(|ui| {
                     let label = ui.label("Address");
-                    theme::field(ui, |ui| {
+                    let field = theme::field(ui, |ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.address)
                                 .hint_text("host:port")
@@ -188,6 +169,7 @@ impl Connect {
                         )
                     })
                     .labelled_by(label.id);
+                    entered |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let past = self.history.addresses();
                     ui.add_enabled_ui(!past.is_empty(), |ui| {
                         ui.menu_button("Past addresses", |ui| {
@@ -202,7 +184,7 @@ impl Connect {
                 });
                 ui.horizontal(|ui| {
                     let label = ui.label("Token");
-                    theme::field(ui, |ui| {
+                    let field = theme::field(ui, |ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.token)
                                 .password(true)
@@ -211,6 +193,7 @@ impl Connect {
                         )
                     })
                     .labelled_by(label.id);
+                    entered |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 });
             });
             if reaching {
@@ -222,9 +205,8 @@ impl Connect {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let ready = !reaching && !self.address.trim().is_empty();
-                connect = ui
-                    .add_enabled(ready, egui::Button::new("Connect"))
-                    .clicked();
+                let button = ui.add_enabled(ready, egui::Button::new("Connect"));
+                connect = button.clicked() || (entered && ready);
                 cancel = ui.button("Cancel").clicked();
             });
         });
@@ -285,9 +267,11 @@ fn token(typed: &str) -> Result<Option<Token>, String> {
     if typed.is_empty() {
         return Ok(None);
     }
-    Token::new(typed)
-        .map(Some)
-        .map_err(|_| "The token is only spaces: type the engine's token, or clear the field to connect without one.".to_string())
+    Token::new(typed).map(Some).map_err(|_| {
+        "The token is only spaces: type the engine's token, or clear the field to connect \
+             without one."
+            .to_string()
+    })
 }
 
 /// Whether dialling `to` may reach the engine channel bound at `own`: the same port, on an address
@@ -311,6 +295,7 @@ fn on_this_machine(to: SocketAddr) -> bool {
 mod tests {
     use super::*;
     use crate::config::test_support::TempConfig;
+    use crate::latest::KEEP;
 
     #[test]
     fn the_list_keeps_the_ten_most_recent_first_without_repeats() {

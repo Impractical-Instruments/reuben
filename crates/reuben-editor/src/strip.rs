@@ -22,6 +22,22 @@ impl<'a> Strip<'a> {
         });
     }
 
+    /// A row of `slot`'s text in `color`, if it holds any, led by a Dismiss button that empties it.
+    /// The button leads because a long message would push it off the window.
+    pub fn dismissable(&mut self, color: egui::Color32, slot: &'a mut Option<String>) {
+        let Some(text) = slot.clone() else {
+            return;
+        };
+        self.row(move |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Dismiss").clicked() {
+                    *slot = None;
+                }
+                ui.colored_label(color, text);
+            });
+        });
+    }
+
     /// A row `draw` fills itself.
     pub fn row(&mut self, draw: impl FnOnce(&mut egui::Ui) + 'a) {
         self.rows.push(Box::new(draw));

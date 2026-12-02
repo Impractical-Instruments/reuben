@@ -18,12 +18,27 @@ the ones `reuben play` was started with.
 The editor checks the engine once a second. If another client has it play a different file, or it
 is restarted on one, the editor opens that file rather than swapping its own over it. The engine
 names every file it opens by one absolute path, however the client that asked spelled it, so a
-file swapped in by a relative path opens too. If the engine stops answering, the editor says so in
-its top bar and keeps trying. Closing the editor, or losing the link, never stops the engine.
+file swapped in by a relative path opens too. If the engine stops answering, the editor says so on
+its Engine indicator, at the right of the menu bar, and keeps trying. Closing the editor, or losing the link, never stops the engine.
 
 Control values from the editor and from any other OSC sender reach the same inputs, and the
 last one written wins. The editor does not hold a swap from another client to ask first, as it
 does for an engine it started: whoever writes last wins.
+
+## From the menu
+
+A running editor can attach, or let go, without a restart. Engine › Connect to Engine… opens a
+dialog with an address field, which lists the addresses it reached before under Past addresses,
+and a token field, masked, that starts as `REUBEN_ENGINE_TOKEN` when that is set. Connect tries
+the address in the background, and the editor stops its own engine only once the address answers;
+an address that does not answer, or an engine that refuses the token, is said in the dialog and
+changes nothing. The editor then opens what that engine plays, as `--attach` does.
+
+Engine › Disconnect, enabled while the editor is attached, lets go of that engine without
+stopping it and returns to an engine of the editor's own, with nothing open.
+
+Past addresses are kept in the editor's config directory, in `engines.json`. Tokens are never
+written there or anywhere else.
 
 ## From another machine
 

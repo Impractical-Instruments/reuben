@@ -21,6 +21,7 @@ mod held_swap;
 mod indicators;
 mod ink;
 mod inspector;
+mod latest;
 mod link;
 mod menu;
 mod meter_strip;
@@ -417,7 +418,7 @@ impl Editor {
 
     /// Have the server close the open instrument, so the engine plays nothing and the window is
     /// empty. A close the server did not make leaves the session and its view as they are, and the
-    /// top bar says why.
+    /// message strip says why.
     fn close(&mut self) {
         let Some(session) = &self.session else {
             return;
@@ -1001,16 +1002,8 @@ impl eframe::App for Editor {
         self.files
             .say(&mut strip, warn, ui.visuals().error_fg_color);
         self.connect.say(&mut strip, warn);
-        if let (Some(why), false) = (self.close_refused.clone(), empty) {
-            let refused = &mut self.close_refused;
-            strip.row(move |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Dismiss").clicked() {
-                        *refused = None;
-                    }
-                    ui.colored_label(warn, why);
-                });
-            });
+        if !empty {
+            strip.dismissable(ui.visuals().error_fg_color, &mut self.close_refused);
         }
         if let (Some(session), false) = (&mut self.session, empty) {
             if let Some(note) = session.undo().note() {
