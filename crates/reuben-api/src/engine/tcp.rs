@@ -4,7 +4,8 @@
 //!
 //! A fresh, bounded, blocking connection per exchange, retaining nothing between calls, so a
 //! client survives the engine restarting under it. A subscription is the one connection kept open:
-//! [`TcpTransport::subscribe`] dials its own and reads events from it until either end closes.
+//! [`TcpTransport::subscribe`] dials its own and reads events from it until either end closes,
+//! or until [`TcpTransport::close_subscriptions`] closes it from this end.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -12,7 +13,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use std::io::{self, BufReader, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use super::channel::{unanswered, Transport};
@@ -33,6 +35,25 @@ pub struct TcpTransport {
     connect_timeout: Duration,
     /// Sent as each connection's first line, ahead of its request.
     token: Option<Token>,
+    /// Shared by every clone, so closing them from one ends a subscription opened through another.
+    subscriptions: Arc<Mutex<Subscriptions>>,
+}
+
+/// The subscription connections open through a transport and its clones.
+#[derive(Debug, Default)]
+struct Subscriptions {
+    /// Set by [`TcpTransport::close_subscriptions`]: no subscription opens after it.
+    closed: bool,
+    next: u64,
+    /// A handle on each open subscription's socket, by the id its [`Events`] removes it by when
+    /// dropped.
+    open: Vec<(u64, TcpStream)>,
+}
+
+impl Subscriptions {
+    fn lock(shared: &Mutex<Self>) -> std::sync::MutexGuard<'_, Self> {
+        shared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl TcpTransport {
@@ -43,6 +64,7 @@ impl TcpTransport {
             resolved: None,
             connect_timeout,
             token: None,
+            subscriptions: Arc::default(),
         }
     }
 
@@ -70,7 +92,24 @@ impl TcpTransport {
             resolved: Some(resolved),
             connect_timeout,
             token: None,
+            subscriptions: Arc::default(),
         })
+    }
+
+    /// What the address resolved to up front; `None` for a transport that resolves it on each
+    /// exchange.
+    pub fn resolved_addrs(&self) -> Option<&[SocketAddr]> {
+        self.resolved.as_deref()
+    }
+
+    /// End every subscription opened through this transport or a clone of it, waking a read
+    /// blocked on one, and refuse any subscription after. Round trips are unaffected.
+    pub fn close_subscriptions(&self) {
+        let mut subscriptions = Subscriptions::lock(&self.subscriptions);
+        subscriptions.closed = true;
+        for (_, stream) in subscriptions.open.drain(..) {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
     }
 
     /// Subscribe to the engine's changes on a connection of its own: one [`Event`] per change, in
@@ -78,8 +117,12 @@ impl TcpTransport {
     ///
     /// The connect and the engine's acknowledgement are bounded by the connect budget; after that
     /// a read waits as long as the next change takes. The iterator ends when the engine closes the
-    /// connection, and after the first read error.
+    /// connection, after the first read error, and once [`close_subscriptions`](Self::close_subscriptions)
+    /// is called, which refuses every subscription after it.
     pub fn subscribe(&self) -> io::Result<impl Iterator<Item = io::Result<Event>>> {
+        if Subscriptions::lock(&self.subscriptions).closed {
+            return Err(subscriptions_closed());
+        }
         let stream = self.connect()?;
         stream.set_read_timeout(Some(self.connect_timeout))?;
         stream.set_write_timeout(Some(self.connect_timeout))?;
@@ -106,9 +149,23 @@ impl TcpTransport {
             Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, e)),
         }
         reader.get_ref().set_read_timeout(None)?;
+        let handle = reader.get_ref().try_clone()?;
+        let id = {
+            let mut subscriptions = Subscriptions::lock(&self.subscriptions);
+            // Closed while the handshake ran: this one is closed with the rest.
+            if subscriptions.closed {
+                let _ = handle.shutdown(Shutdown::Both);
+                return Err(subscriptions_closed());
+            }
+            let id = subscriptions.next;
+            subscriptions.next += 1;
+            subscriptions.open.push((id, handle));
+            id
+        };
         Ok(Events {
             reader: Some(reader),
             line: String::new(),
+            registered: (id, Arc::clone(&self.subscriptions)),
         })
     }
 
@@ -146,6 +203,24 @@ impl TcpTransport {
 struct Events {
     reader: Option<BufReader<TcpStream>>,
     line: String,
+    /// Its entry among the transport's open subscriptions, removed on drop.
+    registered: (u64, Arc<Mutex<Subscriptions>>),
+}
+
+impl Drop for Events {
+    fn drop(&mut self) {
+        let (id, subscriptions) = &self.registered;
+        Subscriptions::lock(subscriptions)
+            .open
+            .retain(|(open, _)| open != id);
+    }
+}
+
+fn subscriptions_closed() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::ConnectionAborted,
+        "this transport's subscriptions were closed",
+    )
 }
 
 impl Iterator for Events {
@@ -222,6 +297,53 @@ mod tests {
     use alloc::string::ToString;
 
     use super::*;
+
+    #[test]
+    fn closing_subscriptions_ends_one_blocked_on_a_read_and_refuses_the_next() {
+        use std::io::{BufRead, Read};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr").to_string();
+        let (closed_tx, closed_rx) = std::sync::mpsc::channel();
+        // An engine that acknowledges the subscription and then says nothing, reporting when the
+        // client's end closes.
+        std::thread::spawn(move || {
+            let (client, _) = listener.accept().expect("accept");
+            let mut reader = std::io::BufReader::new(&client);
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("the request");
+            (&client)
+                .write_all(Response::Subscribed.to_ndjson().as_bytes())
+                .expect("acknowledge");
+            let mut rest = Vec::new();
+            let _ = reader.read_to_end(&mut rest);
+            let _ = closed_tx.send(());
+        });
+
+        let transport = TcpTransport::new(addr, DEFAULT_CONNECT_TIMEOUT);
+        let mut events = transport.subscribe().expect("subscribed");
+        let (ended_tx, ended_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = ended_tx.send(events.next().is_none_or(|e| e.is_err()));
+        });
+        transport.clone().close_subscriptions();
+
+        let bound = Duration::from_secs(5);
+        assert!(ended_rx.recv_timeout(bound).expect("the read woke"));
+        closed_rx
+            .recv_timeout(bound)
+            .expect("the engine saw the connection close");
+        let refused = transport
+            .subscribe()
+            .err()
+            .expect("no subscription after closing");
+        assert_eq!(refused.kind(), io::ErrorKind::ConnectionAborted);
+        assert_eq!(
+            Subscriptions::lock(&transport.subscriptions).open.len(),
+            0,
+            "nothing is kept of a closed subscription"
+        );
+    }
 
     #[test]
     fn a_request_past_the_cap_is_refused_before_dialing() {

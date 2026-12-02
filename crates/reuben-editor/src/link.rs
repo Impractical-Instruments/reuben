@@ -170,6 +170,14 @@ impl Link {
     }
 }
 
+impl Drop for Link {
+    /// A subscription opened through the link's channel would block on the engine's next event
+    /// for as long as that engine runs: it is closed with the link.
+    fn drop(&mut self) {
+        self.transport.close_subscriptions();
+    }
+}
+
 fn probe(
     channel: &Channel,
     state: &AtomicU8,

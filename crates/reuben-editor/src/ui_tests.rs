@@ -5422,6 +5422,12 @@ fn a_refused_token_keeps_the_dialog_open_with_the_reason() {
             Some(local_top.display().to_string().as_str())
         );
         assert!(harness.state().engine.link().is_none());
+        assert!(
+            crate::connect::History::load(config.dir())
+                .addresses()
+                .is_empty(),
+            "an address no engine took is not remembered"
+        );
 
         harness.state_mut().engine.shutdown();
         reuben_native::diagnostics::log_snapshot(&played.shutdown());
@@ -5602,4 +5608,183 @@ fn disconnect_onto_a_taken_osc_in_port_says_so_on_the_osc_indicator() {
         harness.state_mut().engine.shutdown();
         reuben_native::diagnostics::log_snapshot(&played.shutdown());
     });
+}
+
+/// A forwarding proxy in front of the engine channel at `engine`, which holds each connection's
+/// first line for `delay` before passing it on, and counts the subscriptions open through it.
+struct Proxy {
+    addr: String,
+    subscribed: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Proxy {
+    fn before(engine: String, delay: std::time::Duration) -> Self {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::{Shutdown, TcpStream};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a proxy port");
+        let addr = listener.local_addr().expect("bound").to_string();
+        let subscribed = Arc::new(AtomicUsize::new(0));
+        std::thread::spawn({
+            let subscribed = Arc::clone(&subscribed);
+            move || {
+                for client in listener.incoming() {
+                    let Ok(client) = client else { return };
+                    let (subscribed, engine) = (Arc::clone(&subscribed), engine.clone());
+                    std::thread::spawn(move || {
+                        let mut reader = BufReader::new(&client);
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).is_err() {
+                            return;
+                        }
+                        std::thread::sleep(delay);
+                        let subscribe = matches!(
+                            serde_json::from_str(&line),
+                            Ok(reuben_api::engine::Request::Subscribe)
+                        );
+                        let Ok(upstream) = TcpStream::connect(&engine) else {
+                            return;
+                        };
+                        if (&upstream).write_all(line.as_bytes()).is_err() {
+                            return;
+                        }
+                        if subscribe {
+                            subscribed.fetch_add(1, Ordering::AcqRel);
+                        }
+                        let (Ok(mut from), Ok(mut to)) = (upstream.try_clone(), client.try_clone())
+                        else {
+                            return;
+                        };
+                        std::thread::spawn(move || {
+                            let _ = std::io::copy(&mut from, &mut to);
+                            let _ = to.shutdown(Shutdown::Write);
+                        });
+                        // Until the client closes its end.
+                        let _ = std::io::copy(&mut reader, &mut &upstream);
+                        if subscribe {
+                            subscribed.fetch_sub(1, Ordering::AcqRel);
+                        }
+                        let _ = upstream.shutdown(Shutdown::Both);
+                    });
+                }
+            }
+        });
+        Self { addr, subscribed }
+    }
+
+    fn subscribed(&self) -> usize {
+        self.subscribed.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+#[test]
+fn switching_away_from_an_attached_engine_closes_its_subscription() {
+    let scratch = Scratch::new("ui_switch_unsubscribes");
+    let other = Scratch::new("ui_switch_unsubscribes_b");
+    let config = TempConfig::new();
+    let local_top = instrument(&scratch);
+    let a_top = echoing(&scratch, 0.2);
+    let b_top = echoing(&other, 0.2);
+
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let a = played(&a_top);
+        let b = played(&b_top);
+        let proxy = Proxy::before(
+            a.engine_addr().expect("bound").to_string(),
+            std::time::Duration::ZERO,
+        );
+        let b_addr = b.engine_addr().expect("bound").to_string();
+        let mut harness = harness(editor(&local_top, &config));
+
+        connect_to(&mut harness, &proxy.addr, None);
+        wait_attached(&mut harness, &proxy.addr, &a_top);
+        wait_for(&mut harness, "subscribed to the first engine", |_| {
+            proxy.subscribed() == 1
+        });
+
+        connect_to(&mut harness, &b_addr, None);
+        wait_attached(&mut harness, &b_addr, &b_top);
+        wait_for(
+            &mut harness,
+            "closed the first engine's subscription",
+            |_| proxy.subscribed() == 0,
+        );
+
+        harness.state_mut().engine.shutdown();
+        reuben_native::diagnostics::log_snapshot(&a.shutdown());
+        reuben_native::diagnostics::log_snapshot(&b.shutdown());
+    });
+}
+
+#[test]
+fn an_engine_that_answers_after_cancel_is_never_attached_to() {
+    let scratch = Scratch::new("ui_late_answer");
+    let other = Scratch::new("ui_late_answer_b");
+    let config = TempConfig::new();
+    let local_top = instrument(&scratch);
+    let a_top = echoing(&scratch, 0.2);
+    let b_top = echoing(&other, 0.2);
+
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let a = played(&a_top);
+        let b = played(&b_top);
+        // Answers well inside the attempt's ping budget, but only after the user has cancelled.
+        let slow = Proxy::before(
+            a.engine_addr().expect("bound").to_string(),
+            std::time::Duration::from_millis(400),
+        );
+        let b_addr = b.engine_addr().expect("bound").to_string();
+        let mut harness = harness(editor(&local_top, &config));
+
+        connect_to(&mut harness, &slow.addr, None);
+        harness.run_steps(1);
+        harness.get_by_label("Reaching…");
+        harness.get_by_label("Cancel").click();
+        harness.run_steps(2);
+        connect_to(&mut harness, &b_addr, None);
+        wait_attached(&mut harness, &b_addr, &b_top);
+
+        let a_name = a_top.display().to_string();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1200);
+        while std::time::Instant::now() < deadline {
+            harness.run_steps(1);
+            let editor = harness.state();
+            assert_eq!(editor.engine.link().map(Link::addr), Some(b_addr.as_str()));
+            assert!(
+                editor.session.as_ref().is_none_or(|s| s.top() != a_name),
+                "the cancelled engine was followed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            slow.subscribed(),
+            0,
+            "nothing subscribed to the cancelled engine"
+        );
+
+        harness.state_mut().engine.shutdown();
+        reuben_native::diagnostics::log_snapshot(&a.shutdown());
+        reuben_native::diagnostics::log_snapshot(&b.shutdown());
+    });
+}
+
+#[test]
+fn an_unreadable_address_list_is_said_until_dismissed() {
+    let scratch = Scratch::new("ui_engines_unreadable");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let path = config.dir().path("engines.json").expect("a config path");
+    std::fs::create_dir_all(path.parent().expect("a parent")).expect("the config dir");
+    std::fs::write(&path, "not json").expect("an unreadable list");
+    let mut harness = harness(editor(&top, &config));
+
+    harness.get_by_label_contains("the engine addresses");
+    harness.get_by_label("Dismiss").click();
+    harness.run_steps(2);
+    assert!(harness
+        .query_by_label_contains("the engine addresses")
+        .is_none());
+    harness.state_mut().engine.shutdown();
 }

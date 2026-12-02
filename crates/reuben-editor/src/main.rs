@@ -446,14 +446,16 @@ impl Editor {
     /// what is open is dropped without asking its server to close it. Everything that held the old
     /// engine's channel past a frame starts over on the new one.
     fn switch_engine(&mut self, next: Engine, ctx: &egui::Context) {
-        self.engine.shutdown();
-        self.closed();
-        self.engine = next;
         let wake = || {
             let ctx = ctx.clone();
             move || ctx.request_repaint()
         };
-        (self.follow, self.latest) = follower(self.engine.channel(), wake());
+        // Before the old engine goes: the old follow's thread, woken by its subscription ending,
+        // must find itself stopped rather than subscribe to the old engine again.
+        (self.follow, self.latest) = follower(next.channel(), wake());
+        self.engine.shutdown();
+        self.closed();
+        self.engine = next;
         self.meters = MeterStrip::new(wake());
         self.files.forget_engine();
         ctx.request_repaint();
@@ -998,9 +1000,7 @@ impl eframe::App for Editor {
         let mut strip = Strip::default();
         self.files
             .say(&mut strip, warn, ui.visuals().error_fg_color);
-        if let Some(warning) = self.connect.warning() {
-            strip.text(warn, warning);
-        }
+        self.connect.say(&mut strip, warn);
         if let (Some(why), false) = (self.close_refused.clone(), empty) {
             let refused = &mut self.close_refused;
             strip.row(move |ui| {

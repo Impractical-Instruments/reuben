@@ -116,7 +116,7 @@ fn engine(ui: &mut egui::Ui, asked: &mut Asked, attached: bool) {
     }
     let disconnect = ui
         .add_enabled(attached, egui::Button::new("Disconnect"))
-        .on_disabled_hover_text("The engine is this editor's own.");
+        .on_disabled_hover_text("Not attached to an engine.");
     if disconnect.clicked() {
         asked.disconnect = true;
         ui.close();

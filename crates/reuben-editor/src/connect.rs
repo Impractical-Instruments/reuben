@@ -5,7 +5,7 @@
 //! never holds the window. Nothing about the editor's engine changes until one answers. Tokens are
 //! kept in memory only: the stored list has no place for one.
 
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use eframe::egui;
@@ -13,6 +13,7 @@ use reuben_api::engine::{Channel, ChannelError, TcpTransport, Token, DEFAULT_CON
 use serde::{Deserialize, Serialize};
 
 use crate::config::ConfigDir;
+use crate::strip::Strip;
 use crate::theme;
 
 const FILE: &str = "engines.json";
@@ -127,9 +128,19 @@ impl Connect {
         self.shown
     }
 
-    /// Why the address list did not load or save, for the message strip.
-    pub fn warning(&self) -> Option<&str> {
-        self.history.warning.as_deref()
+    /// Add why the address list did not load or save to `strip`, until it is dismissed.
+    pub fn say<'a>(&'a mut self, strip: &mut Strip<'a>, warn: egui::Color32) {
+        if let Some(warning) = self.history.warning.clone() {
+            let dismissed = &mut self.history.warning;
+            strip.row(move |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Dismiss").clicked() {
+                        *dismissed = None;
+                    }
+                    ui.colored_label(warn, warning);
+                });
+            });
+        }
     }
 
     /// Draw the dialog if it shows, and take in its attempt's answer. Returns the engine reached,
@@ -225,7 +236,13 @@ impl Connect {
         } else if connect {
             self.error = None;
             let addr = self.address.trim().to_string();
-            let token = Token::new(self.token.clone()).ok();
+            let token = match token(&self.token) {
+                Ok(token) => token,
+                Err(why) => {
+                    self.error = Some(why);
+                    return None;
+                }
+            };
             let (answered, attempt) = mpsc::channel();
             let ctx = ctx.clone();
             std::thread::spawn(move || {
@@ -241,20 +258,18 @@ impl Connect {
 /// Resolve `addr` and ping the engine there with `token`: the transport to it once it answers,
 /// else why not. Blocks for up to the connect timeout and a ping's read budget.
 fn reach(addr: String, token: Option<Token>, own: Option<SocketAddr>) -> Result<Reached, String> {
-    let resolved: Vec<SocketAddr> = (addr.to_socket_addrs())
-        .map_err(|e| format!("{addr} does not resolve: {e}"))?
-        .collect();
-    if let Some(own) = own {
-        if resolved.iter().any(|to| is_own(*to, own)) {
-            return Err(format!(
-                "{addr} is this editor's own engine: connect to another, or use Engine › \
-                 Disconnect to come back to this one"
-            ));
-        }
-    }
     let transport = TcpTransport::resolved(&addr, DEFAULT_CONNECT_TIMEOUT)
         .map_err(|e| format!("{addr} does not resolve: {e}"))?
         .with_token(token);
+    let resolved = transport.resolved_addrs().unwrap_or_default();
+    if let Some(own) = own {
+        if resolved.iter().any(|to| is_own(*to, own)) {
+            return Err(format!(
+                "{addr} is this editor's own engine: connect to a `reuben play` running apart \
+                 from it"
+            ));
+        }
+    }
     match Channel::new(transport.clone()).ping() {
         Ok(()) => Ok(Reached { addr, transport }),
         Err(ChannelError::Channel(message)) => Err(format!(
@@ -264,15 +279,32 @@ fn reach(addr: String, token: Option<Token>, own: Option<SocketAddr>) -> Result<
     }
 }
 
-/// Whether dialling `to` reaches the engine channel bound at `own`: the same port, on the same
-/// address or over loopback to one bound to loopback or to every address. Another of this
-/// machine's own addresses is not told apart from another machine's.
+/// The token typed, `None` when the field is empty. One of only whitespace is refused rather than
+/// taken as none: it was meant as a token, and no engine would take it.
+fn token(typed: &str) -> Result<Option<Token>, String> {
+    if typed.is_empty() {
+        return Ok(None);
+    }
+    Token::new(typed)
+        .map(Some)
+        .map_err(|_| "The token is only spaces: type the engine's token, or clear the field to connect without one.".to_string())
+}
+
+/// Whether dialling `to` may reach the engine channel bound at `own`: the same port, on an address
+/// of this machine that the channel listens on. Every address of this machine reaches a channel
+/// bound to all of them; the unspecified address and loopback reach one bound to loopback.
 fn is_own(to: SocketAddr, own: SocketAddr) -> bool {
-    if to.port() != own.port() {
+    if to.port() != own.port() || !on_this_machine(to) {
         return false;
     }
-    to.ip() == own.ip()
-        || (to.ip().is_loopback() && (own.ip().is_loopback() || own.ip().is_unspecified()))
+    let reaches_loopback = to.ip().is_loopback() || to.ip().is_unspecified();
+    own.ip().is_unspecified() || to.ip() == own.ip() || (reaches_loopback && own.ip().is_loopback())
+}
+
+/// Whether `to` is an address of this machine: the unspecified address, which dials loopback, or
+/// one a socket can be bound to here.
+fn on_this_machine(to: SocketAddr) -> bool {
+    to.ip().is_unspecified() || UdpSocket::bind((to.ip(), 0)).is_ok()
 }
 
 #[cfg(test)]
@@ -329,11 +361,30 @@ mod tests {
     fn the_own_engine_is_told_apart_from_another_on_this_machine() {
         let own: SocketAddr = "127.0.0.1:9124".parse().unwrap();
         assert!(is_own("127.0.0.1:9124".parse().unwrap(), own));
-        assert!(is_own("[::1]:9124".parse().unwrap(), own));
         assert!(!is_own("127.0.0.1:9125".parse().unwrap(), own));
-        assert!(!is_own("10.0.0.2:9124".parse().unwrap(), own));
+        assert!(is_own("0.0.0.0:9124".parse().unwrap(), own));
+        // TEST-NET-1: never an address of this machine.
+        assert!(!is_own("192.0.2.1:9124".parse().unwrap(), own));
         let any: SocketAddr = "0.0.0.0:9124".parse().unwrap();
         assert!(is_own("127.0.0.1:9124".parse().unwrap(), any));
-        assert!(!is_own("10.0.0.2:9124".parse().unwrap(), any));
+        assert!(is_own("0.0.0.0:9124".parse().unwrap(), any));
+        assert!(!is_own("192.0.2.1:9124".parse().unwrap(), any));
+        // This machine's own non-loopback address, when it has one, reaches a channel on all of
+        // them.
+        let probe = UdpSocket::bind("0.0.0.0:0").expect("a socket");
+        if probe.connect("192.0.2.1:9").is_ok() {
+            let mine = probe.local_addr().expect("routed").ip();
+            if !mine.is_unspecified() {
+                assert!(is_own(SocketAddr::new(mine, 9124), any));
+                assert!(!is_own(SocketAddr::new(mine, 9124), own));
+            }
+        }
+    }
+
+    #[test]
+    fn a_token_of_only_spaces_is_refused_and_an_empty_field_is_none() {
+        assert_eq!(token(""), Ok(None));
+        assert!(token("   ").is_err());
+        assert_eq!(token("s3cret"), Ok(Some(Token::new("s3cret").unwrap())));
     }
 }
