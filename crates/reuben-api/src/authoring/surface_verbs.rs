@@ -389,10 +389,10 @@ fn moved_note(moved: &Moved) -> String {
     }
 }
 
-/// Move the slot binds on the screen doc of `source`, a mixer an edit was just written to, by
-/// `changes`, in the same edit. Each control rebound or dropped is a note on `answer`, and so is a
-/// doc that could not be rewritten; the instrument edit stands either way. An instrument with no
-/// mixer surface, or no screen doc, has no slot binds to move.
+/// Move the slot binds on the screen doc and the MIDI map of `source`, a mixer an edit was just
+/// written to, by `changes`, in the same edit. Each control rebound or dropped is a note on
+/// `answer`, and so is a doc that could not be rewritten; the instrument edit stands either way.
+/// An instrument with no mixer surface, or a doc that does not exist, has no slot binds to move.
 pub(crate) fn rebind_slot_controls(
     answer: &mut Answer<EditResult>,
     source: &str,
@@ -402,38 +402,47 @@ pub(crate) fn rebind_slot_controls(
     if !answer.output.written || changes.is_empty() || !has_mixer_surface(source, resources) {
         return;
     }
-    let Ok(at) = locate_any(source, SurfaceKind::Screen, resources) else {
-        return;
-    };
     let replaces = (changes.iter()).any(|change| matches!(change, SlotChange::Replace { .. }));
-    let why = match read(&at, resources) {
-        Ok(Stored::Missing) => return,
-        // Only a replaced slot is judged against the instrument, so a move or a removal follows
-        // its slots even while the instrument does not load.
-        Ok(Stored::Parsed(doc)) => match replaces.then(|| boundary(source, resources)) {
-            Some(Err(why)) => why,
-            after => {
-                let after = after.and_then(Result::ok);
-                let Some((doc, notes)) = rebind(&doc, changes, after.as_ref()) else {
-                    return;
+    // Only a replaced slot is judged against the instrument, so a move or a removal follows its
+    // slots even while the instrument does not load. Read once, for both docs.
+    let mut after: Option<Result<Boundary, String>> = None;
+    for surface in [SurfaceKind::Screen, SurfaceKind::Midi] {
+        let Ok(at) = locate_any(source, surface, resources) else {
+            continue;
+        };
+        let why = match read(&at, resources) {
+            Ok(Stored::Missing) => continue,
+            Ok(Stored::Parsed(doc)) => {
+                let judged = match replaces {
+                    true => Some(after.get_or_insert_with(|| boundary(source, resources))),
+                    false => None,
                 };
-                match resources.write_text(&at, &doc.to_file_text()) {
-                    Ok(()) => {
-                        answer.output.notes.extend(notes);
-                        answer.summary = edit_summary(&answer.output);
-                        return;
+                match judged {
+                    Some(Err(why)) => why.clone(),
+                    judged => {
+                        let judged = judged.and_then(|b| b.as_ref().ok());
+                        let Some((doc, notes)) = rebind(&doc, surface, changes, judged) else {
+                            continue;
+                        };
+                        match resources.write_text(&at, &doc.to_file_text()) {
+                            Ok(()) => {
+                                answer.output.notes.extend(notes);
+                                continue;
+                            }
+                            Err(e) => e.to_string(),
+                        }
                     }
-                    Err(e) => e.to_string(),
                 }
             }
-        },
-        Ok(Stored::Unparsed { error }) => error,
-        Err(refusal) => refusal.message,
-    };
-    answer.output.notes.push(format!(
-        "the surface doc `{at}` was not rewritten to follow the slots: {why}; the instrument edit \
-         stands"
-    ));
+            Ok(Stored::Unparsed { error }) => error,
+            Err(refusal) => refusal.message,
+        };
+        answer.output.notes.push(format!(
+            "the {} `{at}` was not rewritten to follow the slots: {why}; the instrument edit \
+             stands",
+            doc_name(surface)
+        ));
+    }
     answer.summary = edit_summary(&answer.output);
 }
 

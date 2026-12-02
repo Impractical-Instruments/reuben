@@ -493,7 +493,7 @@ fn copy_to_editable_drops_mixer_surface_and_unlocks() {
     let screen = r#"{"surface_version":1,"instrument":"mix","controls":[{"bind":"master"}]}"#;
     std::fs::write(dir.0.join("surfaces/mix.json"), screen).unwrap();
     std::fs::write(
-        dir.0.join("surfaces/mix.midi.json"),
+        dir.0.join("surfaces").join("mix.midi.json"),
         r#"{"surface_version":1,"instrument":"mix","controls":[]}"#,
     )
     .unwrap();
@@ -958,5 +958,236 @@ fn a_slot_input_rests_at_the_literal_the_slot_sets_on_it() {
     assert_eq!(
         freq["default"], 110.0,
         "the slot's literal, not tone's 220: {boundary}"
+    );
+}
+
+/// The MIDI map of the mixer at `dir`: each control's `label` and `bind`.
+fn midi_binds(dir: &Dir) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(dir.0.join("surfaces").join("mix.midi.json")).unwrap();
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    (doc["controls"].as_array().unwrap().iter())
+        .map(|c| {
+            let field = |key: &str| c[key].as_str().unwrap_or_default().to_string();
+            (field("label"), field("bind"))
+        })
+        .collect()
+}
+
+/// A mixer at `dir` with one channel `/c1` playing `tone` in three slots, and a MIDI map routing
+/// CC 1, 2 and 3 to each slot's `freq` as controls `A`, `B`, `C`, set through the surface verb.
+fn three_slot_midi_binds(dir: &Dir) -> Served {
+    let mut s = Served::mixer(dir);
+    tones(&mut s, dir, 1);
+    for index in 1..=2 {
+        s.edit(
+            dir,
+            "set_instrument_channel_slot",
+            json!({"channel": "/c1", "index": index, "patch": "tone", "mode": "insert"}),
+        );
+    }
+    for (index, label) in ["A", "B", "C"].into_iter().enumerate() {
+        let set = s.edit(
+            dir,
+            "set_instrument_surface_control",
+            json!({"surface": "midi",
+                   "control": {"bind": format!("/c1/s{index}/freq"), "label": label,
+                               "midi": {"kind": "cc", "channel": 1, "cc": index + 1}}}),
+        );
+        assert_eq!(set["report"]["warnings"], json!([]), "{set}");
+    }
+    s
+}
+
+fn midi_changes(events: &Receiver<Event>) -> usize {
+    (events.try_iter())
+        .filter(|e| {
+            matches!(
+                e,
+                Event::SurfaceChanged {
+                    surface: SurfaceKind::Midi,
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+#[test]
+fn a_stale_midi_slot_bind_is_reported_skipped_with_why() {
+    let dir = Dir::new("midi_slot_bind_stale");
+    let mut s = Served::mixer(&dir);
+    tones(&mut s, &dir, 1);
+    std::fs::write(
+        dir.0.join("surfaces").join("mix.midi.json"),
+        r#"{"surface_version":1,"instrument":"mix","controls":[
+            {"bind":"/c1/s0/freq","midi":{"kind":"cc","channel":1,"cc":1}},
+            {"bind":"/c1/s4/freq","midi":{"kind":"cc","channel":1,"cc":2}},
+            {"bind":"/c9/s0/freq","midi":{"kind":"cc","channel":1,"cc":3}}]}"#,
+    )
+    .unwrap();
+    let view = s.call(
+        "describe_instrument_surface",
+        json!({"source": dir.source(), "surface": "midi"}),
+    );
+    let skipped: Vec<&str> = (view["controls"].as_array().unwrap().iter())
+        .map(|c| c["skipped"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(skipped[0], "", "{view}");
+    assert!(skipped[1].contains("`/c1` has 1 slot(s)"), "{view}");
+    assert!(skipped[2].contains("no channel `/c9`"), "{view}");
+}
+
+#[test]
+fn moving_a_slot_moves_the_midi_binds_on_every_slot_it_shifts() {
+    let dir = Dir::new("midi_slot_bind_move");
+    let mut s = three_slot_midi_binds(&dir);
+    let events = s.state.subscribe();
+    let moved = s.edit(
+        &dir,
+        "move_instrument_channel_slot",
+        json!({"channel": "/c1", "from": 0, "to": 2}),
+    );
+    assert_eq!(
+        midi_binds(&dir),
+        labelled(&[
+            ("A", "/c1/s2/freq"),
+            ("B", "/c1/s0/freq"),
+            ("C", "/c1/s1/freq")
+        ])
+    );
+    assert_eq!(
+        midi_changes(&events),
+        1,
+        "the MIDI map table hears the rewrite"
+    );
+    assert!(
+        moved
+            .to_string()
+            .contains("MIDI map control `/c1/s0/freq` now binds `/c1/s2/freq`"),
+        "{moved}"
+    );
+}
+
+#[test]
+fn removing_a_slot_drops_its_midi_binds_and_moves_the_later_ones_down() {
+    let dir = Dir::new("midi_slot_bind_remove");
+    let mut s = three_slot_midi_binds(&dir);
+    s.edit(
+        &dir,
+        "remove_instrument_channel_slot",
+        json!({"channel": "/c1", "index": 1}),
+    );
+    assert_eq!(
+        midi_binds(&dir),
+        labelled(&[("A", "/c1/s0/freq"), ("C", "/c1/s1/freq")])
+    );
+}
+
+#[test]
+fn replacing_a_slot_keeps_a_midi_bind_only_where_the_new_processor_takes_it() {
+    let dir = Dir::new("midi_slot_bind_replace");
+    let mut s = three_slot_midi_binds(&dir);
+    let pitch = TONE
+        .replace(r#""freq":{"type""#, r#""pitch":{"type""#)
+        .replace(r#"{"from":"/freq"}"#, r#"{"from":"/pitch"}"#);
+    std::fs::write(dir.0.join("pitch.json"), pitch).unwrap();
+    s.edit(
+        &dir,
+        "add_instrument_resource",
+        json!({"id": "pitch", "resource_source": "pitch.json"}),
+    );
+    std::fs::write(dir.0.join("tone2.json"), TONE).unwrap();
+    s.edit(
+        &dir,
+        "add_instrument_resource",
+        json!({"id": "tone2", "resource_source": "tone2.json"}),
+    );
+    s.edit(
+        &dir,
+        "set_instrument_channel_slot",
+        json!({"channel": "/c1", "index": 0, "patch": "tone2", "mode": "replace"}),
+    );
+    assert_eq!(midi_binds(&dir).len(), 3);
+    let replaced = s.edit(
+        &dir,
+        "set_instrument_channel_slot",
+        json!({"channel": "/c1", "index": 1, "patch": "pitch", "mode": "replace"}),
+    );
+    assert_eq!(
+        midi_binds(&dir),
+        labelled(&[("A", "/c1/s0/freq"), ("C", "/c1/s2/freq")])
+    );
+    assert!(
+        replaced
+            .to_string()
+            .contains("removed MIDI map control `/c1/s1/freq`"),
+        "{replaced}"
+    );
+}
+
+#[test]
+fn removing_a_channel_drops_every_midi_bind_on_its_slots() {
+    let dir = Dir::new("midi_slot_bind_channel");
+    let mut s = three_slot_midi_binds(&dir);
+    s.edit(
+        &dir,
+        "set_instrument_surface_control",
+        json!({"surface": "midi",
+               "control": {"bind": "master", "label": "M",
+                           "midi": {"kind": "cc", "channel": 1, "cc": 7}}}),
+    );
+    s.edit(&dir, "remove_mixer_channel", json!({"channel": "/c1"}));
+    assert_eq!(midi_binds(&dir), labelled(&[("M", "master")]));
+}
+
+#[test]
+fn a_batch_moves_the_screen_and_midi_binds_in_the_same_edit() {
+    let dir = Dir::new("midi_slot_bind_batch");
+    let mut s = three_slot_midi_binds(&dir);
+    s.edit(
+        &dir,
+        "set_instrument_surface_control",
+        json!({"surface": "screen", "control": {"bind": "/c1/s2/freq", "label": "C"}}),
+    );
+    s.edit(
+        &dir,
+        "edit_instrument_batch",
+        json!({"steps": [
+            {"verb": "set_instrument_channel_slot", "channel": "/c1", "index": 0,
+             "patch": "tone", "mode": "insert"}]}),
+    );
+    assert_eq!(screen_binds(&dir), labelled(&[("C", "/c1/s3/freq")]));
+    assert_eq!(
+        midi_binds(&dir),
+        labelled(&[
+            ("A", "/c1/s1/freq"),
+            ("B", "/c1/s2/freq"),
+            ("C", "/c1/s3/freq")
+        ])
+    );
+}
+
+#[test]
+fn a_midi_map_that_cannot_be_rewritten_is_reported_and_the_slot_edit_stands() {
+    let dir = Dir::new("midi_slot_bind_unparsed");
+    let mut s = three_slot_midi_binds(&dir);
+    std::fs::write(dir.0.join("surfaces").join("mix.midi.json"), "{ not a doc").unwrap();
+    let before = dir.read();
+    let moved = s.edit(
+        &dir,
+        "move_instrument_channel_slot",
+        json!({"channel": "/c1", "from": 0, "to": 2}),
+    );
+    assert_ne!(dir.read(), before, "the slot edit stands");
+    assert!(
+        moved.to_string().contains("the MIDI map `")
+            && moved
+                .to_string()
+                .contains("was not rewritten to follow the slots"),
+        "{moved}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("surfaces").join("mix.midi.json")).unwrap(),
+        "{ not a doc"
     );
 }

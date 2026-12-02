@@ -157,7 +157,9 @@ skipped with a `midi map:` warning on `play`'s stderr naming it and why; the res
 - `channel` and `cc` are well-formed patterns with no reversed range (`"8-4"`), and every number
   is in bounds: channel 1–16, `cc` 0–127;
 - kind `cc` has a `cc`; no other kind has one;
-- `bind` names an interface input of the played instrument;
+- `bind` names an interface input of the played instrument, or on a mixer a channel slot's input
+  by its address, `/<channel>/s<i>/<input>` (routed to `/<channel>/s<i>/<input>/in`; the slot
+  verbs keep it pointed at that input as slots move);
 - the kind fits the input: `note` → `note`; `cc`, `bend`, `pressure` → `f32`, `i32`, or an
   `f32_buffer` with a range; `program` → `i32`. Anything else is refused;
 - `cc`, `bend` and `pressure` need a finite range: the input's `min`/`max`, or the control's;

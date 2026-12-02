@@ -617,6 +617,10 @@ impl Editor {
     /// Do what the Mixer view asked for this frame, in order.
     fn mixer_asks(&mut self, ctx: &egui::Context, asks: Vec<mixer::Ask>) {
         for ask in asks {
+            if let mixer::Ask::Midi(ask) = ask {
+                self.midi_ask(ctx, ask);
+                continue;
+            }
             let Some(session) = &mut self.session else {
                 return;
             };
@@ -661,6 +665,7 @@ impl Editor {
                 mixer::Ask::OpenSlot { channel: at, index } => {
                     self.mixer.open_slot(&at, index, session, &channel);
                 }
+                mixer::Ask::Midi(_) => {}
                 mixer::Ask::CopyToEditable => self.copy_to_editable(ctx),
                 mixer::Ask::Retry => self.mixer.reload(&top, &channel),
             }
@@ -835,7 +840,7 @@ impl Editor {
         }
     }
 
-    /// Make what a control's menu on the Controls panel asked of MIDI learn.
+    /// Make what a control's menu on the Controls panel, or in a slot window, asked of MIDI learn.
     fn midi_ask(&mut self, ctx: &egui::Context, ask: MidiAsk) {
         match ask {
             MidiAsk::Learn(bind) => self.learn.arm(&bind, Origin::Control),
@@ -906,8 +911,8 @@ fn midi_tags(map: &midi_map::MidiMapModel) -> MidiTags {
     tags
 }
 
-/// What learn shows on the Controls panel: the prompt of whatever input is armed, wherever it was
-/// armed from, and a learn's note only where it was armed from that control.
+/// What learn shows on the Controls panel and the slot windows: the prompt of whatever input is
+/// armed, wherever it was armed from, and a learn's note only where it was armed from a control.
 fn learning(learn: &MidiLearn) -> Option<Learning<'_>> {
     let (bind, origin) = learn.prompt_target()?;
     let armed = learn.armed().is_some();
@@ -1142,7 +1147,8 @@ impl eframe::App for Editor {
                 });
             }
             if let (true, Some(session)) = (self.strips(), &self.session) {
-                mixer_asks = mixer::show(ui, &mut self.mixer, session, levels);
+                let learning = learning(&self.learn);
+                mixer_asks = mixer::show(ui, &mut self.mixer, session, levels, learning.as_ref());
                 return Vec::new();
             }
             let rejected = (self.session.as_ref())

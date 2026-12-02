@@ -5982,6 +5982,70 @@ fn a_slot_shows_no_faders_on_its_strip_and_opens_its_controls_in_a_window() {
 }
 
 #[test]
+fn learn_from_a_slot_windows_control_appends_a_slot_bind() {
+    let scratch = Scratch::new("ui_mixer_slot_window_learn");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted(&top);
+    let mut harness = harness(editor(&top, &config));
+    step_until(&mut harness, "read the map's interface", |editor| {
+        editor.midi_map.model().boundary.is_some()
+    });
+    open_slot_window(&mut harness, 0);
+
+    learn_from_control(&mut harness, "Amount", "/c0/s0/amount");
+    let prompt = harness.state().learn.prompt().expect("armed");
+    harness.get_by_label(&prompt);
+    send_midi_on(&harness, 1, 74);
+    step_until(&mut harness, "write the learned route", |editor| {
+        editor.learn.armed().is_none() && !editor.midi_map.model().rows.is_empty()
+    });
+    assert_eq!(
+        bound_routes(&harness),
+        [bound("/c0/s0/amount", "cc 74 on channel 1")]
+    );
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn learn_from_a_controls_panel_control_on_a_slot_input_appends_a_slot_bind() {
+    use reuben_api::authoring::{set_instrument_surface_control, SetInstrumentSurfaceControl};
+
+    let scratch = Scratch::new("ui_mixer_slot_control_learn");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted(&top);
+    let source = top.display().to_string();
+    let set = set_instrument_surface_control(
+        &SetInstrumentSurfaceControl {
+            source: source.clone(),
+            surface: SurfaceKind::Screen,
+            index: None,
+            control: serde_json::from_value(json!({"bind": "/c0/s0/amount"})).expect("a control"),
+            expect: None,
+        },
+        &FsResolver::for_document(&source),
+    )
+    .expect("the control is set");
+    assert!(set.output.written, "{:?}", set.output.report);
+    let mut harness = harness(editor(&top, &config));
+    step_until(&mut harness, "read the map's interface", |editor| {
+        editor.midi_map.model().boundary.is_some()
+    });
+
+    learn_from_control(&mut harness, "C0 S0 Amount", "/c0/s0/amount");
+    send_midi_on(&harness, 1, 74);
+    step_until(&mut harness, "write the learned route", |editor| {
+        editor.learn.armed().is_none() && !editor.midi_map.model().rows.is_empty()
+    });
+    assert_eq!(
+        bound_routes(&harness),
+        [bound("/c0/s0/amount", "cc 74 on channel 1")]
+    );
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
 fn slot_windows_open_side_by_side_and_one_asked_for_again_comes_to_the_front() {
     let scratch = Scratch::new("ui_mixer_slot_window_front");
     let config = TempConfig::new();

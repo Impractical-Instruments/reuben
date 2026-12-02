@@ -1,5 +1,6 @@
-//! Checking a MIDI-map control against the instrument's interface inputs: the half of reading a
-//! MIDI map that does not depend on how a client routes messages.
+//! Checking a MIDI-map control against the input it binds, an interface input of the instrument or
+//! a mixer channel slot's: the half of reading a MIDI map that does not depend on how a client
+//! routes messages.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -12,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::authoring::{Boundary, PortInfo};
 use crate::surface::pattern::{NumberPattern, NumberSet};
+use crate::surface::slot::{bound_input, input_address};
 use crate::surface::{clamp, SurfaceControl};
 
 /// The channels a route can name, as printed on hardware.
@@ -114,7 +116,8 @@ pub struct MidiRoute {
     pub channels: NumberSet,
     /// The controller numbers of a `cc` route; `None` for every other kind.
     pub controllers: Option<NumberSet>,
-    /// `/<bind>/in`.
+    /// The address of the input the control binds: an interface input's `/<bind>/in`, or a mixer
+    /// channel slot input's `/<channel>/s<i>/<input>/in`.
     pub target: String,
     pub scale: Scale,
 }
@@ -164,11 +167,8 @@ fn check(
         }
         (_, None) => None,
     };
-    let input = boundary
-        .inputs
-        .iter()
-        .find(|input| input.name == control.bind)
-        .ok_or("names no interface input of the instrument")?;
+    let bind = &control.bind;
+    let input = bound_input(boundary, bind).map_err(|why| format!("it binds `{bind}`, {why}"))?;
     if !kind.fits(&input.kind) {
         return Err(format!(
             "a {} input cannot take {}",
@@ -192,7 +192,7 @@ fn check(
         kind,
         channels,
         controllers,
-        target: format!("/{}/in", control.bind),
+        target: input_address(bind),
         scale,
     };
     Ok((route, warnings))
@@ -252,7 +252,14 @@ mod tests {
                 {"name": "notes", "kind": "message"},
                 {"name": "mode", "kind": "enum", "variants": ["a", "b"]}
             ],
-            "outputs": []
+            "outputs": [],
+            "channels": [{"address": "/vox", "slots": [
+                {"inputs": [
+                    {"name": "tone", "kind": "value", "min": 200.0, "max": 8000.0, "curve": "exponential"},
+                    {"name": "notes", "kind": "message"}
+                ]},
+                {"inputs": [], "unread": "it is not a document"}
+            ]}]
         }))
         .unwrap()
     }
@@ -291,7 +298,10 @@ mod tests {
     #[test]
     fn unusable_controls_are_refused_with_the_reason() {
         refused(json!({"bind": "level"}), "no midi route");
-        refused(json!({"bind": "gone", "midi": cc(1)}), "no interface input");
+        refused(
+            json!({"bind": "gone", "midi": cc(1)}),
+            "binds `gone`, which is not an interface input",
+        );
         refused(json!({"bind": "notes", "midi": cc(1)}), "cannot take cc");
         refused(
             json!({"bind": "level", "midi": on_one("note")}),
@@ -304,6 +314,40 @@ mod tests {
         refused(json!({"bind": "mode", "midi": cc(1)}), "cannot take cc");
         refused(json!({"bind": "sig", "midi": cc(1)}), "no range");
         refused(json!({"bind": "free", "midi": on_one("bend")}), "no range");
+    }
+
+    #[test]
+    fn a_slot_bind_routes_to_the_slot_input_with_its_range_and_curve() {
+        let (route, warnings) = one(json!({"bind": "/vox/s0/tone", "midi": cc(74)}));
+        let route = route.unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(route.target, "/vox/s0/tone/in");
+        assert_eq!(
+            route.scale,
+            Scale::Exponential {
+                min: 200.0,
+                max: 8000.0,
+                int: false
+            }
+        );
+        let (route, _) = one(json!({"bind": "/vox/s0/notes", "midi": on_one("note")}));
+        assert_eq!(route.unwrap().target, "/vox/s0/notes/in");
+        refused(
+            json!({"bind": "/vox/s0/notes", "midi": cc(1)}),
+            "cannot take cc",
+        );
+    }
+
+    #[test]
+    fn a_stale_slot_bind_is_refused_with_the_reason() {
+        for (bind, reason) in [
+            ("/vox/s2/tone", "but channel `/vox` has 2 slot(s)"),
+            ("/gtr/s0/tone", "but the mixer has no channel `/gtr`"),
+            ("/vox/s0/gone", "has no input `gone`"),
+            ("/vox/s1/tone", "could not be read: it is not a document"),
+        ] {
+            refused(json!({"bind": bind, "midi": cc(1)}), reason);
+        }
     }
 
     #[test]

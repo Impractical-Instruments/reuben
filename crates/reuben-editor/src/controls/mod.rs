@@ -46,7 +46,7 @@ use self::arrange::Arranging;
 pub use self::editing::Write;
 use self::editing::{Asked, Draft, EditList};
 use self::model::{Control, Gesture, Kind, Panel};
-pub use self::stored::{Held, Moved, StoredPanel};
+pub use self::stored::{Held, LearnAt, Moved, StoredPanel};
 use crate::engine::Engine;
 use crate::sends::{self, Replies};
 use crate::surface_edit::Action;
@@ -75,7 +75,7 @@ pub fn tag(source: &MidiSource) -> String {
 /// What the player asked of MIDI learn from a control's menu, for the editor to make.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MidiAsk {
-    /// Arm this interface input, to append the route learned.
+    /// Arm this input, an interface input or a mixer channel slot's, to append the route learned.
     Learn(String),
     Disarm,
     /// Remove the MIDI map's row at this index.
@@ -84,9 +84,8 @@ pub enum MidiAsk {
     UnlearnAll(Vec<usize>),
 }
 
-/// What MIDI learn shows on a control: the interface input it is for, the text its tag area shows
-/// in place of the tags, and whether that input is armed now rather than left a note by the last
-/// learn.
+/// What MIDI learn shows on a control: the input it is for, the text its tag area shows in place of
+/// the tags, and whether that input is armed now rather than left a note by the last learn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Learning<'a> {
     pub bind: &'a str,
