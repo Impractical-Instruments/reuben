@@ -225,7 +225,7 @@ impl AudioSettings {
         })
     }
 
-    /// The bar: one menu each for the device, the sample rate and the buffer size. Picking in any
+    /// The Settings window's Audio section: one menu each for the device, the sample rate and the buffer size. Picking in any
     /// of them stores the choice and restarts `engine` on it.
     pub fn ui(&mut self, ui: &mut egui::Ui, engine: &mut Engine) {
         let shown = self.shown(engine);

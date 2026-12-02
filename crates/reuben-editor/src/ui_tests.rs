@@ -103,6 +103,7 @@ fn editor_with(
         follow,
         latest,
         title: String::new(),
+        settings: Settings::default(),
     }
 }
 
@@ -140,6 +141,9 @@ fn harness_titled(editor: Editor) -> (Harness<'static, Editor>, Vec<String>) {
         .with_size(egui::vec2(1280.0, 800.0))
         .build_eframe(move |cc| {
             theme::install(&cc.egui_ctx, egui::ThemePreference::System);
+            // The kittest harness drives one native window, so the Settings window is drawn
+            // inside it.
+            cc.egui_ctx.set_embed_viewports(true);
             // Tooltips up at once, so a test hovers and reads without waiting out the delay.
             cc.egui_ctx.all_styles_mut(|style| {
                 style.interaction.tooltip_delay = 0.0;
@@ -427,6 +431,168 @@ fn the_bar_draws_no_undo_buttons_of_its_own() {
     assert!(harness.query_by_label("Theme").is_none());
 }
 
+/// An editor whose engine has nothing to restart, so a pick of an audio setting stores the choice
+/// and opens no audio device.
+fn editor_without_engine(top: &Path, config: &TempConfig) -> Editor {
+    let mut editor = editor(top, config);
+    editor.engine.shutdown();
+    editor.engine = Engine::idle();
+    editor
+}
+
+/// Open the Settings window from the File menu.
+fn open_settings(harness: &mut Harness<'_, Editor>) {
+    open_menu(harness, "File");
+    harness.get_by_label_contains("Settings").click();
+    harness.run_steps(3);
+}
+
+/// Open the combo box showing `shown` and pick `item` in it.
+fn pick_from(harness: &mut Harness<'_, Editor>, shown: &str, item: &str) {
+    harness
+        .get_by(|node| {
+            node.role() == egui::accesskit::Role::ComboBox && node.value().as_deref() == Some(shown)
+        })
+        .click();
+    harness.run_steps(3);
+    harness.get_by_label(item).click();
+    harness.run_steps(3);
+}
+
+/// Whether each of `values` is what some combo box shows as chosen.
+fn shows(harness: &Harness<'_, Editor>, values: &[&str]) {
+    for value in values {
+        harness.get_by(|node| {
+            node.role() == egui::accesskit::Role::ComboBox && node.value().as_deref() == Some(value)
+        });
+    }
+}
+
+#[test]
+fn settings_opens_from_the_file_menu_and_from_ctrl_comma() {
+    let scratch = Scratch::new("ui_settings_open");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor_without_engine(&top, &config));
+    assert!(harness.query_by_label("Appearance").is_none());
+
+    open_settings(&mut harness);
+    harness.get_by_label("Appearance");
+    harness.get_by_label("Output");
+
+    let mut harness = self::harness(editor_without_engine(&top, &config));
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    harness.run_steps(3);
+    harness.get_by_label("Appearance");
+    harness.get_by_label("Output");
+}
+
+#[test]
+fn a_close_request_hides_settings_and_the_shortcut_brings_it_back() {
+    let scratch = Scratch::new("ui_settings_close");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor_without_engine(&top, &config));
+    open_settings(&mut harness);
+
+    // The embedded window shares the root viewport, so the request arrives on it.
+    harness
+        .input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Appearance").is_none());
+
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Comma);
+    harness.run_steps(3);
+    harness.get_by_label("Appearance");
+}
+
+#[test]
+fn the_file_menu_shows_the_settings_shortcut() {
+    let scratch = Scratch::new("ui_settings_shortcut_text");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor_without_engine(&top, &config));
+
+    open_menu(&mut harness, "File");
+    let shortcut = harness.ctx.format_shortcut(&egui::KeyboardShortcut::new(
+        egui::Modifiers::COMMAND,
+        egui::Key::Comma,
+    ));
+    harness.get_by_label_contains(&shortcut);
+}
+
+#[test]
+fn a_device_rate_and_buffer_picked_in_settings_are_chosen_and_kept() {
+    let scratch = Scratch::new("ui_settings_audio");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor_without_engine(&top, &config));
+    open_settings(&mut harness);
+
+    pick_from(&mut harness, "Default device (Built-in)", "USB Audio");
+    pick_from(&mut harness, "Device default (48000 Hz)", "96000 Hz");
+    pick_from(&mut harness, "Device default", "128 frames");
+    shows(&harness, &["USB Audio", "96000 Hz", "128 frames"]);
+
+    // A later launch finds the same choice in the same place.
+    let mut later = self::harness(editor_without_engine(&top, &config));
+    open_settings(&mut later);
+    shows(&later, &["USB Audio", "96000 Hz", "128 frames"]);
+}
+
+#[test]
+fn an_attached_editor_is_told_who_owns_the_audio_device_and_offers_no_choice() {
+    let config = TempConfig::new();
+    let mut harness = harness(attached("127.0.0.1:9".to_string(), &config, None));
+    open_settings(&mut harness);
+
+    harness.get_by_label("The engine on 127.0.0.1:9 owns its audio device.");
+    for absent in ["Output", "Sample rate", "Buffer size", "Refresh"] {
+        assert!(harness.query_by_label(absent).is_none(), "{absent}");
+    }
+    harness.get_by_label("Appearance");
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_theme_picked_in_settings_applies_and_is_kept() {
+    let scratch = Scratch::new("ui_settings_theme");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor_without_engine(&top, &config));
+    open_settings(&mut harness);
+
+    harness.get_by_label("Dark").click();
+    harness.run_steps(3);
+    assert_eq!(
+        harness.ctx.options(|o| o.theme_preference),
+        egui::ThemePreference::Dark
+    );
+    assert_eq!(
+        Appearance::load(config.dir()).choice(),
+        crate::appearance::ThemeChoice::Dark
+    );
+}
+
+#[test]
+fn a_theme_that_could_not_be_saved_is_said_in_settings_and_not_in_the_strip() {
+    let scratch = Scratch::new("ui_settings_theme_notice");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    std::fs::create_dir_all(&config.path).expect("mkdir");
+    std::fs::write(config.path.join("appearance.json"), "{not json").expect("seed");
+    let mut harness = harness(editor_without_engine(&top, &config));
+    assert!(harness.query_by_label_contains("warning:").is_none());
+
+    open_settings(&mut harness);
+    harness.get_by_label_contains("appearance.json");
+}
+
 #[test]
 fn undo_and_redo_are_disabled_with_an_empty_history() {
     let scratch = Scratch::new("ui_edit_menu_empty");
@@ -620,6 +786,7 @@ fn attached_with(
         follow,
         latest,
         title: String::new(),
+        settings: Settings::default(),
     }
 }
 
@@ -4578,13 +4745,13 @@ fn the_indicators_share_the_menu_bars_row_and_its_right_end() {
     );
 }
 
-/// How far below the bottom of the menu row the device row's first widget starts.
+/// How far below the bottom of the menu row the "Start screen" row's button starts.
 fn gap_under_menu(harness: &Harness<'_, Editor>) -> f32 {
-    harness.get_by_label("Output").rect().top() - harness.get_by_label("File").rect().bottom()
+    harness.get_by_label("Start screen").rect().top() - harness.get_by_label("File").rect().bottom()
 }
 
 #[test]
-fn the_menu_row_is_one_row_tall_and_the_device_row_follows_it_directly_without_a_strip() {
+fn the_menu_row_is_one_row_tall_and_the_start_screen_row_follows_it_directly_without_a_strip() {
     let scratch = Scratch::new("ui_menu_row_height");
     let config = TempConfig::new();
     let top = instrument(&scratch);
@@ -4603,33 +4770,33 @@ fn the_menu_row_is_one_row_tall_and_the_device_row_follows_it_directly_without_a
     let gap = gap_under_menu(&harness);
     assert!(
         gap < file.height(),
-        "{gap} between the menu row and the device row"
+        "{gap} between the menu row and the Start screen row"
     );
 }
 
 #[test]
-fn a_strip_row_pushes_the_device_row_down_and_no_row_does_not() {
+fn a_strip_row_pushes_the_start_screen_row_down_and_no_row_does_not() {
     let scratch = Scratch::new("ui_strip_layout");
     let config = TempConfig::new();
     let top = instrument(&scratch);
     let mut harness = harness(editor(&top, &config));
-    let empty = harness.get_by_label("Output").rect().top();
+    let empty = harness.get_by_label("Start screen").rect().top();
 
     harness.state_mut().close_refused = Some("ui was not closed: stale".into());
     harness.run_steps(2);
-    let refused = harness.get_by_label("Output").rect().top();
+    let refused = harness.get_by_label("Start screen").rect().top();
     assert!(
         refused > empty + 10.0,
         "a refused close moved it {empty} to {refused}"
     );
     harness.get_by_label("Dismiss").click();
     harness.run_steps(2);
-    assert_eq!(harness.get_by_label("Output").rect().top(), empty);
+    assert_eq!(harness.get_by_label("Start screen").rect().top(), empty);
 
     let session = harness.state_mut().session.as_mut().expect("a session");
     session.undo_mut().set_note(Some("stepped".to_string()));
     harness.run_steps(2);
-    let noted = harness.get_by_label("Output").rect().top();
+    let noted = harness.get_by_label("Start screen").rect().top();
     assert!(
         noted > empty + 10.0,
         "an undo note moved it {empty} to {noted}"

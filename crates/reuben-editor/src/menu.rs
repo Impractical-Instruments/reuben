@@ -3,6 +3,7 @@
 use eframe::egui;
 
 use crate::session::{self, Direction, Session};
+use crate::settings;
 
 const REPO_URL: &str = "https://github.com/Impractical-Instruments/reuben";
 
@@ -11,6 +12,8 @@ const REPO_URL: &str = "https://github.com/Impractical-Instruments/reuben";
 pub struct Asked {
     /// File › Close.
     pub close: bool,
+    /// File › Settings….
+    pub settings: bool,
     /// Edit › Undo or Redo.
     pub step: Option<Direction>,
 }
@@ -35,6 +38,12 @@ pub fn show(
 }
 
 fn file(ui: &mut egui::Ui, asked: &mut Asked) {
+    let settings = egui::Button::new("Settings…").shortcut_text(settings::shortcut_text(ui.ctx()));
+    if ui.add(settings).clicked() {
+        asked.settings = true;
+        ui.close();
+    }
+    ui.separator();
     if ui.button("Close").clicked() {
         asked.close = true;
         ui.close();
