@@ -7,8 +7,8 @@ use reuben_api::engine::Channel;
 use serde_json::{json, Value};
 
 use super::model::{Gesture, Kind, Panel};
-use super::view::{body_and_strip, cell_rect, drawn_in_held, menu, GRID_CELL};
-use super::{Learning, MidiAsk, Setting};
+use super::view::{body_and_strip, cell_rect, drawn_in_held, menu, tag_area, GRID_CELL};
+use super::{Learning, MidiAsk, MidiTags, Setting};
 
 /// The panel of one instrument, from its screen surface doc when it has one.
 #[derive(Debug)]
@@ -17,12 +17,14 @@ pub struct StoredPanel {
     from_surface: bool,
 }
 
-/// What a stored panel's controls offer MIDI learn: the input of the open instrument a control
-/// bound to the panel's own input `bind` drives, which learn arms, and what learn shows.
+/// What a stored panel's controls offer MIDI learn. `drives` maps a panel control's `bind` to the
+/// input of the open instrument that learn arms; `learning` is what learn shows, and `tags` the
+/// open instrument's MIDI routes, by the input they drive.
 #[derive(Clone, Copy)]
 pub struct LearnAt<'a> {
     pub drives: &'a dyn Fn(&str) -> String,
     pub learning: Option<&'a Learning<'a>>,
+    pub tags: &'a MidiTags,
 }
 
 /// What the document holds for one input a control is bound to.
@@ -72,8 +74,9 @@ impl StoredPanel {
     }
 
     /// Draw every control in its cells, each showing what `held` says the document holds for its
-    /// input, and each with the menu that asks `learn` to learn MIDI onto it. A control whose input
-    /// holds no stored value, such as a note input, is shown as not set here.
+    /// input and the tags of the routes on it, and each with the menu that asks `learn` to learn
+    /// MIDI onto it or unlearn a route. A control whose input holds no stored value, such as a note
+    /// input, is shown as not set here.
     pub fn show(
         &self,
         ui: &mut egui::Ui,
@@ -101,8 +104,9 @@ impl StoredPanel {
             let bind = &control.bind;
             let drives = (learn.drives)(bind);
             let learning = learning.filter(|learning| learning.bind == drives);
+            let tags = learn.tags.get(&drives).map_or(&[][..], Vec::as_slice);
             let rect = cell_rect(grid.min, control.cells);
-            asked = asked.or(menu(ui, index, rect, &drives, &[], learning));
+            asked = asked.or(menu(ui, index, rect, &drives, tags, learning));
             let setting = match (&control.kind, held(bind)) {
                 (Kind::Value { .. }, Some(Held::Number(value))) => Setting::Value(value),
                 (Kind::Toggle { .. }, Some(Held::Number(value))) => Setting::On(value >= 0.5),
@@ -129,7 +133,8 @@ impl StoredPanel {
                 control,
                 &mut setting,
                 &mut low_key,
-                |_| {},
+                // Learn's prompt is shown above the grid.
+                |ui| tag_area(ui, tags, None),
             );
             match (&control.kind, setting) {
                 (Kind::Value { .. }, Setting::Value(value)) => moved.push(Moved::Number {

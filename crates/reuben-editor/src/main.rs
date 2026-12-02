@@ -617,10 +617,6 @@ impl Editor {
     /// Do what the Mixer view asked for this frame, in order.
     fn mixer_asks(&mut self, ctx: &egui::Context, asks: Vec<mixer::Ask>) {
         for ask in asks {
-            if let mixer::Ask::Midi(ask) = ask {
-                self.midi_ask(ctx, ask);
-                continue;
-            }
             let Some(session) = &mut self.session else {
                 return;
             };
@@ -665,7 +661,7 @@ impl Editor {
                 mixer::Ask::OpenSlot { channel: at, index } => {
                     self.mixer.open_slot(&at, index, session, &channel);
                 }
-                mixer::Ask::Midi(_) => {}
+                mixer::Ask::Midi(ask) => self.midi_ask(ctx, ask),
                 mixer::Ask::CopyToEditable => self.copy_to_editable(ctx),
                 mixer::Ask::Retry => self.mixer.reload(&top, &channel),
             }
@@ -1148,7 +1144,9 @@ impl eframe::App for Editor {
             }
             if let (true, Some(session)) = (self.strips(), &self.session) {
                 let learning = learning(&self.learn);
-                mixer_asks = mixer::show(ui, &mut self.mixer, session, levels, learning.as_ref());
+                let tags = midi_tags(self.midi_map.model());
+                let (learning, tags) = (learning.as_ref(), &tags);
+                mixer_asks = mixer::show(ui, &mut self.mixer, session, levels, learning, tags);
                 return Vec::new();
             }
             let rejected = (self.session.as_ref())

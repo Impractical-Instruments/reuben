@@ -6008,6 +6008,36 @@ fn learn_from_a_slot_windows_control_appends_a_slot_bind() {
 }
 
 #[test]
+fn a_slot_windows_control_shows_its_routes_and_unlearns_one() {
+    let scratch = Scratch::new("ui_mixer_slot_window_unlearn");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted(&top);
+    let mut harness = harness(editor(&top, &config));
+    step_until(&mut harness, "read the map's interface", |editor| {
+        editor.midi_map.model().boundary.is_some()
+    });
+    map_cc(&mut harness, &top, "/c0/s0/amount", 1, 74);
+    map_cc(&mut harness, &top, "/c0/s0/amount", 2, 20);
+    open_slot_window(&mut harness, 0);
+    assert!(
+        harness.query_by_label_contains("CC74 ch1").is_some(),
+        "the window's control shows its routes"
+    );
+
+    right_click(&mut harness, "Amount");
+    harness.get_by_label("Unlearn CC20 ch2").click();
+    step_until(&mut harness, "remove the route", |editor| {
+        editor.midi_map.model().rows.len() == 1
+    });
+    assert_eq!(
+        bound_routes(&harness),
+        [bound("/c0/s0/amount", "cc 74 on channel 1")]
+    );
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
 fn learn_from_a_controls_panel_control_on_a_slot_input_appends_a_slot_bind() {
     use reuben_api::authoring::{set_instrument_surface_control, SetInstrumentSurfaceControl};
 

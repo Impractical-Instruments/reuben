@@ -13,7 +13,7 @@ use reuben_api::surface::{slot_bind, ChannelLook};
 
 use super::slots::SlotWindow;
 use super::{Ask, MixerEdit, MixerView};
-use crate::controls::{Held, LearnAt, Learning, Moved};
+use crate::controls::{Held, LearnAt, Learning, MidiTags, Moved};
 use crate::inspector::{self, fields, pipe_field, slot_field, Control, Field, Holds, SlotEdit};
 use crate::meter_strip::fraction;
 use crate::session::Session;
@@ -35,13 +35,15 @@ const STRIP_AUDIO: &str = "main";
 
 /// Draw the mixer of the instrument `session` views, its strips reading their values from the
 /// session's read of it, and return what was asked of it. `levels` is the engine's latest reading
-/// of the probed strips; `learning`, what MIDI learn shows, on a slot window's control.
+/// of the probed strips; `learning`, what MIDI learn shows, and `tags`, the MIDI map's routes, on a
+/// slot window's control.
 pub fn show(
     ui: &mut egui::Ui,
     mixer: &mut MixerView,
     session: &Session,
     levels: &[ProbeLevels],
     learning: Option<&Learning>,
+    tags: &MidiTags,
 ) -> Vec<Ask> {
     let mut asks = Vec::new();
     if let Some(notice) = &mixer.notice {
@@ -107,7 +109,7 @@ pub fn show(
             }
         });
     });
-    windows(ui, mixer, top, session, learning, &mut asks);
+    windows(ui, mixer, top, session, (learning, tags), &mut asks);
     asks.extend(mixer.holds.end().map(Ask::Step));
     asks
 }
@@ -683,7 +685,7 @@ fn windows(
     mixer: &mut MixerView,
     top: &InstrumentStructure,
     session: &Session,
-    learning: Option<&Learning>,
+    midi: (Option<&Learning>, &MidiTags),
     asks: &mut Vec<Ask>,
 ) {
     let ctx = ui.ctx().clone();
@@ -716,7 +718,7 @@ fn windows(
             .resizable(false)
             .default_pos(pos)
             .default_width(SLOT_WINDOW_WIDTH)
-            .show(&ctx, |ui| slot_window(ui, at, learning, holds, asks));
+            .show(&ctx, |ui| slot_window(ui, at, midi, holds, asks));
         if std::mem::take(&mut window.front) {
             ctx.move_to_top(layer(window.key));
         }
@@ -757,7 +759,7 @@ struct Opened<'a> {
 fn slot_window(
     ui: &mut egui::Ui,
     at: Opened<'_>,
-    learning: Option<&Learning>,
+    (learning, tags): (Option<&Learning>, &MidiTags),
     holds: &mut Holds,
     asks: &mut Vec<Ask>,
 ) {
@@ -807,6 +809,7 @@ fn slot_window(
     let learn = LearnAt {
         drives: &drives,
         learning,
+        tags,
     };
     let (moved, midi) = egui::ScrollArea::vertical()
         .max_height(at.height)

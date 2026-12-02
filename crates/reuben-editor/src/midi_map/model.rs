@@ -3,7 +3,8 @@
 
 use reuben_api::authoring::{Boundary, SurfaceView};
 use reuben_api::surface::{
-    check_midi_control, MidiKind, MidiSource, NumberPattern, SurfaceControl, SurfaceKind,
+    bindable_inputs, bound_input, check_midi_control, MidiKind, MidiSource, NumberPattern,
+    SurfaceControl, SurfaceKind,
 };
 
 use crate::edit::Verb;
@@ -58,7 +59,8 @@ pub struct MidiMapModel {
     /// What the server answered; `None` when it could not be asked.
     pub view: Option<SurfaceView>,
     pub rows: Vec<Row>,
-    /// The instrument's interface inputs, which a row can bind.
+    /// The binds of the inputs a row can bind: the interface inputs, then on a mixer each channel
+    /// slot's no wire feeds.
     pub inputs: Vec<String>,
     /// Why there are no rows to show: the map does not parse, or could not be read.
     pub error: Option<String>,
@@ -88,7 +90,7 @@ impl MidiMapModel {
         };
         Self {
             rows,
-            inputs: boundary.inputs.iter().map(|i| i.name.clone()).collect(),
+            inputs: bindable_inputs(boundary).map(|(bind, _)| bind).collect(),
             error: view.error.clone(),
             view: Some(view),
             boundary: Some(boundary.clone()),
@@ -109,12 +111,10 @@ impl MidiMapModel {
         view.controls.get(index).map(|checked| &checked.control)
     }
 
-    /// The kinds the interface input `bind` can take, in [`MidiKind::ALL`] order; none for a
-    /// name that is no input.
+    /// The kinds the input `bind` names can take, in [`MidiKind::ALL`] order; none for a bind
+    /// that names no input.
     pub fn kinds(&self, bind: &str) -> Vec<MidiKind> {
-        let input = (self.boundary.iter())
-            .flat_map(|boundary| &boundary.inputs)
-            .find(|input| input.name == bind);
+        let input = (self.boundary.as_ref()).and_then(|b| bound_input(b, bind).ok());
         let Some(input) = input else {
             return Vec::new();
         };
@@ -123,23 +123,23 @@ impl MidiMapModel {
             .collect()
     }
 
-    /// The control `+ add` appends: the first interface input a note or CC route on channel 1
-    /// fits, on that route. `Err` says why no input takes one, so nothing is asked that the server
-    /// would refuse.
+    /// The control `+ add` appends: the first input [`Self::inputs`] lists that a note or CC route
+    /// on channel 1 fits, on that route. `Err` says why no input takes one, so nothing is asked
+    /// that the server would refuse.
     pub fn added(&self) -> Result<Action, String> {
         let boundary = (self.boundary.as_ref()).ok_or("the instrument's inputs are not known")?;
         let mut refused = Vec::new();
-        for input in &boundary.inputs {
+        for (bind, input) in bindable_inputs(boundary) {
             let kinds = [MidiKind::Note, MidiKind::Cc];
             let Some(kind) = kinds.into_iter().find(|kind| kind.fits(&input.kind)) else {
                 refused.push(format!(
-                    "control \"{}\": a {} input takes neither a note nor a CC",
-                    input.name, input.kind
+                    "control \"{bind}\": a {} input takes neither a note nor a CC",
+                    input.kind
                 ));
                 continue;
             };
             let control = SurfaceControl {
-                bind: input.name.clone(),
+                bind,
                 midi: Some(route(kind, None)),
                 ..SurfaceControl::default()
             };
@@ -154,11 +154,8 @@ impl MidiMapModel {
             }
         }
         Err(match refused.is_empty() {
-            true => "The instrument has no interface input to map.".to_string(),
-            false => format!(
-                "No interface input takes a MIDI route: {}.",
-                refused.join("; ")
-            ),
+            true => "The instrument has no input to map.".to_string(),
+            false => format!("No input takes a MIDI route: {}.", refused.join("; ")),
         })
     }
 
@@ -559,6 +556,34 @@ mod tests {
         );
         assert_eq!(model.kinds("mode"), []);
         assert_eq!(model.kinds("gone"), []);
+    }
+
+    #[test]
+    fn a_mixer_offers_each_slot_input_no_wire_feeds_after_its_own() {
+        let mut mixer = inputs(json!([{"name": "master", "kind": "value"}]));
+        mixer.channels = serde_json::from_value(json!([{
+            "address": "/vox",
+            "slots": [{"inputs": [
+                {"name": "level", "kind": "value", "min": 0.0, "max": 1.0},
+                {"name": "tone", "kind": "value", "min": 0.0, "max": 1.0}
+            ], "fed": ["level"]}]
+        }]))
+        .expect("channels");
+        let model = MidiMapModel::from_view(missing(), &mixer);
+        assert_eq!(model.inputs, ["master", "/vox/s0/tone"]);
+        assert_eq!(
+            model.kinds("/vox/s0/tone"),
+            [MidiKind::Cc, MidiKind::Bend, MidiKind::Pressure]
+        );
+        assert_eq!(model.kinds("/vox/s0/level"), []);
+        assert_eq!(
+            model.added(),
+            Ok(Action::Set {
+                index: None,
+                control: routed("/vox/s0/tone", json!({"kind": "cc", "channel": 1, "cc": 1})),
+            }),
+            "`master` is unbounded, so no CC scales into it"
+        );
     }
 
     #[test]
