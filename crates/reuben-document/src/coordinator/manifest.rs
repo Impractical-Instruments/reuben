@@ -7,6 +7,7 @@
 //!
 //! This is off-thread load-time work (no RT constraint) and, like the rest of core, OS-free.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::format::{NodeDoc, NormalizedDoc, ResourceSource, CHANNEL};
@@ -18,6 +19,10 @@ use reuben_core::message::Arg;
 use reuben_core::plan::{InterfaceAt, LatchRoute, LiveCarry, LiveSlot, Plan, PortKind};
 use reuben_core::registry::Registry;
 use reuben_core::resources::SampleBuffer;
+
+/// Where an edit put what a Plan holds at an address, for [`Manifest::diff_relocated`]: the
+/// address it has after the edit, or `None` when the edit removed it.
+pub type Relocate<'a> = &'a dyn for<'s> Fn(&'s str) -> Option<Cow<'s, str>>;
 
 /// One installed node's survivor identity: its fully-qualified address, operator
 /// type, and instantiate-time fingerprint. Position in [`Manifest::nodes`] is the node's Plan
@@ -95,13 +100,25 @@ impl Manifest {
     /// does not survive starts from its seed: its box is fresh, and an edge it detects against a
     /// carried level would be off the producer's grid.
     pub fn diff(&self, new: &Manifest) -> (MigrationTable, DiffSummary) {
+        self.diff_relocated(new, &|address| Some(Cow::Borrowed(address)))
+    }
+
+    /// [`diff`](Self::diff) after an edit that moved what this manifest's Plan holds at some
+    /// addresses: `relocate` gives each old address the one it has in `new`, or `None` when the
+    /// edit removed what was there. Every rule then pairs an old node, live value and held latch
+    /// by its relocated address, so they follow what moved; the summary's `removed` names old
+    /// addresses. `relocate` must not send two old addresses to one new one.
+    pub fn diff_relocated(
+        &self,
+        new: &Manifest,
+        relocate: Relocate<'_>,
+    ) -> (MigrationTable, DiffSummary) {
+        let old_at: Vec<Option<Cow<'_, str>>> =
+            (self.nodes.iter()).map(|n| relocate(&n.address)).collect();
         // Addresses are unique within a Plan (the loader rejects duplicates), so an address keys a
-        // node unambiguously. Old side maps address -> (plan index, identity).
-        let old_by_addr: BTreeMap<&str, (usize, &NodeIdentity)> = self
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (n.address.as_str(), (i, n)))
+        // node unambiguously. Old side maps relocated address -> (plan index, identity).
+        let old_by_addr: BTreeMap<&str, (usize, &NodeIdentity)> = (self.nodes.iter().enumerate())
+            .filter_map(|(i, n)| Some((old_at[i].as_deref()?, (i, n))))
             .collect();
         let new_addrs: BTreeMap<&str, ()> =
             new.nodes.iter().map(|n| (n.address.as_str(), ())).collect();
@@ -124,11 +141,9 @@ impl Manifest {
                 None => added.push(nn.address.clone()),
             }
         }
-        let mut removed: Vec<String> = self
-            .nodes
-            .iter()
-            .filter(|n| !new_addrs.contains_key(n.address.as_str()))
-            .map(|n| n.address.clone())
+        let mut removed: Vec<String> = (self.nodes.iter().zip(&old_at))
+            .filter(|(_, at)| !at.as_deref().is_some_and(|at| new_addrs.contains_key(at)))
+            .map(|(n, _)| n.address.clone())
             .collect();
 
         // Deterministic order for the reported lists (the migration table stays in new-Plan order).
@@ -143,8 +158,8 @@ impl Manifest {
             removed,
         };
         let surviving: BTreeSet<(usize, usize)> = survivors.iter().copied().collect();
-        let live_values = self.carried(new, &surviving);
-        let held_latches = self.held(new, &surviving);
+        let live_values = self.carried(new, &surviving, relocate);
+        let held_latches = self.held(new, &surviving, &old_at);
         debug_assert!(
             self.disjoint(new, &live_values, &held_latches),
             "a latch both carried as a live value and held: {live_values:?} {held_latches:?}"
@@ -185,9 +200,14 @@ impl Manifest {
     /// by its node's address and port, which name one place per side, so no place is written
     /// twice; and none is one [`Manifest::carried`] writes, which writes only latches nothing feeds
     /// and the consumers of dissolved pipes nothing feeds, whose feeder is no node.
-    fn held(&self, new: &Manifest, survivors: &BTreeSet<(usize, usize)>) -> Vec<LiveCarry> {
+    fn held(
+        &self,
+        new: &Manifest,
+        survivors: &BTreeSet<(usize, usize)>,
+        old_at: &[Option<Cow<'_, str>>],
+    ) -> Vec<LiveCarry> {
         let old_by_place: BTreeMap<(&str, usize), &WiredLatch> = (self.wired.iter())
-            .map(|w| ((self.nodes[w.node].address.as_str(), w.port), w))
+            .filter_map(|w| Some(((old_at[w.node].as_deref()?, w.port), w)))
             .collect();
         let mut carried = Vec::new();
         for nw in &new.wired {
@@ -195,7 +215,8 @@ impl Manifest {
             let Some(ow) = old_by_place.get(&place) else {
                 continue;
             };
-            // A survivor pair shares its address, so these name the same consumer and feeder.
+            // A survivor pair shares its relocated address, so these name the same consumer and
+            // feeder.
             let kept = survivors.contains(&(ow.node, nw.node))
                 && survivors.contains(&(ow.feeder.0, nw.feeder.0))
                 && ow.feeder.1 == nw.feeder.1
@@ -230,9 +251,15 @@ impl Manifest {
 
     /// The live values [`Manifest::diff`] carries (see there for the rule). An address names one
     /// place per side and pairs once, so no place is written twice.
-    fn carried(&self, new: &Manifest, survivors: &BTreeSet<(usize, usize)>) -> Vec<LiveCarry> {
-        let old_by_addr: BTreeMap<&str, &LiveSlot> =
-            self.slots.iter().map(|s| (s.address.as_str(), s)).collect();
+    fn carried(
+        &self,
+        new: &Manifest,
+        survivors: &BTreeSet<(usize, usize)>,
+        relocate: Relocate<'_>,
+    ) -> Vec<LiveCarry> {
+        let old_by_addr: BTreeMap<Cow<'_, str>, &LiveSlot> = (self.slots.iter())
+            .filter_map(|s| Some((relocate(&s.address)?, s)))
+            .collect();
         let mut carried = Vec::new();
         for ns in &new.slots {
             let Some(os) = old_by_addr.get(ns.address.as_str()) else {
@@ -1228,6 +1255,82 @@ mod tests {
         assert!(
             held_places(&base, &rebuilt, &table).is_empty(),
             "a rebuilt feeder sends from scratch"
+        );
+    }
+
+    /// `/x` and `/y`, two of one operator whose input `a` rests at `x` and `y`.
+    fn pair_doc(x: f32, y: f32) -> String {
+        format!(
+            r#"{{ "format_version": 3, "instrument": "p",
+                 "interface": {{ "outputs": {{ "out": {{ "from": "/out.audio" }} }} }},
+                 "nodes": [
+                   {{ "type": "mul_f32_signal", "address": "/x", "inputs": {{ "a": {x}, "b": 1.0 }} }},
+                   {{ "type": "mul_f32_signal", "address": "/y", "inputs": {{ "a": {y}, "b": 1.0 }} }},
+                   {{ "type": "output", "address": "/out",
+                      "inputs": {{ "audio": {{ "from": "/x.out" }} }} }} ] }}"#
+        )
+    }
+
+    /// `address` with its first segment renamed as `moves` says, `None` when it names none there;
+    /// a segment `moves` does not name stays.
+    fn renamed<'s>(address: &'s str, moves: &[(&str, Option<&str>)]) -> Option<Cow<'s, str>> {
+        let rest = address.get(1..).unwrap_or_default();
+        let (first, rest) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        match moves.iter().find(|(from, _)| *from == first) {
+            Some((_, to)) => Some(Cow::Owned(format!("/{}{rest}", (*to)?))),
+            None => Some(Cow::Borrowed(address)),
+        }
+    }
+
+    #[test]
+    fn a_relocated_node_survives_and_keeps_its_live_values_at_its_new_address() {
+        let resolver = MemoryResolver::new();
+        let old = manifest_for(&pair_doc(1.0, 2.0), &resolver);
+        let new = manifest_for(&pair_doc(2.0, 1.0), &resolver);
+        let at = |m: &Manifest, address: &str| {
+            (m.nodes.iter().position(|n| n.address == address)).expect("a node")
+        };
+        let latch_a = |m: &Manifest, address: &str| {
+            let node = at(m, address);
+            (m.slots.iter())
+                .find_map(|s| match s.route {
+                    LatchRoute::Node { node: n, port }
+                        if n == node && s.address.ends_with("/a") =>
+                    {
+                        Some((n, port))
+                    }
+                    _ => None,
+                })
+                .expect("an unwired `a`")
+        };
+        let crossed = [("x", Some("y")), ("y", Some("x"))];
+        let (table, diff) = old.diff_relocated(&new, &|a| renamed(a, &crossed));
+        assert!(diff.added.is_empty() && diff.removed.is_empty(), "{diff:?}");
+        assert!(table
+            .survivors()
+            .contains(&(at(&old, "/x"), at(&new, "/y"))));
+        let x_to_y = LiveCarry::Latch {
+            from: latch_a(&old, "/x"),
+            to: latch_a(&new, "/y"),
+        };
+        assert!(table.live_values().contains(&x_to_y), "{table:?}");
+        let (unmoved, _) = old.diff(&new);
+        assert!(
+            !unmoved.live_values().contains(&LiveCarry::Latch {
+                from: latch_a(&old, "/x"),
+                to: latch_a(&new, "/x"),
+            }),
+            "unrelocated, `/x`'s value would not carry onto a node resting elsewhere"
+        );
+
+        let (table, diff) = old.diff_relocated(&old, &|a| renamed(a, &[("y", None)]));
+        assert_eq!(diff.removed, vec!["/y".to_string()]);
+        assert_eq!(diff.added, vec!["/y".to_string()]);
+        let y = latch_a(&old, "/y");
+        assert!(
+            (table.live_values().iter())
+                .all(|c| !matches!(*c, LiveCarry::Latch { to, .. } if to == y)),
+            "a removed node's live value is dropped: {table:?}"
         );
     }
 
