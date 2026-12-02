@@ -193,6 +193,7 @@ fn main() -> eframe::Result {
                 meters: MeterStrip::new(wake),
                 follow,
                 latest,
+                title: String::new(),
             }))
         }),
     )
@@ -307,9 +308,32 @@ struct Editor {
     meters: MeterStrip,
     follow: Follow,
     latest: Latest,
+    /// The window title last sent, so one is sent only when it changes.
+    title: String,
 }
 
 impl Editor {
+    /// The window title: the open instrument's name, and the address of the engine it is played on
+    /// when that is attached.
+    fn window_title(&self) -> String {
+        let Some(session) = &self.session else {
+            return "reuben".to_string();
+        };
+        let name = session.tree().top().name();
+        match self.engine.link() {
+            Some(link) => format!("{name} — reuben ({})", link.addr()),
+            None => format!("{name} — reuben"),
+        }
+    }
+
+    fn sync_title(&mut self, ctx: &egui::Context) {
+        let title = self.window_title();
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+    }
+
     /// Whether the engine plays the open session's top-level document as the session read it, so
     /// a node path the canvas resolves names a node of what is drawn. Another document's Plan can
     /// have the same addresses — before an attached editor opens what the engine plays, or while
@@ -896,6 +920,7 @@ impl eframe::App for Editor {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         theme::paint_paper(ui.ctx());
         self.follow_files(ui);
+        self.sync_title(ui.ctx());
         // The start screen takes over the window: only the top bar's device row stays beside it.
         let start_screen = self.session.is_none() || self.start.shown();
         let menu = menu::show(ui, self.session.as_ref().filter(|_| !start_screen));

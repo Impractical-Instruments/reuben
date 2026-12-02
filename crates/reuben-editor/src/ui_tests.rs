@@ -102,6 +102,7 @@ fn editor_with(
         meters: MeterStrip::new(|| {}),
         follow,
         latest,
+        title: String::new(),
     }
 }
 
@@ -352,19 +353,15 @@ fn undo_in_the_edit_menu_steps_the_session_back() {
 }
 
 #[test]
-fn whether_the_instrument_plays_is_said_in_the_top_bar_and_no_files_are_listed() {
+fn the_top_bar_says_nothing_of_playing_and_no_files_are_listed() {
     let scratch = Scratch::new("ui_top_bar_status");
     let config = TempConfig::new();
     let top = instrument(&scratch);
     let harness = harness(editor(&top, &config));
 
-    // A session opens saying its instrument plays; this one's engine is a stand-in.
-    let status = harness.get_by_label("Playing ui.").rect();
+    assert!(harness.query_by_label_contains("Playing").is_none());
+    assert!(harness.query_by_label_contains("instrument:").is_none());
     let canvas = harness.get_by_label("Add node").rect();
-    assert!(
-        status.bottom() <= canvas.top(),
-        "the status at {status:?} is not above the canvas at {canvas:?}"
-    );
     assert!(harness.query_by_label("FILES").is_none());
     assert!(harness.query_by_label_contains("node(s)").is_none());
     // Nothing stands between the window's left edge and the canvas.
@@ -445,6 +442,62 @@ fn file_close_closes_the_session() {
     assert!(harness.state().session.is_none());
 }
 
+#[test]
+fn the_window_title_follows_the_open_instrument() {
+    let scratch = Scratch::new("ui_title_local");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    assert_eq!(harness.state().title, "ui — reuben");
+
+    open_menu(&mut harness, "File");
+    harness.get_by_label("Close").click();
+    harness.run_steps(4);
+    assert_eq!(harness.state().title, "reuben");
+}
+
+#[test]
+fn the_window_title_carries_the_attached_address_and_follows_another_clients_open() {
+    use reuben_api::engine::{open_instrument, OpenInstrument};
+    use reuben_native::test_support::{start_headless, within};
+
+    let scratch = Scratch::new("ui_title_attached");
+    let config = TempConfig::new();
+    let other = instrument(&scratch);
+    let top = echoing(&scratch, 0.2);
+
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let played = start_headless(crate::engine::test_support::config(top.clone()))
+            .expect("the engine starts");
+        let addr = played.engine_addr().expect("bound").to_string();
+
+        let mut harness = harness(attached(addr.clone(), &config, None));
+        step_until(&mut harness, "opened what the engine plays", |editor| {
+            editor.session.is_some()
+        });
+        step_until(&mut harness, "titled it", |editor| {
+            editor.title == format!("attached — reuben ({addr})")
+        });
+
+        // Another client opens a different instrument on the engine.
+        let answer = open_instrument(
+            &OpenInstrument {
+                name: other.display().to_string(),
+                expect: None,
+            },
+            &played.channel(),
+        )
+        .expect("the open reached the engine");
+        assert!(answer.output.report.report.ok, "{}", answer.summary);
+        step_until(&mut harness, "followed the other client", |editor| {
+            editor.title == format!("ui — reuben ({addr})")
+        });
+
+        harness.state_mut().engine.shutdown();
+        reuben_native::diagnostics::log_snapshot(&played.shutdown());
+    });
+}
+
 /// Write an instrument at `lib/attached.json`, `level` resting at `level`, whose `level` input
 /// comes back out on OSC-out.
 fn echoing(scratch: &Scratch, level: f64) -> PathBuf {
@@ -501,6 +554,7 @@ fn attached_with(
         meters: MeterStrip::new(|| {}),
         follow,
         latest,
+        title: String::new(),
     }
 }
 
@@ -2136,13 +2190,11 @@ fn the_start_screen_button_and_the_session_feedback_are_in_the_top_bar() {
     let harness = harness(editor);
 
     let canvas = harness.get_by_label("Add node").rect().top();
-    for label in ["Start screen", "Playing ui."] {
-        let rect = harness.get_by_label(label).rect();
-        assert!(
-            rect.bottom() <= canvas,
-            "{label:?} at {rect:?} is below y = {canvas}"
-        );
-    }
+    let rect = harness.get_by_label("Start screen").rect();
+    assert!(
+        rect.bottom() <= canvas,
+        "\"Start screen\" at {rect:?} is below y = {canvas}"
+    );
     let banner = harness.get_by_label_contains("did not land").rect();
     assert!(
         banner.bottom() <= canvas,
@@ -2217,7 +2269,6 @@ fn assert_taken_over(harness: &Harness<'_, Editor>) {
     }
     assert!(harness.query_by_label_contains("Meters:").is_none());
     assert!(harness.query_by_label("PATTERN FILE").is_none());
-    assert!(harness.query_by_label("Playing ui.").is_none());
     harness.get_by_label("Choose an instrument to play, or make a new one.");
 }
 
