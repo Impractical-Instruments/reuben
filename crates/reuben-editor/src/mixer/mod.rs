@@ -5,7 +5,12 @@
 //! and the session's read of the instrument for the values the strips set; it reads no file. Every
 //! change it makes is one mixer verb or channel slot verb on the instrument, one write of its mixer
 //! surface, or a number dragged live and written once on release, as the inspector does it.
+//!
+//! A strip shows each slot by the patch it plays; the slot's controls open in a window of their
+//! own, laid out as the playing panel would lay out the instrument the slot plays. They set the
+//! values the slot holds, and never edit that layout.
 
+mod slots;
 mod view;
 
 use std::collections::{BTreeMap, HashMap};
@@ -16,17 +21,22 @@ use reuben_api::authoring::is_no_mixer_surface;
 use reuben_api::authoring::{
     AddMixerChannel, DescribeInstrumentMixerSurface, DescribeMixer, MixerNonconformance,
     MixerRouteTo, MixerSurfaceView, MixerView as Read, RemoveMixerChannel, ResourceEntry,
-    SetMixerMainWidth, SetMixerRoute, UnwireMixerPorts, WireMixerPorts,
+    SetInstrumentChannelSlotInput, SetMixerMainWidth, SetMixerRoute, UnwireMixerPorts,
+    WireMixerPorts,
 };
 use reuben_api::engine::{
     call_tool, CallOutcome, Channel, Event, ListWhat, ONLY_THE_OPEN_SURFACES,
 };
 use reuben_api::surface::SurfaceKind;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
+use self::slots::SlotWindows;
+use crate::controls::StoredPanel;
 use crate::edit::Verb;
 use crate::inspector::{Holds, SlotEdit};
 use crate::names::lexical;
+use crate::session::Session;
 
 pub use view::show;
 
@@ -55,6 +65,8 @@ pub struct MixerView {
     wiring: (String, String),
     /// Why the last change asked of the view did not land, until another does.
     notice: Option<String>,
+    /// The slots whose controls are open in a window of their own.
+    windows: SlotWindows,
 }
 
 impl MixerView {
@@ -91,6 +103,54 @@ impl MixerView {
         let library = || (channel.list(ListWhat::Instruments)).unwrap_or_default();
         let read = || ask(&channel, names::DESCRIBE_MIXER, &DescribeMixer { source });
         self.settle(top, surface, library, read);
+        // A slot's instrument may have changed with the edit heard.
+        (self.windows).reload(top, |source| StoredPanel::load(&channel, source));
+    }
+
+    /// Open the window of slot `index` of the channel at `channel` of the mixer `session` views,
+    /// or raise it when it is open.
+    pub fn open_slot(
+        &mut self,
+        channel: &str,
+        index: usize,
+        session: &Session,
+        engine: &dyn Fn() -> Option<Channel>,
+    ) {
+        let viewed = session.viewed();
+        let patch = (viewed.read.as_ref().ok())
+            .and_then(|top| top.nodes.iter().find(|n| n.address == channel))
+            .and_then(|node| node.slots.get(index))
+            .map(|slot| slot.patch.clone());
+        let entry = viewed.reference(&format!("{channel}/s{index}"));
+        let (Some(patch), Some(entry)) = (patch, entry) else {
+            self.notice = Some(format!(
+                "slot {index} of {channel} plays no instrument this mixer names"
+            ));
+            return;
+        };
+        let load = |source: &str| match engine() {
+            Some(engine) => StoredPanel::load(&engine, source),
+            None => Err("the engine is not running, so the panel cannot be read".to_string()),
+        };
+        (self.windows).open(channel, index, &patch, &entry.canonical, load);
+    }
+
+    /// The title of every slot window open, in the order they were opened.
+    #[cfg(test)]
+    pub(crate) fn slot_windows(&self) -> Vec<String> {
+        self.windows.open.iter().map(|w| w.title()).collect()
+    }
+
+    /// The title of the slot window drawn above the others in `ctx`.
+    #[cfg(test)]
+    pub(crate) fn raised(&self, ctx: &eframe::egui::Context) -> Option<String> {
+        let top = ctx.memory(|m| m.areas().top_layer_id(eframe::egui::Order::Middle))?;
+        let window = self
+            .windows
+            .open
+            .iter()
+            .find(|w| view::layer(w.key) == top)?;
+        Some(window.title())
     }
 
     /// Take in what the server answered for `top`: whether it has a mixer surface, then the
@@ -150,6 +210,7 @@ impl MixerView {
         self.model = None;
         self.surface = None;
         self.unread = None;
+        self.windows = SlotWindows::default();
     }
 
     /// The address of each channel the mixer shows, in its order; empty while it shows none.
@@ -226,6 +287,9 @@ impl MixerView {
 
     /// Say why a change asked of the view did not land, or clear it with `None`.
     pub fn answered(&mut self, why: Option<String>) {
+        if why.is_some() {
+            self.windows.refused();
+        }
         self.notice = why;
     }
 }
@@ -299,6 +363,13 @@ pub enum MixerEdit {
         channel: String,
         edit: SlotEdit,
     },
+    /// The literal slot `index` of the channel at `channel` holds for its processor's `input`.
+    SlotInput {
+        channel: String,
+        index: usize,
+        input: String,
+        value: Value,
+    },
 }
 
 impl MixerEdit {
@@ -359,6 +430,22 @@ impl MixerEdit {
                 },
             ),
             MixerEdit::Slot { channel, edit } => edit.verb(source, channel, expect),
+            MixerEdit::SlotInput {
+                channel,
+                index,
+                input,
+                value,
+            } => Verb::of(
+                names::SET_INSTRUMENT_CHANNEL_SLOT_INPUT,
+                &SetInstrumentChannelSlotInput {
+                    source,
+                    channel,
+                    index,
+                    input,
+                    value,
+                    expect,
+                },
+            ),
         }
     }
 }
@@ -375,6 +462,11 @@ pub enum Ask {
     },
     /// Open the processor of a slot, `<channel>/s<i>`, on the canvas.
     Enter(String),
+    /// Open the window of slot `index` of the channel at `channel`, or raise it.
+    OpenSlot {
+        channel: String,
+        index: usize,
+    },
     /// Copy the instrument to an ordinary one and open that.
     CopyToEditable,
     /// Read the mixer again.

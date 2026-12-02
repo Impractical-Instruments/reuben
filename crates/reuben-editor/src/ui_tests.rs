@@ -4669,7 +4669,7 @@ fn opening_builtin_slot_follows_copy() {
             builtin_root: Some(lib.clone()),
             ..config
         }));
-        harness.get_by_label("Open /c0 slot 0").click();
+        harness.get_by_label("Edit graph of /c0 slot 0").click();
         harness.run_steps(4);
         let editor = harness.state_mut();
         let session = editor.session.as_mut().expect("a session");
@@ -5881,5 +5881,420 @@ fn an_unreadable_address_list_is_said_until_dismissed() {
     assert!(harness
         .query_by_label_contains("the engine addresses")
         .is_none());
+    harness.state_mut().engine.shutdown();
+}
+
+/// Give `/c0` of the mixer `top` a slot for each of `patches`, in order, each playing
+/// `patches/<name>.json` written beside it.
+fn slotted_with(top: &Path, patches: &[&str]) {
+    use reuben_api::authoring::{
+        add_instrument_resource, set_instrument_channel_slot, AddInstrumentResource,
+        SetInstrumentChannelSlot,
+    };
+
+    let lib = top.parent().expect("in the library");
+    std::fs::create_dir_all(lib.join("patches")).expect("create the patch directory");
+    let source = top.display().to_string();
+    let store = FsResolver::for_document(&source);
+    for (index, name) in patches.iter().enumerate() {
+        let patch = lib.join(format!("patches/{name}.json"));
+        std::fs::write(&patch, processor(name)).expect("write the patch");
+        let added = add_instrument_resource(
+            &AddInstrumentResource {
+                source: source.clone(),
+                id: name.to_string(),
+                resource_source: format!("patches/{name}.json"),
+                expect: None,
+            },
+            &store,
+        )
+        .expect("the resource is added");
+        assert!(added.output.written, "{:?}", added.output.report);
+        let set = set_instrument_channel_slot(
+            &SetInstrumentChannelSlot {
+                source: source.clone(),
+                channel: "/c0".to_string(),
+                index,
+                patch: name.to_string(),
+                ..Default::default()
+            },
+            &store,
+        )
+        .expect("the slot is set");
+        assert!(set.output.written, "{:?}", set.output.report);
+    }
+}
+
+/// Open slot `index` of `/c0`'s window with its "UI" button.
+fn open_slot_window(harness: &mut Harness<'_, Editor>, index: usize) {
+    let button = format!("Controls of /c0 slot {index}");
+    harness.get_by_label(&button).scroll_to_me();
+    harness.run_steps(20);
+    harness.get_by_label(&button).click();
+    harness.run_steps(4);
+}
+
+/// The literal slot `index` of `/c0` holds for `input`, in the viewed document.
+fn slot_literal(harness: &Harness<'_, Editor>, index: usize, input: &str) -> Option<f64> {
+    use reuben_api::authoring::InputValue;
+
+    let session = harness.state().session.as_ref().expect("a session");
+    let top = session.viewed().read.as_ref().expect("the document reads");
+    let node = top.nodes.iter().find(|n| n.address == "/c0")?;
+    let held = node
+        .slots
+        .get(index)?
+        .inputs
+        .iter()
+        .find(|i| i.name == input)?;
+    match &held.value {
+        InputValue::Literal { value } => value.as_f64(),
+        InputValue::Wire { .. } => None,
+    }
+}
+
+#[test]
+fn a_slot_shows_no_faders_on_its_strip_and_opens_its_controls_in_a_window() {
+    let scratch = Scratch::new("ui_mixer_slot_window");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted(&top);
+    let mut harness = harness(editor(&top, &config));
+
+    assert!(harness.query_by_label("/c0 s0 amount").is_none());
+    assert!(harness.query_by_label("Amount").is_none(), "no control yet");
+    assert!(harness.query_by_label("Edit graph of /c0 slot 0").is_some());
+    open_slot_window(&mut harness, 0);
+    assert_eq!(harness.state().mixer.slot_windows(), ["/c0 · s0 · alpha"]);
+    assert!(harness.query_by_label("/c0 · s0 · alpha").is_some());
+    assert!(
+        harness.query_by_label("Amount").is_some(),
+        "the generated panel"
+    );
+    assert!(harness
+        .query_by_label_contains("open alpha itself to change the layout")
+        .is_some());
+
+    // Asked again, the window it has is raised rather than another opened.
+    open_slot_window(&mut harness, 0);
+    assert_eq!(harness.state().mixer.slot_windows(), ["/c0 · s0 · alpha"]);
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn slot_windows_open_side_by_side_and_one_asked_for_again_comes_to_the_front() {
+    let scratch = Scratch::new("ui_mixer_slot_window_front");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted_with(&top, &["alpha", "beta"]);
+    let mut harness = harness(editor(&top, &config));
+
+    open_slot_window(&mut harness, 0);
+    open_slot_window(&mut harness, 1);
+    let mixer = &harness.state().mixer;
+    assert_eq!(
+        mixer.slot_windows(),
+        ["/c0 · s0 · alpha", "/c0 · s1 · beta"]
+    );
+    assert_eq!(
+        mixer.raised(&harness.ctx).as_deref(),
+        Some("/c0 · s1 · beta")
+    );
+
+    open_slot_window(&mut harness, 0);
+    let mixer = &harness.state().mixer;
+    assert_eq!(mixer.slot_windows().len(), 2);
+    assert_eq!(
+        mixer.raised(&harness.ctx).as_deref(),
+        Some("/c0 · s0 · alpha")
+    );
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn double_clicking_a_slots_name_opens_its_window() {
+    let scratch = Scratch::new("ui_mixer_slot_window_double_click");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted(&top);
+    let mut harness = harness(editor(&top, &config));
+
+    let alpha = harness.get_by_label("/c0 slot 0: alpha").rect().center();
+    harness.hover_at(alpha);
+    harness.run_steps(1);
+    // The harness steps its clock a quarter second a frame, past a double-click's usual delay.
+    harness
+        .ctx
+        .options_mut(|o| o.input_options.max_double_click_delay = 2.0);
+    for pressed in [true, false, true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: alpha,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(1);
+    }
+    harness.run_steps(2);
+    assert_eq!(harness.state().mixer.slot_windows(), ["/c0 · s0 · alpha"]);
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_slot_window_closes_when_its_slot_plays_another_patch() {
+    let scratch = Scratch::new("ui_mixer_slot_window_replace");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted_with(&top, &["alpha", "beta"]);
+    let mut harness = harness(editor(&top, &config));
+    open_slot_window(&mut harness, 0);
+    open_slot_window(&mut harness, 1);
+
+    harness.get_by_label("Replace /c0 slot 0").click();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "beta")
+        .click();
+    harness.run_steps(4);
+    assert_eq!(slots_of(&harness, "/c0"), ["beta", "beta"]);
+    assert_eq!(harness.state().mixer.slot_windows(), ["/c0 · s1 · beta"]);
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_slot_windows_close_button_closes_it() {
+    let scratch = Scratch::new("ui_mixer_slot_window_close");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted(&top);
+    let mut harness = harness(editor(&top, &config));
+    open_slot_window(&mut harness, 0);
+
+    harness.get_by_label("Close window").click();
+    harness.run_steps(2);
+    assert!(harness.state().mixer.slot_windows().is_empty());
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_slot_window_control_sends_live_then_writes_the_slot_on_release() {
+    let scratch = Scratch::new("ui_mixer_slot_knob");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted(&top);
+    let mut harness = harness(editor(&top, &config));
+    open_slot_window(&mut harness, 0);
+    let before = top_hash(&harness);
+
+    let fader = (harness.get_by_role_and_label(egui::accesskit::Role::Slider, "Amount")).rect();
+    // The generated panel stands a fader upright: up raises it.
+    let (from, to) = (fader.center(), fader.center_top());
+    hold(&mut harness, from, to);
+    let inspector = &harness.state().inspector;
+    assert!(
+        (inspector.sent.iter()).any(|address| address == "/c0/s0/amount/in"),
+        "{:?}",
+        inspector.sent
+    );
+    assert_eq!(top_hash(&harness), before, "nothing is written while held");
+
+    harness.drop_at(to);
+    harness.run_steps(4);
+    let session = harness.state().session.as_ref().expect("a session");
+    assert_eq!(session.feedback(), None);
+    assert_eq!(harness.state().inspector.writes, 1, "once");
+    let amount = slot_literal(&harness, 0, "amount");
+    assert!(amount.is_some_and(|a| a > 0.5), "{amount:?}");
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_control_dragged_in_the_top_one_of_two_overlapping_slot_windows_writes_once() {
+    use egui::accesskit::Role;
+
+    let scratch = Scratch::new("ui_mixer_slot_window_overlap");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted_with(&top, &["alpha", "beta"]);
+    let mut harness = harness(editor(&top, &config));
+    open_slot_window(&mut harness, 0);
+    open_slot_window(&mut harness, 1);
+    let mixer = &harness.state().mixer;
+    assert_eq!(
+        mixer.raised(&harness.ctx).as_deref(),
+        Some("/c0 · s1 · beta")
+    );
+
+    // Dragged by its title bar onto the other, so its fader lies over the other's.
+    // The window's node spans the whole window; its title bar is its top strip.
+    let bar = harness.get_by_label("/c0 · s1 · beta").rect().left_top() + egui::vec2(60.0, 12.0);
+    drag(&mut harness, bar, bar + egui::vec2(24.0, -24.0));
+    let mixer = &harness.state().mixer;
+    assert_eq!(
+        mixer.raised(&harness.ctx).as_deref(),
+        Some("/c0 · s1 · beta")
+    );
+    let faders: Vec<egui::Rect> = (harness.query_all_by_role_and_label(Role::Slider, "Amount"))
+        .map(|node| node.rect())
+        .collect();
+    assert_eq!(faders.len(), 2);
+    assert_eq!(faders[0], faders[1], "one over the other");
+    let (from, to) = (faders[0].center(), faders[0].center_top());
+    hold(&mut harness, from, to);
+    harness.drop_at(to);
+    harness.run_steps(4);
+
+    assert_eq!(harness.state().inspector.writes, 1, "once, on release");
+    let beta = slot_literal(&harness, 1, "amount");
+    assert!(beta.is_some_and(|a| a > 0.5), "{beta:?}");
+    assert_eq!(
+        slot_literal(&harness, 0, "amount"),
+        None,
+        "the window under it"
+    );
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_slot_with_a_surface_doc_shows_its_layout() {
+    let scratch = Scratch::new("ui_mixer_slot_surface");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    let patch = slotted(&top);
+    let surfaces = patch.parent().expect("a directory").join("surfaces");
+    std::fs::create_dir_all(&surfaces).expect("create the surfaces directory");
+    let doc = json!({"surface_version": 1, "instrument": "alpha",
+                     "controls": [{"bind": "amount", "label": "Drive", "widget": "radial"}]});
+    std::fs::write(surfaces.join("alpha.json"), doc.to_string()).expect("write the doc");
+    let mut harness = harness(editor(&top, &config));
+    open_slot_window(&mut harness, 0);
+
+    assert!(harness.query_by_label("Drive").is_some(), "the doc's label");
+    assert!(harness.query_by_label("Amount").is_none());
+    assert!(harness
+        .query_by_label_contains("Laid out from its surface doc")
+        .is_some());
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_double_click_on_a_slot_window_knob_writes_its_default_once() {
+    let scratch = Scratch::new("ui_mixer_slot_knob_reset");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    let patch = slotted(&top);
+    let surfaces = patch.parent().expect("a directory").join("surfaces");
+    std::fs::create_dir_all(&surfaces).expect("create the surfaces directory");
+    let doc = json!({"surface_version": 1, "instrument": "alpha",
+                     "controls": [{"bind": "amount", "label": "Drive", "widget": "radial"}]});
+    std::fs::write(surfaces.join("alpha.json"), doc.to_string()).expect("write the doc");
+    let mut harness = harness(editor(&top, &config));
+    open_slot_window(&mut harness, 0);
+
+    // The knob sits under its label.
+    let label = harness.get_by_label("Drive").rect();
+    let knob = egui::pos2(label.min.x + 20.0, label.max.y + 24.0);
+    hold(&mut harness, knob, knob + egui::vec2(0.0, -40.0));
+    harness.drop_at(knob + egui::vec2(0.0, -40.0));
+    harness.run_steps(4);
+    let turned = slot_literal(&harness, 0, "amount");
+    assert!(turned.is_some_and(|a| a > 0.5), "{turned:?}");
+    assert_eq!(harness.state().inspector.writes, 1);
+
+    // The harness steps its clock a quarter second a frame, past a double-click's usual delay.
+    harness
+        .ctx
+        .options_mut(|o| o.input_options.max_double_click_delay = 2.0);
+    harness.hover_at(knob);
+    harness.run_steps(1);
+    for pressed in [true, false, true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: knob,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(1);
+    }
+    harness.run_steps(4);
+    assert_eq!(
+        slot_literal(&harness, 0, "amount"),
+        Some(0.5),
+        "the default"
+    );
+    assert_eq!(harness.state().inspector.writes, 2, "the reset, once");
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_slot_window_with_more_controls_than_fit_scrolls_to_the_last() {
+    let scratch = Scratch::new("ui_mixer_slot_window_scroll");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    let patch = slotted(&top);
+    let mut alpha: serde_json::Value =
+        serde_json::from_str(&processor("alpha")).expect("the patch parses");
+    let inputs = alpha["interface"]["inputs"]
+        .as_object_mut()
+        .expect("inputs");
+    for i in 0..16 {
+        let input = json!({"type": "f32", "default": 0.5, "min": 0.0, "max": 1.0});
+        inputs.insert(format!("knob{i:02}"), input);
+    }
+    std::fs::write(&patch, alpha.to_string()).expect("write the patch");
+    let mut harness = harness(editor(&top, &config));
+    open_slot_window(&mut harness, 0);
+
+    let window = harness.get_by_label("/c0 · s0 · alpha").rect();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+    assert!(screen.contains_rect(window), "{window:?}");
+    let last = || harness.get_by_role_and_label(egui::accesskit::Role::Slider, "Knob15");
+    assert!(last().rect().min.y > window.max.y, "below the fold");
+    last().scroll_to_me();
+    harness.run_steps(20);
+    let last = harness
+        .get_by_role_and_label(egui::accesskit::Role::Slider, "Knob15")
+        .rect();
+    assert!(
+        window.contains_rect(last),
+        "scrolled into the window: {last:?}"
+    );
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_slot_window_follows_its_slot_when_it_moves() {
+    let scratch = Scratch::new("ui_mixer_slot_window_move");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted_with(&top, &["alpha", "beta"]);
+    let mut harness = harness(editor(&top, &config));
+    open_slot_window(&mut harness, 1);
+    assert_eq!(harness.state().mixer.slot_windows(), ["/c0 · s1 · beta"]);
+
+    let alpha = harness.get_by_label("/c0 slot 0: alpha").rect().center();
+    let beta = harness.get_by_label("/c0 slot 1: beta").rect().center();
+    drag(&mut harness, beta, alpha);
+
+    assert_eq!(slots_of(&harness, "/c0"), ["beta", "alpha"]);
+    assert_eq!(harness.state().mixer.slot_windows(), ["/c0 · s0 · beta"]);
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_slot_window_closes_when_its_slot_is_removed() {
+    let scratch = Scratch::new("ui_mixer_slot_window_remove");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted_with(&top, &["alpha", "beta"]);
+    let mut harness = harness(editor(&top, &config));
+    open_slot_window(&mut harness, 0);
+    open_slot_window(&mut harness, 1);
+
+    harness.get_by_label("Remove /c0 slot 0").click();
+    harness.run_steps(4);
+    assert_eq!(slots_of(&harness, "/c0"), ["beta"]);
+    assert_eq!(harness.state().mixer.slot_windows(), ["/c0 · s0 · beta"]);
+    assert!(harness.query_by_label("/c0 · s0 · alpha").is_none());
     harness.state_mut().engine.shutdown();
 }

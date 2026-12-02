@@ -1037,7 +1037,7 @@ enum ControlSurfaceKind {
 #[serde(deny_unknown_fields)]
 pub struct DescribeInstrumentSurface {
     /// The instrument whose surface doc to read: the open instrument, named as `open_instrument`
-    /// named it (a path for this door).
+    /// named it (a path for this door), or an instrument it plays.
     pub source: String,
     /// `midi` for the instrument's MIDI map, `screen` for its on-screen surface doc.
     #[schemars(with = "ControlSurfaceKind")]

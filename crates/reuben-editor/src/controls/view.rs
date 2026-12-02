@@ -226,6 +226,19 @@ pub(super) fn drawn_in(
     low_key: &mut u8,
     under: impl FnOnce(&mut egui::Ui),
 ) -> Vec<Gesture> {
+    drawn_in_held(ui, origin, salt, control, setting, low_key, under).0
+}
+
+/// [`drawn_in`], and whether the pointer holds a value control's widget.
+pub(super) fn drawn_in_held(
+    ui: &mut egui::Ui,
+    origin: egui::Pos2,
+    salt: usize,
+    control: &Control,
+    setting: &mut Setting,
+    low_key: &mut u8,
+    under: impl FnOnce(&mut egui::Ui),
+) -> (Vec<Gesture>, bool) {
     let cells = control.cells;
     let (body, strip) = body_and_strip(origin, cells);
     let child = |rect: Rect| {
@@ -236,30 +249,32 @@ pub(super) fn drawn_in(
     // A fader taller than it is wide stands upright.
     let upright = cells.h > cells.w;
     let mut cell = ui.new_child(child(body).id_salt(salt));
-    let gestures = draw(&mut cell, control, setting, upright, low_key);
+    let drawn = draw_held(&mut cell, control, setting, upright, low_key);
     under(&mut ui.new_child(child(strip).id_salt(("tags", salt))));
-    gestures
+    drawn
 }
 
-pub(super) fn draw(
+/// Draw `control` with `setting`: the gestures made on it, and whether the pointer holds a value
+/// control's widget.
+pub(super) fn draw_held(
     ui: &mut egui::Ui,
     control: &Control,
     setting: &mut Setting,
     upright: bool,
     low_key: &mut u8,
-) -> Vec<Gesture> {
-    match (&control.kind, setting) {
+) -> (Vec<Gesture>, bool) {
+    let gestures = match (&control.kind, setting) {
         (kind @ Kind::Value { shape, .. }, Setting::Value(value)) => {
             let before = *value;
-            match shape {
+            let held = match shape {
                 Shape::Fader => fader(ui, &control.label, kind, value, upright),
                 Shape::Radial => knob(ui, &control.label, kind, value),
-            }
-            if *value == before {
-                Vec::new()
-            } else {
-                vec![Gesture::Set(*value)]
-            }
+            };
+            let gestures = match *value == before {
+                true => Vec::new(),
+                false => vec![Gesture::Set(*value)],
+            };
+            return (gestures, held);
         }
         (Kind::Toggle { .. } | Kind::NoteToggle { .. }, Setting::On(on)) => {
             let clicked = ui
@@ -315,7 +330,8 @@ pub(super) fn draw(
         (Kind::Keyboard, Setting::Key(held)) => keyboard(ui, &control.label, held, low_key),
         // `Setting::at_rest` pairs each kind with its own setting, so nothing else occurs.
         _ => Vec::new(),
-    }
+    };
+    (gestures, false)
 }
 
 /// The value as the player reads it: whole for an integer control, otherwise to a precision that
@@ -335,7 +351,8 @@ fn readout(value: f64, integer: bool, unit: &str) -> String {
     }
 }
 
-fn fader(ui: &mut egui::Ui, label: &str, kind: &Kind, value: &mut f64, vertical: bool) {
+/// A fader for `value`; whether the pointer holds it.
+fn fader(ui: &mut egui::Ui, label: &str, kind: &Kind, value: &mut f64, vertical: bool) -> bool {
     let Kind::Value {
         min,
         max,
@@ -345,27 +362,28 @@ fn fader(ui: &mut egui::Ui, label: &str, kind: &Kind, value: &mut f64, vertical:
         ..
     } = kind
     else {
-        return;
+        return false;
     };
     let (Some(min), Some(max)) = (*min, *max) else {
         // No declared range to span, so the value is dragged rather than slid.
-        ui.vertical(|ui| {
-            ui.label(label);
-            let mut drag = egui::DragValue::new(value).speed(0.01);
-            if let Some(min) = min {
-                drag = drag.range(*min..=f64::INFINITY);
-            }
-            if let Some(max) = max {
-                drag = drag.range(f64::NEG_INFINITY..=*max);
-            }
-            theme::field(ui, |ui| ui.add(drag));
-        });
-        return;
+        return ui
+            .vertical(|ui| {
+                ui.label(label);
+                let mut drag = egui::DragValue::new(value).speed(0.01);
+                if let Some(min) = min {
+                    drag = drag.range(*min..=f64::INFINITY);
+                }
+                if let Some(max) = max {
+                    drag = drag.range(f64::NEG_INFINITY..=*max);
+                }
+                held(&theme::field(ui, |ui| ui.add(drag)))
+            })
+            .inner;
     };
     let (exponential, integer) = (*exponential, *integer);
     // Room left in its cell for the label and readout around the track, or beside it.
     const AROUND: f32 = 48.0;
-    if vertical {
+    let slid = if vertical {
         ui.vertical(|ui| {
             ui.set_width(BUTTON_SIZE.x);
             let slid = track(
@@ -379,9 +397,11 @@ fn fader(ui: &mut egui::Ui, label: &str, kind: &Kind, value: &mut f64, vertical:
                 true,
                 (ui.available_height() - AROUND).clamp(AROUND / 2.0, SLIDER_LENGTH),
             );
-            slid.labelled_by(ui.label(label).id);
+            let slid = slid.labelled_by(ui.label(label).id);
             ui.weak(readout(*value, integer, unit));
-        });
+            slid
+        })
+        .inner
     } else {
         ui.vertical(|ui| {
             let name = ui.label(label).id;
@@ -397,11 +417,21 @@ fn fader(ui: &mut egui::Ui, label: &str, kind: &Kind, value: &mut f64, vertical:
                     false,
                     (ui.available_width() - AROUND).clamp(AROUND / 2.0, SLIDER_LENGTH * 1.5),
                 );
-                slid.labelled_by(name);
+                let slid = slid.labelled_by(name);
                 ui.weak(readout(*value, integer, unit));
-            });
-        });
-    }
+                slid
+            })
+            .inner
+        })
+        .inner
+    };
+    held(&slid)
+}
+
+/// Whether the pointer holds the widget that drew `response`: pressed on it or dragging it, and
+/// so not on another widget drawn over it.
+fn held(response: &egui::Response) -> bool {
+    response.is_pointer_button_down_on() || response.dragged()
 }
 
 /// Share of the unit range one arrow key moves a fader that is not whole-numbered.
@@ -541,7 +571,8 @@ fn track(
     response
 }
 
-fn knob(ui: &mut egui::Ui, label: &str, kind: &Kind, value: &mut f64) {
+/// A knob for `value`; whether the pointer holds it.
+fn knob(ui: &mut egui::Ui, label: &str, kind: &Kind, value: &mut f64) -> bool {
     let Kind::Value {
         min: Some(min),
         max: Some(max),
@@ -595,7 +626,9 @@ fn knob(ui: &mut egui::Ui, label: &str, kind: &Kind, value: &mut f64) {
             response.hovered() || response.dragged(),
         );
         ui.weak(readout(*value, *integer, unit));
-    });
+        held(&response)
+    })
+    .inner
 }
 
 fn keyboard(
@@ -687,6 +720,17 @@ mod tests {
     use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
 
     use super::*;
+
+    /// The gestures `control` drew this frame.
+    fn draw(
+        ui: &mut egui::Ui,
+        control: &Control,
+        setting: &mut Setting,
+        upright: bool,
+        low_key: &mut u8,
+    ) -> Vec<Gesture> {
+        draw_held(ui, control, setting, upright, low_key).0
+    }
 
     /// One control drawn at the top-left of a headless context, fed pointer events a frame at a
     /// time.

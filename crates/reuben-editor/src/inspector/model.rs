@@ -237,21 +237,24 @@ fn field(node: &StructureNode, port: &PortInfo) -> Field {
 /// `inputs`: each value input it holds a literal for, or its default, and slot 0's that the node
 /// wires as fed. Audio and streams are the chain's, never a knob.
 pub fn slot_fields(node: &StructureNode, index: usize, inputs: &[PortInfo]) -> Vec<Field> {
-    let slot = node.slots.get(index);
     (inputs.iter())
         .filter(|port| !port.constant && (port.min.is_some() || !port.variants.is_empty()))
-        .map(|port| {
-            // Slot 0's inputs are the channel's face, which the node's own inputs can wire; a
-            // wire to a name the strip holds is the strip's.
-            let wired = (index == 0 && !on_strip(node, &port.name))
-                .then(|| node.inputs.iter().find(|i| i.name == port.name))
-                .flatten();
-            let held =
-                (slot.into_iter().flat_map(|s| s.inputs.iter())).find(|i| i.name == port.name);
-            let held = wired.or(held).map(|i| i.value.clone());
-            port_field(node, port, Reach::Slot(index), held)
-        })
+        .map(|port| slot_field(node, index, port))
         .collect()
+}
+
+/// The interface input `port` of the processor slot `index` of the `channel` node `node` plays:
+/// the literal the slot holds for it, or its default, or the node's wire to it on slot 0.
+pub fn slot_field(node: &StructureNode, index: usize, port: &PortInfo) -> Field {
+    // Slot 0's inputs are the channel's face, which the node's own inputs can wire; a wire to a
+    // name the strip holds is the strip's.
+    let wired = (index == 0 && !on_strip(node, &port.name))
+        .then(|| node.inputs.iter().find(|i| i.name == port.name))
+        .flatten();
+    let slot = node.slots.get(index);
+    let held = (slot.into_iter().flat_map(|s| s.inputs.iter())).find(|i| i.name == port.name);
+    let held = wired.or(held).map(|i| i.value.clone());
+    port_field(node, port, Reach::Slot(index), held)
 }
 
 fn port_field(
@@ -492,6 +495,11 @@ impl Holds {
             }
             steps
         } else if mine {
+            // Let go of on a frame that also set it, as a double-click's reset does: the value set
+            // is the one let go at.
+            if let Some(held) = self.held.as_mut().filter(|_| changed) {
+                held.value = value;
+            }
             self.release().into_iter().collect()
         } else if changed && value != document {
             vec![Step::Commit {
@@ -1021,6 +1029,21 @@ mod tests {
             frame_on(&mut holds, &target, (900.0, "h1"), 900.0, false, false),
             [commit(target, 900.0, Some(HASH))]
         );
+    }
+
+    #[test]
+    fn a_value_set_on_the_frame_it_is_let_go_of_is_the_one_written() {
+        let mut holds = Holds::default();
+        let target = cutoff();
+        // A double-click: pressed, then let go of on the frame its reset lands.
+        frame(&mut holds, &target, DOCUMENT, true, false);
+        assert_eq!(
+            frame(&mut holds, &target, 500.0, false, true),
+            [commit(target.clone(), 500.0, Some(HASH))]
+        );
+        // Let go of back at what the document holds, it writes nothing.
+        frame(&mut holds, &target, DOCUMENT, true, false);
+        assert_eq!(frame(&mut holds, &target, DOCUMENT, false, true), []);
     }
 
     #[test]

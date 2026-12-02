@@ -436,9 +436,15 @@ fn open_surfaces(state: &ChannelState) -> Result<Option<OpenSurfaces>, Poisoned>
 pub const ONLY_THE_OPEN_SURFACES: &str =
     "only the open instrument's surface docs can be read or edited";
 
-/// Why `tool` may not run against `named`, when it reaches a surface doc that is not the open
-/// instrument's: a surface verb naming another instrument, or a restore of a surface doc the open
-/// instrument does not have, such as an undo step left from an instrument open before this one.
+/// What the refusal of `describe_instrument_surface` naming an instrument the open one does not
+/// play says.
+const OUTSIDE_THE_OPEN_TREE: &str =
+    "only the surface docs of the open instrument and of the instruments it plays can be read";
+
+/// Why `tool` may not run against `named`, when it reaches a surface doc it may not: a surface
+/// read naming an instrument outside the open instrument's tree, a surface edit naming any but the
+/// open instrument, or a restore of a surface doc the open instrument does not have, such as an
+/// undo step left from an instrument open before this one.
 fn another_instruments_surface(
     state: &ChannelState,
     tool: &str,
@@ -446,9 +452,12 @@ fn another_instruments_surface(
     open: Option<&OpenSurfaces>,
 ) -> Option<String> {
     let (_, target) = named.first()?;
+    if tool == "describe_instrument_surface" {
+        let played = open.is_some_and(|open| open.top == *target || state.tree().contains(target));
+        return (!played).then(|| OUTSIDE_THE_OPEN_TREE.to_string());
+    }
     let refused = match tool {
-        "describe_instrument_surface"
-        | "set_instrument_surface_control"
+        "set_instrument_surface_control"
         | "remove_instrument_surface_control"
         | "place_instrument_surface_control"
         | "set_instrument_surface_cols"
@@ -2575,7 +2584,7 @@ mod tests {
         let read = json!({"source": "other.json", "surface": "midi"});
         assert_eq!(
             refusal(&s.state, "describe_instrument_surface", read),
-            wanted
+            OUTSIDE_THE_OPEN_TREE
         );
         assert_eq!(
             refusal(
@@ -2588,6 +2597,34 @@ mod tests {
         assert_eq!(s.files.get("surfaces/other.midi.json"), None);
         assert_eq!(events.try_recv(), Err(TryRecvError::Empty));
         assert!(written.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_surface_doc_of_an_instrument_the_open_one_plays_is_read_but_not_edited() {
+        let s = serving();
+        let doc = r#"{"surface_version":1,"instrument":"v","controls":[]}"#;
+        s.files.write_text("surfaces/v.json", doc).unwrap();
+        let read = json!({"source": "v.json", "surface": "screen"});
+        let (described, _) = call(&s, "describe_instrument_surface", read);
+        assert_eq!(described["exists"], true, "{described}");
+        assert_eq!(described["instrument"], "v", "{described}");
+        let set = json!({"source": "v.json", "surface": "screen",
+                         "control": {"bind": "cutoff"}});
+        assert_eq!(
+            refusal(&s.state, "set_instrument_surface_control", set),
+            ONLY_THE_OPEN_SURFACES
+        );
+        assert_eq!(s.files.get("surfaces/v.json").as_deref(), Some(doc));
+    }
+
+    #[test]
+    fn a_surface_doc_outside_the_open_instruments_tree_is_not_read() {
+        let s = serving();
+        let read = json!({"source": "other.json", "surface": "screen"});
+        assert_eq!(
+            refusal(&s.state, "describe_instrument_surface", read),
+            OUTSIDE_THE_OPEN_TREE
+        );
     }
 
     #[test]
