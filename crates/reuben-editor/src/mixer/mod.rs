@@ -55,6 +55,8 @@ pub struct MixerView {
     wiring: (String, String),
     /// Why the last change asked of the view did not land, until another does.
     notice: Option<String>,
+    /// PROTOTYPE: the slots whose window is open, by (channel, index).
+    pub(crate) slot_windows: std::collections::BTreeSet<(String, usize)>,
 }
 
 impl MixerView {

@@ -3871,6 +3871,36 @@ fn slotted(top: &Path) -> PathBuf {
     patch
 }
 
+/// PROTOTYPE: kittest embeds the native slot window, so its controls are reachable.
+#[test]
+fn proto_slot_window_shows_its_controls_and_sets_the_slot() {
+    let scratch = Scratch::new("ui_proto_slot_window");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted(&top);
+    let mut harness = harness(editor(&top, &config));
+    assert!(
+        harness.query_by_label("/c0 s0 amount").is_none(),
+        "no fader on the strip"
+    );
+
+    harness.get_by_label("UI").click();
+    harness.run_steps(4);
+    let fader = harness.get_by_label("/c0 s0 amount").rect();
+    harness.drag_at(fader.center());
+    harness.run_steps(1);
+    harness.hover_at(fader.right_center() - egui::vec2(2.0, 0.0));
+    harness.run_steps(1);
+    harness.drop_at(fader.right_center() - egui::vec2(2.0, 0.0));
+    harness.run_steps(6);
+    let text = std::fs::read_to_string(&top).expect("read the mixer");
+    assert!(
+        text.contains("\"amount\""),
+        "the slot's value is written: {text}"
+    );
+    harness.state_mut().engine.shutdown();
+}
+
 #[test]
 fn graph_toggle_on_mixer_is_read_only() {
     let scratch = Scratch::new("ui_mixer_graph");

@@ -90,8 +90,65 @@ pub fn show(
             }
         });
     });
+    slot_windows(ui.ctx(), mixer, &read, top, session, &mut asks);
     asks.extend(mixer.holds.end().map(Ask::Step));
     asks
+}
+
+/// PROTOTYPE: each open slot's controls in a native window of its own.
+fn slot_windows(
+    ctx: &egui::Context,
+    mixer: &mut MixerView,
+    read: &Read,
+    top: &InstrumentStructure,
+    session: &Session,
+    asks: &mut Vec<Ask>,
+) {
+    let open: Vec<(String, usize)> = mixer.slot_windows.iter().cloned().collect();
+    for (address, index) in open {
+        let node = read
+            .channels
+            .iter()
+            .any(|c| c.address == address)
+            .then(|| top.nodes.iter().find(|n| n.address == address))
+            .flatten();
+        let Some(held) = node.and_then(|n| n.slots.get(index).map(|h| (n, h))) else {
+            mixer.slot_windows.remove(&(address, index));
+            continue;
+        };
+        let (node, held) = held;
+        let inputs = session
+            .viewed()
+            .slot_inputs(session.tree(), &address, index);
+        let fields = slot_fields(node, index, &inputs);
+        let title = format!("{address} · s{index} · {}", held.patch);
+        let id = egui::ViewportId::from_hash_of(("mixer slot window", &address, index));
+        let builder = egui::ViewportBuilder::default()
+            .with_title(&title)
+            .with_inner_size([320.0, 60.0 + 28.0 * fields.len() as f32]);
+        let closed = ctx.show_viewport_immediate(id, builder, |ui, _class| {
+            ui.heading(&title);
+            ui.weak("Saved with the mixer: each knob sets the slot's stored value.");
+            ui.separator();
+            if fields.is_empty() {
+                ui.weak("This processor has no inputs to set.");
+            }
+            egui::Grid::new(("slot window grid", &address, index))
+                .num_columns(2)
+                .show(ui, |ui| {
+                    for field in &fields {
+                        ui.label(&field.target.name);
+                        let label = format!("{address} s{index} {}", field.target.name);
+                        number(ui, &mut mixer.holds, field, &top.hash, &label, false, asks);
+                        ui.end_row();
+                    }
+                });
+            ui.input(|i| i.viewport().close_requested())
+        });
+        if closed {
+            mixer.slot_windows.remove(&(address, index));
+        }
+    }
 }
 
 /// Every reason the instrument does not read as a mixer, and the way out of the mixer shape.
@@ -434,6 +491,16 @@ fn slots(
                     patch: picked,
                 }));
             }
+            // PROTOTYPE: the slot's controls open in their own window.
+            let key = (address.clone(), index);
+            let showing = mixer.slot_windows.contains(&key);
+            if ui.selectable_label(showing, "UI").clicked() {
+                if showing {
+                    mixer.slot_windows.remove(&key);
+                } else {
+                    mixer.slot_windows.insert(key);
+                }
+            }
             let open = ui.small_button("open");
             name(ui, &open, &format!("Open {address} slot {index}"));
             if open.clicked() {
@@ -452,19 +519,6 @@ fn slots(
                     to: index,
                 }));
             }
-        }
-        let inputs = session.viewed().slot_inputs(session.tree(), address, index);
-        for field in slot_fields(node, index, &inputs) {
-            let label = format!("{address} s{index} {}", field.target.name);
-            number(
-                ui,
-                &mut mixer.holds,
-                &field,
-                &at.top.hash,
-                &label,
-                false,
-                asks,
-            );
         }
     }
     let index = node.slots.len();
