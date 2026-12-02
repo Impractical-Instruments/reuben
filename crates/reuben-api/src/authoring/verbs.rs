@@ -582,7 +582,7 @@ pub fn move_instrument_channel_slot(
 }
 
 /// How `step` changes a channel's slot list, when it does.
-fn slot_change(step: &BatchStep) -> Option<SlotChange> {
+pub(crate) fn slot_change(step: &BatchStep) -> Option<SlotChange> {
     Some(match step {
         BatchStep::SetInstrumentChannelSlot(a) => match a.mode {
             SlotMode::Insert => SlotChange::Insert {

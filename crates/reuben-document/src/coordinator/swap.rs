@@ -22,9 +22,10 @@ use reuben_core::plan::{Plan, PreparedRoutes};
 use reuben_core::probe::ProbeSlots;
 use reuben_core::registry::Registry;
 use reuben_core::Engine;
+use std::borrow::Cow;
 use std::sync::Arc;
 
-use super::manifest::{build_manifest, Manifest};
+use super::manifest::{build_manifest, Manifest, Relocate};
 use reuben_core::coordinator::mailbox::{swap_pair, CoordinatorMailbox, ReclaimError};
 
 /// How many displaced values the render thread can retire between two drains before it has to drop
@@ -399,17 +400,33 @@ impl Coordinator {
     /// This is an edit's commit: a surviving node keeps each live value its input's document value
     /// did not change. Opening an instrument commits with [`commit_open`](Self::commit_open).
     pub fn commit_swap(&mut self, prepared: PreparedSwap) -> SwapReport {
-        self.commit(prepared, true)
+        self.commit(prepared, true, &|address| Some(Cow::Borrowed(address)))
+    }
+
+    /// [`commit_swap`](Self::commit_swap) for an edit that moved what plays at some addresses:
+    /// each node, and each live value, keeps its state where `relocate` says the edit put it, as
+    /// [`Manifest::diff_relocated`] pairs them.
+    pub fn commit_swap_relocated(
+        &mut self,
+        prepared: PreparedSwap,
+        relocate: Relocate<'_>,
+    ) -> SwapReport {
+        self.commit(prepared, true, relocate)
     }
 
     /// [`commit_swap`](Self::commit_swap) for opening an instrument — any instrument, the one
     /// playing included: every input starts from the document, and no live value carries.
     /// Survivors still keep their operator state.
     pub fn commit_open(&mut self, prepared: PreparedSwap) -> SwapReport {
-        self.commit(prepared, false)
+        self.commit(prepared, false, &|address| Some(Cow::Borrowed(address)))
     }
 
-    fn commit(&mut self, prepared: PreparedSwap, keep_live_values: bool) -> SwapReport {
+    fn commit(
+        &mut self,
+        prepared: PreparedSwap,
+        keep_live_values: bool,
+        relocate: Relocate<'_>,
+    ) -> SwapReport {
         // A PreparedSwap is an Engine already instantiated against ONE AudioConfig, and the config
         // is not recoverable from the document — so committing one into a Coordinator that runs a
         // different rate or block size installs a Plan rendering at the wrong speed (pitch and
@@ -461,7 +478,7 @@ impl Coordinator {
         // Precompute the migration table + diff (the edit always wins). This is the commit's work,
         // not the build's: the table pairs Plan indices against the Engine this swap displaces, so
         // a prepared swap held across another install still transplants against what it retires.
-        let (mut migration, diff) = self.manifest.diff(&manifest);
+        let (mut migration, diff) = self.manifest.diff_relocated(&manifest, relocate);
         if !keep_live_values {
             migration = migration.without_live_values();
         }

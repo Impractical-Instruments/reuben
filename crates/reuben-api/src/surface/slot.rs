@@ -6,6 +6,7 @@
 //! A slot's address follows its position in the channel, so an edit that moves, removes or
 //! replaces a slot moves the binds on it too: [`rebind`] says how.
 
+use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -158,6 +159,51 @@ impl SlotChange {
     }
 }
 
+/// Where slot `index` of the channel at `channel` is after `changes`, applied in order, `None` when
+/// it is gone, and whether its processor was replaced on the way.
+fn slot_after(changes: &[SlotChange], channel: &str, index: usize) -> (Option<usize>, bool) {
+    let (mut now, mut replaced) = (Some(index), false);
+    for change in changes {
+        let Some(at) = now else { break };
+        let (next, swapped) = change.after(channel, at);
+        now = next;
+        replaced |= swapped;
+    }
+    (now, replaced)
+}
+
+/// Where the engine address `address` is after `changes`: one under a channel slot,
+/// `<channel>/s<i>` or below it, follows its slot, and is `None` when its slot is gone; every
+/// other address stays where it is. A replaced slot's processor keeps its addresses.
+pub fn relocate<'a>(changes: &[SlotChange], address: &'a str) -> Option<Cow<'a, str>> {
+    for change in changes {
+        let (SlotChange::Insert { channel, .. }
+        | SlotChange::Replace { channel, .. }
+        | SlotChange::Remove { channel, .. }
+        | SlotChange::Move { channel, .. }
+        | SlotChange::RemoveChannel { channel }) = change;
+        let Some(slot) =
+            (address.strip_prefix(channel.as_str())).and_then(|a| a.strip_prefix("/s"))
+        else {
+            continue;
+        };
+        let (index, rest) = slot.split_at(slot.find('/').unwrap_or(slot.len()));
+        let Some(parsed) = index
+            .parse::<usize>()
+            .ok()
+            .filter(|i| i.to_string() == index)
+        else {
+            continue;
+        };
+        return match slot_after(changes, channel, parsed).0 {
+            None => None,
+            Some(now) if now == parsed => Some(Cow::Borrowed(address)),
+            Some(now) => Some(Cow::Owned(format!("{channel}/s{now}{rest}"))),
+        };
+    }
+    Some(Cow::Borrowed(address))
+}
+
 /// `doc`, a surface doc of kind `surface`, with every slot bind moved by `changes`, applied in
 /// order, and a note for each control rebound or dropped; `None` when no control changes.
 ///
@@ -183,13 +229,7 @@ pub fn rebind(
             rebound.controls.push(control.clone());
             continue;
         };
-        let (mut now, mut replaced) = (Some(index), false);
-        for change in changes {
-            let Some(at) = now else { break };
-            let (next, swapped) = change.after(channel, at);
-            now = next;
-            replaced |= swapped;
-        }
+        let (now, replaced) = slot_after(changes, channel, index);
         let bind = &control.bind;
         let Some(now) = now else {
             notes.push(format!("removed {noun} `{bind}`: its slot is gone"));
@@ -383,6 +423,45 @@ mod tests {
             to: 1,
         };
         assert_eq!(rebind(&before, SCREEN, &[unmoved], None), None);
+    }
+
+    #[test]
+    fn an_address_under_a_slot_follows_it_and_every_other_stays() {
+        let changes = [
+            SlotChange::Remove {
+                channel: vox(),
+                index: 0,
+            },
+            SlotChange::Move {
+                channel: vox(),
+                from: 0,
+                to: 1,
+            },
+        ];
+        for (address, want) in [
+            ("/vox/s0/osc", None),
+            ("/vox/s1/osc", Some("/vox/s1/osc")),
+            ("/vox/s1", Some("/vox/s1")),
+            ("/vox/s2/tone/in", Some("/vox/s0/tone/in")),
+            ("/vox/s12/x", Some("/vox/s11/x")),
+            ("/vox/strip", Some("/vox/strip")),
+            ("/vox/s01/x", Some("/vox/s01/x")),
+            ("/voxy/s0/x", Some("/voxy/s0/x")),
+            ("/gtr/s0/x", Some("/gtr/s0/x")),
+            ("/freq/in", Some("/freq/in")),
+        ] {
+            assert_eq!(relocate(&changes, address).as_deref(), want, "{address}");
+        }
+        let replaced = SlotChange::Replace {
+            channel: vox(),
+            index: 0,
+        };
+        assert_eq!(
+            relocate(&[replaced], "/vox/s0/x").as_deref(),
+            Some("/vox/s0/x")
+        );
+        let gone = SlotChange::RemoveChannel { channel: vox() };
+        assert_eq!(relocate(&[gone], "/vox/s3/x"), None);
     }
 
     #[test]

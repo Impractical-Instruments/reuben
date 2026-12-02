@@ -298,8 +298,9 @@ pub struct NativeHost {
     extra_dirs: Mutex<Vec<PathBuf>>,
     /// Where `send_midi` injects; `None` refuses it.
     midi: Option<SharedRouter>,
-    /// Counts the MIDI map writes made through the channel.
-    midi_map_generation: Arc<AtomicU64>,
+    /// Counts the installs and the MIDI map writes made through the channel: what moves the MIDI
+    /// routes.
+    route_generation: Arc<AtomicU64>,
 }
 
 /// What decides whether a client's open is held for the host's user rather than installed
@@ -366,14 +367,16 @@ impl NativeHost {
             builtin_root: None,
             extra_dirs: Mutex::new(Vec::new()),
             midi: None,
-            midi_map_generation: Arc::new(AtomicU64::new(0)),
+            route_generation: Arc::new(AtomicU64::new(0)),
         }
     }
 
-    /// What moves each time the open instrument's MIDI map is written through the channel: the
-    /// route watch rebuilds on it, so routing follows such a write without watching the file.
-    pub(crate) fn midi_map_generation(&self) -> Arc<AtomicU64> {
-        Arc::clone(&self.midi_map_generation)
+    /// What moves at every install and each time the open instrument's MIDI map is written through
+    /// the channel: the route watch rebuilds on it, so routing follows such a write without
+    /// watching the file, and follows an install that left the open document's content hash where
+    /// it was because only a document it reaches changed.
+    pub(crate) fn route_generation(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.route_generation)
     }
 
     /// Route `send_midi` through `router`, the one `play`'s MIDI devices share.
@@ -577,7 +580,7 @@ impl EngineHost for NativeHost {
         if surface == SurfaceKind::Midi {
             // Bumped after the write committed, so a watch that sees the new count reads the new
             // map.
-            self.midi_map_generation.fetch_add(1, Ordering::SeqCst);
+            self.route_generation.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -724,6 +727,9 @@ impl EngineHost for NativeHost {
 
     fn install_probes(&self, slots: Arc<ProbeSlots>) {
         self.probes().install(slots, Instant::now());
+        // The one call every install makes, after the tree and source a route watch reads are
+        // already the new install's.
+        self.route_generation.fetch_add(1, Ordering::SeqCst);
     }
 
     fn publish_render_config(&self, logical: usize, input_channels: usize) -> Vec<Diag> {
@@ -1656,11 +1662,26 @@ mod tests {
         use std::sync::atomic::Ordering;
         let (tx, _rx) = ring_pair(Diagnostics::new());
         let host = NativeHost::new(Diagnostics::new(), tx);
-        let generation = host.midi_map_generation();
+        let generation = host.route_generation();
         host.surface_written(SurfaceKind::Screen);
         assert_eq!(generation.load(Ordering::SeqCst), 0);
         host.surface_written(SurfaceKind::Midi);
         host.surface_written(SurfaceKind::Midi);
+        assert_eq!(generation.load(Ordering::SeqCst), 2);
+    }
+
+    /// Every install moves the generation, the same probes or not: an install that changed only a
+    /// document the open one reaches leaves its content hash where it was.
+    #[test]
+    fn install_probes_bumps_the_route_watch_generation() {
+        use reuben_api::render::{AudioConfig, Graph};
+        use std::sync::atomic::Ordering;
+        let (tx, _rx) = ring_pair(Diagnostics::new());
+        let host = NativeHost::new(Diagnostics::new(), tx);
+        let generation = host.route_generation();
+        let slots = ProbeSlots::for_graph(&Graph::new(), &AudioConfig::new(48_000.0, 64));
+        host.install_probes(Arc::clone(&slots));
+        host.install_probes(slots);
         assert_eq!(generation.load(Ordering::SeqCst), 2);
     }
 

@@ -23,8 +23,9 @@ use reuben_api::surface::{SurfaceDoc, SurfaceKind};
 const POLL: Duration = Duration::from_millis(250);
 
 /// What a rebuild is a function of: the instrument that plays, by source and content hash, the
-/// MIDI map file, by path and modification stamp, and the count of map writes made through the
-/// engine channel.
+/// MIDI map file, by path and modification stamp, and the count of installs and of map writes made
+/// through the engine channel. The content hash is the open document's alone, so an install that
+/// changed only a document it reaches (a slot instrument's input range) moves only the count.
 #[derive(Debug, Clone, PartialEq)]
 struct Inputs {
     source: Option<String>,
@@ -33,7 +34,7 @@ struct Inputs {
     generation: u64,
 }
 
-/// A thread that rebuilds the router's table at start, after every swap, after every map write
+/// A thread that rebuilds the router's table at start, after every install and every map write
 /// made through the engine channel (`generation` moves), and (with `follow_files`) after every
 /// change to the MIDI map file. It polls rather than subscribing, so it stops promptly without a
 /// subscription to wake. Dropping it stops and joins the thread.

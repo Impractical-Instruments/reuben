@@ -9,7 +9,8 @@ pub const SEND_LIVE_CONTROLS: &str =
      These values live in render state only, never in the instrument document. A value sent to \
      an interface input (/<name>/in) lasts through edits, clamped into a new range, until an \
      edit changes its type or default or renames or removes it; one sent to a node input \
-     nothing feeds lasts while the node survives and its document value is unchanged. Opening an \
+     nothing feeds lasts while the node survives and its document value is unchanged; one sent \
+     to a mixer channel slot's input moves with its slot. Opening an \
      instrument, even the one playing, replaces them all. Fold any you want to keep into the \
      instrument document with an edit. The whole batch is refused, naming the first message at \
      fault and its address, and nothing in it is applied, when a message's address reaches no \

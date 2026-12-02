@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::history::restore_instrument_through;
 use super::*;
 use crate::resources::{ScopedTo, Undecoded};
-use crate::surface::SurfaceKind;
+use crate::surface::{SlotChange, SurfaceKind};
 
 /// What the caller must do with a verb's result beyond relaying it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +66,35 @@ pub enum Named {
     /// A resource or nested reference written into `document`, spelled relative to it
     /// (`canonical(name, Some(canonical(document, None)))`).
     Reference { document: String, name: String },
+}
+
+/// How the edit verb `tool` changes a mixer's channel slots given `args`, in order: the moves the
+/// slot verbs make the binds on those slots follow. Empty for a verb that changes no slot, and
+/// for arguments that verb would refuse.
+pub(crate) fn slot_changes(tool: &str, args: &Value) -> Vec<SlotChange> {
+    fn parsed<A: DeserializeOwned>(args: &Value) -> Option<A> {
+        A::deserialize(args).ok()
+    }
+    let step = match tool {
+        "set_instrument_channel_slot" => parsed(args).map(BatchStep::SetInstrumentChannelSlot),
+        "remove_instrument_channel_slot" => {
+            parsed(args).map(BatchStep::RemoveInstrumentChannelSlot)
+        }
+        "move_instrument_channel_slot" => parsed(args).map(BatchStep::MoveInstrumentChannelSlot),
+        "edit_instrument_batch" => {
+            let batch = parsed::<EditInstrumentBatch>(args);
+            let steps = batch.iter().flat_map(|batch| &batch.steps);
+            return steps.filter_map(slot_change).collect();
+        }
+        "remove_mixer_channel" => {
+            let removed = parsed::<RemoveMixerChannel>(args);
+            return (removed.into_iter())
+                .map(|a| SlotChange::RemoveChannel { channel: a.channel })
+                .collect();
+        }
+        _ => None,
+    };
+    step.as_ref().and_then(slot_change).into_iter().collect()
 }
 
 /// The files the non-engine roster verb `tool` would touch given `args`, or `None` when `tool` is

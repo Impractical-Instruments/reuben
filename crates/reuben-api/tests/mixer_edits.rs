@@ -10,7 +10,7 @@ use reuben_api::engine::{
     dispatch, ChannelState, DiagnosticsReport, EngineHost, Event, IngressClosed, PreparedMessage,
     Request, Response, SILENCE,
 };
-use reuben_api::render::{AudioConfig, RenderSlot};
+use reuben_api::render::{Arg, AudioConfig, RenderSlot};
 use reuben_api::staged::Staged;
 use reuben_api::surface::SurfaceKind;
 use reuben_api::FsResolver;
@@ -1189,6 +1189,198 @@ fn a_midi_map_that_cannot_be_rewritten_is_reported_and_the_slot_edit_stands() {
     assert_eq!(
         std::fs::read_to_string(dir.0.join("surfaces").join("mix.midi.json")).unwrap(),
         "{ not a doc"
+    );
+}
+
+/// The pitch main plays, in Hz, from its upward zero crossings over a third of a second.
+fn heard(s: &mut Served) -> f32 {
+    const BLOCKS: usize = 128;
+    let width = s.slot.channels().max(1);
+    let played = s.capture(BLOCKS);
+    let left: Vec<AudioSample> = played.iter().step_by(width).copied().collect();
+    let rising = (left.windows(2))
+        .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+        .count();
+    rising as f32 * 48e3 / (BLOCKS * BLOCK) as f32
+}
+
+fn assert_heard(s: &mut Served, hz: f32, why: &str) {
+    let heard = heard(s);
+    assert!(
+        (heard - hz).abs() < 15.0,
+        "{why}: heard {heard} Hz, not {hz}"
+    );
+}
+
+/// Send `hz` live to the `freq` of slot `index` of `/c1`, as a live send lands.
+fn send_freq(s: &mut Served, index: usize, hz: f32) {
+    let address = format!("/c1/s{index}/freq/in");
+    s.slot.queue_osc(&address, &[Arg::F32(hz)]);
+    s.render();
+}
+
+/// A mixer at `dir` with one channel `/c1` playing `tone` in three slots, `A`, `B` and `C`, whose
+/// `freq` is sent 330, 440 and 550 Hz live. A slot plays no audio in, so main plays the last slot.
+fn three_live_slots(dir: &Dir) -> Served {
+    let mut s = Served::mixer(dir);
+    tones(&mut s, dir, 1);
+    for index in 1..=2 {
+        s.edit(
+            dir,
+            "set_instrument_channel_slot",
+            json!({"channel": "/c1", "index": index, "patch": "tone", "mode": "insert"}),
+        );
+    }
+    for (index, hz) in [330.0, 440.0, 550.0].into_iter().enumerate() {
+        send_freq(&mut s, index, hz);
+    }
+    assert_heard(&mut s, 550.0, "C plays last");
+    s
+}
+
+#[test]
+fn moving_a_slot_carries_the_live_values_of_every_slot_it_shifts() {
+    let dir = Dir::new("live_move");
+    let mut s = three_live_slots(&dir);
+    s.edit(
+        &dir,
+        "move_instrument_channel_slot",
+        json!({"channel": "/c1", "from": 0, "to": 2}),
+    );
+    assert_heard(&mut s, 330.0, "A moved last, with its live value");
+    s.edit(
+        &dir,
+        "move_instrument_channel_slot",
+        json!({"channel": "/c1", "from": 1, "to": 2}),
+    );
+    assert_heard(
+        &mut s,
+        550.0,
+        "C shifted down, then moved last, with its live value",
+    );
+}
+
+#[test]
+fn removing_a_slot_carries_the_live_values_of_the_later_ones_down() {
+    let dir = Dir::new("live_remove");
+    let mut s = three_live_slots(&dir);
+    s.edit(
+        &dir,
+        "remove_instrument_channel_slot",
+        json!({"channel": "/c1", "index": 0}),
+    );
+    assert_heard(&mut s, 550.0, "C shifted down, with its live value");
+    s.edit(
+        &dir,
+        "remove_instrument_channel_slot",
+        json!({"channel": "/c1", "index": 1}),
+    );
+    assert_heard(&mut s, 440.0, "B shifted down, with its live value");
+}
+
+#[test]
+fn inserting_a_slot_carries_the_live_values_of_the_later_ones_up() {
+    let dir = Dir::new("live_insert");
+    let mut s = three_live_slots(&dir);
+    s.edit(
+        &dir,
+        "set_instrument_channel_slot",
+        json!({"channel": "/c1", "index": 0, "patch": "tone", "mode": "insert"}),
+    );
+    assert_heard(&mut s, 550.0, "C shifted up, with its live value");
+}
+
+#[test]
+fn replacing_a_slot_keeps_its_live_value_only_where_the_new_processor_takes_it() {
+    let dir = Dir::new("live_replace");
+    let mut s = three_live_slots(&dir);
+    let pitch = TONE
+        .replace(r#""freq":{"type""#, r#""pitch":{"type""#)
+        .replace(r#"{"from":"/freq"}"#, r#"{"from":"/pitch"}"#);
+    std::fs::write(dir.0.join("pitch.json"), pitch).unwrap();
+    std::fs::write(dir.0.join("tone2.json"), TONE).unwrap();
+    for (id, file) in [("pitch", "pitch.json"), ("tone2", "tone2.json")] {
+        s.edit(
+            &dir,
+            "add_instrument_resource",
+            json!({"id": id, "resource_source": file}),
+        );
+    }
+    s.edit(
+        &dir,
+        "set_instrument_channel_slot",
+        json!({"channel": "/c1", "index": 1, "patch": "pitch", "mode": "replace"}),
+    );
+    assert_heard(
+        &mut s,
+        550.0,
+        "C, past the replaced slot, keeps its live value",
+    );
+    s.edit(
+        &dir,
+        "set_instrument_channel_slot",
+        json!({"channel": "/c1", "index": 2, "patch": "tone2", "mode": "replace"}),
+    );
+    assert_heard(
+        &mut s,
+        550.0,
+        "a processor that takes `freq` keeps C's live value",
+    );
+    s.edit(
+        &dir,
+        "set_instrument_channel_slot",
+        json!({"channel": "/c1", "index": 2, "patch": "pitch", "mode": "replace"}),
+    );
+    assert_heard(&mut s, 220.0, "one with no `freq` plays its own default");
+}
+
+#[test]
+fn a_batch_drops_a_removed_slots_live_values_and_carries_the_rest() {
+    let dir = Dir::new("live_batch");
+    let mut s = three_live_slots(&dir);
+    s.edit(
+        &dir,
+        "edit_instrument_batch",
+        json!({"steps": [
+            {"verb": "remove_instrument_channel_slot", "channel": "/c1", "index": 0},
+            {"verb": "set_instrument_channel_slot", "channel": "/c1", "index": 2,
+             "patch": "tone", "mode": "insert"}]}),
+    );
+    assert_heard(
+        &mut s,
+        220.0,
+        "the new slot where C was plays its default, not C's value",
+    );
+    s.edit(
+        &dir,
+        "remove_instrument_channel_slot",
+        json!({"channel": "/c1", "index": 2}),
+    );
+    assert_heard(
+        &mut s,
+        550.0,
+        "C shifted down in the batch, with its live value",
+    );
+}
+
+#[test]
+fn removing_a_channel_drops_its_slots_live_values() {
+    let dir = Dir::new("live_channel");
+    let mut s = Served::mixer(&dir);
+    tones(&mut s, &dir, 1);
+    send_freq(&mut s, 0, 330.0);
+    assert_heard(&mut s, 330.0, "the live value plays");
+    s.edit(&dir, "remove_mixer_channel", json!({"channel": "/c1"}));
+    s.edit(&dir, "add_mixer_channel", json!({"address": "/c1"}));
+    s.edit(
+        &dir,
+        "set_instrument_channel_slot",
+        json!({"channel": "/c1", "index": 0, "patch": "tone", "mode": "insert"}),
+    );
+    assert_heard(
+        &mut s,
+        220.0,
+        "a slot at the same address plays its own default",
     );
 }
 
