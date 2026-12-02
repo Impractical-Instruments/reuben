@@ -4,7 +4,8 @@
 //! What it shows is the server's `describe_mixer`, its surface's `describe_instrument_mixer_surface`
 //! and the session's read of the instrument for the values the strips set; it reads no file. Every
 //! change it makes is one mixer verb or channel slot verb on the instrument, one write of its mixer
-//! surface, or a number dragged live and written once on release, as the inspector does it.
+//! surface, a slot's control added to its screen surface, or a number dragged live and written once
+//! on release, as the inspector does it.
 //!
 //! A strip shows each slot by the patch it plays; the slot's controls open in a window of their
 //! own, laid out as the playing panel would lay out the instrument the slot plays. They set the
@@ -19,10 +20,10 @@ use std::path::Path;
 use reuben_agent_tools::names;
 use reuben_api::authoring::is_no_mixer_surface;
 use reuben_api::authoring::{
-    AddMixerChannel, DescribeInstrumentMixerSurface, DescribeMixer, MixerNonconformance,
-    MixerRouteTo, MixerSurfaceView, MixerView as Read, RemoveMixerChannel, ResourceEntry,
-    SetInstrumentChannelSlotInput, SetMixerMainWidth, SetMixerRoute, UnwireMixerPorts,
-    WireMixerPorts,
+    AddMixerChannel, DescribeInstrumentMixerSurface, DescribeMixer, InstrumentStructure,
+    MixerNonconformance, MixerRouteTo, MixerSurfaceView, MixerView as Read, RemoveMixerChannel,
+    ResourceEntry, SetInstrumentChannelSlotInput, SetMixerMainWidth, SetMixerRoute,
+    UnwireMixerPorts, WireMixerPorts,
 };
 use reuben_api::engine::{
     call_tool, CallOutcome, Channel, Event, ListWhat, ONLY_THE_OPEN_SURFACES,
@@ -52,6 +53,9 @@ pub struct MixerView {
     unread: Option<String>,
     /// A change was heard that the model may not show yet.
     stale: bool,
+    /// A change was heard that a slot's instrument may offer other controls after: every slot
+    /// window's panel is read again with the next reload.
+    panels: bool,
     /// Showing the instrument's graph, read-only, in place of the strips.
     graph: bool,
     holds: Holds,
@@ -73,20 +77,42 @@ impl MixerView {
     /// The instrument the server names `top` as a mixer, when it has a mixer surface.
     pub fn load(top: &str, channel: &dyn Fn() -> Option<Channel>) -> Self {
         let mut view = MixerView::default();
-        view.read(top, channel);
+        view.windows.mixer(top);
+        if let Some(channel) = channel() {
+            view.read(top, &channel);
+        }
         view
     }
 
-    /// Read the mixer again, keeping what is typed and held.
-    pub fn reload(&mut self, top: &str, channel: &dyn Fn() -> Option<Channel>) {
-        self.read(top, channel);
-    }
-
-    fn read(&mut self, top: &str, channel: &dyn Fn() -> Option<Channel>) {
-        let source = top.to_string();
+    /// Read the mixer `session` has open again, keeping what is typed and held, and bring each
+    /// slot window up to it: following its slot, and pointed at what the slot's resource row names
+    /// now. Its panel is read again only when that moved or a change was heard since.
+    pub fn reload(&mut self, session: &Session, channel: &dyn Fn() -> Option<Channel>) {
         let Some(channel) = channel() else {
             return;
         };
+        let top = session.top();
+        self.windows.mixer(top);
+        self.read(top, &channel);
+        let document = session.tree().top();
+        if let (Some(Ok(read)), Ok(structure)) = (&self.model, &document.read) {
+            (self.windows).follow(&structure.hash, played(read, structure));
+        }
+        let source = |at: &str, index: usize| {
+            (document.reference(&format!("{at}/s{index}"))).map(|entry| entry.canonical.clone())
+        };
+        let hash = document
+            .read
+            .as_ref()
+            .ok()
+            .map(|structure| structure.hash.as_str());
+        let reread = std::mem::take(&mut self.panels);
+        let load = |source: &str| StoredPanel::load(&channel, source);
+        (self.windows).reload(hash, reread, source, load);
+    }
+
+    fn read(&mut self, top: &str, channel: &Channel) {
+        let source = top.to_string();
         let args = DescribeInstrumentMixerSurface {
             source: source.clone(),
         };
@@ -101,10 +127,8 @@ impl MixerView {
             Err(why) => Err(Unread::Answer(why.to_string())),
         };
         let library = || (channel.list(ListWhat::Instruments)).unwrap_or_default();
-        let read = || ask(&channel, names::DESCRIBE_MIXER, &DescribeMixer { source });
+        let read = || ask(channel, names::DESCRIBE_MIXER, &DescribeMixer { source });
         self.settle(top, surface, library, read);
-        // A slot's instrument may have changed with the edit heard.
-        (self.windows).reload(top, |source| StoredPanel::load(&channel, source));
     }
 
     /// Open the window of slot `index` of the channel at `channel` of the mixer `session` views,
@@ -139,6 +163,16 @@ impl MixerView {
     #[cfg(test)]
     pub(crate) fn slot_windows(&self) -> Vec<String> {
         self.windows.open.iter().map(|w| w.title()).collect()
+    }
+
+    /// The server's name for the instrument each slot window reads, in the order they were opened.
+    #[cfg(test)]
+    pub(crate) fn slot_sources(&self) -> Vec<&str> {
+        self.windows
+            .open
+            .iter()
+            .map(|w| w.source.as_str())
+            .collect()
     }
 
     /// The title of the slot window drawn above the others in `ctx`.
@@ -262,9 +296,10 @@ impl MixerView {
                 surface: SurfaceKind::Mixer,
                 ..
             }
-            | Event::Changed { .. }
-            | Event::Opened { .. }
             | Event::Moved { .. } => self.stale = true,
+            Event::Changed { .. } | Event::Opened { .. } => {
+                (self.stale, self.panels) = (true, true)
+            }
             _ => {}
         }
     }
@@ -312,6 +347,18 @@ fn conformance(read: Read) -> Result<Read, Vec<MixerNonconformance>> {
         true => Ok(read),
         false => Err(read.nonconformance),
     }
+}
+
+/// Each channel's slots, as the patch each plays, of the channels `read` shows that `top`, the
+/// mixer's document, has.
+pub(super) fn played(read: &Read, top: &InstrumentStructure) -> BTreeMap<String, Vec<String>> {
+    (read.channels.iter())
+        .filter_map(|c| top.nodes.iter().find(|n| n.address == c.address))
+        .map(|node| {
+            let patches = node.slots.iter().map(|slot| slot.patch.clone()).collect();
+            (node.address.clone(), patches)
+        })
+        .collect()
 }
 
 /// The instruments of `library` a slot of the mixer `top` can be given that its resources table,
@@ -469,6 +516,9 @@ pub enum Ask {
     },
     /// What a slot window's control asked of MIDI learn.
     Midi(crate::controls::MidiAsk),
+    /// Append a control bound to this slot input, `<channel>/s<i>/<input>`, to the mixer's screen
+    /// surface: the controls panel the mixer plays from.
+    AddControl(String),
     /// Copy the instrument to an ordinary one and open that.
     CopyToEditable,
     /// Read the mixer again.
@@ -561,6 +611,29 @@ mod tests {
             .unread
             .as_deref()
             .is_some_and(|w| w.contains("stalled")));
+    }
+
+    #[test]
+    fn only_a_change_of_what_plays_reads_the_slot_panels_again() {
+        use reuben_api::engine::ChangedBy;
+
+        let mut view = MixerView::default();
+        view.hear(&Event::SurfaceChanged {
+            surface: SurfaceKind::Mixer,
+            hash: "s".to_string(),
+        });
+        assert!(view.take_stale());
+        assert!(
+            !view.panels,
+            "a mixer surface write changes no slot's controls"
+        );
+        view.hear(&Event::Changed {
+            hash: "h".to_string(),
+            by: ChangedBy::Client,
+            reset: None,
+        });
+        assert!(view.take_stale());
+        assert!(view.panels);
     }
 
     #[test]

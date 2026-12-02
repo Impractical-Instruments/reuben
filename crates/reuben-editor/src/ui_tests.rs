@@ -4874,7 +4874,7 @@ fn an_edit_that_copies_a_builtin_mixer_shows_the_copy_at_once() {
 }
 
 #[test]
-fn the_mixer_follows_an_outside_surface_write_and_an_undo_that_leaves_its_order_stale() {
+fn the_mixer_follows_an_outside_surface_write_and_an_undo_of_its_order() {
     use reuben_agent_tools::names;
     use reuben_api::authoring::SetInstrumentMixerSurface;
     use reuben_api::engine::call_tool;
@@ -4910,8 +4910,7 @@ fn the_mixer_follows_an_outside_surface_write_and_an_undo_that_leaves_its_order_
         Some("Outside")
     );
 
-    // Adding a channel writes the instrument and the surface's order; undoing it restores the
-    // instrument alone, so the order names a channel that is gone.
+    // Adding a channel writes the instrument and the surface's order; undoing it restores both.
     harness.get_by_label("new channel address").focus();
     harness.run_steps(2);
     harness.get_by_label("new channel address").type_text("/c9");
@@ -4926,8 +4925,12 @@ fn the_mixer_follows_an_outside_surface_write_and_an_undo_that_leaves_its_order_
     harness.run_steps(2);
     assert!(harness.query_by_label("gain /c9").is_none());
     assert!(
-        (harness.query_by_label_contains("orders `/c9`, which is no channel")).is_some(),
-        "the stale order is a warning"
+        (harness.query_by_label_contains("orders `/c9`, which is no channel")).is_none(),
+        "the order is restored with the instrument"
+    );
+    assert_eq!(
+        harness.get_by_label("label /c0").value().as_deref(),
+        Some("Outside")
     );
     harness.state_mut().engine.shutdown();
 }
@@ -6375,6 +6378,141 @@ fn a_slot_window_follows_its_slot_when_it_moves() {
     harness.state_mut().engine.shutdown();
 }
 
+/// The `bind` of each control of the surface doc `lib/surfaces/<file>`, in doc order.
+fn binds_in(scratch: &Scratch, file: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(scratch.path(&format!("lib/surfaces/{file}")))
+        .expect("the surface doc");
+    let doc = reuben_api::surface::SurfaceDoc::parse(&text).expect("the surface doc parses");
+    doc.controls.iter().map(|c| c.bind.clone()).collect()
+}
+
+#[test]
+fn undoing_a_slot_move_puts_the_slot_binds_back_with_it() {
+    let scratch = Scratch::new("ui_mixer_slot_move_undo");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted_with(&top, &["alpha", "beta"]);
+    let surfaces = scratch.path("lib/surfaces");
+    std::fs::write(
+        surfaces.join("desk.json"),
+        r#"{"surface_version":1,"instrument":"desk","controls":[
+            {"bind":"/c0/s0/amount","label":"A"},{"bind":"/c0/s1/amount","label":"B"}]}"#,
+    )
+    .expect("write the screen doc");
+    std::fs::write(
+        surfaces.join("desk.midi.json"),
+        r#"{"surface_version":1,"instrument":"desk","controls":[
+            {"bind":"/c0/s0/amount","midi":{"kind":"cc","channel":1,"cc":1}}]}"#,
+    )
+    .expect("write the MIDI map");
+    let mut harness = harness(editor(&top, &config));
+
+    let alpha = harness.get_by_label("/c0 slot 0: alpha").rect().center();
+    let beta = harness.get_by_label("/c0 slot 1: beta").rect().center();
+    drag(&mut harness, beta, alpha);
+    assert_eq!(slots_of(&harness, "/c0"), ["beta", "alpha"]);
+    assert_eq!(
+        binds_in(&scratch, "desk.json"),
+        ["/c0/s1/amount", "/c0/s0/amount"]
+    );
+    assert_eq!(binds_in(&scratch, "desk.midi.json"), ["/c0/s1/amount"]);
+
+    undo(&mut harness, "Undo");
+    assert_eq!(slots_of(&harness, "/c0"), ["alpha", "beta"]);
+    assert_eq!(
+        binds_in(&scratch, "desk.json"),
+        ["/c0/s0/amount", "/c0/s1/amount"]
+    );
+    assert_eq!(binds_in(&scratch, "desk.midi.json"), ["/c0/s0/amount"]);
+
+    undo(&mut harness, "Redo");
+    assert_eq!(slots_of(&harness, "/c0"), ["beta", "alpha"]);
+    assert_eq!(binds_in(&scratch, "desk.midi.json"), ["/c0/s1/amount"]);
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_slot_move_whose_screen_doc_changed_since_is_not_undone() {
+    let scratch = Scratch::new("ui_mixer_slot_move_undo_conflict");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted_with(&top, &["alpha", "beta"]);
+    let screen = scratch.path("lib/surfaces/desk.json");
+    std::fs::write(
+        &screen,
+        r#"{"surface_version":1,"instrument":"desk","controls":[{"bind":"/c0/s0/amount"}]}"#,
+    )
+    .expect("write the screen doc");
+    let mut harness = harness(editor(&top, &config));
+    let alpha = harness.get_by_label("/c0 slot 0: alpha").rect().center();
+    let beta = harness.get_by_label("/c0 slot 1: beta").rect().center();
+    drag(&mut harness, beta, alpha);
+    let theirs = r#"{"surface_version":1,"instrument":"desk","controls":[{"bind":"master"}]}"#;
+    std::fs::write(&screen, theirs).expect("write over the screen doc");
+
+    undo(&mut harness, "Undo");
+    assert_eq!(
+        slots_of(&harness, "/c0"),
+        ["beta", "alpha"],
+        "nothing undone"
+    );
+    assert_eq!(binds_in(&scratch, "desk.json"), ["master"]);
+    let session = harness.state().session.as_ref().expect("a session");
+    let note = session.undo().note().expect("the undo says why");
+    assert!(
+        note.contains("desk.json was changed outside the editor"),
+        "{note}"
+    );
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_slot_move_whose_screen_doc_is_gone_or_broken_keeps_its_undo_step() {
+    for (case, broken) in [("gone", None), ("broken", Some("{ not a doc"))] {
+        let scratch = Scratch::new(&format!("ui_mixer_slot_move_undo_{case}"));
+        let config = TempConfig::new();
+        let top = mixer(&scratch, 1);
+        slotted_with(&top, &["alpha", "beta"]);
+        let screen = scratch.path("lib/surfaces/desk.json");
+        std::fs::write(
+            &screen,
+            r#"{"surface_version":1,"instrument":"desk","controls":[{"bind":"/c0/s0/amount"}]}"#,
+        )
+        .expect("write the screen doc");
+        let mut harness = harness(editor(&top, &config));
+        let alpha = harness.get_by_label("/c0 slot 0: alpha").rect().center();
+        let beta = harness.get_by_label("/c0 slot 1: beta").rect().center();
+        drag(&mut harness, beta, alpha);
+        let moved = std::fs::read_to_string(&screen).expect("the moved screen doc");
+        match broken {
+            None => std::fs::remove_file(&screen).expect("remove the screen doc"),
+            Some(text) => std::fs::write(&screen, text).expect("break the screen doc"),
+        }
+
+        undo(&mut harness, "Undo");
+        assert_eq!(slots_of(&harness, "/c0"), ["beta", "alpha"], "{case}");
+        let session = harness.state().session.as_ref().expect("a session");
+        let note = session.undo().note().expect("the undo says why");
+        assert!(
+            note.contains("desk.json was changed outside the editor"),
+            "{case}: {note}"
+        );
+        assert!(
+            session
+                .undo()
+                .next(crate::session::Direction::Undo)
+                .is_some(),
+            "{case}: the step stays"
+        );
+
+        std::fs::write(&screen, moved).expect("put the screen doc back");
+        undo(&mut harness, "Undo");
+        assert_eq!(slots_of(&harness, "/c0"), ["alpha", "beta"], "{case}");
+        assert_eq!(binds_in(&scratch, "desk.json"), ["/c0/s0/amount"], "{case}");
+        harness.state_mut().engine.shutdown();
+    }
+}
+
 #[test]
 fn a_slot_window_closes_when_its_slot_is_removed() {
     let scratch = Scratch::new("ui_mixer_slot_window_remove");
@@ -6390,5 +6528,77 @@ fn a_slot_window_closes_when_its_slot_is_removed() {
     assert_eq!(slots_of(&harness, "/c0"), ["beta"]);
     assert_eq!(harness.state().mixer.slot_windows(), ["/c0 · s0 · beta"]);
     assert!(harness.query_by_label("/c0 · s0 · alpha").is_none());
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_slot_window_reads_the_instrument_its_slots_resource_row_names_now() {
+    use reuben_agent_tools::names;
+    use reuben_api::authoring::SetInstrumentResource;
+    use reuben_api::engine::call_tool;
+
+    let scratch = Scratch::new("ui_mixer_slot_window_repoint");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    let patches = slotted(&top).parent().expect("a directory").to_path_buf();
+    std::fs::write(patches.join("gamma.json"), processor("gamma")).expect("write the patch");
+    let surfaces = patches.join("surfaces");
+    std::fs::create_dir_all(&surfaces).expect("create the surfaces directory");
+    let doc = json!({"surface_version": 1, "instrument": "gamma",
+                     "controls": [{"bind": "amount", "label": "Tone", "widget": "radial"}]});
+    std::fs::write(surfaces.join("gamma.json"), doc.to_string()).expect("write the doc");
+    let mut harness = harness(editor(&top, &config));
+    open_slot_window(&mut harness, 0);
+    assert!(harness.query_by_label("Amount").is_some());
+
+    // Another client points the slot's resource row at another file; the patch id is the same.
+    let channel = harness.state().engine.channel().expect("the engine runs");
+    let args = SetInstrumentResource {
+        source: top.display().to_string(),
+        id: "alpha".to_string(),
+        resource_source: "patches/gamma.json".to_string(),
+        expect: None,
+    };
+    let answer = call_tool(names::SET_INSTRUMENT_RESOURCE, &args, &channel).expect("ran");
+    assert_eq!(answer.output["written"], true, "{}", answer.output);
+    step_until(&mut harness, "read the new file's panel", |editor| {
+        (editor.mixer.slot_sources().iter())
+            .any(|source| Path::new(source).file_name() == Some("gamma.json".as_ref()))
+    });
+    harness.run_steps(2);
+    assert_eq!(harness.state().mixer.slot_windows(), ["/c0 · s0 · alpha"]);
+    assert!(harness.query_by_label("Tone").is_some(), "gamma's layout");
+    assert!(harness.query_by_label("Amount").is_none());
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_slot_windows_control_is_added_to_the_mixers_controls_once() {
+    let scratch = Scratch::new("ui_mixer_slot_window_add_control");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted(&top);
+    let mut harness = harness(editor(&top, &config));
+    open_slot_window(&mut harness, 0);
+    let added = |editor: &Editor| {
+        (editor.controls.binds().iter())
+            .filter(|bind| **bind == "/c0/s0/amount")
+            .count()
+    };
+    assert_eq!(added(harness.state()), 0);
+
+    right_click(&mut harness, "Amount");
+    harness.get_by_label("Add to mixer controls").click();
+    step_until(&mut harness, "write the control", |editor| {
+        added(editor) == 1
+    });
+
+    right_click(&mut harness, "Amount");
+    harness.get_by_label("Add to mixer controls").click();
+    harness.run_steps(4);
+    assert_eq!(added(harness.state()), 1, "not added twice");
+    assert!(harness
+        .query_by_label_contains("already has a control on the controls panel")
+        .is_some());
     harness.state_mut().engine.shutdown();
 }

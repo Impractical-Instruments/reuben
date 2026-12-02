@@ -1494,6 +1494,8 @@ pub(super) fn expect_miss_because(
             hash: actual,
             notes: Vec::new(),
             zoom,
+            beside: Vec::new(),
+            beside_changed: Vec::new(),
         },
         summary: "write rejected by the expect guard — nothing changed".to_string(),
     }

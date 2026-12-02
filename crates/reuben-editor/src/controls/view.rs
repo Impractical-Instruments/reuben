@@ -104,7 +104,7 @@ pub fn panel(
         });
         messages.extend(gestures.into_iter().filter_map(|g| control.message(g)));
         let rect = cell_rect(grid.min, control.cells);
-        asked = asked.or(menu(ui, index, rect, &control.bind, tags, learning));
+        asked = asked.or(menu(ui, index, rect, &control.bind, tags, learning, None));
     }
     (messages, asked)
 }
@@ -146,6 +146,9 @@ pub(super) fn tag_area(ui: &mut egui::Ui, tags: &[(usize, String)], learning: Op
 /// right-click anywhere in them, and closed while `ui` is disabled, as the controls are with no
 /// engine to send to. A control's own widgets take the click, so the menu reads the pointer rather
 /// than a response of its own.
+///
+/// With `add`, the menu also offers to add the control to the mixer's controls, and sets it when
+/// that is clicked.
 pub(super) fn menu(
     ui: &egui::Ui,
     salt: usize,
@@ -153,6 +156,7 @@ pub(super) fn menu(
     bind: &str,
     tags: &[(usize, String)],
     learning: Option<&Learning>,
+    add: Option<&mut bool>,
 ) -> Option<MidiAsk> {
     let clicked = ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.secondary_clicked());
     let command = match (ui.is_enabled(), clicked) {
@@ -175,6 +179,9 @@ pub(super) fn menu(
                 }
             } else if ui.button("Learn MIDI…").clicked() {
                 asked = Some(MidiAsk::Learn(bind.to_string()));
+            }
+            if let Some(add) = add {
+                *add |= ui.button("Add to mixer controls").clicked();
             }
             if tags.is_empty() {
                 return;
@@ -1229,7 +1236,7 @@ mod tests {
         for bind in ["cutoff", "/vox/s1/tone"] {
             let mut harness = Harness::new_ui(move |ui| {
                 let rect = ui.label("the control").rect;
-                menu(ui, 0, rect, bind, &[], None);
+                menu(ui, 0, rect, bind, &[], None, None);
             });
             harness.run();
             harness.get_by_label("the control").click_secondary();

@@ -20,7 +20,7 @@ use super::args::{
 };
 use super::result::{
     EditResult, MixerChannel, MixerNonconformance, MixerRoute, MixerRouteTarget, MixerSource,
-    MixerView,
+    MixerView, WrittenBeside,
 };
 use super::surface_verbs::{set_instrument_mixer_surface, NO_MIXER_SURFACE};
 use super::verbs::{
@@ -541,7 +541,8 @@ pub(crate) fn follow_channels(
 }
 
 /// Write `order` and `channels` to the mixer surface of the instrument an edit was just written
-/// to. A surface that cannot be written is reported on `answer`, whose instrument edit stays.
+/// to, as one of `answer`'s `beside`. A surface that cannot be written is reported on `answer`,
+/// whose instrument edit stays.
 fn restyle(
     answer: &mut Answer<EditResult>,
     source: &str,
@@ -558,8 +559,18 @@ fn restyle(
     };
     let at = (resources.surface_source(&resources.canonical(source, None), SurfaceKind::Mixer))
         .unwrap_or_default();
+    let before = surface(source, resources).map(|s| mixer_surface_hash(&s));
     let why = match set_instrument_mixer_surface(&args, resources) {
-        Ok(set) if set.output.written => return,
+        Ok(set) if set.output.written => {
+            if let Some(before) = before.filter(|before| *before != set.output.hash) {
+                answer.output.beside.push(WrittenBeside {
+                    source: at,
+                    before,
+                    after: set.output.hash,
+                });
+            }
+            return;
+        }
         Ok(set) => (set.output.report.errors.iter())
             .map(|e| e.message.clone())
             .collect::<Vec<_>>()

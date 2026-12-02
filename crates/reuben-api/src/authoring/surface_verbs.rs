@@ -18,7 +18,7 @@ use super::args::{
     DescribeBoundary, DescribeInstrumentSurface, PlaceInstrumentSurfaceControl,
     RemoveInstrumentSurfaceControl, SetInstrumentSurfaceCols, SetInstrumentSurfaceControl,
 };
-use super::result::{Boundary, ControlView, Diag, EditResult, Report, SurfaceView};
+use super::result::{Boundary, ControlView, Diag, EditResult, Report, SurfaceView, WrittenBeside};
 use super::verbs::{
     describe_boundary, edit_summary, expect_miss, expect_miss_because, Answer, Refusal,
 };
@@ -392,7 +392,8 @@ fn moved_note(moved: &Moved) -> String {
 
 /// Move the slot binds on the screen doc and the MIDI map of `source`, a mixer an edit was just
 /// written to, by `changes`, in the same edit. Each control rebound or dropped is a note on
-/// `answer`, and so is a doc that could not be rewritten; the instrument edit stands either way.
+/// `answer`, each doc rewritten is one of its `beside`, and a doc that could not be rewritten is a
+/// note; the instrument edit stands either way.
 /// An instrument with no mixer surface, or a doc that does not exist, has no slot binds to move.
 pub(crate) fn rebind_slot_controls(
     answer: &mut Answer<EditResult>,
@@ -421,12 +422,17 @@ pub(crate) fn rebind_slot_controls(
                     Some(Err(why)) => why.clone(),
                     judged => {
                         let judged = judged.and_then(|b| b.as_ref().ok());
-                        let Some((doc, notes)) = rebind(&doc, surface, changes, judged) else {
+                        let Some((rebound, notes)) = rebind(&doc, surface, changes, judged) else {
                             continue;
                         };
-                        match resources.write_text(&at, &doc.to_file_text()) {
+                        match resources.write_text(&at, &rebound.to_file_text()) {
                             Ok(()) => {
                                 answer.output.notes.extend(notes);
+                                answer.output.beside.push(WrittenBeside {
+                                    source: at,
+                                    before: surface_hash(&doc),
+                                    after: surface_hash(&rebound),
+                                });
                                 continue;
                             }
                             Err(e) => e.to_string(),
@@ -541,6 +547,8 @@ fn edit_surface(
         hash: surface_hash(&doc),
         notes,
         zoom: render_surface(&doc, surface),
+        beside: Vec::new(),
+        beside_changed: Vec::new(),
     };
     let summary = edit_summary(&output);
     Ok(Answer { output, summary })
@@ -705,6 +713,8 @@ fn not_written(hash: String, error: Diag, zoom: String) -> Answer<EditResult> {
         hash,
         notes: Vec::new(),
         zoom,
+        beside: Vec::new(),
+        beside_changed: Vec::new(),
     };
     let summary = edit_summary(&output);
     Answer { output, summary }
