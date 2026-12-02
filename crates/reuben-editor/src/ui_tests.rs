@@ -6178,6 +6178,91 @@ fn a_slot_with_a_surface_doc_shows_its_layout() {
 }
 
 #[test]
+fn a_double_click_on_a_slot_window_knob_writes_its_default_once() {
+    let scratch = Scratch::new("ui_mixer_slot_knob_reset");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    let patch = slotted(&top);
+    let surfaces = patch.parent().expect("a directory").join("surfaces");
+    std::fs::create_dir_all(&surfaces).expect("create the surfaces directory");
+    let doc = json!({"surface_version": 1, "instrument": "alpha",
+                     "controls": [{"bind": "amount", "label": "Drive", "widget": "radial"}]});
+    std::fs::write(surfaces.join("alpha.json"), doc.to_string()).expect("write the doc");
+    let mut harness = harness(editor(&top, &config));
+    open_slot_window(&mut harness, 0);
+
+    // The knob sits under its label.
+    let label = harness.get_by_label("Drive").rect();
+    let knob = egui::pos2(label.min.x + 20.0, label.max.y + 24.0);
+    hold(&mut harness, knob, knob + egui::vec2(0.0, -40.0));
+    harness.drop_at(knob + egui::vec2(0.0, -40.0));
+    harness.run_steps(4);
+    let turned = slot_literal(&harness, 0, "amount");
+    assert!(turned.is_some_and(|a| a > 0.5), "{turned:?}");
+    assert_eq!(harness.state().inspector.writes, 1);
+
+    // The harness steps its clock a quarter second a frame, past a double-click's usual delay.
+    harness
+        .ctx
+        .options_mut(|o| o.input_options.max_double_click_delay = 2.0);
+    harness.hover_at(knob);
+    harness.run_steps(1);
+    for pressed in [true, false, true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: knob,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(1);
+    }
+    harness.run_steps(4);
+    assert_eq!(
+        slot_literal(&harness, 0, "amount"),
+        Some(0.5),
+        "the default"
+    );
+    assert_eq!(harness.state().inspector.writes, 2, "the reset, once");
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_slot_window_with_more_controls_than_fit_scrolls_to_the_last() {
+    let scratch = Scratch::new("ui_mixer_slot_window_scroll");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    let patch = slotted(&top);
+    let mut alpha: serde_json::Value =
+        serde_json::from_str(&processor("alpha")).expect("the patch parses");
+    let inputs = alpha["interface"]["inputs"]
+        .as_object_mut()
+        .expect("inputs");
+    for i in 0..16 {
+        let input = json!({"type": "f32", "default": 0.5, "min": 0.0, "max": 1.0});
+        inputs.insert(format!("knob{i:02}"), input);
+    }
+    std::fs::write(&patch, alpha.to_string()).expect("write the patch");
+    let mut harness = harness(editor(&top, &config));
+    open_slot_window(&mut harness, 0);
+
+    let window = harness.get_by_label("/c0 · s0 · alpha").rect();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+    assert!(screen.contains_rect(window), "{window:?}");
+    let last = || harness.get_by_role_and_label(egui::accesskit::Role::Slider, "Knob15");
+    assert!(last().rect().min.y > window.max.y, "below the fold");
+    last().scroll_to_me();
+    harness.run_steps(20);
+    let last = harness
+        .get_by_role_and_label(egui::accesskit::Role::Slider, "Knob15")
+        .rect();
+    assert!(
+        window.contains_rect(last),
+        "scrolled into the window: {last:?}"
+    );
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
 fn a_slot_window_follows_its_slot_when_it_moves() {
     let scratch = Scratch::new("ui_mixer_slot_window_move");
     let config = TempConfig::new();

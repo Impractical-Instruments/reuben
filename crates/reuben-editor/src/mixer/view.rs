@@ -22,6 +22,8 @@ use crate::session::Session;
 const STRIP_WIDTH: f32 = 150.0;
 /// How wide a slot window opens: four cells of the panel's grid.
 const SLOT_WINDOW_WIDTH: f32 = 330.0;
+/// The share of the view's height a slot window's controls take before they scroll.
+const SLOT_WINDOW_SHARE: f32 = 0.7;
 /// How many slot windows open each a step further down and left before they start over.
 const CASCADE: u64 = 8;
 const FADER_HEIGHT: f32 = 140.0;
@@ -697,6 +699,8 @@ fn windows(
             node,
             inputs: &inputs,
             hash: &top.hash,
+            // Room left in the view under the window's title and text.
+            height: area.height() * SLOT_WINDOW_SHARE,
         };
         let id = window_id(window.key);
         // Cascaded down from the view's top right, clear of the first strips.
@@ -742,6 +746,8 @@ struct Opened<'a> {
     inputs: &'a [PortInfo],
     /// The content hash of the mixer the values are set against.
     hash: &'a str,
+    /// The tallest the controls are drawn; past it they scroll.
+    height: f32,
 }
 
 /// The body of a slot window: what its controls set, then the controls, each showing the value the
@@ -789,7 +795,10 @@ fn slot_window(ui: &mut egui::Ui, at: Opened<'_>, holds: &mut Holds, asks: &mut 
             Control::Shown { .. } => None,
         }
     };
-    let moved = panel.show(ui, &held);
+    let moved = egui::ScrollArea::vertical()
+        .max_height(at.height)
+        .show(ui, |ui| panel.show(ui, &held))
+        .inner;
     // One input several controls set is held, moved or let go of as one.
     let mut numbers: Vec<(String, f64, bool, bool)> = Vec::new();
     for moved in moved {

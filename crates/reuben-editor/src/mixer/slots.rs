@@ -1,5 +1,8 @@
 //! The slot windows: each open slot's controls in a window of its own, following its slot as
 //! slots move and closing when it goes.
+//!
+//! Nothing says where a slot went: each time the strips are drawn from a changed document, the
+//! windows infer it from the slots before and after.
 
 use std::collections::BTreeMap;
 
@@ -72,7 +75,6 @@ impl SlotWindows {
         self.next += 1;
     }
 
-    /// Close the window `key`.
     pub(super) fn close(&mut self, key: u64) {
         self.open.retain(|w| w.key != key);
     }
@@ -91,7 +93,6 @@ impl SlotWindows {
         }
     }
 
-    /// The slot edit just asked of `channel`.
     pub(super) fn asked(&mut self, channel: &str, edit: &SlotEdit) {
         self.asked = Some((channel.to_string(), edit.clone()));
     }
