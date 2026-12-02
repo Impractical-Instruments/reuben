@@ -584,6 +584,26 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_channels_binds_stay_gone_when_another_takes_its_address() {
+        let changes = [
+            SlotChange::RemoveChannel { channel: vox() },
+            SlotChange::RenameChannel {
+                channel: "/gtr".to_string(),
+                to: vox(),
+            },
+            SlotChange::Move {
+                channel: vox(),
+                from: 0,
+                to: 1,
+            },
+        ];
+        let before = doc(&["/vox/s0/a", "/gtr/s0/b"]);
+        let (after, _) = rebind(&before, SCREEN, &changes, None).expect("controls change");
+        assert_eq!(binds(&after), ["/vox/s1/b"]);
+        assert_eq!(relocate(&changes, "/vox/s0/a/in"), None);
+    }
+
+    #[test]
     fn only_a_control_on_a_replaced_slot_binds_one() {
         let changes = [
             SlotChange::Replace {

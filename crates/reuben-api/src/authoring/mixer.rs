@@ -472,6 +472,45 @@ fn shown(desk: &Desk, source: &str, resources: &dyn Resources) -> Vec<String> {
     order
 }
 
+/// Move the mixer surface's `order` and `channels` entries of `source`, a mixer an edit was just
+/// written to, by `changes`, applied in order: a renamed channel keeps its place and look under its
+/// new address, and a removed one is forgotten. A surface that cannot be written is reported on
+/// `answer`.
+pub(crate) fn follow_channels(
+    answer: &mut Answer<EditResult>,
+    source: &str,
+    changes: &[SlotChange],
+    resources: &dyn Resources,
+) {
+    if !answer.output.written {
+        return;
+    }
+    let Some(before) = surface(source, resources) else {
+        return;
+    };
+    let (mut order, mut channels) = (before.order.clone(), before.channels.clone());
+    for change in changes {
+        match change {
+            SlotChange::RenameChannel { channel, to } => {
+                for at in order.iter_mut().filter(|a| *a == channel) {
+                    at.clone_from(to);
+                }
+                if let Some(look) = channels.remove(channel) {
+                    channels.insert(to.clone(), look);
+                }
+            }
+            SlotChange::RemoveChannel { channel } => {
+                order.retain(|a| a != channel);
+                channels.remove(channel);
+            }
+            _ => {}
+        }
+    }
+    if order != before.order || channels != before.channels {
+        restyle(answer, source, resources, Some(order), Some(channels));
+    }
+}
+
 /// Write `order` and `channels` to the mixer surface of the instrument an edit was just written
 /// to. A surface that cannot be written is reported on `answer`, whose instrument edit stays.
 fn restyle(

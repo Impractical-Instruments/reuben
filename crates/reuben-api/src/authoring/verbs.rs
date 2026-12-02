@@ -28,6 +28,7 @@ use reuben_document::vocabulary::Section;
 use reuben_document::{content_hash, LoadError, NormalizedDoc};
 
 use super::args::*;
+use super::mixer::follow_channels;
 use super::result::{
     Boundary, ChannelSlots, Diag, DocumentView, EditResult, InputValue, InstrumentStructure,
     InstrumentTree, OperatorInfo, Operators, PortInfo, Report, SlotInputs, TreeDocument,
@@ -460,18 +461,35 @@ pub fn add_instrument_node(
     })
 }
 
-/// Remove a node, cascading: auto-unwire every consumer and report what broke.
+/// Remove a node, cascading: auto-unwire every consumer and report what broke. On a mixer, a
+/// removed channel's slot binds are dropped and its mixer surface entries forgotten.
 pub fn remove_instrument_node(
     args: &RemoveInstrumentNode,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
-    run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+    let mut answer = run_edit(&args.source, &args.expect, resources, |src, reg, res| {
         core_edit::remove_instrument_node(src, &args.address, reg, res)
-    })
+    })?;
+    let change = slot_change(&BatchStep::RemoveInstrumentNode(args.clone()));
+    follow_slots(&mut answer, &args.source, change.as_slice(), resources);
+    Ok(answer)
 }
 
-/// Rename a node, rewiring every consumer to the new address. On a mixer, the screen doc's and
-/// MIDI map's controls bound to a renamed channel's slots follow it.
+/// Make the surface docs of `source`, a mixer an edit was just written to, follow `changes`: the
+/// mixer surface's channel entries, then the screen doc's and MIDI map's slot binds.
+fn follow_slots(
+    answer: &mut Answer<EditResult>,
+    source: &str,
+    changes: &[SlotChange],
+    resources: &dyn Resources,
+) {
+    follow_channels(answer, source, changes, resources);
+    rebind_slot_controls(answer, source, changes, resources);
+}
+
+/// Rename a node, rewiring every consumer to the new address. On a mixer, a renamed channel's
+/// mixer surface entries and the screen doc's and MIDI map's controls bound to its slots follow
+/// it.
 pub fn rename_instrument_node(
     args: &RenameInstrumentNode,
     resources: &dyn Resources,
@@ -480,7 +498,7 @@ pub fn rename_instrument_node(
         core_edit::rename_instrument_node(src, &args.from, &args.to, reg, res)
     })?;
     let change = slot_change(&BatchStep::RenameInstrumentNode(args.clone()));
-    rebind_slot_controls(&mut answer, &args.source, change.as_slice(), resources);
+    follow_slots(&mut answer, &args.source, change.as_slice(), resources);
     Ok(answer)
 }
 
@@ -598,8 +616,8 @@ pub fn move_instrument_channel_slot(
     Ok(answer)
 }
 
-/// How `step` changes a channel's slot list or its address, when it may. A rename is one for
-/// every node, since only a channel has slots for it to move.
+/// How `step` changes a channel's slot list or its address, when it may. A rename or removal is
+/// one for every node, since only a channel has slots for it to move.
 pub(crate) fn slot_change(step: &BatchStep) -> Option<SlotChange> {
     Some(match step {
         BatchStep::SetInstrumentChannelSlot(a) => match a.mode {
@@ -620,6 +638,9 @@ pub(crate) fn slot_change(step: &BatchStep) -> Option<SlotChange> {
             channel: a.channel.clone(),
             from: a.from,
             to: a.to,
+        },
+        BatchStep::RemoveInstrumentNode(a) => SlotChange::RemoveChannel {
+            channel: a.address.clone(),
         },
         BatchStep::RenameInstrumentNode(a) => SlotChange::RenameChannel {
             channel: a.from.clone(),
@@ -980,7 +1001,7 @@ pub fn edit_instrument_batch(
         core_edit::edit_batch(src, &steps, reg, res)
     })?;
     let changes: Vec<SlotChange> = args.steps.iter().filter_map(slot_change).collect();
-    rebind_slot_controls(&mut answer, &args.source, &changes, resources);
+    follow_slots(&mut answer, &args.source, &changes, resources);
     Ok(answer)
 }
 

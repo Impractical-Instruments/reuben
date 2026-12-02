@@ -1241,6 +1241,68 @@ fn renaming_a_channel_moves_the_screen_and_midi_binds_on_its_slots() {
 }
 
 #[test]
+fn a_channel_removed_as_a_node_drops_its_binds_before_another_takes_its_address() {
+    let dir = Dir::new("slot_bind_remove_node");
+    let mut s = Served::mixer(&dir);
+    tones(&mut s, &dir, 2);
+    for (label, channel) in [("A", "/c1"), ("B", "/c2")] {
+        s.edit(
+            &dir,
+            "set_instrument_surface_control",
+            json!({"surface": "screen",
+                   "control": {"bind": format!("{channel}/s0/freq"), "label": label}}),
+        );
+    }
+    s.edit(
+        &dir,
+        "edit_instrument_batch",
+        json!({"steps": [
+            {"verb": "remove_instrument_node", "address": "/c1"},
+            {"verb": "rename_instrument_node", "from": "/c2", "to": "/c1"}]}),
+    );
+    assert_eq!(screen_binds(&dir), labelled(&[("B", "/c1/s0/freq")]));
+}
+
+/// The mixer surface of the mixer at `dir`: its `order`, and each channel's label.
+fn mixer_looks(dir: &Dir) -> (Value, Vec<(String, String)>) {
+    let doc: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.surface()).unwrap()).unwrap();
+    let labels = (doc["channels"].as_object().unwrap().iter())
+        .map(|(address, look)| (address.clone(), look["label"].as_str().unwrap().to_string()))
+        .collect();
+    (doc["order"].clone(), labels)
+}
+
+#[test]
+fn renaming_a_channel_keeps_its_place_and_look_on_the_mixer_surface() {
+    let dir = Dir::new("mixer_surface_rename");
+    let mut s = Served::mixer(&dir);
+    tones(&mut s, &dir, 2);
+    s.edit(
+        &dir,
+        "set_instrument_mixer_surface",
+        json!({"order": ["/c2", "/c1"],
+               "channels": {"/c1": {"label": "Lead", "colour": "#ff8800"}}}),
+    );
+    s.edit(
+        &dir,
+        "rename_instrument_node",
+        json!({"from": "/c1", "to": "/lead"}),
+    );
+    let lead = |address: &str| Vec::from([(address.to_string(), "Lead".to_string())]);
+    assert_eq!(mixer_looks(&dir), (json!(["/c2", "/lead"]), lead("/lead")));
+    s.edit(
+        &dir,
+        "edit_instrument_batch",
+        json!({"steps": [
+            {"verb": "rename_instrument_node", "from": "/lead", "to": "/vox"}]}),
+    );
+    assert_eq!(mixer_looks(&dir), (json!(["/c2", "/vox"]), lead("/vox")));
+    let view = s.mixer_view(&dir);
+    assert_eq!(view["warnings"], Value::Null, "{view}");
+}
+
+#[test]
 fn a_slot_input_a_wire_feeds_through_the_face_is_no_input_a_control_can_set() {
     let dir = Dir::new("slot_bind_fed");
     let mut s = Served::mixer(&dir);

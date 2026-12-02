@@ -624,8 +624,9 @@ instrument as a mixer with `describe_mixer`; read and write the surface itself w
 A mixer's screen surface doc and MIDI map may also bind an input of a channel slot's processor by
 its address, `/<channel>/s<i>/<input>` (`/vox/s1/tone`); the control sends to `/vox/s1/tone/in`. A
 slot 0 input a wire feeds through the channel's face takes no control. The slot verbs,
-`remove_mixer_channel` and a channel's `rename_instrument_node` move or drop those binds in both
-docs in the same edit, and a replaced slot keeps a bind only when its new processor's input of that
+`remove_mixer_channel`, and a channel's `rename_instrument_node` or `remove_instrument_node` move
+or drop those binds in both docs in the same edit (a rename keeps the channel's mixer surface look
+and place too), and a replaced slot keeps a bind only when its new processor's input of that
 name takes the control. Live
 values sent to a slot's inputs follow the slot too: an edit that moves a slot carries its processor's
 state and live values to its new address, and drops a removed slot's.

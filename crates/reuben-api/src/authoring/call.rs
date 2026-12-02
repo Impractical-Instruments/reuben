@@ -82,6 +82,7 @@ pub(crate) fn slot_changes(tool: &str, args: &Value) -> Vec<SlotChange> {
         }
         "move_instrument_channel_slot" => parsed(args).map(BatchStep::MoveInstrumentChannelSlot),
         "rename_instrument_node" => parsed(args).map(BatchStep::RenameInstrumentNode),
+        "remove_instrument_node" => parsed(args).map(BatchStep::RemoveInstrumentNode),
         "edit_instrument_batch" => {
             let batch = parsed::<EditInstrumentBatch>(args);
             let steps = batch.iter().flat_map(|batch| &batch.steps);

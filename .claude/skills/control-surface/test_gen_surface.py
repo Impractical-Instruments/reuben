@@ -311,10 +311,29 @@ class SlotBindTest(unittest.TestCase):
     def test_only_a_mixer_binds_slot_inputs(self):
         self.assertEqual(self.slots(surface=False), {})
 
-    def test_a_slot_0_input_a_wire_on_the_face_feeds_is_not_bindable(self):
+    def test_a_control_on_a_slot_0_input_a_wire_on_the_face_feeds_is_skipped_saying_so(self):
         fed = json.loads(json.dumps(self.MIXER))
         fed["nodes"][0]["inputs"] = {"low_cut": {"from": "/master"}}
-        self.assertEqual(sorted(self.slots(fed)), ["/vox/s2/low_cut", "/vox/s3/low_cut"])
+        doc = surface({"bind": "/vox/s0/low_cut"}, {"bind": "/vox/s2/low_cut"}, instrument="mix")
+        widgets, warnings = g.resolve_surface(fed, doc, "mix", self.slots(fed))
+        self.assertEqual([w["address"] for w in widgets], ["/vox/s2/low_cut/in"])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("'/vox/s0/low_cut'", warnings[0])
+        self.assertIn("a wire from '/master' feeds", warnings[0])
+        self.assertNotIn("unknown pipe", warnings[0])
+
+    def test_a_mixer_is_found_through_a_symlink_as_the_engine_finds_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "lib" / "surfaces").mkdir(parents=True)
+            (root / "lib" / "surfaces" / "mix.mixer.json").write_text("{}")
+            (root / "elsewhere").mkdir()
+            (root / "elsewhere" / "mix.json").write_text("{}")
+            try:
+                (root / "lib" / "mix.json").symlink_to(root / "elsewhere" / "mix.json")
+            except OSError:
+                self.skipTest("this platform makes no symlink here")
+            self.assertTrue(g.is_mixer(root / "lib" / "mix.json"))
 
     def test_a_slot_input_that_is_no_literal_keeps_the_pipes_default(self):
         wired = json.loads(json.dumps(self.MIXER))
