@@ -19,6 +19,7 @@ mod held_swap;
 mod ink;
 mod inspector;
 mod link;
+mod menu;
 mod meter_strip;
 mod midi_learn;
 mod midi_map;
@@ -897,13 +898,11 @@ impl eframe::App for Editor {
         self.follow_files(ui);
         // The start screen takes over the window: only the top bar's device row stays beside it.
         let start_screen = self.session.is_none() || self.start.shown();
-        let mut clicked = None;
-        let mut leave = false;
+        let menu = menu::show(ui, self.session.as_ref().filter(|_| !start_screen));
+        let mut leave = menu.close;
         let mut dismiss = false;
         egui::Panel::top("audio").show(ui, |ui| {
             ui.horizontal(|ui| {
-                theme::logo(ui, 22.0);
-                ui.horizontal(|ui| self.appearance.switch(ui));
                 // Vertical, so the device warnings and the session's rows stack under the device
                 // row rather than beside it.
                 ui.vertical(|ui| {
@@ -926,7 +925,7 @@ impl eframe::App for Editor {
                         self.close_refused = None;
                     }
                     if let (Some(session), false) = (&mut self.session, start_screen) {
-                        clicked = session::bar(ui, session);
+                        session::bar(ui, session);
                         if ui.button("Start screen").clicked() {
                             leave = true;
                         }
@@ -952,7 +951,7 @@ impl eframe::App for Editor {
             .poll(Instant::now(), self.engine.channel(), probes);
         self.learn_frame(ui.ctx(), start_screen);
         if let (Some(session), false) = (&mut self.session, start_screen) {
-            let asked = session::shortcut(ui.ctx()).or(clicked);
+            let asked = session::shortcut(ui.ctx()).or(menu.step);
             if let Some(direction) = asked {
                 edit::restore(session, &|| self.engine.channel(), direction);
                 // The reload it made is taken in by the next frame's poll.

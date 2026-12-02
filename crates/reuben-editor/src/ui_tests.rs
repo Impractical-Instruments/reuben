@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use reuben_api::authoring::{
     add_instrument_interface_input, new_instrument, AddInstrumentInterfaceInput, NewInstrument,
@@ -13,7 +13,6 @@ use reuben_api::FsResolver;
 use serde_json::json;
 
 use super::*;
-use crate::appearance::ThemeChoice;
 use crate::audio::tests::two_devices;
 use crate::canvas::Item;
 use crate::config::test_support::TempConfig;
@@ -218,7 +217,8 @@ fn the_controls_title_row_carries_no_caption_about_where_the_panel_came_from() {
     let harness = harness(editor(&top, &config));
 
     assert!(harness.query_by_label("CONTROLS").is_some());
-    assert!(harness.query_by_label("Edit").is_some());
+    // The menu bar's Edit, and the panel's own.
+    assert_eq!(harness.query_all_by_label("Edit").count(), 2);
     assert!(harness
         .query_by_label("from the instrument's surface doc")
         .is_none());
@@ -330,7 +330,7 @@ fn the_edit_banner_leaves_the_inspector_uncovered() {
 }
 
 #[test]
-fn undo_in_the_top_bar_steps_the_session_back() {
+fn undo_in_the_edit_menu_steps_the_session_back() {
     let scratch = Scratch::new("ui_top_bar_undo");
     let config = TempConfig::new();
     let top = instrument(&scratch);
@@ -345,14 +345,8 @@ fn undo_in_the_top_bar_steps_the_session_back() {
     harness.run_steps(4);
     assert_eq!(range(&harness), (Some(0.1), Some(1.0)));
 
-    let undo = harness.get_by_label_contains("Undo");
-    let canvas = harness.get_by_label("Add node").rect().top();
-    assert!(
-        undo.rect().bottom() <= canvas,
-        "Undo at {:?} is not above the canvas at y = {canvas}",
-        undo.rect()
-    );
-    undo.click();
+    open_menu(&mut harness, "Edit");
+    harness.get_by_label_contains("Undo").click();
     harness.run_steps(4);
     assert_eq!(range(&harness), (Some(0.0), Some(1.0)));
 }
@@ -377,17 +371,78 @@ fn whether_the_instrument_plays_is_said_in_the_top_bar_and_no_files_are_listed()
     assert!(canvas.left() < 40.0, "the canvas starts at {canvas:?}");
 }
 
+/// Open the menu bar's menu titled `title`; the controls panel has an Edit button of its own, so
+/// the menu is the first match.
+fn open_menu(harness: &mut Harness<'_, Editor>, title: &str) {
+    harness
+        .get_all_by_label(title)
+        .next()
+        .expect("a menu of that title")
+        .click();
+    harness.run_steps(2);
+}
+
 #[test]
-fn with_no_instrument_open_there_is_no_undo() {
-    let scratch = Scratch::new("ui_top_bar_no_session");
+fn the_bar_draws_no_undo_buttons_of_its_own() {
+    let scratch = Scratch::new("ui_top_bar_no_buttons");
     let config = TempConfig::new();
     let top = instrument(&scratch);
-    let mut editor = editor(&top, &config);
-    editor.session = None;
-    let harness = harness(editor);
+    let harness = harness(editor(&top, &config));
 
     assert!(harness.query_by_label_contains("Undo").is_none());
     assert!(harness.query_by_label_contains("Redo").is_none());
+    assert!(harness.query_by_label("Theme").is_none());
+}
+
+#[test]
+fn undo_and_redo_are_disabled_with_an_empty_history() {
+    let scratch = Scratch::new("ui_edit_menu_empty");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+
+    open_menu(&mut harness, "Edit");
+    assert!(harness
+        .get_by_label_contains("Undo")
+        .accesskit_node()
+        .is_disabled());
+    assert!(harness
+        .get_by_label_contains("Redo")
+        .accesskit_node()
+        .is_disabled());
+}
+
+#[test]
+fn the_help_menu_holds_the_repo_link() {
+    let scratch = Scratch::new("ui_help_menu");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+
+    open_menu(&mut harness, "Help");
+    harness.get_by_label("reuben on GitHub").click();
+    let mut opened = false;
+    for _ in 0..3 {
+        harness.step();
+        opened |= harness.output().platform_output.commands.iter().any(|c| {
+            matches!(c, egui::OutputCommand::OpenUrl(u) if u.url == "https://github.com/Impractical-Instruments/reuben")
+        });
+    }
+    assert!(opened);
+}
+
+#[test]
+fn file_close_closes_the_session() {
+    let scratch = Scratch::new("ui_file_close");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    assert!(harness.state().session.is_some());
+
+    open_menu(&mut harness, "File");
+    harness.get_by_label("Close").click();
+    harness.run_steps(4);
+    assert!(harness.state().session.is_none());
 }
 
 /// Write an instrument at `lib/attached.json`, `level` resting at `level`, whose `level` input
@@ -2266,16 +2321,22 @@ fn undo_steps(harness: &Harness<'_, Editor>) -> bool {
 
 /// Turn the controls panel's edit mode on.
 fn edit_mode(harness: &mut Harness<'_, Editor>) {
+    // The menu bar's Edit is the first; the panel's toggle is the last.
     harness
-        .get_by_role_and_label(egui::accesskit::Role::Button, "Edit")
+        .get_all_by_role_and_label(egui::accesskit::Role::Button, "Edit")
+        .last()
+        .expect("the controls panel's Edit")
         .click();
     harness.run_steps(2);
     assert!(harness.state().controls.editing());
 }
 
 fn edit_mode_off(harness: &mut Harness<'_, Editor>) {
+    // The menu bar's Edit is the first; the panel's toggle is the last.
     harness
-        .get_by_role_and_label(egui::accesskit::Role::Button, "Edit")
+        .get_all_by_role_and_label(egui::accesskit::Role::Button, "Edit")
+        .last()
+        .expect("the controls panel's Edit")
         .click();
     harness.run_steps(2);
     assert!(!harness.state().controls.editing());
@@ -2369,12 +2430,13 @@ fn click_nth(harness: &mut Harness<'_, Editor>, label: &str, nth: usize) {
     harness.run_steps(4);
 }
 
-/// Click the top bar's `Undo` or `Redo`.
+/// Click the Edit menu's `Undo` or `Redo`.
 fn undo(harness: &mut Harness<'_, Editor>, label: &str) {
-    // The button's label carries its shortcut too; the edit banner's text also names Undo.
+    open_menu(harness, "Edit");
+    // The item's label carries its shortcut too; the edit banner's text also names Undo.
     harness
         .get_by(|node| {
-            node.role() == egui::accesskit::Role::Button
+            node.role() != egui::accesskit::Role::Label
                 && node.label().is_some_and(|l| l.starts_with(label))
         })
         .click();
@@ -3206,22 +3268,6 @@ fn a_successful_close_clears_a_refused_one_and_shows_the_start_screen() {
         assert!(editor.close_refused.is_none());
         harness.state_mut().engine.shutdown();
     });
-}
-
-#[test]
-fn the_top_bar_switches_to_dark() {
-    let config = TempConfig::new();
-    let scratch = Scratch::new("ui_theme_switch");
-    let top = instrument(&scratch);
-    let mut harness = harness(editor(&top, &config));
-    // The harness starts dark; pin light so the click is what makes it dark.
-    harness.ctx.set_theme(egui::ThemePreference::Light);
-    harness.run_steps(2);
-    assert_eq!(harness.ctx.theme(), egui::Theme::Light);
-    harness.get_by_label("Dark").click();
-    harness.run_steps(2);
-    assert_eq!(harness.ctx.theme(), egui::Theme::Dark);
-    assert_eq!(Appearance::load(config.dir()).choice(), ThemeChoice::Dark);
 }
 
 #[test]
