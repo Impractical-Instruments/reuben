@@ -584,7 +584,7 @@ impl Editor {
             self.mixer.hear(event);
         }
         if self.mixer.take_stale() {
-            self.mixer.reload(session.top(), &|| self.engine.channel());
+            self.mixer.reload(session, &|| self.engine.channel());
         }
         if self.midi_map.take_stale() {
             self.midi_map
@@ -621,6 +621,14 @@ impl Editor {
                 self.midi_ask(ctx, ask);
                 continue;
             }
+            if let mixer::Ask::AddControl(bind) = ask {
+                let why = match self.controls.add(&bind) {
+                    Ok(()) => self.surface_edit(ctx),
+                    Err(why) => Some(why),
+                };
+                self.mixer.answered(why);
+                continue;
+            }
             let Some(session) = &mut self.session else {
                 return;
             };
@@ -636,7 +644,7 @@ impl Editor {
                         edit::write(session, &channel, &top, |expect| edit.verb(&top, expect));
                     self.mixer.answered(surface_edit::not_written(&result));
                     // After the write: one to a built-in moved the instrument to its copy.
-                    self.mixer.reload(session.top(), &channel);
+                    self.mixer.reload(session, &channel);
                 }
                 mixer::Ask::Looks { channels, expect } => {
                     let Some(surface) = self.mixer.surface().map(str::to_string) else {
@@ -656,7 +664,7 @@ impl Editor {
                     };
                     let result = edit::write_to(session, &channel, &surface, Some(expect), verb);
                     self.mixer.answered(surface_edit::not_written(&result));
-                    self.mixer.reload(session.top(), &channel);
+                    self.mixer.reload(session, &channel);
                 }
                 mixer::Ask::Enter(address) => match session.enter(&address) {
                     Ok(()) => view(&mut self.canvas, &mut self.inspector, session),
@@ -665,9 +673,9 @@ impl Editor {
                 mixer::Ask::OpenSlot { channel: at, index } => {
                     self.mixer.open_slot(&at, index, session, &channel);
                 }
-                mixer::Ask::Midi(_) => {}
+                mixer::Ask::Midi(_) | mixer::Ask::AddControl(_) => {}
                 mixer::Ask::CopyToEditable => self.copy_to_editable(ctx),
-                mixer::Ask::Retry => self.mixer.reload(&top, &channel),
+                mixer::Ask::Retry => self.mixer.reload(session, &channel),
             }
             ctx.request_repaint();
         }
@@ -705,10 +713,11 @@ impl Editor {
         }
     }
 
-    /// Write the edit the controls panel's edit mode asked for to the open instrument's surface doc.
-    fn surface_edit(&mut self, ui: &egui::Ui) {
+    /// Write the edit the controls panel asked for to the open instrument's surface doc, and say
+    /// why it was not written.
+    fn surface_edit(&mut self, ctx: &egui::Context) -> Option<String> {
         let (Some(write), Some(session)) = (self.controls.take_asked(), &mut self.session) else {
-            return;
+            return None;
         };
         let top = session.top().to_string();
         let channel = || self.engine.channel();
@@ -754,7 +763,7 @@ impl Editor {
                 }
             }
         };
-        self.controls.answered(&write, written, why);
+        self.controls.answered(&write, written, why.clone());
         // A tree that does not load keeps the panel of the instrument still playing, as `poll`
         // does. Otherwise the panel reads the doc again whatever came of the write: what was
         // written shows on the next frame, and a doc changed where no `SurfaceChanged` reports it
@@ -763,7 +772,8 @@ impl Editor {
         if !held {
             self.controls.reload(Some(&top), &channel);
         }
-        ui.ctx().request_repaint();
+        ctx.request_repaint();
+        why
     }
 
     /// Draw the side area down the right of `ui`: the tabs on top and the chosen tab below, or a
@@ -1098,7 +1108,7 @@ impl eframe::App for Editor {
             }) {
                 egui::Panel::bottom("meters").show(ui, |ui| meter_strip::show(ui, meters));
             }
-            self.surface_edit(ui);
+            self.surface_edit(ui.ctx());
             if let Some(ask) = self.controls.take_midi_ask() {
                 self.midi_ask(ui.ctx(), ask);
             }

@@ -36,6 +36,8 @@ pub(super) struct SlotWindow {
     /// The server's name for the instrument the slot plays.
     pub(super) source: String,
     pub(super) panel: Result<StoredPanel, String>,
+    /// Why the panel could not be read again: the one shown is the last that was.
+    pub(super) unread: Option<String>,
     /// Asked for again: raised above the others on the next frame.
     pub(super) front: bool,
 }
@@ -70,6 +72,7 @@ impl SlotWindows {
             patch: patch.to_string(),
             source: source.to_string(),
             panel: load(source),
+            unread: None,
             front: true,
         });
         self.next += 1;
@@ -79,17 +82,41 @@ impl SlotWindows {
         self.open.retain(|w| w.key != key);
     }
 
-    /// Read every window's panel again through `load`, the mixer read now being `top`. Windows of
-    /// another mixer read before it are closed.
-    pub(super) fn reload(&mut self, top: &str, load: impl Fn(&str) -> Result<StoredPanel, String>) {
+    /// Take the mixer read now to be `top`: windows of another mixer read before it are closed.
+    pub(super) fn mixer(&mut self, top: &str) {
         if self.top != top {
             *self = SlotWindows {
                 top: top.to_string(),
                 ..SlotWindows::default()
             };
         }
+    }
+
+    /// Point each window at the instrument `source` says its slot plays now, and read its panel
+    /// again through `load` when that changed, or every window's when `reread`. A read that fails
+    /// keeps the last panel read, shown with why.
+    pub(super) fn reload(
+        &mut self,
+        reread: bool,
+        source: impl Fn(&str, usize) -> Option<String>,
+        load: impl Fn(&str) -> Result<StoredPanel, String>,
+    ) {
         for window in &mut self.open {
-            window.panel = load(&window.source);
+            let moved = match source(&window.channel, window.index) {
+                Some(now) if now != window.source => {
+                    window.source = now;
+                    true
+                }
+                _ => false,
+            };
+            if !(reread || moved) {
+                continue;
+            }
+            // The last panel read is of another instrument once the source moved.
+            match (load(&window.source), &window.panel) {
+                (Err(why), Ok(_)) if !moved => window.unread = Some(why),
+                (read, _) => (window.panel, window.unread) = (read, None),
+            }
         }
     }
 
@@ -261,6 +288,63 @@ mod tests {
         let new = slots(&["comp"]);
         let moved = SlotEdit::Move { from: 0, to: 1 };
         assert_eq!(remap(&old, &new, Some(&moved)), [None, Some(0)]);
+    }
+
+    #[test]
+    fn a_failed_read_keeps_the_last_panel_read_and_says_why() {
+        let mut windows = SlotWindows::default();
+        windows.mixer("/l/desk.json");
+        windows.open("/c0", 0, "eq", "p.json", |_| Ok(StoredPanel::empty()));
+        let same = |_: &str, _: usize| Some("p.json".to_string());
+        windows.reload(true, same, |_| Err("the engine stalled".to_string()));
+        assert!(windows.open[0].panel.is_ok(), "the last panel read is kept");
+        assert_eq!(
+            windows.open[0].unread.as_deref(),
+            Some("the engine stalled")
+        );
+        windows.reload(true, same, |_| Ok(StoredPanel::empty()));
+        assert_eq!(windows.open[0].unread, None);
+
+        let other = |_: &str, _: usize| Some("q.json".to_string());
+        windows.reload(false, other, |_| Err("gone".to_string()));
+        assert_eq!(
+            windows.open[0].panel.as_ref().err().map(String::as_str),
+            Some("gone"),
+            "a panel of the instrument the slot no longer plays is not kept"
+        );
+    }
+
+    #[test]
+    fn a_panel_is_read_again_only_when_asked_or_its_source_moved() {
+        use std::cell::RefCell;
+
+        let mut windows = SlotWindows::default();
+        windows.mixer("/l/desk.json");
+        windows.open("/c0", 0, "eq", "p.json", |_| Ok(StoredPanel::empty()));
+        let reads = RefCell::new(Vec::new());
+        let load = |source: &str| {
+            reads.borrow_mut().push(source.to_string());
+            Ok(StoredPanel::empty())
+        };
+        windows.reload(false, |_, _| Some("p.json".to_string()), load);
+        windows.reload(false, |_, _| None, load);
+        assert!(reads.borrow().is_empty(), "nothing changed");
+        windows.reload(true, |_, _| None, load);
+        assert_eq!(*reads.borrow(), ["p.json"], "asked: its source is kept");
+        windows.reload(false, |_, _| Some("q.json".to_string()), load);
+        assert_eq!(*reads.borrow(), ["p.json", "q.json"]);
+        assert_eq!(windows.open[0].source, "q.json");
+    }
+
+    #[test]
+    fn windows_of_another_mixer_close() {
+        let mut windows = SlotWindows::default();
+        windows.mixer("/l/desk.json");
+        windows.open("/c0", 0, "eq", "p.json", |_| Ok(StoredPanel::empty()));
+        windows.mixer("/l/desk.json");
+        assert_eq!(windows.open.len(), 1);
+        windows.mixer("/l/other.json");
+        assert!(windows.open.is_empty());
     }
 
     fn window(windows: &mut SlotWindows, channel: &str, index: usize, patch: &str) {

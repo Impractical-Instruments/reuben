@@ -629,6 +629,32 @@ impl Controls {
         self.asked.take()
     }
 
+    /// Ask for a control bound to `bind`, an input of the open instrument, appended to its surface
+    /// doc with the widget edit mode's add gives it, for the editor to make as it makes edit mode's
+    /// writes. `Err` says why none is asked for.
+    pub fn add(&mut self, bind: &str) -> Result<(), String> {
+        let list = match &self.loaded {
+            Some(Ok(Loaded { list: Ok(list), .. })) => list,
+            Some(Ok(Loaded { list: Err(why), .. }) | Err(why)) => return Err(why.clone()),
+            None => return Err("no controls panel is open to add a control to".to_string()),
+        };
+        if list.cells.iter().any(|cell| cell.control.bind == bind) {
+            return Err(format!(
+                "`{bind}` already has a control on the controls panel"
+            ));
+        }
+        let control = (list.unbound.iter())
+            .find(|control| control.bind == bind)
+            .ok_or_else(|| {
+                format!("`{bind}` is no input of the open instrument a control drives")
+            })?;
+        self.asked = Some(list.write(Action::Set {
+            index: None,
+            control: Box::new(control.clone()),
+        })?);
+        Ok(())
+    }
+
     /// What a control's menu asked of MIDI learn since the last call, for the editor to make.
     pub fn take_midi_ask(&mut self) -> Option<MidiAsk> {
         self.midi_ask.take()

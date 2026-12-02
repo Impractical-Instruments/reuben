@@ -73,14 +73,7 @@ pub fn show(
         return asks;
     };
     mixer.holds.begin();
-    let slots = (read.channels.iter())
-        .filter_map(|c| top.nodes.iter().find(|n| n.address == c.address))
-        .map(|node| {
-            let patches = node.slots.iter().map(|slot| slot.patch.clone()).collect();
-            (node.address.clone(), patches)
-        })
-        .collect();
-    mixer.windows.follow(&top.hash, slots);
+    mixer.windows.follow(&top.hash, super::played(&read, top));
     main_section(ui, mixer, &read, top, &mut asks);
     for warning in &read.warnings {
         ui.colored_label(ui.visuals().warn_fg_color, warning);
@@ -753,7 +746,8 @@ struct Opened<'a> {
 }
 
 /// The body of a slot window: what its controls set, then the controls, each showing the value the
-/// slot holds and setting it as the strip's faders do, and learning MIDI onto the slot's input.
+/// slot holds and setting it as the strip's faders do, learning MIDI onto the slot's input, and
+/// adding a control bound to it to the mixer's controls.
 fn slot_window(
     ui: &mut egui::Ui,
     at: Opened<'_>,
@@ -777,6 +771,12 @@ fn slot_window(
             return;
         }
     };
+    if let Some(why) = &window.unread {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            format!("Its controls could not be read again, so they are shown as last read: {why}"),
+        );
+    }
     let layout = match panel.has_surface_doc() {
         true => "its surface doc",
         false => "its interface inputs",
@@ -808,11 +808,12 @@ fn slot_window(
         drives: &drives,
         learning,
     };
-    let (moved, midi) = egui::ScrollArea::vertical()
+    let (moved, midi, add) = egui::ScrollArea::vertical()
         .max_height(at.height)
         .show(ui, |ui| panel.show(ui, &held, learn))
         .inner;
     asks.extend(midi.map(Ask::Midi));
+    asks.extend(add.map(Ask::AddControl));
     // One input several controls set is held, moved or let go of as one.
     let mut numbers: Vec<(String, f64, bool, bool)> = Vec::new();
     for moved in moved {

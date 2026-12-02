@@ -62,6 +62,19 @@ impl StoredPanel {
         })
     }
 
+    /// A panel with no controls.
+    #[cfg(test)]
+    pub fn empty() -> Self {
+        Self {
+            panel: Panel {
+                controls: Vec::new(),
+                cols: 4,
+                warnings: Vec::new(),
+            },
+            from_surface: false,
+        }
+    }
+
     /// Whether the layout is the instrument's own surface doc, not the generated one.
     pub fn has_surface_doc(&self) -> bool {
         self.from_surface
@@ -72,14 +85,18 @@ impl StoredPanel {
     }
 
     /// Draw every control in its cells, each showing what `held` says the document holds for its
-    /// input, and each with the menu that asks `learn` to learn MIDI onto it. A control whose input
-    /// holds no stored value, such as a note input, is shown as not set here.
+    /// input, and each with the menu that asks `learn` to learn MIDI onto it, or to add the
+    /// control to the mixer's controls. A control whose input holds no stored value, such as a
+    /// note input, is shown as not set here.
+    ///
+    /// Returns what was done to the controls, what was asked of MIDI learn, and the input of the
+    /// open instrument, as `learn` names it, whose control was asked to be added to the mixer's.
     pub fn show(
         &self,
         ui: &mut egui::Ui,
         held: &dyn Fn(&str) -> Option<Held>,
         learn: LearnAt<'_>,
-    ) -> (Vec<Moved>, Option<MidiAsk>) {
+    ) -> (Vec<Moved>, Option<MidiAsk>, Option<String>) {
         let panel = &self.panel;
         if panel.controls.is_empty() {
             ui.weak("This panel has no controls.");
@@ -97,12 +114,25 @@ impl StoredPanel {
         let (grid, _) = ui.allocate_exact_size(size, Sense::hover());
         let mut moved = Vec::new();
         let mut asked = None;
+        let mut add = None;
         for (index, control) in panel.controls.iter().enumerate() {
             let bind = &control.bind;
             let drives = (learn.drives)(bind);
             let learning = learning.filter(|learning| learning.bind == drives);
             let rect = cell_rect(grid.min, control.cells);
-            asked = asked.or(menu(ui, index, rect, &drives, &[], learning));
+            let mut added = false;
+            asked = asked.or(menu(
+                ui,
+                index,
+                rect,
+                &drives,
+                &[],
+                learning,
+                Some(&mut added),
+            ));
+            if added {
+                add = Some(drives.clone());
+            }
             let setting = match (&control.kind, held(bind)) {
                 (Kind::Value { .. }, Some(Held::Number(value))) => Setting::Value(value),
                 (Kind::Toggle { .. }, Some(Held::Number(value))) => Setting::On(value >= 0.5),
@@ -160,6 +190,6 @@ impl StoredPanel {
                 _ => {}
             }
         }
-        (moved, asked)
+        (moved, asked, add)
     }
 }
