@@ -1670,6 +1670,21 @@ mod tests {
         assert_eq!(generation.load(Ordering::SeqCst), 2);
     }
 
+    /// Every install moves the generation, the same probes or not: an install that changed only a
+    /// document the open one reaches leaves its content hash where it was.
+    #[test]
+    fn install_probes_bumps_the_route_watch_generation() {
+        use reuben_api::render::{AudioConfig, Graph};
+        use std::sync::atomic::Ordering;
+        let (tx, _rx) = ring_pair(Diagnostics::new());
+        let host = NativeHost::new(Diagnostics::new(), tx);
+        let generation = host.route_generation();
+        let slots = ProbeSlots::for_graph(&Graph::new(), &AudioConfig::new(48_000.0, 64));
+        host.install_probes(Arc::clone(&slots));
+        host.install_probes(slots);
+        assert_eq!(generation.load(Ordering::SeqCst), 2);
+    }
+
     /// "Open file…", the command line and a recent each offer the file's own directory and then
     /// open the file: its voices and samples still list, and once another instrument is open the
     /// offered directory lists only its own files again.
