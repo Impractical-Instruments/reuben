@@ -148,6 +148,7 @@ pub(super) fn handle_call(state: &ChannelState, tool: &str, args: Value) -> Resp
         Ok(coordinator) => coordinator,
         Err(poisoned) => return poisoned.into(),
     };
+    let hold = state.events.hold();
     let mut args = args;
     let mut moved = match copy_on_edit::redirect(state, tool, &mut args) {
         Ok(moved) => moved,
@@ -158,10 +159,10 @@ pub(super) fn handle_call(state: &ChannelState, tool: &str, args: Value) -> Resp
     // is refused after a few.
     for _ in 0..MAX_COPY_ROUNDS {
         match run(state, &mut coordinator, tool, args.clone(), across_roots) {
-            Ran::Answered(answer) => return moved.settle(state, &coordinator, answer),
+            Ran::Answered(answer) => return moved.settle(state, &coordinator, hold, answer),
             Ran::WritesBuiltin(sources) => {
                 if let Err(stop) = copy_on_edit::copy_written(state, &sources, &mut moved) {
-                    return moved.settle(state, &coordinator, stop.into());
+                    return moved.settle(state, &coordinator, hold, stop.into());
                 }
             }
         }
@@ -171,7 +172,7 @@ pub(super) fn handle_call(state: &ChannelState, tool: &str, args: Value) -> Resp
                   nothing was written"
             .to_string(),
     };
-    moved.settle(state, &coordinator, refused)
+    moved.settle(state, &coordinator, hold, refused)
 }
 
 /// How many times [`handle_call`] copies what a verb tried to write in the built-in library and

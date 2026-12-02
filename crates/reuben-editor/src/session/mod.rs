@@ -307,9 +307,9 @@ impl Session {
     /// read of the tree, since an event does not say which document changed. With none, a read
     /// that came due is made.
     ///
-    /// A [`Moved`](Event::Moved) of the open instrument is followed here, as
-    /// [`follow`](Self::follow) follows a move an edit answered with: it is the same instrument at
-    /// a new path, not an open.
+    /// A [`Moved`](Event::Moved) of any document of the open instrument, the top or one the trail
+    /// passes through, is followed here, as [`follow`](Self::follow) follows a move an edit
+    /// answered with: it is the same document at a new path, not an open.
     pub fn poll(&mut self, events: &[Event], channel: &dyn Fn() -> Option<Channel>) -> Poll {
         for event in events {
             if let Event::Moved { from, to, .. } = event {
@@ -687,6 +687,24 @@ pub(crate) mod test_support {
             let scratch = Scratch::new(test);
             let lib = scratch.library();
             let top = lib.join(instrument);
+            let user = scratch.path("user");
+            Self::serving(
+                scratch,
+                lib,
+                top,
+                DocumentHistory::<Store>::DEFAULT_CAPACITY,
+                Some(user),
+            )
+        }
+
+        /// A rig on a project of its own, a copy of `instrument` outside both libraries, whose
+        /// references reach the built-in library by its fallback, with `user/` as the user library.
+        pub fn project_over_builtin(test: &str, instrument: &str) -> Self {
+            let scratch = Scratch::new(test);
+            let lib = scratch.library();
+            let top = scratch.path("proj").join(instrument);
+            std::fs::create_dir_all(top.parent().expect("a directory")).expect("create");
+            std::fs::copy(lib.join(instrument), &top).expect("copy the project");
             let user = scratch.path("user");
             Self::serving(
                 scratch,
@@ -1419,6 +1437,127 @@ mod tests {
             assert_eq!(poll.opened, None, "a move is not an open");
             assert_eq!(rig.session.top(), to);
             assert_eq!(rig.session.tree().top().source, to);
+        });
+    }
+
+    #[test]
+    fn a_moved_event_for_a_viewed_child_keeps_the_trail_on_its_copy() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("moved_child", "acid-techno.json");
+            rig.session.enter("/kick_v").expect("a voicer");
+            rig.session.enter("/vca").expect("a subpatch");
+            let top = rig.top_source();
+            let voice = rig.session.trail()[0].source.clone();
+            let patch = rig.session.trail()[1].source.clone();
+            let voice_copy = "/user/kick-voice.json".to_string();
+            let patch_copy = "/user/shaped-vca.json".to_string();
+            let events = [
+                Event::Moved {
+                    from: voice,
+                    to: voice_copy.clone(),
+                    hash: String::new(),
+                },
+                Event::Moved {
+                    from: patch,
+                    to: patch_copy.clone(),
+                    hash: String::new(),
+                },
+            ];
+            // No engine to read from: only the events move the trail.
+            rig.session.poll(&events, &|| None);
+            let sources: Vec<&str> = (rig.session.trail().iter())
+                .map(|crumb| crumb.source.as_str())
+                .collect();
+            assert_eq!(sources, [voice_copy, patch_copy]);
+            assert_eq!(rig.session.top(), top, "the top did not move");
+        });
+    }
+
+    /// The two ends of a copy: client A edits the built-in voice the session is viewing, and the
+    /// session, as client B, polls what the server said.
+    fn viewing_a_voice_while_another_client_edits_it(mut rig: Rig, top_moves: bool) {
+        rig.session.enter("/kick_v").expect("a voicer");
+        let builtin_voice = rig.session.viewed().source.clone();
+        let user = rig
+            .lib
+            .parent()
+            .expect("the scratch directory")
+            .join("user");
+        let voice_copy = user
+            .join(
+                Path::new(&builtin_voice)
+                    .strip_prefix(&rig.lib)
+                    .expect("built-in"),
+            )
+            .display()
+            .to_string();
+        let top = rig.top_source();
+
+        let edit = SetInstrumentDescription {
+            source: builtin_voice,
+            description: Some("edited elsewhere".to_string()),
+            expect: None,
+        };
+        client_writes(&rig, names::SET_INSTRUMENT_DESCRIPTION, json!(edit));
+
+        let copy = voice_copy.clone();
+        rig.poll_until("the trail follows the copy", |rig| {
+            rig.session.trail().last().is_some_and(|c| c.source == copy)
+        });
+        assert_eq!(rig.session.trail().len(), 1, "the trail was not cut");
+        assert_eq!(rig.session.viewed().source, voice_copy);
+        assert!(rig.session.tree().document(&voice_copy).is_some());
+        match top_moves {
+            true => assert_ne!(rig.session.top(), top),
+            false => assert_eq!(rig.session.top(), top, "the project did not move"),
+        }
+    }
+
+    #[test]
+    fn a_watcher_viewing_a_built_in_child_stays_on_its_copy_after_another_clients_edit() {
+        within(HANG_SECS, || {
+            let rig = Rig::builtin("moved_child_e2e", "acid-techno.json");
+            viewing_a_voice_while_another_client_edits_it(rig, true);
+        });
+    }
+
+    #[test]
+    fn a_watcher_stays_on_a_built_in_child_copy_when_its_project_top_did_not_move() {
+        within(HANG_SECS, || {
+            let rig = Rig::project_over_builtin("moved_child_project", "acid-techno.json");
+            viewing_a_voice_while_another_client_edits_it(rig, false);
+        });
+    }
+
+    #[test]
+    fn a_frame_between_a_moved_and_its_changed_keeps_the_trail_of_a_project() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::project_over_builtin("moved_then_changed", "acid-techno.json");
+            rig.session.enter("/kick_v").expect("a voicer");
+            let builtin_voice = rig.session.viewed().source.clone();
+            let top = rig.top_source();
+            let edit = SetInstrumentDescription {
+                source: builtin_voice,
+                description: Some("edited elsewhere".to_string()),
+                expect: None,
+            };
+            client_writes(&rig, names::SET_INSTRUMENT_DESCRIPTION, json!(edit));
+
+            // The server sends the Moved first; a frame may draw between it and the Changed.
+            let heard = rig.events(2);
+            assert!(matches!(heard[0], Event::Moved { .. }), "{heard:?}");
+            assert!(matches!(heard[1], Event::Changed { .. }), "{heard:?}");
+            let channel = rig.channel_source();
+            let copy = match &heard[0] {
+                Event::Moved { to, .. } => to.clone(),
+                _ => unreachable!(),
+            };
+            for event in heard {
+                rig.session.poll(&[event], &channel);
+            }
+            assert_eq!(rig.session.trail().len(), 1, "the trail was not cut");
+            assert_eq!(rig.session.viewed().source, copy);
+            assert_eq!(rig.session.top(), top);
         });
     }
 

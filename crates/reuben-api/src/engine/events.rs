@@ -22,6 +22,15 @@ struct Senders {
     live: Vec<(u64, Sender<Event>)>,
     /// Set by [`Bus::close`]: no sender is kept from then on.
     closed: bool,
+    /// While a [`Hold`] is live, what was published, in order, not yet sent.
+    held: Option<Vec<Event>>,
+}
+
+impl Senders {
+    fn send(&mut self, event: Event) {
+        self.live
+            .retain(|(_, sender)| sender.send(event.clone()).is_ok());
+    }
 }
 
 impl Bus {
@@ -46,9 +55,19 @@ impl Bus {
     /// channels are unbounded, so a subscriber that stops reading holds its events in memory
     /// rather than stall the publisher, which holds the Coordinator lock.
     pub fn publish(&self, event: Event) {
-        self.senders()
-            .live
-            .retain(|(_, sender)| sender.send(event.clone()).is_ok());
+        let mut senders = self.senders();
+        match &mut senders.held {
+            Some(held) => held.push(event),
+            None => senders.send(event),
+        }
+    }
+
+    /// Keep what is published from now on, in order, until the `Hold` is released or dropped,
+    /// so the one call that holds the Coordinator lock can put events ahead of what its verb
+    /// published. Holds do not nest: only the Coordinator-lock holder takes one.
+    pub fn hold(&self) -> Hold<'_> {
+        self.senders().held.get_or_insert_with(Vec::new);
+        Hold { bus: self }
     }
 
     /// Drop every sender, so each receiver sees the stream disconnect, and keep none added later.
@@ -80,6 +99,33 @@ impl Bus {
         self.senders
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// What a [`Bus`] kept since [`Bus::hold`]: sent, in the order published, when it is dropped, or
+/// by [`release`](Self::release) after the events that belong first.
+pub struct Hold<'a> {
+    bus: &'a Bus,
+}
+
+impl Hold<'_> {
+    /// Send `leading`, then what was kept.
+    pub fn release(self, leading: Vec<Event>) {
+        let mut senders = self.bus.senders();
+        for event in leading {
+            senders.send(event);
+        }
+        // Dropped next, which sends the kept events after these.
+        drop(senders);
+    }
+}
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        let mut senders = self.bus.senders();
+        for event in senders.held.take().unwrap_or_default() {
+            senders.send(event);
+        }
     }
 }
 

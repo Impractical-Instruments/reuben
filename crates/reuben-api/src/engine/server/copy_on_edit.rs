@@ -21,6 +21,7 @@ use crate::surface::SurfaceKind;
 
 use reuben_document::coordinator::Coordinator;
 
+use super::super::events::Hold;
 use super::super::wire::{Event, LibraryOrigin, Response};
 use super::call::NoSamples;
 use super::{read_tree, ChannelState, Poisoned, Tree};
@@ -70,8 +71,8 @@ impl Moved {
     }
 
     /// `answer` with the moves in its output when the call wrote, under `moved`; a move to a
-    /// document the call created is marked `created`. When the open instrument moved,
-    /// subscribers hear it as [`Event::Moved`] to the copy, which keeps every live value.
+    /// document the call created is marked `created`. Subscribers hear each pair as an
+    /// [`Event::Moved`] to the copy, the open instrument's included, which keeps every live value.
     ///
     /// A call that wrote nothing removes every copy it made and puts the open instrument back where
     /// it was, so a refused edit leaves no copy to shadow its built-in.
@@ -79,6 +80,7 @@ impl Moved {
         self,
         state: &ChannelState,
         coordinator: &Coordinator,
+        hold: Hold<'_>,
         answer: Response,
     ) -> Response {
         if self.moved.is_empty() && self.made.is_empty() {
@@ -99,19 +101,17 @@ impl Moved {
                             });
                     fields.insert("moved".to_string(), Value::Array(moved.collect()));
                 }
-                if let Some((Some(from), _)) = &self.previous {
-                    let to = match state.installed_source() {
-                        Ok(source) => source.clone().unwrap_or_default(),
-                        Err(poisoned) => return poisoned.into(),
-                    };
-                    if *from != to {
-                        state.events.publish(Event::Moved {
-                            from: from.clone(),
-                            to,
-                            hash: state.playing_hash(coordinator),
-                        });
-                    }
-                }
+                // Ahead of the verb's own events, so a client that reads the tree on the
+                // `Changed` that follows has already followed the copies.
+                let hash = state.playing_hash(coordinator);
+                let heard = (self.moved.iter())
+                    .map(|(from, to)| Event::Moved {
+                        from: from.clone(),
+                        to: to.clone(),
+                        hash: hash.clone(),
+                    })
+                    .collect();
+                hold.release(heard);
                 Response::Called { output, summary }
             }
             answer => {
