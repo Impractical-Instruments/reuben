@@ -149,9 +149,7 @@ pub fn edit_menu(ui: &mut egui::Ui, session: Option<&Session>) -> Option<Directi
 
 fn status(ui: &mut egui::Ui, status: &Status, name: &str) {
     match status {
-        Status::Current => {
-            ui.label(format!("Playing {name}."));
-        }
+        Status::Current => {}
         Status::NoEngine => {
             ui.label(format!("No engine is running; {name} is not playing."));
         }

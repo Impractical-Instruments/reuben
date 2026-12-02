@@ -171,7 +171,6 @@ impl Engine {
                     source: Some(source),
                     content_hash,
                 } => {
-                    self.name_instrument(&source);
                     self.unfollowed = Some(Playing {
                         source,
                         content_hash,
@@ -283,14 +282,7 @@ impl Engine {
         };
         let kept = Some(config.clone());
         let engine_addr = config.engine_addr.clone();
-        let mut report = vec![Line::new(
-            Level::Info,
-            match &config.instrument {
-                Instrument::Path(path) => format!("instrument: {}", path.display()),
-                Instrument::Default => "instrument: <default>".to_string(),
-                Instrument::Silent => "instrument: none".to_string(),
-            },
-        )];
+        let mut report = Vec::new();
         let running = match start(config) {
             Ok(running) => running,
             Err(e) => {
@@ -453,7 +445,6 @@ impl Engine {
         if let Some(config) = &mut self.config {
             config.instrument = Instrument::Path(name.clone().into());
         }
-        self.name_instrument(&name);
     }
 
     /// Offer `dir` to the server from now on, and to the server of every restart: what it holds
@@ -489,9 +480,9 @@ impl Engine {
         self.running.as_ref().map(RunningEngine::installed)
     }
 
-    /// Bring the report and the config up to the instrument the engine has installed now, which a
-    /// Swap — the editor's or `reuben-mcp`'s — may have changed since it started: the report names
-    /// it, and a restart starts on it. Never waits.
+    /// Bring the config up to the instrument the engine has installed now, which a Swap — the
+    /// editor's or `reuben-mcp`'s — may have changed since it started, so a restart starts on it.
+    /// Never waits.
     pub fn follow_installed(&mut self) {
         if self.attached.is_none() {
             match self.installed() {
@@ -524,21 +515,6 @@ impl Engine {
             return;
         }
         config.instrument = instrument;
-        self.name_instrument(&source);
-    }
-
-    /// Name `source` as the instrument in the report, in place of the one it named.
-    fn name_instrument(&mut self, source: &str) {
-        let named = Line::new(Level::Info, format!("instrument: {source}"));
-        println!("{named}");
-        match self
-            .report
-            .iter_mut()
-            .find(|line| line.level == Level::Info && line.text.starts_with("instrument: "))
-        {
-            Some(line) => *line = named,
-            None => self.report.insert(0, named),
-        }
     }
 
     /// Whether the running engine's input stream fits the instrument it has installed now; `None`
@@ -1283,10 +1259,6 @@ mod tests {
                 playing.content_hash,
                 played.channel().get_document().unwrap().content_hash
             );
-            assert!(engine
-                .report()
-                .iter()
-                .any(|l| l.text == format!("instrument: {}", instrument.display())));
 
             let channel = engine.channel().expect("the attached engine answers");
             channel

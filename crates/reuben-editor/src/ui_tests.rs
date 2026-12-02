@@ -102,10 +102,39 @@ fn editor_with(
         meters: MeterStrip::new(|| {}),
         follow,
         latest,
+        title: String::new(),
     }
 }
 
 fn harness(editor: Editor) -> Harness<'static, Editor> {
+    harness_titled(editor).0
+}
+
+/// The title the last frame asked the window to take, if it sent one.
+fn title_sent(harness: &Harness<'_, Editor>) -> Option<String> {
+    harness
+        .output()
+        .viewport_output
+        .get(&egui::ViewportId::ROOT)?
+        .commands
+        .iter()
+        .rev()
+        .find_map(|command| match command {
+            egui::ViewportCommand::Title(title) => Some(title.clone()),
+            _ => None,
+        })
+}
+
+/// Step one frame, sleeping after it so other threads get to run, and push the title it sent, if
+/// any, onto `titles`.
+fn step_noting_titles(harness: &mut Harness<'_, Editor>, titles: &mut Vec<String>) {
+    harness.run_steps(1);
+    titles.extend(title_sent(harness));
+    std::thread::sleep(std::time::Duration::from_millis(10));
+}
+
+/// [`harness`], and every title its first frames sent.
+fn harness_titled(editor: Editor) -> (Harness<'static, Editor>, Vec<String>) {
     let mut editor = Some(editor);
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
@@ -113,8 +142,11 @@ fn harness(editor: Editor) -> Harness<'static, Editor> {
             theme::install(&cc.egui_ctx, egui::ThemePreference::System);
             editor.take().expect("built once")
         });
-    harness.run_steps(4);
-    harness
+    let mut titles = Vec::new();
+    for _ in 0..4 {
+        step_noting_titles(&mut harness, &mut titles);
+    }
+    (harness, titles)
 }
 
 /// `gain`'s range as the session reads the document now.
@@ -352,19 +384,15 @@ fn undo_in_the_edit_menu_steps_the_session_back() {
 }
 
 #[test]
-fn whether_the_instrument_plays_is_said_in_the_top_bar_and_no_files_are_listed() {
+fn the_top_bar_says_nothing_of_playing_and_no_files_are_listed() {
     let scratch = Scratch::new("ui_top_bar_status");
     let config = TempConfig::new();
     let top = instrument(&scratch);
     let harness = harness(editor(&top, &config));
 
-    // A session opens saying its instrument plays; this one's engine is a stand-in.
-    let status = harness.get_by_label("Playing ui.").rect();
+    assert!(harness.query_by_label_contains("Playing").is_none());
+    assert!(harness.query_by_label_contains("instrument:").is_none());
     let canvas = harness.get_by_label("Add node").rect();
-    assert!(
-        status.bottom() <= canvas.top(),
-        "the status at {status:?} is not above the canvas at {canvas:?}"
-    );
     assert!(harness.query_by_label("FILES").is_none());
     assert!(harness.query_by_label_contains("node(s)").is_none());
     // Nothing stands between the window's left edge and the canvas.
@@ -445,6 +473,91 @@ fn file_close_closes_the_session() {
     assert!(harness.state().session.is_none());
 }
 
+#[test]
+fn the_window_title_follows_the_open_instrument() {
+    let scratch = Scratch::new("ui_title_local");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let (mut harness, _) = harness_titled(editor(&top, &config));
+    // The harness's own first frames sent the title before a test can see them: forget it, so
+    // the next frame sends it again.
+    let mut titles = Vec::new();
+    harness.state_mut().title.clear();
+    step_noting_titles(&mut harness, &mut titles);
+    assert_eq!(titles, ["ui — reuben"]);
+
+    // Frames where nothing changed send none.
+    for _ in 0..3 {
+        step_noting_titles(&mut harness, &mut titles);
+    }
+    assert_eq!(titles, ["ui — reuben"]);
+
+    open_menu(&mut harness, "File");
+    harness.get_by_label("Close").click();
+    for _ in 0..4 {
+        step_noting_titles(&mut harness, &mut titles);
+    }
+    assert_eq!(titles, ["ui — reuben", "reuben"]);
+}
+
+#[test]
+fn the_window_title_carries_the_attached_address_and_follows_another_clients_open() {
+    use reuben_api::engine::{open_instrument, OpenInstrument};
+    use reuben_native::test_support::{start_headless, within};
+
+    let scratch = Scratch::new("ui_title_attached");
+    let config = TempConfig::new();
+    let other = instrument(&scratch);
+    let top = echoing(&scratch, 0.2);
+
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let played = start_headless(crate::engine::test_support::config(top.clone()))
+            .expect("the engine starts");
+        let addr = played.engine_addr().expect("bound").to_string();
+
+        let (mut harness, mut titles) = harness_titled(attached(addr.clone(), &config, None));
+        let attached_to = format!("attached — reuben ({addr})");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while harness.state().title != attached_to {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "never titled: {titles:?}"
+            );
+            step_noting_titles(&mut harness, &mut titles);
+        }
+        // Forget the title, so the next frame sends it where this test can see it.
+        harness.state_mut().title.clear();
+        titles.clear();
+        step_noting_titles(&mut harness, &mut titles);
+        assert_eq!(titles, [attached_to]);
+        titles.clear();
+
+        // Another client opens a different instrument on the engine.
+        let answer = open_instrument(
+            &OpenInstrument {
+                name: other.display().to_string(),
+                expect: None,
+            },
+            &played.channel(),
+        )
+        .expect("the open reached the engine");
+        assert!(answer.output.report.report.ok, "{}", answer.summary);
+        let followed = format!("ui — reuben ({addr})");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !titles.contains(&followed) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "never followed: {titles:?}"
+            );
+            step_noting_titles(&mut harness, &mut titles);
+        }
+        assert_eq!(titles, [followed], "the old title is not sent again");
+
+        harness.state_mut().engine.shutdown();
+        reuben_native::diagnostics::log_snapshot(&played.shutdown());
+    });
+}
+
 /// Write an instrument at `lib/attached.json`, `level` resting at `level`, whose `level` input
 /// comes back out on OSC-out.
 fn echoing(scratch: &Scratch, level: f64) -> PathBuf {
@@ -501,6 +614,7 @@ fn attached_with(
         meters: MeterStrip::new(|| {}),
         follow,
         latest,
+        title: String::new(),
     }
 }
 
@@ -2136,13 +2250,11 @@ fn the_start_screen_button_and_the_session_feedback_are_in_the_top_bar() {
     let harness = harness(editor);
 
     let canvas = harness.get_by_label("Add node").rect().top();
-    for label in ["Start screen", "Playing ui."] {
-        let rect = harness.get_by_label(label).rect();
-        assert!(
-            rect.bottom() <= canvas,
-            "{label:?} at {rect:?} is below y = {canvas}"
-        );
-    }
+    let rect = harness.get_by_label("Start screen").rect();
+    assert!(
+        rect.bottom() <= canvas,
+        "\"Start screen\" at {rect:?} is below y = {canvas}"
+    );
     let banner = harness.get_by_label_contains("did not land").rect();
     assert!(
         banner.bottom() <= canvas,
@@ -2217,7 +2329,6 @@ fn assert_taken_over(harness: &Harness<'_, Editor>) {
     }
     assert!(harness.query_by_label_contains("Meters:").is_none());
     assert!(harness.query_by_label("PATTERN FILE").is_none());
-    assert!(harness.query_by_label("Playing ui.").is_none());
     harness.get_by_label("Choose an instrument to play, or make a new one.");
 }
 

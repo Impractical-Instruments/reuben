@@ -630,13 +630,6 @@ mod tests {
                 panic!("a running engine is not started again")
             });
             assert_eq!(engine.instrument(), Some(&Instrument::Path(second.clone())));
-            let named: Vec<_> = engine
-                .report()
-                .iter()
-                .filter(|line| line.text.starts_with("instrument: "))
-                .map(|line| line.text.clone())
-                .collect();
-            assert_eq!(named, [format!("instrument: {}", second.display())]);
             engine.shutdown();
         });
     }
@@ -667,12 +660,6 @@ mod tests {
             Some(&Instrument::Path(path.to_path_buf()))
         );
         assert_eq!(plays(engine), Some(name(path)));
-        let named = format!("instrument: {}", path.display());
-        assert!(
-            engine.report().iter().any(|line| line.text == named),
-            "{:?}",
-            engine.report()
-        );
     }
 
     #[test]
@@ -866,7 +853,7 @@ mod tests {
     }
 
     #[test]
-    fn the_report_names_what_a_sidecar_opened_not_the_file_the_session_had_open() {
+    fn the_engine_follows_what_a_sidecar_opened_not_the_file_the_session_had_open() {
         within(HANG_SECS, || {
             let scratch = Scratch::new("start_sidecar_open");
             let lib = scratch.library();
@@ -885,12 +872,7 @@ mod tests {
 
             follow(&mut session, &mut engine, false, headless);
             assert_eq!(engine.instrument(), Some(&Instrument::Path(other.clone())));
-            let named = format!("instrument: {}", other.display());
-            assert!(
-                engine.report().iter().any(|line| line.text == named),
-                "{:?}",
-                engine.report()
-            );
+            assert_eq!(plays(&engine), Some(name(&other)));
             engine.shutdown();
         });
     }
