@@ -30,7 +30,8 @@ pub struct InstrumentRoot {
     /// built-in library beside the binary (sibling-first search). Falls back to the
     /// `REUBEN_INSTRUMENT_ROOT` env var; `reuben play` and the editor then take
     /// `instruments/` in the working directory, then `reuben/instruments/` in your data directory.
-    /// An edit to a built-in instrument lands on a copy in this library.
+    /// An edit to a built-in instrument lands on a copy in this library; the copy's surface docs
+    /// land in `surfaces/` beside this directory (its parent), where the surface search finds them.
     #[arg(long, global = true, value_name = "DIR")]
     pub instrument_root: Option<PathBuf>,
 }
