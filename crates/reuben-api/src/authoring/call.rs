@@ -110,6 +110,11 @@ pub fn named_sources(tool: &str, args: &Value) -> Option<Vec<Named>> {
         | "rename_instrument_node"
         | "replace_instrument_node"
         | "replace_instrument_nodes_with_subpatch"
+        | "add_instrument_channel"
+        | "set_instrument_channel_slot"
+        | "remove_instrument_channel_slot"
+        | "move_instrument_channel_slot"
+        | "set_instrument_channel_slot_input"
         | "set_instrument_node_description"
         | "set_instrument_input"
         | "set_instrument_inputs_by_intent"
@@ -274,6 +279,25 @@ pub(crate) fn call_across<R: Resources>(
             args,
             ReplaceInstrumentNodesWithSubpatch,
             replace_instrument_nodes_with_subpatch
+        ),
+        "add_instrument_channel" => edit!(args, AddInstrumentChannel, add_instrument_channel),
+        "set_instrument_channel_slot" => {
+            edit!(args, SetInstrumentChannelSlot, set_instrument_channel_slot)
+        }
+        "remove_instrument_channel_slot" => edit!(
+            args,
+            RemoveInstrumentChannelSlot,
+            remove_instrument_channel_slot
+        ),
+        "move_instrument_channel_slot" => edit!(
+            args,
+            MoveInstrumentChannelSlot,
+            move_instrument_channel_slot
+        ),
+        "set_instrument_channel_slot_input" => edit!(
+            args,
+            SetInstrumentChannelSlotInput,
+            set_instrument_channel_slot_input
         ),
         "set_instrument_node_description" => edit!(
             args,

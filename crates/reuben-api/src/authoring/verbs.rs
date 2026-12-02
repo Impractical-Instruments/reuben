@@ -431,6 +431,79 @@ pub fn replace_instrument_nodes_with_subpatch(
     })
 }
 
+/// Add an empty `channel` node.
+pub fn add_instrument_channel(
+    args: &AddInstrumentChannel,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+        core_edit::add_instrument_channel(src, &args.address, args.channels, reg, res)
+    })
+}
+
+/// Insert a slot into a channel, or replace one.
+pub fn set_instrument_channel_slot(
+    args: &SetInstrumentChannelSlot,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    let mode = match args.mode {
+        SlotMode::Insert => core_edit::SlotMode::Insert,
+        SlotMode::Replace => core_edit::SlotMode::Replace,
+    };
+    run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+        core_edit::set_instrument_channel_slot(
+            src,
+            &args.channel,
+            args.index,
+            &args.patch,
+            mode,
+            reg,
+            res,
+        )
+    })
+}
+
+/// Remove a slot from a channel.
+pub fn remove_instrument_channel_slot(
+    args: &RemoveInstrumentChannelSlot,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+        core_edit::remove_instrument_channel_slot(src, &args.channel, args.index, reg, res)
+    })
+}
+
+/// Move a channel's slot to another position.
+pub fn move_instrument_channel_slot(
+    args: &MoveInstrumentChannelSlot,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+        core_edit::move_instrument_channel_slot(src, &args.channel, args.from, args.to, reg, res)
+    })
+}
+
+/// Set a literal on one channel slot's processor input.
+pub fn set_instrument_channel_slot_input(
+    args: &SetInstrumentChannelSlotInput,
+    resources: &dyn Resources,
+) -> Result<Answer<EditResult>, Refusal> {
+    run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+        core_edit::set_instrument_channel_slot_input(
+            src,
+            &args.channel,
+            args.index,
+            &args.input,
+            args.value.clone(),
+            reg,
+            res,
+        )
+    })
+}
+
+/// Whether `message` refuses a slot index past a channel's slot list.
+pub use core_edit::is_slot_index_out_of_range;
+
 /// Set (or clear) a node's description.
 pub fn set_instrument_node_description(
     args: &SetInstrumentNodeDescription,

@@ -139,6 +139,16 @@ roster! {
         authoring_prose::ENCAPSULATE_INSTRUMENT_NODES;
     REPLACE_INSTRUMENT_NODES_WITH_SUBPATCH = "replace_instrument_nodes_with_subpatch", Document,
         authoring_prose::REPLACE_INSTRUMENT_NODES_WITH_SUBPATCH;
+    ADD_INSTRUMENT_CHANNEL = "add_instrument_channel", Document,
+        authoring_prose::ADD_INSTRUMENT_CHANNEL;
+    SET_INSTRUMENT_CHANNEL_SLOT = "set_instrument_channel_slot", Document,
+        authoring_prose::SET_INSTRUMENT_CHANNEL_SLOT;
+    REMOVE_INSTRUMENT_CHANNEL_SLOT = "remove_instrument_channel_slot", Document,
+        authoring_prose::REMOVE_INSTRUMENT_CHANNEL_SLOT;
+    MOVE_INSTRUMENT_CHANNEL_SLOT = "move_instrument_channel_slot", Document,
+        authoring_prose::MOVE_INSTRUMENT_CHANNEL_SLOT;
+    SET_INSTRUMENT_CHANNEL_SLOT_INPUT = "set_instrument_channel_slot_input", Document,
+        authoring_prose::SET_INSTRUMENT_CHANNEL_SLOT_INPUT;
     SET_INSTRUMENT_NODE_DESCRIPTION = "set_instrument_node_description", Document,
         authoring_prose::SET_INSTRUMENT_NODE_DESCRIPTION;
 

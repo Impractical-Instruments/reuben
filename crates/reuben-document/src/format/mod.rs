@@ -8,7 +8,7 @@
 //! single authority on what a legal document is, and [`NormalizedDoc::from_graph`] goes the
 //! other way.
 
-mod channel;
+pub(crate) mod channel;
 mod normalize;
 mod wiring;
 
@@ -768,6 +768,15 @@ pub enum LoadError {
         slot: usize,
         pipe: String,
     },
+    /// A `channel` node's own `inputs` hold a literal on an input of slot `slot`'s processor. A
+    /// slot input's literal lives in that slot's `inputs` alone, so it moves with the processor
+    /// when the slots change; the channel's `inputs` take wires to its face and literals on the
+    /// strip's controls.
+    SlotLiteralOnChannel {
+        node: String,
+        slot: usize,
+        input: String,
+    },
     /// An instrument-resource `source` is referenced again while it is still being loaded — a
     /// `voice`/`patch` chain that (directly or transitively) contains itself.
     /// Loading it would recurse forever, so the cycle is a structural error, fatal like the
@@ -923,6 +932,11 @@ impl fmt::Display for LoadError {
                 "node {node:?}: slot {slot}'s pipe {pipe:?} would take a name the channel strip \
                  holds on the channel's face (`gain`, `pan`, `post_*`, `main*`) — rename the \
                  pipe in that processor"
+            ),
+            LoadError::SlotLiteralOnChannel { node, slot, input } => write!(
+                f,
+                "node {node:?}: {input:?} is an input of slot {slot}'s processor, so its literal \
+                 belongs in slot {slot}'s inputs, not the channel's"
             ),
             LoadError::UnknownBinding { node, key } => write!(
                 f,
@@ -2744,6 +2758,7 @@ impl InstrumentDoc {
                     continue;
                 };
                 check_renamed_once(n, &face, site, found);
+                channel::refuse_slot_literals(n, &face, site, found);
                 set_face_literals(n, &face, &mut graph, site, found);
                 warn_unfed_face(n, &face, &graph, &mut warnings);
                 faces.insert(n.address.clone(), face);

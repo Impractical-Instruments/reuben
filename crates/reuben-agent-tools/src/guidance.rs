@@ -7,7 +7,7 @@
 
 use reuben_api::authoring::{
     is_cols_at_least_one, is_layout_not_set, is_names_no_control, is_no_doc_to_edit, is_no_grid,
-    is_too_narrow, Answer, Refusal,
+    is_slot_index_out_of_range, is_too_narrow, Answer, Refusal,
 };
 use reuben_api::engine::{
     is_engine_unanswered, is_engine_unreachable, is_no_document_open, is_not_offered, EngineStatus,
@@ -138,6 +138,14 @@ const COLS_ONE_OR_MORE: &str = "Give `cols` at least 1.";
 /// The advice for a place on a MIDI map.
 const PLACE_ON_SCREEN: &str = "Only the on-screen surface doc (`surface: \"screen\"`) has a grid.";
 
+/// The advice for a slot index past a channel's slot list.
+fn read_the_slots() -> String {
+    format!(
+        "Read the channel's slots with `{}` (view `nodes`, `select` the channel).",
+        names::DESCRIBE_INSTRUMENT
+    )
+}
+
 /// `message` with the advice it calls for, or unchanged when it is nothing the window gives advice
 /// for.
 pub fn guide_message(message: &str) -> String {
@@ -175,6 +183,8 @@ pub fn guide_message(message: &str) -> String {
         format!("{message}. {COLS_ONE_OR_MORE}")
     } else if is_no_grid(message) {
         format!("{message}. {PLACE_ON_SCREEN}")
+    } else if is_slot_index_out_of_range(message) {
+        format!("{message}. {}", read_the_slots())
     } else if is_no_doc_to_edit(message) {
         format!("{message}. {}", create_the_doc())
     } else {

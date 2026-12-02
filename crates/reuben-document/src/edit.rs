@@ -28,10 +28,11 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::contract::{content_hash, Diag, Report};
+use crate::format::channel::on_strip;
 use crate::format::{
     load_instrument, ConfigValue, CurveDoc, InputPipeDoc, InputValue, InstrumentDoc, InterfaceDoc,
     InterfaceEntry, Layout, LoadError, NodeDoc, NodePorts, NormalizedDoc, OutputPipeDoc,
-    PipeDefault, WirePorts, WireTarget, FORMAT_VERSION, PIPE_INPUT_PORT,
+    PipeDefault, WirePorts, WireTarget, CHANNEL, FORMAT_VERSION, PIPE_INPUT_PORT,
 };
 use crate::introspect::{validate_faulted, Fault};
 use crate::projection::{Projector, Rebased, Scalar, Selection};
@@ -41,10 +42,16 @@ use reuben_core::graph::Graph;
 use reuben_core::message::Arg;
 use reuben_core::Registry;
 
+mod channel;
 mod encapsulate;
 mod intent;
 mod replace_with_subpatch;
 
+pub use channel::{
+    add_instrument_channel, is_slot_index_out_of_range, move_instrument_channel_slot,
+    remove_instrument_channel_slot, set_instrument_channel_slot, set_instrument_channel_slot_input,
+    SlotMode,
+};
 pub use encapsulate::encapsulate_instrument_nodes;
 use encapsulate::Undecoded;
 pub use replace_with_subpatch::replace_instrument_nodes_with_subpatch;
@@ -500,15 +507,20 @@ pub fn restore_instrument(
 /// rejected here on purpose: wiring is [`wire_instrument_input`]'s job, so the two verbs stay
 /// distinct on the persistent-vs-connected axis.
 fn literal_input(value: Value) -> Result<InputValue, EditError> {
+    literal(value, || {
+        "a wire-ref belongs on `wire_instrument_input`, not `set_instrument_input`".into()
+    })
+}
+
+/// [`literal_input`]'s coercion, refusing a wire-ref with `wire`'s message.
+fn literal(value: Value, wire: impl FnOnce() -> String) -> Result<InputValue, EditError> {
     match value {
         Value::Number(n) => n
             .as_f64()
             .map(InputValue::Number)
             .ok_or_else(|| EditError::Target("input value is not a finite number".into())),
         Value::String(s) => Ok(InputValue::Symbol(s)),
-        Value::Object(_) => Err(EditError::Target(
-            "a wire-ref belongs on `wire_instrument_input`, not `set_instrument_input`".into(),
-        )),
+        Value::Object(_) => Err(EditError::Target(wire())),
         _ => Err(EditError::Target(
             "input value must be a number or a string (an enum symbol or a `str` input's text)"
                 .into(),
@@ -717,6 +729,16 @@ fn interface_mut(doc: &mut InstrumentDoc) -> &mut InterfaceDoc {
     doc.interface.get_or_insert_with(InterfaceDoc::default)
 }
 
+/// Where a literal on the face input `input` of `node` lives when that is not the node's own
+/// `inputs`: slot 0's `inputs`, for an input of slot 0's processor on a `channel`.
+fn slot0_literals<'a>(
+    node: &'a mut NodeDoc,
+    input: &str,
+) -> Option<&'a mut BTreeMap<String, InputValue>> {
+    let on_slot = node.type_name == CHANNEL && !node.slots.is_empty() && !on_strip(node, input);
+    on_slot.then(|| &mut node.slots[0].inputs)
+}
+
 // --- document verbs ------------------------------------------------------------------------------
 
 /// Create a new, guaranteed-valid minimal document at `source` — the from-scratch start move,
@@ -906,36 +928,63 @@ pub fn add_instrument_node(
     resolver: &dyn ResourceResolver,
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
-        if doc.nodes.iter().any(|n| n.address == address) {
-            return Err(EditError::Target(format!(
-                "a node already exists at address `{address}`"
-            )));
-        }
-        let mut input_map = BTreeMap::new();
-        for (name, value) in inputs {
-            let v = any_input(&name, value)?;
-            input_map.insert(name, v);
-        }
-        let mut config_map = BTreeMap::new();
-        for (name, value) in config {
-            config_map.insert(name, config_value(value)?);
-        }
-        doc.nodes.push(NodeDoc {
-            type_name: type_name.to_string(),
-            address: address.to_string(),
-            doc: description.map(str::to_string),
-            config: config_map,
-            inputs: input_map,
-            sample: sample.map(str::to_string),
-            voice: voice.map(str::to_string),
-            patch: patch.map(str::to_string),
+        add_instrument_node_apply(
+            doc,
+            address,
+            type_name,
+            inputs,
+            config,
+            description,
+            sample,
+            voice,
+            patch,
             bind,
-            slots: Vec::new(),
-            layout: None,
-            control: None,
-        });
-        Ok(Applied::clean(Echo::Nodes(Selection::names([address]))))
+        )
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_instrument_node_apply(
+    doc: &mut InstrumentDoc,
+    address: &str,
+    type_name: &str,
+    inputs: BTreeMap<String, Value>,
+    config: BTreeMap<String, Value>,
+    description: Option<&str>,
+    sample: Option<&str>,
+    voice: Option<&str>,
+    patch: Option<&str>,
+    bind: BTreeMap<String, String>,
+) -> Result<Applied, EditError> {
+    if doc.nodes.iter().any(|n| n.address == address) {
+        return Err(EditError::Target(format!(
+            "a node already exists at address `{address}`"
+        )));
+    }
+    let mut input_map = BTreeMap::new();
+    for (name, value) in inputs {
+        let v = any_input(&name, value)?;
+        input_map.insert(name, v);
+    }
+    let mut config_map = BTreeMap::new();
+    for (name, value) in config {
+        config_map.insert(name, config_value(value)?);
+    }
+    doc.nodes.push(NodeDoc {
+        type_name: type_name.to_string(),
+        address: address.to_string(),
+        doc: description.map(str::to_string),
+        config: config_map,
+        inputs: input_map,
+        sample: sample.map(str::to_string),
+        voice: voice.map(str::to_string),
+        patch: patch.map(str::to_string),
+        bind,
+        slots: Vec::new(),
+        layout: None,
+        control: None,
+    });
+    Ok(Applied::clean(Echo::Nodes(Selection::names([address]))))
 }
 
 /// Remove a node, **cascading** the breakage: every consumer wired from it is auto-unwired and every
@@ -1508,6 +1557,9 @@ pub fn set_instrument_node_description(
 /// `/<name>` it mints, and its one input is [`PIPE_INPUT_PORT`]. On disk the pipe's slot is still
 /// spelled `default`.
 ///
+/// On a `channel` with slots, an input other than the strip's controls is slot 0's, and its
+/// literal is written to slot 0's `inputs`, the one place the loader takes it.
+///
 /// Refuses an input that currently holds a wire rather than severing it, naming
 /// [`unwire_instrument_input`] as the way through.
 pub fn set_instrument_input(
@@ -1530,14 +1582,24 @@ pub fn set_instrument_input(
                          if severing it is what you want."
                     )));
                 }
-                let from = node.inputs.get(input).and_then(input_scalar);
                 let to = input_scalar(&v).expect("a literal input has a literal to report");
-                node.inputs.insert(input.to_string(), v);
-                ValueChange {
-                    address: address.to_string(),
-                    input: input.to_string(),
-                    from,
-                    to,
+                if let Some(inputs) = slot0_literals(node, input) {
+                    let from = inputs.insert(input.to_string(), v);
+                    ValueChange {
+                        address: address.to_string(),
+                        input: format!("s0/{input}"),
+                        from: from.as_ref().and_then(input_scalar),
+                        to,
+                    }
+                } else {
+                    let from = node.inputs.get(input).and_then(input_scalar);
+                    node.inputs.insert(input.to_string(), v);
+                    ValueChange {
+                        address: address.to_string(),
+                        input: input.to_string(),
+                        from,
+                        to,
+                    }
                 }
             }
             AddressTarget::Pipe(name) => {
@@ -1596,7 +1658,8 @@ pub fn set_instrument_inputs_by_intent(
     })
 }
 
-/// Wire a node input from a source port (`/node.port`, or `/node` sole-output sugar).
+/// Wire a node input from a source port (`/node.port`, or `/node` sole-output sugar). The wire
+/// replaces the input's literal, slot 0's included on a `channel`.
 ///
 /// This document's own interface input pipes are addressable here and **refuse**: a boundary input
 /// is fed from outside the graph, so a wire from inside it would stop it being a boundary. Wiring
@@ -1618,7 +1681,11 @@ pub fn wire_instrument_input(
                  its value with `set_instrument_input`."
             )
         })?;
-        doc.nodes[idx].inputs.insert(
+        let node = &mut doc.nodes[idx];
+        if let Some(literals) = slot0_literals(node, input) {
+            literals.remove(input);
+        }
+        node.inputs.insert(
             input.to_string(),
             InputValue::Wire {
                 from: from.to_string(),
@@ -1629,7 +1696,8 @@ pub fn wire_instrument_input(
 }
 
 /// Unwire a node input, reverting it to the operator's descriptor default. A no-op input (nothing
-/// set) is reported, not an error.
+/// set) is reported, not an error. On a `channel`'s slot 0 input with no wire, it clears the
+/// literal [`set_instrument_input`] wrote to slot 0.
 ///
 /// This document's own interface input pipes are addressable here and **refuse**: nothing inside
 /// the graph feeds a boundary input, so there is no wire on one to clear.
@@ -1647,7 +1715,10 @@ pub fn unwire_instrument_input(
              `remove_instrument_interface_input`'s."
                 .to_string()
         })?;
-        let notes = if doc.nodes[idx].inputs.remove(input).is_some() {
+        let node = &mut doc.nodes[idx];
+        let cleared = node.inputs.remove(input).is_some()
+            || slot0_literals(node, input).is_some_and(|l| l.remove(input).is_some());
+        let notes = if cleared {
             Vec::new()
         } else {
             vec![format!(
