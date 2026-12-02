@@ -6109,6 +6109,53 @@ fn a_slot_window_control_sends_live_then_writes_the_slot_on_release() {
 }
 
 #[test]
+fn a_control_dragged_in_the_top_one_of_two_overlapping_slot_windows_writes_once() {
+    use egui::accesskit::Role;
+
+    let scratch = Scratch::new("ui_mixer_slot_window_overlap");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted_with(&top, &["alpha", "beta"]);
+    let mut harness = harness(editor(&top, &config));
+    open_slot_window(&mut harness, 0);
+    open_slot_window(&mut harness, 1);
+    let mixer = &harness.state().mixer;
+    assert_eq!(
+        mixer.raised(&harness.ctx).as_deref(),
+        Some("/c0 · s1 · beta")
+    );
+
+    // Dragged by its title bar onto the other, so its fader lies over the other's.
+    // The window's node spans the whole window; its title bar is its top strip.
+    let bar = harness.get_by_label("/c0 · s1 · beta").rect().left_top() + egui::vec2(60.0, 12.0);
+    drag(&mut harness, bar, bar + egui::vec2(24.0, -24.0));
+    let mixer = &harness.state().mixer;
+    assert_eq!(
+        mixer.raised(&harness.ctx).as_deref(),
+        Some("/c0 · s1 · beta")
+    );
+    let faders: Vec<egui::Rect> = (harness.query_all_by_role_and_label(Role::Slider, "Amount"))
+        .map(|node| node.rect())
+        .collect();
+    assert_eq!(faders.len(), 2);
+    assert_eq!(faders[0], faders[1], "one over the other");
+    let (from, to) = (faders[0].center(), faders[0].center_top());
+    hold(&mut harness, from, to);
+    harness.drop_at(to);
+    harness.run_steps(4);
+
+    assert_eq!(harness.state().inspector.writes, 1, "once, on release");
+    let beta = slot_literal(&harness, 1, "amount");
+    assert!(beta.is_some_and(|a| a > 0.5), "{beta:?}");
+    assert_eq!(
+        slot_literal(&harness, 0, "amount"),
+        None,
+        "the window under it"
+    );
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
 fn a_slot_with_a_surface_doc_shows_its_layout() {
     let scratch = Scratch::new("ui_mixer_slot_surface");
     let config = TempConfig::new();

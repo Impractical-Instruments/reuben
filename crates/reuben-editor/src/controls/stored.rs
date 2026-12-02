@@ -7,7 +7,7 @@ use reuben_api::engine::Channel;
 use serde_json::{json, Value};
 
 use super::model::{Gesture, Kind, Panel};
-use super::view::{body_and_strip, cell_rect, drawn_in, GRID_CELL};
+use super::view::{body_and_strip, drawn_in_held, GRID_CELL};
 use super::Setting;
 
 /// The panel of one instrument, from its screen surface doc when it has one.
@@ -96,14 +96,9 @@ impl StoredPanel {
                     continue;
                 }
             };
-            let rect = cell_rect(grid.min, control.cells);
-            let holding = ui.input(|i| {
-                i.pointer.primary_down()
-                    && i.pointer.press_origin().is_some_and(|p| rect.contains(p))
-            });
             let mut setting = setting;
             let mut low_key = 0;
-            let gestures = drawn_in(
+            let (gestures, holding) = drawn_in_held(
                 ui,
                 grid.min,
                 index,
