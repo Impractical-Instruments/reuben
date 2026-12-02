@@ -28,6 +28,7 @@ use reuben_document::vocabulary::Section;
 use reuben_document::{content_hash, LoadError, NormalizedDoc};
 
 use super::args::*;
+use super::mixer::{channel_nodes, follow_channels};
 use super::result::{
     Boundary, ChannelSlots, Diag, DocumentView, EditResult, InputValue, InstrumentStructure,
     InstrumentTree, OperatorInfo, Operators, PortInfo, Report, SlotInputs, TreeDocument,
@@ -210,8 +211,8 @@ fn channel_slots(source: &str, resources: &dyn Resources) -> Vec<ChannelSlots> {
     let processor = |patch: &str| -> SlotInputs {
         let Some(entry) = top.resources.iter().find(|e| e.id == patch) else {
             return SlotInputs {
-                inputs: Vec::new(),
                 unread: Some(format!("`{patch}` is not in the resources table")),
+                ..SlotInputs::default()
             };
         };
         let anchored = Anchored {
@@ -226,11 +227,11 @@ fn channel_slots(source: &str, resources: &dyn Resources) -> Vec<ChannelSlots> {
                 inputs: (answer.output.inputs.into_iter())
                     .map(|input| input.port)
                     .collect(),
-                unread: None,
+                ..SlotInputs::default()
             },
             Err(refusal) => SlotInputs {
-                inputs: Vec::new(),
                 unread: Some(refusal.message),
+                ..SlotInputs::default()
             },
         }
     };
@@ -238,14 +239,22 @@ fn channel_slots(source: &str, resources: &dyn Resources) -> Vec<ChannelSlots> {
         .filter(|node| node.type_name == core_format::CHANNEL)
         .map(|node| ChannelSlots {
             address: node.address.clone(),
-            slots: (node.slots.iter())
-                .map(|slot| {
+            slots: (node.slots.iter().enumerate())
+                .map(|(index, slot)| {
                     let mut read = processor(&slot.patch);
                     for port in &mut read.inputs {
                         let set = (slot.inputs.iter()).find(|input| input.name == port.name);
                         if let Some(InputValue::Literal { value }) = set.map(|input| &input.value) {
                             port.default = Some(rest_at(value, port));
                         }
+                    }
+                    // Slot 0's inputs are on the channel's face, where a wire can feed one.
+                    if index == 0 {
+                        read.fed = (node.inputs.iter())
+                            .filter(|input| matches!(input.value, InputValue::Wire { .. }))
+                            .filter(|input| read.inputs.iter().any(|p| p.name == input.name))
+                            .map(|input| input.name.clone())
+                            .collect();
                     }
                     read
                 })
@@ -255,12 +264,17 @@ fn channel_slots(source: &str, resources: &dyn Resources) -> Vec<ChannelSlots> {
 }
 
 /// The value a slot's literal `value` on `port` plays at: a number held inside the port's range,
-/// anything else as written.
+/// anything else as written. A whole number stays one.
 fn rest_at(value: &serde_json::Value, port: &PortInfo) -> serde_json::Value {
     match value.as_f64() {
         Some(number) => {
             let low = port.min.map_or(number, |min| number.max(min));
-            serde_json::Value::from(port.max.map_or(low, |max| low.min(max)))
+            let held = port.max.map_or(low, |max| low.min(max));
+            match (held == number, value.is_i64() && held.fract() == 0.0) {
+                (true, _) => value.clone(),
+                (false, true) => serde_json::Value::from(held as i64),
+                (false, false) => serde_json::Value::from(held),
+            }
         }
         None => value.clone(),
     }
@@ -447,23 +461,58 @@ pub fn add_instrument_node(
     })
 }
 
-/// Remove a node, cascading: auto-unwire every consumer and report what broke.
+/// Remove a node, cascading: auto-unwire every consumer and report what broke. On a mixer, a
+/// removed channel's slot binds are dropped and its mixer surface entries forgotten.
 pub fn remove_instrument_node(
     args: &RemoveInstrumentNode,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
-    run_edit(&args.source, &args.expect, resources, |src, reg, res| {
-        core_edit::remove_instrument_node(src, &args.address, reg, res)
+    let change = slot_change(&BatchStep::RemoveInstrumentNode(args.clone()));
+    following(&args.source, change.as_slice(), resources, || {
+        run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+            core_edit::remove_instrument_node(src, &args.address, reg, res)
+        })
     })
 }
 
-/// Rename a node, rewiring every consumer to the new address.
+/// Run `edit` on `source`, then make its surface docs follow `changes`: on a mixer, the mixer
+/// surface's entries for each channel removed or renamed, then the screen doc's and MIDI map's
+/// slot binds.
+fn following(
+    source: &str,
+    changes: &[SlotChange],
+    resources: &dyn Resources,
+    edit: impl FnOnce() -> Result<Answer<EditResult>, Refusal>,
+) -> Result<Answer<EditResult>, Refusal> {
+    // Read before the edit, which may remove a channel or rename another to its address.
+    let readdressed = (changes.iter()).any(|change| {
+        matches!(
+            change,
+            SlotChange::RemoveChannel { .. } | SlotChange::RenameChannel { .. }
+        )
+    });
+    let channels = match readdressed {
+        true => channel_nodes(source, resources),
+        false => Vec::new(),
+    };
+    let mut answer = edit()?;
+    follow_channels(&mut answer, source, changes, &channels, resources);
+    rebind_slot_controls(&mut answer, source, changes, resources);
+    Ok(answer)
+}
+
+/// Rename a node, rewiring every consumer to the new address. On a mixer, a renamed channel's
+/// mixer surface entries and the screen doc's and MIDI map's controls bound to its slots follow
+/// it.
 pub fn rename_instrument_node(
     args: &RenameInstrumentNode,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
-    run_edit(&args.source, &args.expect, resources, |src, reg, res| {
-        core_edit::rename_instrument_node(src, &args.from, &args.to, reg, res)
+    let change = slot_change(&BatchStep::RenameInstrumentNode(args.clone()));
+    following(&args.source, change.as_slice(), resources, || {
+        run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+            core_edit::rename_instrument_node(src, &args.from, &args.to, reg, res)
+        })
     })
 }
 
@@ -581,7 +630,8 @@ pub fn move_instrument_channel_slot(
     Ok(answer)
 }
 
-/// How `step` changes a channel's slot list, when it does.
+/// How `step` changes a channel's slot list or its address, when it may. A rename or removal is
+/// one for every node, since only a channel has slots for it to move.
 pub(crate) fn slot_change(step: &BatchStep) -> Option<SlotChange> {
     Some(match step {
         BatchStep::SetInstrumentChannelSlot(a) => match a.mode {
@@ -602,6 +652,13 @@ pub(crate) fn slot_change(step: &BatchStep) -> Option<SlotChange> {
             channel: a.channel.clone(),
             from: a.from,
             to: a.to,
+        },
+        BatchStep::RemoveInstrumentNode(a) => SlotChange::RemoveChannel {
+            channel: a.address.clone(),
+        },
+        BatchStep::RenameInstrumentNode(a) => SlotChange::RenameChannel {
+            channel: a.from.clone(),
+            to: a.to.clone(),
         },
         _ => return None,
     })
@@ -945,21 +1002,21 @@ pub fn edit_instrument_batch(
     args: &EditInstrumentBatch,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
-    let mut answer = run_edit(&args.source, &args.expect, resources, |src, reg, res| {
-        let steps = (args.steps.iter().enumerate())
-            .map(|(index, step)| {
-                batch_op(step).map_err(|why| EditError::BatchStep {
-                    index,
-                    verb: step.verb(),
-                    inner: Box::new(EditError::Target(why)),
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        core_edit::edit_batch(src, &steps, reg, res)
-    })?;
     let changes: Vec<SlotChange> = args.steps.iter().filter_map(slot_change).collect();
-    rebind_slot_controls(&mut answer, &args.source, &changes, resources);
-    Ok(answer)
+    following(&args.source, &changes, resources, || {
+        run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+            let steps = (args.steps.iter().enumerate())
+                .map(|(index, step)| {
+                    batch_op(step).map_err(|why| EditError::BatchStep {
+                        index,
+                        verb: step.verb(),
+                        inner: Box::new(EditError::Target(why)),
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            core_edit::edit_batch(src, &steps, reg, res)
+        })
+    })
 }
 
 /// The engine's edit for `step`, or why its arguments describe none.
@@ -2685,6 +2742,25 @@ mod tests {
             .iter()
             .find(|n| n.address == address)
             .unwrap_or_else(|| panic!("no node {address}"))
+    }
+
+    #[test]
+    fn a_slot_literal_rests_in_its_ports_range_and_a_whole_number_stays_whole() {
+        let port: PortInfo = serde_json::from_value(serde_json::json!({
+            "name": "steps", "kind": "int", "min": 1.0, "max": 8.0
+        }))
+        .expect("a port");
+        for (literal, rests) in [
+            (serde_json::json!(3), serde_json::json!(3)),
+            (serde_json::json!(12), serde_json::json!(8)),
+            (serde_json::json!(2.5), serde_json::json!(2.5)),
+            (serde_json::json!(0.5), serde_json::json!(1.0)),
+            (serde_json::json!("Lp"), serde_json::json!("Lp")),
+        ] {
+            let rested = rest_at(&literal, &port);
+            assert_eq!(rested, rests, "{literal}");
+            assert_eq!(rested.is_i64(), rests.is_i64(), "{literal}: {rested}");
+        }
     }
 
     fn names(ports: &[PortInfo]) -> Vec<&str> {

@@ -22,7 +22,7 @@ use super::result::{
     EditResult, MixerChannel, MixerNonconformance, MixerRoute, MixerRouteTarget, MixerSource,
     MixerView, WrittenBeside,
 };
-use super::surface_verbs::{rebind_slot_controls, set_instrument_mixer_surface, NO_MIXER_SURFACE};
+use super::surface_verbs::{set_instrument_mixer_surface, NO_MIXER_SURFACE};
 use super::verbs::{
     batch_op, edit_instrument_batch, edit_summary, expect_conflict, read_document, run_edit,
     Answer, Refusal,
@@ -246,23 +246,9 @@ pub fn remove_mixer_channel(
         Ok(desk) => desk,
         Err(conflict) => return Ok(conflict),
     };
-    let mut order = shown(&desk, &args.source, resources);
+    // The batch's removal of the channel node makes the surface docs forget it.
     let steps = plan::plan_remove_channel(&desk, &args.channel)?;
-    let mut answer = batch(&args.source, &args.expect, steps, resources)?;
-    if answer.output.written {
-        order.retain(|a| *a != args.channel);
-        let looks = surface(&args.source, resources).map(|s| {
-            let mut channels = s.channels;
-            channels.remove(&args.channel);
-            channels
-        });
-        restyle(&mut answer, &args.source, resources, Some(order), looks);
-        let gone = SlotChange::RemoveChannel {
-            channel: args.channel.clone(),
-        };
-        rebind_slot_controls(&mut answer, &args.source, &[gone], resources);
-    }
-    Ok(answer)
+    batch(&args.source, &args.expect, steps, resources)
 }
 
 /// Send a channel's audio (`main`) or one of its other outputs to main, to a channel, or nowhere.
@@ -470,6 +456,88 @@ fn shown(desk: &Desk, source: &str, resources: &dyn Resources) -> Vec<String> {
         }
     }
     order
+}
+
+/// The addresses of the `channel` nodes of the document at `source`, while it has a mixer surface;
+/// none otherwise, or when the document does not read.
+pub(crate) fn channel_nodes(source: &str, resources: &dyn Resources) -> Vec<String> {
+    if !has_mixer_surface(source, resources) {
+        return Vec::new();
+    }
+    let read = read_document(source, resources).ok();
+    let doc = read.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    let nodes = doc.as_ref().and_then(|doc| doc["nodes"].as_array());
+    (nodes.into_iter().flatten())
+        .filter(|node| node["type"] == reuben_document::format::CHANNEL)
+        .filter_map(|node| node["address"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// Move the mixer surface's `order` and `channels` entries of `source`, a mixer an edit was just
+/// written to, by `changes`, applied in order, of which only those on `channels`, the channel
+/// nodes before the edit, and the channels they rename are about a channel. A renamed channel
+/// keeps its place and look under its new address, replacing any entry already there, and a
+/// removed one is forgotten. A surface that cannot be read or written is reported on `answer`.
+pub(crate) fn follow_channels(
+    answer: &mut Answer<EditResult>,
+    source: &str,
+    changes: &[SlotChange],
+    channels: &[String],
+    resources: &dyn Resources,
+) {
+    if !answer.output.written {
+        return;
+    }
+    let mut known: Vec<&str> = channels.iter().map(String::as_str).collect();
+    let mut moves = Vec::new();
+    for change in changes {
+        match change {
+            SlotChange::RenameChannel { channel, to } if known.contains(&channel.as_str()) => {
+                known.retain(|a| a != channel);
+                known.push(to);
+                moves.push((channel, Some(to)));
+            }
+            SlotChange::RemoveChannel { channel } if known.contains(&channel.as_str()) => {
+                known.retain(|a| a != channel);
+                moves.push((channel, None));
+            }
+            _ => {}
+        }
+    }
+    let Some(at) = resources.surface_source(&resources.canonical(source, None), SurfaceKind::Mixer)
+    else {
+        return;
+    };
+    if moves.is_empty() {
+        return;
+    }
+    let Ok(text) = resources.read_text(&at) else {
+        return;
+    };
+    let before = match MixerSurface::parse(&text) {
+        Ok(before) => before,
+        Err(why) => return unsurfaced(answer, &at, &why.to_string()),
+    };
+    let (mut order, mut looks) = (before.order.clone(), before.channels.clone());
+    for (channel, to) in moves {
+        let look = looks.remove(channel);
+        match to {
+            Some(to) => {
+                order.retain(|a| a != to);
+                for at in order.iter_mut().filter(|a| *a == channel) {
+                    at.clone_from(to);
+                }
+                match look {
+                    Some(look) => looks.insert(to.clone(), look),
+                    None => looks.remove(to),
+                };
+            }
+            None => order.retain(|a| a != channel),
+        }
+    }
+    if order != before.order || looks != before.channels {
+        restyle(answer, source, resources, Some(order), Some(looks));
+    }
 }
 
 /// Write `order` and `channels` to the mixer surface of the instrument an edit was just written

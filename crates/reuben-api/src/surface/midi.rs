@@ -342,7 +342,7 @@ mod tests {
     fn a_stale_slot_bind_is_refused_with_the_reason() {
         for (bind, reason) in [
             ("/vox/s2/tone", "but channel `/vox` has 2 slot(s)"),
-            ("/gtr/s0/tone", "but the mixer has no channel `/gtr`"),
+            ("/gtr/s0/tone", "but there is no mixer channel `/gtr`"),
             ("/vox/s0/gone", "has no input `gone`"),
             ("/vox/s1/tone", "could not be read: it is not a document"),
         ] {

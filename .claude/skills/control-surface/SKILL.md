@@ -81,8 +81,9 @@ Semantics (full schema in `surfaces/surface.schema.json`):
   degrees 0–6).
 - On a mixer, a control may bind an input of a channel slot's processor by its address,
   `/<channel>/s<i>/<input>` (`/vox/s1/tone`), sending to `/vox/s1/tone/in`. The slot verbs move
-  those binds when slots move; `gen_surface.py emit` reads each slot's processor from the
-  mixer's `resources`.
+  those binds when slots move, and a channel rename moves them with it; `gen_surface.py emit`
+  reads each slot's processor from the mixer's `resources`. A slot 0 input a wire feeds through
+  the channel's face takes no control, and an instrument with no mixer surface binds no slot.
 - `label` defaults to the pipe name, underscores as spaces, each word's first letter uppercased
   (`kick_step1` → "Kick Step1"; a slot input `/vox/s1/low_cut` → "Vox S1 Low Cut") — pinned so
   both resolvers agree byte-for-byte.
@@ -159,7 +160,7 @@ skipped with a `midi map:` warning on `play`'s stderr naming it and why; the res
 - kind `cc` has a `cc`; no other kind has one;
 - `bind` names an interface input of the played instrument, or on a mixer a channel slot's input
   by its address, `/<channel>/s<i>/<input>` (routed to `/<channel>/s<i>/<input>/in`; the slot
-  verbs keep it pointed at that input as slots move);
+  verbs and a channel rename keep it pointed at that input);
 - the kind fits the input: `note` → `note`; `cc`, `bend`, `pressure` → `f32`, `i32`, or an
   `f32_buffer` with a range; `program` → `i32`. Anything else is refused;
 - `cc`, `bend` and `pressure` need a finite range: the input's `min`/`max`, or the control's;
