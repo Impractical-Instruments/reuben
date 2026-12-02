@@ -28,7 +28,7 @@ use reuben_document::vocabulary::Section;
 use reuben_document::{content_hash, LoadError, NormalizedDoc};
 
 use super::args::*;
-use super::mixer::follow_channels;
+use super::mixer::{channel_nodes, follow_channels};
 use super::result::{
     Boundary, ChannelSlots, Diag, DocumentView, EditResult, InputValue, InstrumentStructure,
     InstrumentTree, OperatorInfo, Operators, PortInfo, Report, SlotInputs, TreeDocument,
@@ -467,24 +467,38 @@ pub fn remove_instrument_node(
     args: &RemoveInstrumentNode,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
-    let mut answer = run_edit(&args.source, &args.expect, resources, |src, reg, res| {
-        core_edit::remove_instrument_node(src, &args.address, reg, res)
-    })?;
     let change = slot_change(&BatchStep::RemoveInstrumentNode(args.clone()));
-    follow_slots(&mut answer, &args.source, change.as_slice(), resources);
-    Ok(answer)
+    following(&args.source, change.as_slice(), resources, || {
+        run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+            core_edit::remove_instrument_node(src, &args.address, reg, res)
+        })
+    })
 }
 
-/// Make the surface docs of `source`, a mixer an edit was just written to, follow `changes`: the
-/// mixer surface's channel entries, then the screen doc's and MIDI map's slot binds.
-fn follow_slots(
-    answer: &mut Answer<EditResult>,
+/// Run `edit` on `source`, then make its surface docs follow `changes`: on a mixer, the mixer
+/// surface's entries for each channel removed or renamed, then the screen doc's and MIDI map's
+/// slot binds.
+fn following(
     source: &str,
     changes: &[SlotChange],
     resources: &dyn Resources,
-) {
-    follow_channels(answer, source, changes, resources);
-    rebind_slot_controls(answer, source, changes, resources);
+    edit: impl FnOnce() -> Result<Answer<EditResult>, Refusal>,
+) -> Result<Answer<EditResult>, Refusal> {
+    // Read before the edit, which may remove a channel or rename another to its address.
+    let readdressed = (changes.iter()).any(|change| {
+        matches!(
+            change,
+            SlotChange::RemoveChannel { .. } | SlotChange::RenameChannel { .. }
+        )
+    });
+    let channels = match readdressed {
+        true => channel_nodes(source, resources),
+        false => Vec::new(),
+    };
+    let mut answer = edit()?;
+    follow_channels(&mut answer, source, changes, &channels, resources);
+    rebind_slot_controls(&mut answer, source, changes, resources);
+    Ok(answer)
 }
 
 /// Rename a node, rewiring every consumer to the new address. On a mixer, a renamed channel's
@@ -494,12 +508,12 @@ pub fn rename_instrument_node(
     args: &RenameInstrumentNode,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
-    let mut answer = run_edit(&args.source, &args.expect, resources, |src, reg, res| {
-        core_edit::rename_instrument_node(src, &args.from, &args.to, reg, res)
-    })?;
     let change = slot_change(&BatchStep::RenameInstrumentNode(args.clone()));
-    follow_slots(&mut answer, &args.source, change.as_slice(), resources);
-    Ok(answer)
+    following(&args.source, change.as_slice(), resources, || {
+        run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+            core_edit::rename_instrument_node(src, &args.from, &args.to, reg, res)
+        })
+    })
 }
 
 /// Replace a node's type and/or resource reference, keeping every wire the new node can take.
@@ -988,21 +1002,21 @@ pub fn edit_instrument_batch(
     args: &EditInstrumentBatch,
     resources: &dyn Resources,
 ) -> Result<Answer<EditResult>, Refusal> {
-    let mut answer = run_edit(&args.source, &args.expect, resources, |src, reg, res| {
-        let steps = (args.steps.iter().enumerate())
-            .map(|(index, step)| {
-                batch_op(step).map_err(|why| EditError::BatchStep {
-                    index,
-                    verb: step.verb(),
-                    inner: Box::new(EditError::Target(why)),
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        core_edit::edit_batch(src, &steps, reg, res)
-    })?;
     let changes: Vec<SlotChange> = args.steps.iter().filter_map(slot_change).collect();
-    follow_slots(&mut answer, &args.source, &changes, resources);
-    Ok(answer)
+    following(&args.source, &changes, resources, || {
+        run_edit(&args.source, &args.expect, resources, |src, reg, res| {
+            let steps = (args.steps.iter().enumerate())
+                .map(|(index, step)| {
+                    batch_op(step).map_err(|why| EditError::BatchStep {
+                        index,
+                        verb: step.verb(),
+                        inner: Box::new(EditError::Target(why)),
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            core_edit::edit_batch(src, &steps, reg, res)
+        })
+    })
 }
 
 /// The engine's edit for `step`, or why its arguments describe none.

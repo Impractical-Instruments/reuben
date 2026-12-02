@@ -1303,6 +1303,48 @@ fn renaming_a_channel_keeps_its_place_and_look_on_the_mixer_surface() {
 }
 
 #[test]
+fn a_channel_renamed_onto_a_stale_entry_replaces_its_look_or_drops_it() {
+    let dir = Dir::new("mixer_surface_rename_stale");
+    let mut s = Served::mixer(&dir);
+    tones(&mut s, &dir, 2);
+    let surface = json!({"template": "mixer", "surface_version": 1, "instrument": "mix",
+                         "order": ["/old", "/c2", "/c1"],
+                         "channels": {"/c2": {"label": "Two"}, "/old": {"label": "Stale"},
+                                      "/gone": {"label": "Stale"}}});
+    std::fs::write(dir.surface(), surface.to_string()).unwrap();
+    s.edit(
+        &dir,
+        "rename_instrument_node",
+        json!({"from": "/c1", "to": "/old"}),
+    );
+    s.edit(
+        &dir,
+        "rename_instrument_node",
+        json!({"from": "/c2", "to": "/gone"}),
+    );
+    let two = |address: &str| (address.to_string(), "Two".to_string());
+    assert_eq!(
+        mixer_looks(&dir),
+        (json!(["/gone", "/old"]), Vec::from([two("/gone")]))
+    );
+}
+
+#[test]
+fn removing_a_channel_under_a_mixer_surface_that_does_not_parse_says_so_once() {
+    let dir = Dir::new("mixer_surface_unparsed_remove");
+    let mut s = Served::mixer(&dir);
+    tones(&mut s, &dir, 2);
+    std::fs::write(
+        dir.surface(),
+        r#"{"template":"mixer","surface_version":1,"instrument":"mix","nope":1}"#,
+    )
+    .unwrap();
+    let removed = s.edit(&dir, "remove_mixer_channel", json!({"channel": "/c1"}));
+    let notes = removed["notes"].to_string();
+    assert_eq!(notes.matches("was not written").count(), 1, "{removed}");
+}
+
+#[test]
 fn a_slot_input_a_wire_feeds_through_the_face_is_no_input_a_control_can_set() {
     let dir = Dir::new("slot_bind_fed");
     let mut s = Served::mixer(&dir);
