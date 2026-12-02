@@ -286,6 +286,7 @@ mod tests {
             hash: "h".to_string(),
             notes: Vec::new(),
             zoom: String::new(),
+            beside: Vec::new(),
         }
     }
 

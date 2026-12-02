@@ -4874,7 +4874,7 @@ fn an_edit_that_copies_a_builtin_mixer_shows_the_copy_at_once() {
 }
 
 #[test]
-fn the_mixer_follows_an_outside_surface_write_and_an_undo_that_leaves_its_order_stale() {
+fn the_mixer_follows_an_outside_surface_write_and_an_undo_of_its_order() {
     use reuben_agent_tools::names;
     use reuben_api::authoring::SetInstrumentMixerSurface;
     use reuben_api::engine::call_tool;
@@ -4910,8 +4910,7 @@ fn the_mixer_follows_an_outside_surface_write_and_an_undo_that_leaves_its_order_
         Some("Outside")
     );
 
-    // Adding a channel writes the instrument and the surface's order; undoing it restores the
-    // instrument alone, so the order names a channel that is gone.
+    // Adding a channel writes the instrument and the surface's order; undoing it restores both.
     harness.get_by_label("new channel address").focus();
     harness.run_steps(2);
     harness.get_by_label("new channel address").type_text("/c9");
@@ -4926,8 +4925,12 @@ fn the_mixer_follows_an_outside_surface_write_and_an_undo_that_leaves_its_order_
     harness.run_steps(2);
     assert!(harness.query_by_label("gain /c9").is_none());
     assert!(
-        (harness.query_by_label_contains("orders `/c9`, which is no channel")).is_some(),
-        "the stale order is a warning"
+        (harness.query_by_label_contains("orders `/c9`, which is no channel")).is_none(),
+        "the order is restored with the instrument"
+    );
+    assert_eq!(
+        harness.get_by_label("label /c0").value().as_deref(),
+        Some("Outside")
     );
     harness.state_mut().engine.shutdown();
 }
@@ -6342,6 +6345,94 @@ fn a_slot_window_follows_its_slot_when_it_moves() {
 
     assert_eq!(slots_of(&harness, "/c0"), ["beta", "alpha"]);
     assert_eq!(harness.state().mixer.slot_windows(), ["/c0 · s0 · beta"]);
+    harness.state_mut().engine.shutdown();
+}
+
+/// The `bind` of each control of the surface doc `lib/surfaces/<file>`, in doc order.
+fn binds_in(scratch: &Scratch, file: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(scratch.path(&format!("lib/surfaces/{file}")))
+        .expect("the surface doc");
+    let doc = reuben_api::surface::SurfaceDoc::parse(&text).expect("the surface doc parses");
+    doc.controls.iter().map(|c| c.bind.clone()).collect()
+}
+
+#[test]
+fn undoing_a_slot_move_puts_the_slot_binds_back_with_it() {
+    let scratch = Scratch::new("ui_mixer_slot_move_undo");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted_with(&top, &["alpha", "beta"]);
+    let surfaces = scratch.path("lib/surfaces");
+    std::fs::write(
+        surfaces.join("desk.json"),
+        r#"{"surface_version":1,"instrument":"desk","controls":[
+            {"bind":"/c0/s0/amount","label":"A"},{"bind":"/c0/s1/amount","label":"B"}]}"#,
+    )
+    .expect("write the screen doc");
+    std::fs::write(
+        surfaces.join("desk.midi.json"),
+        r#"{"surface_version":1,"instrument":"desk","controls":[
+            {"bind":"/c0/s0/amount","midi":{"kind":"cc","channel":1,"cc":1}}]}"#,
+    )
+    .expect("write the MIDI map");
+    let mut harness = harness(editor(&top, &config));
+
+    let alpha = harness.get_by_label("/c0 slot 0: alpha").rect().center();
+    let beta = harness.get_by_label("/c0 slot 1: beta").rect().center();
+    drag(&mut harness, beta, alpha);
+    assert_eq!(slots_of(&harness, "/c0"), ["beta", "alpha"]);
+    assert_eq!(
+        binds_in(&scratch, "desk.json"),
+        ["/c0/s1/amount", "/c0/s0/amount"]
+    );
+    assert_eq!(binds_in(&scratch, "desk.midi.json"), ["/c0/s1/amount"]);
+
+    undo(&mut harness, "Undo");
+    assert_eq!(slots_of(&harness, "/c0"), ["alpha", "beta"]);
+    assert_eq!(
+        binds_in(&scratch, "desk.json"),
+        ["/c0/s0/amount", "/c0/s1/amount"]
+    );
+    assert_eq!(binds_in(&scratch, "desk.midi.json"), ["/c0/s0/amount"]);
+
+    undo(&mut harness, "Redo");
+    assert_eq!(slots_of(&harness, "/c0"), ["beta", "alpha"]);
+    assert_eq!(binds_in(&scratch, "desk.midi.json"), ["/c0/s1/amount"]);
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_slot_move_whose_screen_doc_changed_since_is_not_undone() {
+    let scratch = Scratch::new("ui_mixer_slot_move_undo_conflict");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted_with(&top, &["alpha", "beta"]);
+    let screen = scratch.path("lib/surfaces/desk.json");
+    std::fs::write(
+        &screen,
+        r#"{"surface_version":1,"instrument":"desk","controls":[{"bind":"/c0/s0/amount"}]}"#,
+    )
+    .expect("write the screen doc");
+    let mut harness = harness(editor(&top, &config));
+    let alpha = harness.get_by_label("/c0 slot 0: alpha").rect().center();
+    let beta = harness.get_by_label("/c0 slot 1: beta").rect().center();
+    drag(&mut harness, beta, alpha);
+    let theirs = r#"{"surface_version":1,"instrument":"desk","controls":[{"bind":"master"}]}"#;
+    std::fs::write(&screen, theirs).expect("write over the screen doc");
+
+    undo(&mut harness, "Undo");
+    assert_eq!(
+        slots_of(&harness, "/c0"),
+        ["beta", "alpha"],
+        "nothing undone"
+    );
+    assert_eq!(binds_in(&scratch, "desk.json"), ["master"]);
+    let session = harness.state().session.as_ref().expect("a session");
+    let note = session.undo().note().expect("the undo says why");
+    assert!(
+        note.contains("desk.json was changed outside the editor"),
+        "{note}"
+    );
     harness.state_mut().engine.shutdown();
 }
 

@@ -1738,6 +1738,7 @@ mod tests {
                 hash: String::new(),
                 notes: Vec::new(),
                 zoom: String::new(),
+                beside: Vec::new(),
             })
         };
         canvas.applied(&add, &landed(true));

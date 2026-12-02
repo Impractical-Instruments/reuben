@@ -7,7 +7,7 @@ pub mod local_copy;
 use std::path::Path;
 
 use reuben_agent_tools::names;
-use reuben_api::authoring::{EditResult, Refusal};
+use reuben_api::authoring::{EditResult, Refusal, WrittenBeside};
 use reuben_api::engine::{call_tool, CallOutcome, Channel};
 use serde::Serialize;
 
@@ -151,6 +151,7 @@ pub fn write_to(
                 source,
                 before,
                 after: edit.hash.clone(),
+                beside: edit.beside.clone(),
             });
         }
     }
@@ -162,10 +163,10 @@ pub fn write_to(
 /// the hash the one before it wrote; stop at the first not written. Record one undo [`Step`] from
 /// `expect` to the last written hash, when `expect` is `Some` and any was written.
 ///
-/// One step for the whole chain is what lets a single undo put back what several verbs changed,
-/// and lets a chain stopped part-way undo to where it started. The session holds the [`Feedback`]
-/// for the last verb called, reads the tree again as after [`write_to`], and the result is the
-/// last verb's. A chain stopped part-way answers the stopping verb's result, an `Err` or
+/// One step for the whole chain, with every file the chain wrote beside `source`, is what lets a
+/// single undo put back what several verbs changed, and lets a chain stopped part-way undo to where
+/// it started. The session holds the [`Feedback`] for the last verb called, reads the tree again as
+/// after [`write_to`], and the result is the last verb's. A chain stopped part-way answers the stopping verb's result, an `Err` or
 /// `written: false`, while the verbs before it stay written and undo as one step.
 pub fn write_chain_to(
     session: &mut Session,
@@ -176,6 +177,7 @@ pub fn write_chain_to(
 ) -> Result<EditResult, Refusal> {
     let mut guard = expect.clone();
     let mut last_written: Option<String> = None;
+    let mut beside: Vec<WrittenBeside> = Vec::new();
     let mut result = Err(Refusal {
         message: "there was nothing to write".to_string(),
     });
@@ -189,6 +191,7 @@ pub fn write_chain_to(
                 test_support::wrote();
                 guard = Some(edit.hash.clone());
                 last_written = guard.clone();
+                follow_beside(&mut beside, &edit.beside);
             }
             _ => break,
         }
@@ -198,10 +201,22 @@ pub fn write_chain_to(
             source,
             before,
             after,
+            beside,
         });
     }
     session.refresh(channel);
     result
+}
+
+/// Fold the files one verb of a chain wrote beside its own into `beside`, the files the chain has
+/// written so far: a file written again keeps the state it had before the chain.
+fn follow_beside(beside: &mut Vec<WrittenBeside>, wrote: &[WrittenBeside]) {
+    for written in wrote {
+        match beside.iter_mut().find(|b| b.source == written.source) {
+            Some(held) => held.after.clone_from(&written.after),
+            None => beside.push(written.clone()),
+        }
+    }
 }
 
 /// Create the file `source` by calling `verbs` on the server one after another: the first with no
@@ -254,10 +269,10 @@ pub enum Restored {
     Nothing,
     /// The file is in the state the step names, and the step has crossed to the other stack.
     Landed,
-    /// The file was written by someone else since the step was recorded and is left as they
-    /// left it. Nothing was written, and the step stays: it lands again if the file returns to
-    /// the state the step expects.
-    Conflict { step: Step },
+    /// `file`, the step's own or one it restores beside it, was written by someone else since
+    /// the step was recorded and is left as they left it. Nothing was written, and the step stays:
+    /// it lands again if the file returns to the state the step expects.
+    Conflict { file: String },
     /// The server would not write the state the step names: it no longer validates, a file it
     /// references having changed since, or the file could not be written. Nothing was written, and
     /// the step stays: it lands again once that is put right.
@@ -284,9 +299,9 @@ impl Restored {
         };
         match self {
             Restored::Nothing | Restored::Landed => None,
-            Restored::Conflict { step } => Some(format!(
+            Restored::Conflict { file } => Some(format!(
                 "Cannot {verb}: {} was changed outside the editor since, and is left as it is.",
-                file_name(&step.source)
+                file_name(file)
             )),
             Restored::Rejected { step, result } => {
                 let errors: Vec<_> = (result.report.errors.iter())
@@ -321,6 +336,18 @@ impl Restored {
             }
         }
     }
+}
+
+/// The file beside `step`'s own whose `expect` guard turned `result`, a restore of the step, away:
+/// the guard names the file it found changed, and the step's own hash then still matches.
+fn changed_beside(step: &Step, result: &EditResult) -> Option<String> {
+    let named = |source: &str| {
+        let quoted = format!("`{source}`");
+        (result.report.errors.iter()).any(|e| e.message.contains(&quoted))
+    };
+    (step.beside.iter())
+        .find(|other| named(&other.source))
+        .map(|other| other.source.clone())
 }
 
 fn file_name(source: &str) -> String {
@@ -359,8 +386,11 @@ pub fn restore(
                     *session.feedback_mut() = None;
                     Restored::Landed
                 }
-                Ok(result) if result.hash != expect => Restored::Conflict { step },
-                Ok(result) => Restored::Rejected { step, result },
+                Ok(result) if result.hash != expect => Restored::Conflict { file: step.source },
+                Ok(result) => match changed_beside(&step, &result) {
+                    Some(file) => Restored::Conflict { file },
+                    None => Restored::Rejected { step, result },
+                },
                 Err(e) => Restored::Refused {
                     step,
                     why: format!("the engine answered something other than an edit: {e}"),
@@ -909,7 +939,7 @@ mod tests {
             for _ in 0..2 {
                 let refused = undo(&mut rig);
                 assert!(
-                    matches!(&refused, Restored::Conflict { step } if step.source == strip),
+                    matches!(&refused, Restored::Conflict { file } if *file == strip),
                     "{refused:?}"
                 );
                 assert_eq!(
@@ -1071,6 +1101,7 @@ mod tests {
             source: "/lib/pad.json".to_string(),
             before: "a".to_string(),
             after: "b".to_string(),
+            beside: Vec::new(),
         };
         let result = EditResult {
             report: reuben_api::authoring::Report {
@@ -1083,6 +1114,7 @@ mod tests {
             hash: "b".to_string(),
             notes: vec!["pad.json could not be written; nothing was written".to_string()],
             zoom: String::new(),
+            beside: Vec::new(),
         };
         let note = (Restored::Rejected {
             step: step.clone(),
@@ -1115,6 +1147,7 @@ mod tests {
                 source: "/lib/pad.json".to_string(),
                 before: "a".to_string(),
                 after: "b".to_string(),
+                beside: Vec::new(),
             },
             dropped: 2,
             why: "pad.json is not a document".to_string(),
@@ -1411,6 +1444,7 @@ mod tests {
                     source: map.source.clone(),
                     before: created.hash.clone(),
                     after: edited.hash.clone(),
+                    beside: Vec::new(),
                 })
             );
 
@@ -1462,6 +1496,7 @@ mod tests {
                     source: view.source.clone(),
                     before: original.clone(),
                     after: done.hash.clone(),
+                    beside: Vec::new(),
                 })
             );
 

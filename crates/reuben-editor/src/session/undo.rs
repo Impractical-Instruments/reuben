@@ -1,8 +1,9 @@
 //! The editor's undo and redo stacks: each entry is one write the editor made, named by the file it
-//! went to and the content hashes on either side of it. No document text is held here; the texts
-//! behind the hashes stay in the engine server's history.
+//! went to and the content hashes on either side of it, with each other file the same write
+//! changed beside it. No document text is held here; the texts behind the hashes stay in the engine
+//! server's history.
 
-use reuben_api::authoring::RestoreInstrument;
+use reuben_api::authoring::{RestoreBeside, RestoreInstrument, WrittenBeside};
 
 /// One write the editor made.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,6 +12,9 @@ pub struct Step {
     pub source: String,
     pub before: String,
     pub after: String,
+    /// The other files the write changed, as the server named them, which the step puts back with
+    /// `source`.
+    pub beside: Vec<WrittenBeside>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,8 +24,8 @@ pub enum Direction {
 }
 
 impl Step {
-    /// The restore that carries this step's file across it in `direction`: guarded by the hash
-    /// the file holds on this side, so a write made since by anyone else is not overwritten.
+    /// The restore that carries this step's files across it in `direction`: each guarded by the
+    /// hash it holds on this side, so a write made since by anyone else is not overwritten.
     pub fn restore(&self, direction: Direction) -> RestoreInstrument {
         let (to, expect) = match direction {
             Direction::Undo => (&self.before, &self.after),
@@ -31,6 +35,19 @@ impl Step {
             source: self.source.clone(),
             to: to.clone(),
             expect: expect.clone(),
+            beside: (self.beside.iter())
+                .map(|other| {
+                    let (to, expect) = match direction {
+                        Direction::Undo => (&other.before, &other.after),
+                        Direction::Redo => (&other.after, &other.before),
+                    };
+                    RestoreBeside {
+                        source: other.source.clone(),
+                        to: to.clone(),
+                        expect: expect.clone(),
+                    }
+                })
+                .collect(),
         }
     }
 
@@ -121,6 +138,7 @@ mod tests {
             source: source.to_string(),
             before: before.to_string(),
             after: after.to_string(),
+            beside: Vec::new(),
         }
     }
 
@@ -141,6 +159,24 @@ mod tests {
         assert_eq!((redo.to.as_str(), redo.expect.as_str()), ("h1", "h0"));
         assert_eq!(s.expect(Direction::Redo), "h0");
         assert_eq!(redo.source, "a.json");
+    }
+
+    #[test]
+    fn a_step_restores_each_file_beside_its_own_the_same_way() {
+        let mut s = step("a.json", "h0", "h1");
+        s.beside.push(WrittenBeside {
+            source: "surfaces/a.json".to_string(),
+            before: "s0".to_string(),
+            after: "s1".to_string(),
+        });
+        let beside = |direction| s.restore(direction).beside;
+        let restore = |to: &str, expect: &str| RestoreBeside {
+            source: "surfaces/a.json".to_string(),
+            to: to.to_string(),
+            expect: expect.to_string(),
+        };
+        assert_eq!(beside(Direction::Undo), [restore("s0", "s1")]);
+        assert_eq!(beside(Direction::Redo), [restore("s1", "s0")]);
     }
 
     #[test]
