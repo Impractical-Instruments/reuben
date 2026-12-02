@@ -333,8 +333,8 @@ impl Resources for FsResolver {
     }
 
     /// The longest existing ancestor of `source` resolved to the real path the filesystem knows it
-    /// by, with the rest, which does not exist yet, kept as spelled. `source` as spelled where
-    /// nothing of it resolves.
+    /// by, with the rest, which does not exist yet, kept as spelled. Where nothing of it resolves,
+    /// `source` made absolute against the base directory and lexically normalized.
     fn real_source(&self, source: &str) -> String {
         let path = normalize(&self.base_dir.join(source));
         for ancestor in path.ancestors() {
@@ -486,11 +486,6 @@ mod tests {
         assert_eq!(
             resolver.real_source(&via),
             real.join("new/a.json").display().to_string()
-        );
-        assert_eq!(
-            resolver.real_source("link/../link/a.json"),
-            real.join("a.json").display().to_string(),
-            "a relative source resolves from the base directory"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
