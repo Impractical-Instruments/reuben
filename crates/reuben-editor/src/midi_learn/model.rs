@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use reuben_api::engine::{MidiActivity, MidiSeen};
 use reuben_api::surface::{
-    check_midi_control, MidiKind, MidiSource, NumberPattern, SurfaceControl,
+    bound_input, check_midi_control, MidiKind, MidiSource, NumberPattern, SurfaceControl,
 };
 
 use crate::midi_map::{Action, MidiMapModel};
@@ -178,7 +178,7 @@ impl Learn {
         let armed = self.armed.as_ref()?;
         // Without the interface the rows are unread too, so neither check can say anything.
         let boundary = map.boundary.as_ref()?;
-        let has_input = boundary.inputs.iter().any(|input| input.name == armed.bind);
+        let has_input = bound_input(boundary, &armed.bind).is_ok();
         let why = if !has_input {
             "the input is gone"
         } else if matches!(&armed.origin, Origin::Row(index)
@@ -234,7 +234,10 @@ mod tests {
                 {"name": "cutoff", "kind": "value", "min": 20.0, "max": 20000.0},
                 {"name": "wave", "kind": "int", "min": 0, "max": 3}
             ],
-            "outputs": []
+            "outputs": [],
+            "channels": [{"address": "/vox", "slots": [{"inputs": [
+                {"name": "tone", "kind": "value", "min": 0.0, "max": 1.0}
+            ]}]}]
         }))
         .expect("a boundary")
     }
@@ -354,6 +357,29 @@ mod tests {
         assert_eq!(control.midi, route(MidiKind::Cc, Some(74)));
         assert_eq!((control.min, control.max), (None, None));
         assert_eq!(learn.armed(), None);
+    }
+
+    #[test]
+    fn a_cc_learned_on_a_slot_input_writes_a_slot_bind() {
+        let (map, t0) = (empty(), Instant::now());
+        let mut learn = primed("/vox/s0/tone", Origin::Control, &map, t0);
+        assert_eq!(learn.take(&answer(2, vec![cc(2, 74)]), t0, &map), None);
+        let (index, control) = written(learn.tick(t0 + WINDOW, &map));
+        assert_eq!(index, None);
+        assert_eq!(control.bind, "/vox/s0/tone");
+        assert_eq!(control.midi, route(MidiKind::Cc, Some(74)));
+    }
+
+    #[test]
+    fn a_removed_slot_disarms() {
+        let t0 = Instant::now();
+        let mut learn = primed("/vox/s0/tone", Origin::Control, &empty(), t0);
+        let mut bare = boundary();
+        bare.channels[0].slots.clear();
+        assert_eq!(
+            learn.tick(t0, &map_of(json!([]), &bare)),
+            Some(Outcome::Disarmed("the input is gone".to_string()))
+        );
     }
 
     #[test]

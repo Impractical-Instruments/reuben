@@ -3,9 +3,9 @@
 //! screen doc (`<stem>.json`) and a MIDI map (`<stem>.midi.json`). The third kind, a mixer surface
 //! (`<stem>.mixer.json`), has a shape of its own: see [`mixer`].
 //!
-//! A surface doc names inputs and says how to present or drive them — on a mixer's screen doc, its
-//! channel slots' inputs too ([`slot`]); it carries no ranges or defaults of its own beyond an
-//! optional narrowing. Checking a screen control against the instrument is
+//! A surface doc names inputs and says how to present or drive them — on a mixer's screen doc or
+//! MIDI map, its channel slots' inputs too ([`slot`]); it carries no ranges or defaults of its own
+//! beyond an optional narrowing. Checking a screen control against the instrument is
 //! [`screen::check_screen_control`].
 
 pub mod grid;
@@ -93,8 +93,8 @@ pub struct SurfaceDoc {
 /// One entry of a surface doc's `controls`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct SurfaceControl {
-    /// The interface input's name; on a mixer's screen doc, a channel slot input's address,
-    /// `/<channel>/s<i>/<input>`, too.
+    /// The interface input's name; on a mixer's screen doc or MIDI map, a channel slot input's
+    /// address, `/<channel>/s<i>/<input>`, too.
     pub bind: String,
     /// The name shown; defaults to the input's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]

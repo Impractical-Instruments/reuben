@@ -467,6 +467,8 @@ pub enum Ask {
         channel: String,
         index: usize,
     },
+    /// What a slot window's control asked of MIDI learn.
+    Midi(crate::controls::MidiAsk),
     /// Copy the instrument to an ordinary one and open that.
     CopyToEditable,
     /// Read the mixer again.

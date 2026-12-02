@@ -9,11 +9,11 @@ use reuben_api::authoring::{
     MixerView as Read, PortInfo, StructureNode,
 };
 use reuben_api::engine::ProbeLevels;
-use reuben_api::surface::ChannelLook;
+use reuben_api::surface::{slot_bind, ChannelLook};
 
 use super::slots::SlotWindow;
 use super::{Ask, MixerEdit, MixerView};
-use crate::controls::{Held, Moved};
+use crate::controls::{Held, LearnAt, Learning, Moved};
 use crate::inspector::{self, fields, pipe_field, slot_field, Control, Field, Holds, SlotEdit};
 use crate::meter_strip::fraction;
 use crate::session::Session;
@@ -35,12 +35,13 @@ const STRIP_AUDIO: &str = "main";
 
 /// Draw the mixer of the instrument `session` views, its strips reading their values from the
 /// session's read of it, and return what was asked of it. `levels` is the engine's latest reading
-/// of the probed strips.
+/// of the probed strips; `learning`, what MIDI learn shows, on a slot window's control.
 pub fn show(
     ui: &mut egui::Ui,
     mixer: &mut MixerView,
     session: &Session,
     levels: &[ProbeLevels],
+    learning: Option<&Learning>,
 ) -> Vec<Ask> {
     let mut asks = Vec::new();
     if let Some(notice) = &mixer.notice {
@@ -106,7 +107,7 @@ pub fn show(
             }
         });
     });
-    windows(ui, mixer, top, session, &mut asks);
+    windows(ui, mixer, top, session, learning, &mut asks);
     asks.extend(mixer.holds.end().map(Ask::Step));
     asks
 }
@@ -682,6 +683,7 @@ fn windows(
     mixer: &mut MixerView,
     top: &InstrumentStructure,
     session: &Session,
+    learning: Option<&Learning>,
     asks: &mut Vec<Ask>,
 ) {
     let ctx = ui.ctx().clone();
@@ -714,7 +716,7 @@ fn windows(
             .resizable(false)
             .default_pos(pos)
             .default_width(SLOT_WINDOW_WIDTH)
-            .show(&ctx, |ui| slot_window(ui, at, holds, asks));
+            .show(&ctx, |ui| slot_window(ui, at, learning, holds, asks));
         if std::mem::take(&mut window.front) {
             ctx.move_to_top(layer(window.key));
         }
@@ -751,8 +753,14 @@ struct Opened<'a> {
 }
 
 /// The body of a slot window: what its controls set, then the controls, each showing the value the
-/// slot holds and setting it as the strip's faders do.
-fn slot_window(ui: &mut egui::Ui, at: Opened<'_>, holds: &mut Holds, asks: &mut Vec<Ask>) {
+/// slot holds and setting it as the strip's faders do, and learning MIDI onto the slot's input.
+fn slot_window(
+    ui: &mut egui::Ui,
+    at: Opened<'_>,
+    learning: Option<&Learning>,
+    holds: &mut Holds,
+    asks: &mut Vec<Ask>,
+) {
     let (window, index) = (at.window, at.window.index);
     ui.label(format!(
         "Saved with the mixer: each control sets the value slot {index} of {} holds, heard as it \
@@ -795,10 +803,16 @@ fn slot_window(ui: &mut egui::Ui, at: Opened<'_>, holds: &mut Holds, asks: &mut 
             Control::Shown { .. } => None,
         }
     };
-    let moved = egui::ScrollArea::vertical()
+    let drives = |bind: &str| slot_bind(&window.channel, index, bind);
+    let learn = LearnAt {
+        drives: &drives,
+        learning,
+    };
+    let (moved, midi) = egui::ScrollArea::vertical()
         .max_height(at.height)
-        .show(ui, |ui| panel.show(ui, &held))
+        .show(ui, |ui| panel.show(ui, &held, learn))
         .inner;
+    asks.extend(midi.map(Ask::Midi));
     // One input several controls set is held, moved or let go of as one.
     let mut numbers: Vec<(String, f64, bool, bool)> = Vec::new();
     for moved in moved {

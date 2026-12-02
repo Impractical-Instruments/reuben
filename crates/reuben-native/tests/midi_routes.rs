@@ -330,6 +330,89 @@ fn a_midi_input_matching_no_port_stops_the_start() {
     );
 }
 
+/// A slot processor: a sine whose `freq` input has a range a CC scales into.
+const TONE: &str = r#"{"format_version":4,"instrument":"tone",
+    "interface":{"inputs":{"freq":{"type":"f32","default":220.0,"min":20.0,"max":4000.0}},
+                 "outputs":{"out":{"from":"/osc"}}},
+    "nodes":[{"type":"oscillator","address":"/osc","inputs":{"freq":{"from":"/freq"}}}]}"#;
+
+/// Makes `mix.json` in `dir` through `channel`'s server and opens it: a mixer with a channel `/c1`
+/// playing `tone` in two slots.
+fn slot_mixer(channel: &Channel, dir: &Path) {
+    std::fs::write(dir.join("tone.json"), TONE).expect("tone");
+    let source = dir.join("mix.json").display().to_string();
+    let call = |tool: &str, mut args: serde_json::Value| {
+        args["source"] = serde_json::json!(source);
+        let CallOutcome::Called { output, .. } = channel.call(tool, args.clone()).expect(tool)
+        else {
+            panic!("{tool} {args}");
+        };
+        assert_eq!(output["written"], true, "{tool} {args}: {output}");
+    };
+    call("new_mixer", serde_json::json!({}));
+    let opened = channel.open(source.clone(), None).expect("open");
+    assert!(matches!(opened, SwapOutcome::Installed(_)), "{opened:?}");
+    call(
+        "add_instrument_resource",
+        serde_json::json!({"id": "tone", "resource_source": "tone.json"}),
+    );
+    call("add_mixer_channel", serde_json::json!({"address": "/c1"}));
+    for index in 0..2 {
+        call(
+            "set_instrument_channel_slot",
+            serde_json::json!({"channel": "/c1", "index": index, "patch": "tone",
+                               "mode": "insert"}),
+        );
+    }
+}
+
+#[test]
+fn a_mixer_map_routes_a_cc_to_a_slot_input_and_the_engine_takes_it() {
+    let dir = TempDir::new("midi_slot_input");
+    seed(&dir.0, "inst", None);
+    let engine = start(&dir.0, "inst");
+    let channel = engine.channel();
+    slot_mixer(&channel, &dir.0);
+    write_map(
+        &dir.0,
+        "mix",
+        r#"{"surface_version":1,"instrument":"mix","controls":[
+            {"bind":"/c1/s1/freq","midi":{"kind":"cc","channel":2,"cc":74}}]}"#,
+    );
+    let before = diagnostics(&channel);
+    assert!(routes(&channel, 2, SETTLE), "{:?}", diagnostics(&channel));
+    // Every routed value has had blocks to land in by now.
+    std::thread::sleep(QUIET);
+    let after = diagnostics(&channel);
+    assert!(after.midi_routed > before.midi_routed, "{after:?}");
+    assert_eq!(
+        (after.unaddressed_messages_dropped, after.unfit_args_dropped),
+        (
+            before.unaddressed_messages_dropped,
+            before.unfit_args_dropped
+        ),
+        "the slot input took every routed value: {after:?}"
+    );
+}
+
+#[test]
+fn a_stale_slot_bind_routes_nothing() {
+    let dir = TempDir::new("midi_slot_stale");
+    seed(&dir.0, "inst", None);
+    let engine = start(&dir.0, "inst");
+    let channel = engine.channel();
+    slot_mixer(&channel, &dir.0);
+    write_map(
+        &dir.0,
+        "mix",
+        r#"{"surface_version":1,"instrument":"mix","controls":[
+            {"bind":"/c1/s2/freq","midi":{"kind":"cc","channel":2,"cc":74}},
+            {"bind":"/c1/s0/freq","midi":{"kind":"cc","channel":3,"cc":74}}]}"#,
+    );
+    assert!(routes(&channel, 3, SETTLE), "{:?}", diagnostics(&channel));
+    assert!(!routes(&channel, 2, Duration::ZERO));
+}
+
 /// A virtual port stands in for a keyboard: `play` opens it by name, its notes route through the
 /// map, and closing it is counted as a lost device. Needs an ALSA sequencer.
 #[cfg(target_os = "linux")]

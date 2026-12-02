@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 
 use crate::authoring::{Boundary, PortInfo};
 use crate::surface::screen::drives;
-use crate::surface::{SurfaceControl, SurfaceDoc};
+use crate::surface::{SurfaceControl, SurfaceDoc, SurfaceKind};
 
 /// The `bind` of input `input` of the processor in slot `index` of the channel at `channel`.
 pub fn slot_bind(channel: &str, index: usize, input: &str) -> String {
@@ -91,16 +91,19 @@ fn slot_input<'a>(
     (slot.inputs.iter().find(|p| p.name == input)).ok_or(Missing::Input)
 }
 
-/// Why a control on a slot whose processor was just replaced cannot stay, as the replacing
-/// processor is in `after`; `None` when it can. A processor that could not be read says nothing
-/// against it, and neither does a reason to skip it that is not the input's: only a missing input,
-/// or one its widget cannot drive.
-fn cannot_take(control: &SurfaceControl, after: &Boundary) -> Option<String> {
+/// Why a control of a `surface` doc on a slot whose processor was just replaced cannot stay, as
+/// the replacing processor is in `after`; `None` when it can. A processor that could not be read
+/// says nothing against it, and neither does a reason to skip it that is not the input's: only a
+/// missing input, or one its widget, or its MIDI route's kind, cannot drive.
+fn cannot_take(control: &SurfaceControl, after: &Boundary, surface: SurfaceKind) -> Option<String> {
     let (channel, index, input) = split_slot_bind(&control.bind)?;
     match slot_input(after, channel, index, input) {
-        Ok(port) => {
-            (!drives(control, port)).then(|| format!("it cannot drive a {} input", port.kind))
-        }
+        Ok(port) => match (surface, &control.midi) {
+            (SurfaceKind::Midi, Some(midi)) => (!midi.kind.fits(&port.kind))
+                .then(|| format!("a {} input cannot take {}", port.kind, midi.kind.name())),
+            (SurfaceKind::Midi, None) => None,
+            _ => (!drives(control, port)).then(|| format!("it cannot drive a {} input", port.kind)),
+        },
         Err(Missing::Unread(_)) => None,
         Err(_) => bound_input(after, &control.bind).err(),
     }
@@ -155,18 +158,23 @@ impl SlotChange {
     }
 }
 
-/// `doc` with every slot bind moved by `changes`, applied in order, and a note for each control
-/// rebound or dropped; `None` when no control changes.
+/// `doc`, a surface doc of kind `surface`, with every slot bind moved by `changes`, applied in
+/// order, and a note for each control rebound or dropped; `None` when no control changes.
 ///
 /// A control whose slot is gone is dropped. One whose slot's processor was replaced is dropped
 /// when `after`, the instrument as the changes leave it, shows the new processor has no input of
-/// that name, or one the control's widget cannot drive. `after` is read only for a replaced slot,
-/// so it may be `None` when `changes` replaces none.
+/// that name, or one the control's widget (on a MIDI map, its route's kind) cannot drive. `after`
+/// is read only for a replaced slot, so it may be `None` when `changes` replaces none.
 pub fn rebind(
     doc: &SurfaceDoc,
+    surface: SurfaceKind,
     changes: &[SlotChange],
     after: Option<&Boundary>,
 ) -> Option<(SurfaceDoc, Vec<String>)> {
+    let noun = match surface {
+        SurfaceKind::Midi => "MIDI map control",
+        SurfaceKind::Screen | SurfaceKind::Mixer => "surface control",
+    };
     let mut rebound = doc.clone();
     rebound.controls.clear();
     let mut notes = Vec::new();
@@ -184,28 +192,22 @@ pub fn rebind(
         }
         let bind = &control.bind;
         let Some(now) = now else {
-            notes.push(format!(
-                "removed surface control `{bind}`: its slot is gone"
-            ));
+            notes.push(format!("removed {noun} `{bind}`: its slot is gone"));
             continue;
         };
         let mut moved = control.clone();
         moved.bind = slot_bind(channel, now, input);
         if let Some(why) = after
             .filter(|_| replaced)
-            .and_then(|a| cannot_take(&moved, a))
+            .and_then(|a| cannot_take(&moved, a, surface))
         {
             notes.push(format!(
-                "removed surface control `{bind}`: its slot's new processor cannot take it \
-                 ({why})"
+                "removed {noun} `{bind}`: its slot's new processor cannot take it ({why})"
             ));
             continue;
         }
         if moved.bind != *bind {
-            notes.push(format!(
-                "surface control `{bind}` now binds `{}`",
-                moved.bind
-            ));
+            notes.push(format!("{noun} `{bind}` now binds `{}`", moved.bind));
         }
         rebound.controls.push(moved);
     }
@@ -224,6 +226,8 @@ mod tests {
         }
     }
     use crate::surface::SurfaceControl;
+
+    const SCREEN: SurfaceKind = SurfaceKind::Screen;
 
     fn port(name: &str, kind: &str) -> PortInfo {
         serde_json::from_value(serde_json::json!({
@@ -368,8 +372,8 @@ mod tests {
             ),
         ];
         for (change, want) in cases {
-            let (after, notes) =
-                rebind(&before, core::slice::from_ref(&change), None).expect("a control changes");
+            let (after, notes) = rebind(&before, SCREEN, core::slice::from_ref(&change), None)
+                .expect("a control changes");
             assert_eq!(binds(&after), want, "{change:?}");
             assert!(!notes.is_empty(), "{change:?}");
         }
@@ -378,7 +382,7 @@ mod tests {
             from: 1,
             to: 1,
         };
-        assert_eq!(rebind(&before, &[unmoved], None), None);
+        assert_eq!(rebind(&before, SCREEN, &[unmoved], None), None);
     }
 
     #[test]
@@ -394,7 +398,7 @@ mod tests {
                 index: 0,
             },
         ];
-        let (after, _) = rebind(&before, &changes, None).expect("a control changes");
+        let (after, _) = rebind(&before, SCREEN, &changes, None).expect("a control changes");
         assert_eq!(binds(&after), ["/vox/s1/b"]);
     }
 
@@ -411,11 +415,41 @@ mod tests {
             index: 2,
         };
         let (after, notes) =
-            rebind(&before, &[replaced], Some(&boundary())).expect("controls drop");
+            rebind(&before, SCREEN, &[replaced], Some(&boundary())).expect("controls drop");
         assert_eq!(binds(&after), ["/vox/s2/tone"]);
         assert_eq!(notes.len(), 2, "{notes:?}");
         assert!(notes[0].contains("`/vox/s2/gone`"), "{notes:?}");
         assert!(notes[1].contains("`/vox/s2/mode`"), "{notes:?}");
+    }
+
+    #[test]
+    fn a_replaced_slot_keeps_only_the_midi_routes_its_new_processor_takes() {
+        let midi = |bind: &str, kind: &str| SurfaceControl {
+            bind: bind.to_string(),
+            midi: serde_json::from_value(serde_json::json!({"kind": kind, "channel": 1}))
+                .expect("a route"),
+            ..SurfaceControl::default()
+        };
+        let mut before = doc(&[]);
+        before.controls = Vec::from([
+            midi("/vox/s2/tone", "bend"),
+            midi("/vox/s2/mode", "bend"),
+            midi("/vox/s2/gone", "bend"),
+        ]);
+        let replaced = SlotChange::Replace {
+            channel: vox(),
+            index: 2,
+        };
+        let (after, notes) = rebind(&before, SurfaceKind::Midi, &[replaced], Some(&boundary()))
+            .expect("routes drop");
+        assert_eq!(binds(&after), ["/vox/s2/tone"]);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(
+            notes[0].contains("removed MIDI map control `/vox/s2/mode`")
+                && notes[0].contains("input cannot take bend"),
+            "{notes:?}"
+        );
+        assert!(notes[1].contains("`/vox/s2/gone`"), "{notes:?}");
     }
 
     #[test]
@@ -426,6 +460,6 @@ mod tests {
             channel: vox(),
             index,
         });
-        assert_eq!(rebind(&before, &changes, Some(&boundary())), None);
+        assert_eq!(rebind(&before, SCREEN, &changes, Some(&boundary())), None);
     }
 }

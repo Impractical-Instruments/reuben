@@ -3,7 +3,7 @@
 
 use eframe::egui::{self, Rect, Sense, Stroke, StrokeKind, Vec2};
 use reuben_api::engine::ControlSendMessage;
-use reuben_api::surface::{split_slot_bind, Cells};
+use reuben_api::surface::Cells;
 
 use super::model::{self, Control, Gesture, Kind, Panel, Shape, BLACK_DEPTH};
 use super::{Learning, MidiAsk, MidiTags, Setting};
@@ -145,9 +145,8 @@ fn tag_area(ui: &mut egui::Ui, tags: &[(usize, String)], learning: Option<&Learn
 /// The play-mode menu of the control driving `bind`, whose cells are `rect`: opened by a
 /// right-click anywhere in them, and closed while `ui` is disabled, as the controls are with no
 /// engine to send to. A control's own widgets take the click, so the menu reads the pointer rather
-/// than a response of its own. A MIDI map routes to interface inputs only, so a control on a mixer
-/// channel slot's input has no menu.
-fn menu(
+/// than a response of its own.
+pub(super) fn menu(
     ui: &egui::Ui,
     salt: usize,
     rect: Rect,
@@ -155,9 +154,6 @@ fn menu(
     tags: &[(usize, String)],
     learning: Option<&Learning>,
 ) -> Option<MidiAsk> {
-    if split_slot_bind(bind).is_some() {
-        return None;
-    }
     let clicked = ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.secondary_clicked());
     let command = match (ui.is_enabled(), clicked) {
         (false, _) => Some(egui::SetOpenCommand::Bool(false)),
@@ -1226,11 +1222,11 @@ mod tests {
     }
 
     #[test]
-    fn only_a_control_on_an_interface_input_offers_to_learn_midi() {
+    fn a_control_on_an_interface_or_a_slot_input_offers_to_learn_midi() {
         use egui_kittest::kittest::Queryable;
         use egui_kittest::Harness;
 
-        for (bind, offered) in [("cutoff", true), ("/vox/s1/tone", false)] {
+        for bind in ["cutoff", "/vox/s1/tone"] {
             let mut harness = Harness::new_ui(move |ui| {
                 let rect = ui.label("the control").rect;
                 menu(ui, 0, rect, bind, &[], None);
@@ -1238,8 +1234,7 @@ mod tests {
             harness.run();
             harness.get_by_label("the control").click_secondary();
             harness.run_steps(2);
-            let learn = harness.query_by_label("Learn MIDI…").is_some();
-            assert_eq!(learn, offered, "{bind}");
+            assert!(harness.query_by_label("Learn MIDI…").is_some(), "{bind}");
         }
     }
 

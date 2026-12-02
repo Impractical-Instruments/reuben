@@ -1,5 +1,5 @@
-//! MIDI learn: arm an interface input, move a control on a device, and the route it sends is
-//! written to the MIDI map.
+//! MIDI learn: arm an interface input, or on a mixer a channel slot's input, move a control on a
+//! device, and the route it sends is written to the MIDI map.
 
 mod model;
 mod poll;

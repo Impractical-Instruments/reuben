@@ -1,6 +1,6 @@
 //! The route table: each usable control of a MIDI map, checked against the played instrument's
-//! interface inputs and compiled to the messages it matches, a target address and the scaling the
-//! target needs.
+//! interface inputs (on a mixer, its channel slots' too) and compiled to the messages it matches, a
+//! target address and the scaling the target needs.
 
 use reuben_api::authoring::Boundary;
 use reuben_api::render::Arg;
@@ -103,7 +103,10 @@ mod tests {
         assert!(table.routes.is_empty());
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].contains("\"gone\""), "{warnings:?}");
-        assert!(warnings[0].contains("no interface input"), "{warnings:?}");
+        assert!(
+            warnings[0].contains("not an interface input"),
+            "{warnings:?}"
+        );
     }
 
     #[test]
