@@ -55,6 +55,10 @@ pub struct Manifest {
     /// Per dissolved interface pipe ([`InterfaceAt::Alias`] index), the `(node, port)` latch its
     /// value lands in.
     pub aliases: Vec<(usize, usize)>,
+    /// Per canonical source of a document spliced in by a `subpatch` node or a channel slot, every
+    /// address prefix its nodes play under, in walk order. The top document is not listed: it
+    /// plays under no prefix.
+    pub splices: BTreeMap<String, Vec<String>>,
 }
 
 /// An input latch one node's message output feeds, by Plan indices.
@@ -336,8 +340,12 @@ pub fn build_manifest(
     // their address; a subpatch's children are spliced under the subpatch address as a prefix
     //, so the walk recurses with that prefix; a voicer's hosted voice document folds
     // into the one voicer node's fingerprint (voices are sub-plans inside the box).
-    let mut fingerprints: BTreeMap<String, u64> = BTreeMap::new();
-    walk_document(doc, "", None, registry, resolver, &mut fingerprints, 0);
+    let mut walked = Walked::default();
+    walk_document(doc, "", None, registry, resolver, &mut walked, 0);
+    let Walked {
+        fingerprints,
+        splices,
+    } = walked;
 
     let nodes = plan
         .nodes()
@@ -355,6 +363,7 @@ pub fn build_manifest(
         aliases: (plan.input_aliases().iter())
             .map(|a| (a.node, a.dst_port))
             .collect(),
+        splices,
     }
 }
 
@@ -403,17 +412,26 @@ const MAX_DEPTH: usize = 32;
 const UNRESOLVED_MISSING: u64 = 0x6d69_7373_696e_6721; // "missing!"
 const UNRESOLVED_FAILED: u64 = 0x6661_696c_6564_6721; // "failed!"
 
+/// What [`walk_document`] collects.
+#[derive(Default)]
+struct Walked {
+    /// `fully_qualified_address -> fingerprint`.
+    fingerprints: BTreeMap<String, u64>,
+    /// As [`Manifest::splices`].
+    splices: BTreeMap<String, Vec<String>>,
+}
+
 /// Walk `doc`'s nodes, emitting `fully_qualified_address -> fingerprint` for every node that
-/// becomes a Plan node. `prefix` is the splice prefix (empty at top level); `referrer` is the
-/// canonical id of `doc` (`None` at top level), threaded so nested references resolve relative to
-/// their own document.
+/// becomes a Plan node, and the prefix each spliced document plays under. `prefix` is the splice
+/// prefix (empty at top level); `referrer` is the canonical id of `doc` (`None` at top level),
+/// threaded so nested references resolve relative to their own document.
 fn walk_document(
     doc: &NormalizedDoc,
     prefix: &str,
     referrer: Option<&str>,
     registry: &Registry,
     resolver: &dyn ResourceResolver,
-    out: &mut BTreeMap<String, u64>,
+    out: &mut Walked,
     depth: usize,
 ) {
     if depth > MAX_DEPTH {
@@ -434,17 +452,14 @@ fn walk_document(
                 .collect();
             if let Some(slots) = slots {
                 for (i, (child, canon)) in slots.iter().enumerate() {
-                    walk_document(
-                        child,
-                        &format!("{address}/s{i}"),
-                        Some(canon),
-                        registry,
-                        resolver,
-                        out,
-                        depth + 1,
-                    );
+                    let at = format!("{address}/s{i}");
+                    out.splices
+                        .entry(canon.clone())
+                        .or_default()
+                        .push(at.clone());
+                    walk_document(child, &at, Some(canon), registry, resolver, out, depth + 1);
                 }
-                out.insert(
+                out.fingerprints.insert(
                     format!("{address}/strip"),
                     node_fingerprint(doc, node, descriptor, referrer, registry, resolver, depth),
                 );
@@ -458,6 +473,10 @@ fn walk_document(
                 resolve_child_doc(doc, id, &node.bind, referrer, registry, resolver)
             });
             if let Some((child, canon)) = child {
+                out.splices
+                    .entry(canon.clone())
+                    .or_default()
+                    .push(address.clone());
                 walk_document(
                     &child,
                     &address,
@@ -469,7 +488,7 @@ fn walk_document(
                 );
             }
         } else {
-            out.insert(
+            out.fingerprints.insert(
                 address,
                 node_fingerprint(doc, node, descriptor, referrer, registry, resolver, depth),
             );
@@ -970,6 +989,34 @@ mod tests {
     }
 
     #[test]
+    fn a_spliced_document_is_listed_under_every_prefix_it_plays_at() {
+        let mut resolver = bound_resolver();
+        resolver.insert_text(
+            "lib/mid",
+            r#"{ "format_version": 4, "instrument": "mid", "resources": { "voice": "lib/voice" },
+                 "interface": { "outputs": { "audio": { "from": "/inner.audio" } } },
+                 "nodes": [ { "type": "subpatch", "address": "/inner", "patch": "voice" } ] }"#,
+        );
+        let host = r#"{ "format_version": 4, "instrument": "host",
+            "resources": { "voice": "lib/voice", "mid": "lib/mid" },
+            "interface": { "outputs": { "out": { "from": "/a.audio" },
+                                        "deep": { "from": "/m.audio" } } },
+            "nodes": [ { "type": "subpatch", "address": "/a", "patch": "voice" },
+                       { "type": "subpatch", "address": "/m", "patch": "mid" } ] }"#;
+        let manifest = manifest_for(host, &resolver);
+        let splices: Vec<(&str, Vec<&str>)> = (manifest.splices.iter())
+            .map(|(source, at)| (source.as_str(), at.iter().map(String::as_str).collect()))
+            .collect();
+        assert_eq!(
+            splices,
+            vec![
+                ("lib/mid", vec!["/m"]),
+                ("lib/voice", vec!["/a", "/m/inner"])
+            ]
+        );
+    }
+
+    #[test]
     fn rebinding_a_subpatch_to_another_host_id_resets_the_bound_node() {
         let resolver = bound_resolver();
         let old = manifest_for(&bound_host("scrape", "lib/scrape"), &resolver);
@@ -1128,6 +1175,7 @@ mod tests {
             slots: vec![slot(route)],
             wired: Vec::new(),
             aliases: vec![(0, 0)],
+            splices: BTreeMap::new(),
         };
         let node = LatchRoute::Node { node: 0, port: 0 };
         let pipe = LatchRoute::Interface(InterfaceAt::Pipe(0));

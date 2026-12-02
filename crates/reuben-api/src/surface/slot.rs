@@ -130,6 +130,35 @@ pub enum SlotChange {
 }
 
 impl SlotChange {
+    /// This change to the same mixer played under the address prefix `prefix`.
+    pub fn under(&self, prefix: &str) -> Self {
+        let mut prefixed = self.clone();
+        let (Self::Insert { channel, .. }
+        | Self::Replace { channel, .. }
+        | Self::Remove { channel, .. }
+        | Self::Move { channel, .. }
+        | Self::RemoveChannel { channel }) = &mut prefixed;
+        channel.insert_str(0, prefix);
+        prefixed
+    }
+
+    /// The change that takes a slot list back from after this change to before it, as far as
+    /// [`relocate`] reads one: a removed channel comes back with nothing that played before the
+    /// undo at its addresses, so it moves nothing.
+    fn undone(&self) -> Option<Self> {
+        Some(match self.clone() {
+            Self::Insert { channel, index } => Self::Remove { channel, index },
+            Self::Remove { channel, index } => Self::Insert { channel, index },
+            Self::Move { channel, from, to } => Self::Move {
+                channel,
+                from: to,
+                to: from,
+            },
+            replace @ Self::Replace { .. } => replace,
+            Self::RemoveChannel { .. } => return None,
+        })
+    }
+
     /// Where slot `index` of the channel at `channel` is after this change, `None` when it is
     /// gone, and whether its processor was replaced.
     fn after(&self, channel: &str, index: usize) -> (Option<usize>, bool) {
@@ -157,6 +186,15 @@ impl SlotChange {
             Self::RemoveChannel { .. } => (None, false),
         }
     }
+}
+
+/// The changes that undo `changes`, an edit's in order: each one undone, last first.
+pub fn undone(changes: &[SlotChange]) -> Vec<SlotChange> {
+    changes
+        .iter()
+        .rev()
+        .filter_map(SlotChange::undone)
+        .collect()
 }
 
 /// Where slot `index` of the channel at `channel` is after `changes`, applied in order, `None` when
@@ -462,6 +500,80 @@ mod tests {
         );
         let gone = SlotChange::RemoveChannel { channel: vox() };
         assert_eq!(relocate(&[gone], "/vox/s3/x"), None);
+    }
+
+    #[test]
+    fn undone_changes_take_every_surviving_address_back_where_it_was() {
+        let changes = [
+            SlotChange::Remove {
+                channel: vox(),
+                index: 0,
+            },
+            SlotChange::Insert {
+                channel: vox(),
+                index: 2,
+            },
+            SlotChange::Move {
+                channel: vox(),
+                from: 3,
+                to: 0,
+            },
+            SlotChange::Replace {
+                channel: vox(),
+                index: 1,
+            },
+            SlotChange::RemoveChannel {
+                channel: "/gtr".to_string(),
+            },
+        ];
+        let back = undone(&changes);
+        for address in [
+            "/vox/s1/x",
+            "/vox/s2",
+            "/vox/s3/y/in",
+            "/vox/s4/z",
+            "/vox/strip",
+        ] {
+            let after = relocate(&changes, address).expect("the slot survives");
+            assert_eq!(
+                relocate(&back, &after).as_deref(),
+                Some(address),
+                "{address} by {after}"
+            );
+        }
+        assert_eq!(relocate(&changes, "/vox/s0/x"), None);
+        assert_eq!(
+            relocate(&back, "/vox/s3/x"),
+            None,
+            "the slot the changes inserted, then shifted up, is gone after the undo"
+        );
+        assert_eq!(
+            relocate(&back, "/gtr/s0/x").as_deref(),
+            Some("/gtr/s0/x"),
+            "a removed channel comes back moving nothing"
+        );
+    }
+
+    #[test]
+    fn a_change_under_a_prefix_moves_only_addresses_under_it() {
+        let moved = SlotChange::Move {
+            channel: vox(),
+            from: 0,
+            to: 1,
+        };
+        let changes = [moved.under("/a"), moved.under("/b/s0")];
+        for (address, want) in [
+            ("/a/vox/s0/x", "/a/vox/s1/x"),
+            ("/b/s0/vox/s1/x", "/b/s0/vox/s0/x"),
+            ("/vox/s0/x", "/vox/s0/x"),
+            ("/c/vox/s0/x", "/c/vox/s0/x"),
+        ] {
+            assert_eq!(
+                relocate(&changes, address).as_deref(),
+                Some(want),
+                "{address}"
+            );
+        }
     }
 
     #[test]

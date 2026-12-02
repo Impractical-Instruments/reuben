@@ -23,8 +23,8 @@ use super::verbs::{
 };
 use crate::resources::{Adapter, Created, ResolveError, Resources, SampleBuffer};
 use crate::surface::{
-    mixer_surface_hash, render_mixer_surface, render_surface, surface_hash, MixerSurface,
-    SurfaceDoc, SurfaceKind,
+    mixer_surface_hash, render_mixer_surface, render_surface, surface_hash, undone, MixerSurface,
+    SlotChange, SurfaceDoc, SurfaceKind,
 };
 
 /// A [`Resources`] that remembers the documents written through it, so
@@ -44,6 +44,8 @@ pub struct DocumentHistory<R> {
     // shares its store across threads must be able to opt in without restructuring. Never
     // contended on the render thread — nothing in the authoring half runs there.
     held: Mutex<VecDeque<Held>>,
+    /// The slot edits between held states, bounded by the same count as `held`.
+    slot_edits: Mutex<VecDeque<SlotEdit>>,
     capacity: usize,
     inner: R,
 }
@@ -52,6 +54,14 @@ struct Held {
     source: String,
     hash: String,
     text: String,
+}
+
+/// How one edit moved a document's channel slots, from the state `before` to the state `after`.
+struct SlotEdit {
+    source: String,
+    before: String,
+    after: String,
+    changes: Vec<SlotChange>,
 }
 
 impl<R: Resources> DocumentHistory<R> {
@@ -68,6 +78,7 @@ impl<R: Resources> DocumentHistory<R> {
     pub fn with_capacity(inner: R, capacity: usize) -> Self {
         DocumentHistory {
             held: Mutex::new(VecDeque::new()),
+            slot_edits: Mutex::new(VecDeque::new()),
             capacity,
             inner,
         }
@@ -98,6 +109,67 @@ impl<R: Resources> DocumentHistory<R> {
     pub(crate) fn holds_surface_doc(&self, source: &str, hash: &str) -> bool {
         self.text_at(source, hash)
             .is_some_and(|text| is_surface_doc(&text))
+    }
+
+    /// The content hash of what `source` holds now, or `None` when it cannot be read or is not a
+    /// document.
+    pub(crate) fn hash_now(&self, source: &str) -> Option<String> {
+        let text = self.inner.read_text(source).ok()?;
+        self.mint(&text).map(|(hash, _)| hash)
+    }
+
+    /// Keep `changes`, how an edit moved `source`'s channel slots from the state `before` to the
+    /// state `after`, for [`slot_changes_between`](Self::slot_changes_between). An edit that left
+    /// the document's hash as it was is not kept: a restore between equal states cannot say which
+    /// way it goes.
+    pub(crate) fn record_slot_changes(
+        &self,
+        source: &str,
+        before: String,
+        after: String,
+        changes: Vec<SlotChange>,
+    ) {
+        if self.capacity == 0 || before == after || changes.is_empty() {
+            return;
+        }
+        let source = self.inner.canonical(source, None);
+        let mut edits = self.slot_edits();
+        edits.retain(|e| !(e.source == source && e.before == before && e.after == after));
+        while edits.len() >= self.capacity {
+            edits.pop_front();
+        }
+        edits.push_back(SlotEdit {
+            source,
+            before,
+            after,
+            changes,
+        });
+    }
+
+    /// How a restore of `source` from the state `from` to the state `to` moves its channel slots:
+    /// a kept edit's changes when it went from `from` to `to`, and those changes undone when it
+    /// went the other way. Empty when no kept edit joins the two states.
+    pub(crate) fn slot_changes_between(
+        &self,
+        source: &str,
+        from: &str,
+        to: &str,
+    ) -> Vec<SlotChange> {
+        let source = self.inner.canonical(source, None);
+        let edits = self.slot_edits();
+        let joining = (edits.iter().rev()).find_map(|e| match e.source == source {
+            true if e.before == from && e.after == to => Some(e.changes.clone()),
+            true if e.before == to && e.after == from => Some(undone(&e.changes)),
+            _ => None,
+        });
+        joining.unwrap_or_default()
+    }
+
+    fn slot_edits(&self) -> MutexGuard<'_, VecDeque<SlotEdit>> {
+        // As `held`: every critical section leaves the queue whole.
+        self.slot_edits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn held(&self) -> MutexGuard<'_, VecDeque<Held>> {

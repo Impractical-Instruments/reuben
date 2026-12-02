@@ -238,6 +238,14 @@ impl Coordinator {
         &self.doc
     }
 
+    /// Every address prefix the installed Plan plays the document at canonical `source` under,
+    /// spliced in by a `subpatch` node or a channel slot; empty for the top document and for one
+    /// the installed Plan does not splice. `source` is canonical as the Coordinator's resolver
+    /// spells it, anchored at the installed document's origin.
+    pub fn splices_of(&self, source: &str) -> &[String] {
+        self.manifest.splices.get(source).map_or(&[], Vec::as_slice)
+    }
+
     /// The currently-installed engine's logical output channel count ([`Engine::channels`]). The
     /// native shell reads it to rebuild the device output map off-thread against the retained device
     /// channel count after a swap — a *logical* count, so the Coordinator stays

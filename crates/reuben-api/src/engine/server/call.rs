@@ -219,7 +219,10 @@ fn run_answer(
     };
     let reaches_surfaces = reaches_surfaces(tool);
     let writes_a_surface = writes_a_surface(state, tool, &args);
-    let slot_changes = authoring::slot_changes(tool, &args);
+    let slot_changes = match tool {
+        "restore_instrument" => restored_slot_changes(state, &args),
+        _ => authoring::slot_changes(tool, &args),
+    };
     match unoffered_name(state, &named, open.as_ref().filter(|_| reaches_surfaces)) {
         Ok(None) => {}
         Ok(Some(name)) => {
@@ -235,6 +238,12 @@ fn run_answer(
     if let Some(message) = not_an_instrument_child(tool, &args) {
         return Response::Refused { message };
     }
+    // A slot edit's changes are kept with the states on either side of it, so a restore between
+    // them moves live values as the edit did. The state before is read before the verb stages.
+    let slot_edit_from = (tool != "restore_instrument" && !slot_changes.is_empty())
+        .then(|| args.get("source").and_then(Value::as_str))
+        .flatten()
+        .and_then(|source| Some((source.to_string(), state.store.hash_now(source)?)));
     let staged = state.store.inner();
     // The first name a verb takes is the document whose references a load resolves.
     let documents: Vec<String> = authoring::named_sources(tool, &args)
@@ -339,14 +348,35 @@ fn run_answer(
                         .collect();
                     let answer =
                         edit_or_refuse(state, coordinator, output, summary, &source, &slot_changes);
-                    if matches!(&answer, Response::Called { output, .. } if output["written"] == true)
-                    {
-                        surfaces_changed(state, &beside);
+                    if let Response::Called { output, .. } = &answer {
+                        if output["written"] == true {
+                            surfaces_changed(state, &beside);
+                            let after = output["hash"].as_str();
+                            if let Some(((edited, before), after)) = slot_edit_from.zip(after) {
+                                let after = after.to_string();
+                                (state.store).record_slot_changes(
+                                    &edited,
+                                    before,
+                                    after,
+                                    slot_changes,
+                                );
+                            }
+                        }
                     }
                     answer
                 }
             }
         }
+    }
+}
+
+/// How the restore `args` names moves its document's channel slots: as the kept slot edit
+/// between its two states did, or not at all when none is kept.
+fn restored_slot_changes(state: &ChannelState, args: &Value) -> Vec<SlotChange> {
+    let field = |key: &str| args.get(key).and_then(Value::as_str);
+    match (field("source"), field("expect"), field("to")) {
+        (Some(source), Some(from), Some(to)) => state.store.slot_changes_between(source, from, to),
+        _ => Vec::new(),
     }
 }
 
@@ -760,16 +790,22 @@ fn edit_or_refuse(
         );
     }
 
-    // A slot edit to the open instrument moves its slots' processors, and each one's state and live
-    // values with it. A document the open one reaches plays under a prefix, so the addresses its
-    // slot edit names are not the ones that play: there, nothing is relocated.
-    let at_top = state.store.canonical(source, None) == state.store.canonical(&top, None);
-    let changes = if at_top { slot_changes } else { &[] };
+    // A slot edit moves its slots' processors, and each one's state and live values with it,
+    // wherever the installed Plan plays the edited document: at no prefix when it is the open
+    // instrument, else under each prefix a `subpatch` node or a channel slot splices it in at.
+    let edited = state.store.canonical(source, None);
+    let prefixes = match edited == state.store.canonical(&top, None) {
+        true => Vec::from([String::new()]),
+        false => coordinator.splices_of(&edited).to_vec(),
+    };
+    let changes: Vec<SlotChange> = (prefixes.iter())
+        .flat_map(|prefix| slot_changes.iter().map(|change| change.under(prefix)))
+        .collect();
     // Unreachable refusal: nothing was in flight under this same lock, and the swap was prepared
     // by this Coordinator at its own config. A panic here poisons the lock rather than answer for
     // a file that no longer matches what plays.
     let swapped =
-        coordinator.commit_swap_relocated(prepared, &|address| relocate(changes, address));
+        coordinator.commit_swap_relocated(prepared, &|address| relocate(&changes, address));
     assert!(
         swapped.report.ok,
         "commit_swap refused with no swap in flight: {:?}",
