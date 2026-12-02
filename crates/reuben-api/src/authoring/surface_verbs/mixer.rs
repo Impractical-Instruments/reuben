@@ -140,6 +140,8 @@ pub fn set_instrument_mixer_surface(
         hash: mixer_surface_hash(&doc),
         notes: Vec::new(),
         zoom: render_mixer_surface(&doc),
+        beside: Vec::new(),
+        beside_changed: Vec::new(),
     };
     let summary = edit_summary(&output);
     Ok(Answer { output, summary })

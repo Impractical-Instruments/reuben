@@ -544,6 +544,8 @@ fn commit_surface(
                     .unwrap_or_default(),
                 notes: vec![format!("{source} could not be written")],
                 zoom: String::new(),
+                beside: Vec::new(),
+                beside_changed: Vec::new(),
             };
             summary = edit_summary(&result);
         }
@@ -862,6 +864,8 @@ fn not_written(
         hash,
         notes,
         zoom: String::new(),
+        beside: Vec::new(),
+        beside_changed: Vec::new(),
     };
     Response::Called {
         output: edit_output(&result),

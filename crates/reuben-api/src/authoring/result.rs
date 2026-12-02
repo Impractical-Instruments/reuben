@@ -74,6 +74,31 @@ pub struct EditResult {
     /// changed pipe, the index after a removal, or a value edit's from -> to line. The agent's read
     /// of the result, in the same compact grammar it reads the rest of the document through.
     pub zoom: String,
+    /// Each other document the edit wrote beside the one `hash` names: what a host's undo step
+    /// must hold to put them all back with one `restore_instrument`. Left out of the advertised
+    /// schema, since no agent verb takes it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub beside: Vec<WrittenBeside>,
+    /// The sources, of a restore's `beside`, whose `expect` guard turned it away: changed, removed,
+    /// or no longer a doc since the edit being undone. Set only on a restore not written, whose
+    /// `hash` then still matches its own `expect`, so this is how a caller tells which document
+    /// stopped it. Left out of the advertised schema with `beside`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub beside_changed: Vec<String>,
+}
+
+/// One more document an edit wrote, named by its content hashes before and after the write.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WrittenBeside {
+    /// As the store spells it, so it can be handed back to a restore unchanged.
+    pub source: String,
+    /// The state to undo to: a restore can return to it only while the server's history still
+    /// holds it.
+    pub before: String,
+    /// The state the edit left, which an undo's `expect` must match.
+    pub after: String,
 }
 
 /// One port, flattened for agent grounding. Inputs and outputs share this shape;
@@ -641,6 +666,8 @@ impl EditResult {
             hash: r.hash,
             notes: r.notes,
             zoom: r.zoom,
+            beside: Vec::new(),
+            beside_changed: Vec::new(),
         }
     }
 }

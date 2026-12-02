@@ -964,6 +964,23 @@ pub struct RestoreInstrument {
     /// The content hash the document must have now. Required: a whole-document overwrite is never
     /// unguarded.
     pub expect: String,
+    /// The other documents the same edit wrote, put back with this one: every guard is checked
+    /// before anything is written, and nothing is written unless `source` is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<RestoreBeside>,
+}
+
+/// One more document a [`RestoreInstrument`] puts back, guarded as its `source` is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreBeside {
+    /// A surface doc: no other kind is restored beside, since one would need validating.
+    pub source: String,
+    /// A state the server's history holds for `source`, as an edit's `beside` reported it.
+    pub to: String,
+    /// A miss on this guard, or a `source` that is gone or no longer a doc, writes nothing at all
+    /// and is named in the answer's `beside_changed`.
+    pub expect: String,
 }
 
 // --- editor queries -------------------------------------------------------------------------------

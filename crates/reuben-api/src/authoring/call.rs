@@ -129,6 +129,13 @@ pub fn named_sources(tool: &str, args: &Value) -> Option<Vec<Named>> {
             .filter_map(|key| text(key).map(Named::Document))
             .collect(),
         "add_instrument_resource" | "set_instrument_resource" => with_reference("resource_source"),
+        "restore_instrument" => {
+            let beside = args.get("beside").and_then(Value::as_array);
+            let others = (beside.into_iter().flatten())
+                .filter_map(|other| other.get("source")?.as_str())
+                .map(|source| Named::Document(source.to_string()));
+            document().into_iter().chain(others).collect()
+        }
         "edit_instrument_batch" => {
             let mut named: Vec<Named> = document();
             let steps = args.get("steps").and_then(Value::as_array);
@@ -159,7 +166,6 @@ pub fn named_sources(tool: &str, args: &Value) -> Option<Vec<Named>> {
         | "read_instrument"
         | "read_instrument_tree"
         | "new_instrument"
-        | "restore_instrument"
         | "set_instrument_name"
         | "set_instrument_description"
         | "add_instrument_node"
@@ -586,6 +592,14 @@ mod tests {
                 &json!({"source": "a.json", "to": "00c0ffee"})
             ),
             Some(vec![doc("a.json")])
+        );
+        assert_eq!(
+            named_sources(
+                "restore_instrument",
+                &json!({"source": "a.json", "to": "00c0ffee", "expect": "0ff1ce",
+                        "beside": [{"source": "surfaces/a.json", "to": "1", "expect": "2"}]})
+            ),
+            Some(vec![doc("a.json"), doc("surfaces/a.json")])
         );
         assert_eq!(
             named_sources("copy_instrument", &json!({"from": "a", "to": "b"})),

@@ -38,7 +38,7 @@ pub use result::{
     MixerNonconformance, MixerRoute, MixerRouteTarget, MixerSource, MixerSurfaceView, MixerView,
     NodeBinding, NodeConstant, NodeInput, NodePorts, NodeResource, NodeSlot, OperatorInfo,
     Operators, PortInfo, Position, Report, ResourceEntry, SlotInputs, StructureNode, SurfaceView,
-    TreeDocument, WireVerdict, WireVerdicts,
+    TreeDocument, WireVerdict, WireVerdicts, WrittenBeside,
 };
 pub use surface_verbs::*;
 pub use verbs::*;

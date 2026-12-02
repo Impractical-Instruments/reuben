@@ -113,6 +113,7 @@ fn restore(source: &str, to: &str, expect: &str) -> RestoreInstrument {
         source: source.to_string(),
         to: to.to_string(),
         expect: expect.to_string(),
+        beside: Vec::new(),
     }
 }
 
