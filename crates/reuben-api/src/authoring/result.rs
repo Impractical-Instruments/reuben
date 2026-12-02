@@ -195,6 +195,9 @@ pub struct SlotInputs {
     /// Why the processor could not be read; it then lists no inputs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread: Option<String>,
+    /// The inputs a wire feeds through the channel's face, which a live send cannot set.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fed: Vec<String>,
 }
 
 impl Boundary {

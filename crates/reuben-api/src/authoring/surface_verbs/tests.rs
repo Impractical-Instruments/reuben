@@ -18,6 +18,8 @@ use crate::surface::{
 struct MemoryStore {
     texts: RefCell<BTreeMap<String, String>>,
     keeps_surfaces: bool,
+    /// Sources every write to fails.
+    read_only: RefCell<Vec<String>>,
 }
 
 impl Resources for MemoryStore {
@@ -34,6 +36,9 @@ impl Resources for MemoryStore {
     }
 
     fn write_text(&self, source: &str, text: &str) -> Result<(), ResolveError> {
+        if self.read_only.borrow().iter().any(|s| s == source) {
+            return Err(ResolveError::Write(source.to_string()));
+        }
         self.texts
             .borrow_mut()
             .insert(source.to_string(), text.to_string());
@@ -65,6 +70,7 @@ fn store() -> DocumentHistory<MemoryStore> {
     let store = MemoryStore {
         texts: RefCell::new(BTreeMap::new()),
         keeps_surfaces: true,
+        read_only: RefCell::new(Vec::new()),
     };
     store.write_text("synth.json", SYNTH).unwrap();
     DocumentHistory::new(store)
@@ -509,6 +515,7 @@ fn a_store_that_keeps_no_surface_docs_refuses_every_verb() {
     let store = DocumentHistory::new(MemoryStore {
         texts: RefCell::new(BTreeMap::new()),
         keeps_surfaces: false,
+        read_only: RefCell::new(Vec::new()),
     });
     store.write_text("synth.json", SYNTH).unwrap();
     for (tool, args) in [
@@ -1421,18 +1428,26 @@ fn a_widget_change_moves_no_later_control_with_no_at() {
     );
 }
 
-#[test]
-fn a_slot_move_rebinds_a_mixer_that_does_not_load_and_a_replace_says_it_cannot() {
+/// The store, with a mixer `mix.json` that does not load, its mixer surface, and a screen doc and
+/// MIDI map each binding `/vox/s0/tone` and `/vox/s1/tone`.
+fn unloadable_mixer() -> DocumentHistory<MemoryStore> {
     let store = store();
     store.write_text("mix.json", "{ not a document").unwrap();
     let mixer = r#"{"template":"mixer","surface_version":1,"instrument":"mix"}"#;
     store.write_text("surfaces/mix.mixer.json", mixer).unwrap();
-    let screen = json!({"surface_version": 1, "instrument": "mix",
-                        "controls": [{"bind": "/vox/s0/tone"}, {"bind": "/vox/s1/tone"}]});
+    let midi = json!({"kind": "cc", "channel": 1, "cc": 1});
+    let controls = json!([{"bind": "/vox/s0/tone", "midi": midi},
+                          {"bind": "/vox/s1/tone", "midi": midi}]);
+    let doc = json!({"surface_version": 1, "instrument": "mix", "controls": controls});
+    for at in ["surfaces/mix.json", "surfaces/mix.midi.json"] {
+        store.write_text(at, &doc.to_string()).unwrap();
+    }
     store
-        .write_text("surfaces/mix.json", &screen.to_string())
-        .unwrap();
-    let written = || Answer {
+}
+
+/// An instrument edit that was written, as a slot verb answers one.
+fn written() -> Answer<EditResult> {
+    Answer {
         output: EditResult {
             report: Report {
                 ok: true,
@@ -1446,13 +1461,21 @@ fn a_slot_move_rebinds_a_mixer_that_does_not_load_and_a_replace_says_it_cannot()
             zoom: String::new(),
         },
         summary: String::new(),
-    };
-    let binds = || -> Vec<String> {
-        let doc = SurfaceDoc::parse(&store.read_text("surfaces/mix.json").unwrap()).unwrap();
-        doc.controls.into_iter().map(|c| c.bind).collect()
-    };
-    let vox = || "/vox".to_string();
+    }
+}
 
+fn binds_at(store: &DocumentHistory<MemoryStore>, at: &str) -> Vec<String> {
+    let doc = SurfaceDoc::parse(&store.read_text(at).unwrap()).unwrap();
+    doc.controls.into_iter().map(|c| c.bind).collect()
+}
+
+fn vox() -> String {
+    "/vox".to_string()
+}
+
+#[test]
+fn a_slot_move_rebinds_without_reading_the_instrument_and_a_replace_on_a_bind_says_it_cannot() {
+    let store = unloadable_mixer();
     let mut moved = written();
     let change = SlotChange::Move {
         channel: vox(),
@@ -1460,12 +1483,14 @@ fn a_slot_move_rebinds_a_mixer_that_does_not_load_and_a_replace_says_it_cannot()
         to: 1,
     };
     super::rebind_slot_controls(&mut moved, "mix.json", &[change], &store);
-    assert_eq!(
-        binds(),
-        ["/vox/s1/tone", "/vox/s0/tone"],
-        "{:?}",
-        moved.output
-    );
+    for at in ["surfaces/mix.json", "surfaces/mix.midi.json"] {
+        assert_eq!(
+            binds_at(&store, at),
+            ["/vox/s1/tone", "/vox/s0/tone"],
+            "{at}: {:?}",
+            moved.output
+        );
+    }
 
     let mut replaced = written();
     let change = SlotChange::Replace {
@@ -1473,7 +1498,86 @@ fn a_slot_move_rebinds_a_mixer_that_does_not_load_and_a_replace_says_it_cannot()
         index: 0,
     };
     super::rebind_slot_controls(&mut replaced, "mix.json", &[change], &store);
-    assert_eq!(binds(), ["/vox/s1/tone", "/vox/s0/tone"]);
+    assert_eq!(
+        binds_at(&store, "surfaces/mix.json"),
+        ["/vox/s1/tone", "/vox/s0/tone"]
+    );
     let notes = replaced.output.notes.join("\n");
-    assert!(notes.contains("was not rewritten"), "{notes}");
+    assert_eq!(
+        notes.matches("was not rewritten").count(),
+        2,
+        "the screen doc and the MIDI map: {notes}"
+    );
+}
+
+#[test]
+fn a_replace_that_no_control_binds_says_nothing_of_an_instrument_it_cannot_read() {
+    let store = unloadable_mixer();
+    let mut replaced = written();
+    let changes = [
+        SlotChange::Replace {
+            channel: vox(),
+            index: 2,
+        },
+        SlotChange::Insert {
+            channel: vox(),
+            index: 0,
+        },
+    ];
+    super::rebind_slot_controls(&mut replaced, "mix.json", &changes, &store);
+    assert_eq!(
+        replaced.output.notes.len(),
+        4,
+        "{:?}",
+        replaced.output.notes
+    );
+    assert!(
+        replaced
+            .output
+            .notes
+            .iter()
+            .all(|n| n.contains("now binds")),
+        "{:?}",
+        replaced.output.notes
+    );
+    for at in ["surfaces/mix.json", "surfaces/mix.midi.json"] {
+        assert_eq!(
+            binds_at(&store, at),
+            ["/vox/s1/tone", "/vox/s2/tone"],
+            "{at}"
+        );
+    }
+}
+
+#[test]
+fn a_doc_that_cannot_be_written_is_reported_and_the_other_still_follows() {
+    for (refused, follows) in [
+        ("surfaces/mix.json", "surfaces/mix.midi.json"),
+        ("surfaces/mix.midi.json", "surfaces/mix.json"),
+    ] {
+        let store = unloadable_mixer();
+        store
+            .inner()
+            .read_only
+            .borrow_mut()
+            .push(refused.to_string());
+        let mut renamed = written();
+        let change = SlotChange::RenameChannel {
+            channel: vox(),
+            to: "/lead".to_string(),
+        };
+        super::rebind_slot_controls(&mut renamed, "mix.json", &[change], &store);
+        assert_eq!(binds_at(&store, refused), ["/vox/s0/tone", "/vox/s1/tone"]);
+        assert_eq!(
+            binds_at(&store, follows),
+            ["/lead/s0/tone", "/lead/s1/tone"]
+        );
+        let notes = renamed.output.notes.join("\n");
+        assert!(
+            notes.contains(&format!(
+                "`{refused}` was not rewritten to follow the slots: write failed"
+            )),
+            "{notes}"
+        );
+    }
 }

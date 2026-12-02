@@ -25,6 +25,7 @@ use super::verbs::{
 use crate::resources::{has_mixer_surface, ResolveError, Resources, Undecoded};
 use crate::surface::grid::{first_free, footprint, Cells};
 use crate::surface::screen::{displaced, pin_unplaced};
+use crate::surface::slot::binds_a_replaced_slot;
 use crate::surface::{
     check_midi_control, check_screen_control, check_screen_doc, place, rebind, render_surface,
     set_cols, surface_hash, Moved, Placed, SlotChange, SurfaceControl, SurfaceDoc, SurfaceKind,
@@ -402,9 +403,8 @@ pub(crate) fn rebind_slot_controls(
     if !answer.output.written || changes.is_empty() || !has_mixer_surface(source, resources) {
         return;
     }
-    let replaces = (changes.iter()).any(|change| matches!(change, SlotChange::Replace { .. }));
-    // Only a replaced slot is judged against the instrument, so a move or a removal follows its
-    // slots even while the instrument does not load. Read once, for both docs.
+    // Only a control on a replaced slot needs the instrument, for the new processor's inputs.
+    // Read once, for both docs.
     let mut after: Option<Result<Boundary, String>> = None;
     for surface in [SurfaceKind::Screen, SurfaceKind::Midi] {
         let Ok(at) = locate_any(source, surface, resources) else {
@@ -413,7 +413,7 @@ pub(crate) fn rebind_slot_controls(
         let why = match read(&at, resources) {
             Ok(Stored::Missing) => continue,
             Ok(Stored::Parsed(doc)) => {
-                let judged = match replaces {
+                let judged = match binds_a_replaced_slot(&doc, changes) {
                     true => Some(after.get_or_insert_with(|| boundary(source, resources))),
                     false => None,
                 };
