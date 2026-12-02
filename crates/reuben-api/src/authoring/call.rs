@@ -68,8 +68,8 @@ pub enum Named {
     Reference { document: String, name: String },
 }
 
-/// How the edit verb `tool` changes a mixer's channel slots given `args`, in order: the moves the
-/// slot verbs make the binds on those slots follow. Empty for a verb that changes no slot, and
+/// How the edit verb `tool` changes a mixer's channel slots, or a channel's address, given `args`,
+/// in order: the moves the binds on those slots follow. Empty for a verb that changes no slot, and
 /// for arguments that verb would refuse.
 pub(crate) fn slot_changes(tool: &str, args: &Value) -> Vec<SlotChange> {
     fn parsed<A: DeserializeOwned>(args: &Value) -> Option<A> {
@@ -81,6 +81,8 @@ pub(crate) fn slot_changes(tool: &str, args: &Value) -> Vec<SlotChange> {
             parsed(args).map(BatchStep::RemoveInstrumentChannelSlot)
         }
         "move_instrument_channel_slot" => parsed(args).map(BatchStep::MoveInstrumentChannelSlot),
+        "rename_instrument_node" => parsed(args).map(BatchStep::RenameInstrumentNode),
+        "remove_instrument_node" => parsed(args).map(BatchStep::RemoveInstrumentNode),
         "edit_instrument_batch" => {
             let batch = parsed::<EditInstrumentBatch>(args);
             let steps = batch.iter().flat_map(|batch| &batch.steps);

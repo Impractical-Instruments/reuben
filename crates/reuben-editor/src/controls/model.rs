@@ -857,7 +857,7 @@ mod tests {
                 reuben_api::authoring::SlotInputs::default(),
                 reuben_api::authoring::SlotInputs {
                     inputs: vec![ranged("tone", "value", 0.5, 0.0, 1.0)],
-                    unread: None,
+                    ..Default::default()
                 },
             ],
         }];

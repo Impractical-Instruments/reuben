@@ -293,16 +293,52 @@ class SlotBindTest(unittest.TestCase):
             "interface": {"inputs": {"low_cut": {"type": "f32", "default": 200.0, "min": 20.0,
                                                  "max": 2000.0}}}}
 
-    def slots(self):
+    def slots(self, mixer=None, surface=True):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             (root / "procs").mkdir()
             (root / "procs" / "tone.json").write_text(json.dumps(self.TONE))
-            return g.slot_pipes(self.MIXER, root / "mix.json")
+            if surface:
+                (root / "surfaces").mkdir()
+                (root / "surfaces" / "mix.mixer.json").write_text(json.dumps(
+                    {"template": "mixer", "surface_version": 1, "instrument": "mix"}))
+            return g.slot_pipes(mixer or self.MIXER, root / "mix.json")
 
     def test_every_readable_slot_processors_pipes_are_bindable_by_address(self):
         self.assertEqual(sorted(self.slots()),
                          ["/vox/s0/low_cut", "/vox/s2/low_cut", "/vox/s3/low_cut"])
+
+    def test_only_a_mixer_binds_slot_inputs(self):
+        self.assertEqual(self.slots(surface=False), {})
+
+    def test_a_control_on_a_slot_0_input_a_wire_on_the_face_feeds_is_skipped_saying_so(self):
+        fed = json.loads(json.dumps(self.MIXER))
+        fed["nodes"][0]["inputs"] = {"low_cut": {"from": "/master"}}
+        doc = surface({"bind": "/vox/s0/low_cut"}, {"bind": "/vox/s2/low_cut"}, instrument="mix")
+        widgets, warnings = g.resolve_surface(fed, doc, "mix", self.slots(fed))
+        self.assertEqual([w["address"] for w in widgets], ["/vox/s2/low_cut/in"])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("'/vox/s0/low_cut'", warnings[0])
+        self.assertIn("a wire from '/master' feeds", warnings[0])
+        self.assertNotIn("unknown pipe", warnings[0])
+
+    def test_a_mixer_is_found_through_a_symlink_as_the_engine_finds_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "lib" / "surfaces").mkdir(parents=True)
+            (root / "lib" / "surfaces" / "mix.mixer.json").write_text("{}")
+            (root / "elsewhere").mkdir()
+            (root / "elsewhere" / "mix.json").write_text("{}")
+            try:
+                (root / "lib" / "mix.json").symlink_to(root / "elsewhere" / "mix.json")
+            except OSError:
+                self.skipTest("this platform makes no symlink here")
+            self.assertTrue(g.is_mixer(root / "lib" / "mix.json"))
+
+    def test_a_slot_input_that_is_no_literal_keeps_the_pipes_default(self):
+        wired = json.loads(json.dumps(self.MIXER))
+        wired["nodes"][0]["slots"][2]["inputs"] = {"low_cut": {"from": "/master"}}
+        self.assertEqual(self.slots(wired)["/vox/s2/low_cut"]["default"], 200.0)
 
     def test_a_slot_control_rests_at_the_literal_the_slot_sets(self):
         doc = surface({"bind": "/vox/s0/low_cut"}, {"bind": "/vox/s2/low_cut"},

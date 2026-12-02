@@ -38,6 +38,7 @@ and sends to `/<channel>/s<i>/<input>/in`.
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import uuid
@@ -107,16 +108,36 @@ def default_label(name: str) -> str:
     return " ".join(w[:1].upper() + w[1:] for w in words)
 
 
+# How many directories, the instrument's own first, are searched for a `surfaces/` directory holding
+# its surface docs: the engine's own search depth.
+SURFACE_SEARCH_DEPTH = 3
+
+
+def is_mixer(inst_path: Path) -> bool:
+    """Whether the instrument at `inst_path` is a mixer: a mixer surface doc,
+    `surfaces/<stem>.mixer.json`, is in its own directory or one of the two above it, as the engine
+    looks for one. Only a mixer's controls may bind a slot input. Like the engine, the path is made
+    absolute with `..` folded, and symlinks are not followed."""
+    name = f"{inst_path.stem}.mixer.json"
+    dirs = list(Path(os.path.abspath(inst_path)).parents)[:SURFACE_SEARCH_DEPTH]
+    return any((d / "surfaces" / name).is_file() for d in dirs)
+
+
 def slot_pipes(instrument: dict, inst_path: Path) -> dict:
-    """`slot bind -> pipe spec` for every input pipe of every slot processor of the instrument's
-    `channel` nodes, each processor read from its `resources` path beside the instrument. A
-    processor that cannot be read has no pipes, so a control bound to one is skipped. A literal
-    the slot sets on a pipe is its default, held in its range: it is what plays."""
+    """`slot bind -> pipe spec` for every input pipe of every slot processor of a mixer's `channel`
+    nodes, each processor read from its `resources` path beside the instrument; none for an
+    instrument that is not a mixer. A processor that cannot be read has no pipes, so a control
+    bound to one is skipped. A slot 0 input a wire on the channel's face feeds carries the wire's
+    source under `fed_by`: nothing can set it live, so a control bound to it is skipped too. A
+    literal the slot sets on a pipe is its default, held in its range: it is what plays."""
+    if not is_mixer(inst_path):
+        return {}
     resources = instrument.get("resources", {})
     pipes = {}
     for node in instrument.get("nodes", []):
         if node.get("type") != "channel":
             continue
+        face = node.get("inputs", {})
         for index, slot in enumerate(node.get("slots", [])):
             path = resources.get(slot.get("patch"))
             if not isinstance(path, str):
@@ -127,10 +148,13 @@ def slot_pipes(instrument: dict, inst_path: Path) -> dict:
                 continue
             literals = slot.get("inputs", {})
             for name, pipe in interface_pipes(processor).items():
+                wire = face.get(name) if index == 0 else None
+                if isinstance(wire, dict):
+                    pipe = {**pipe, "fed_by": wire.get("from")}
                 literal = literals.get(name)
                 if isinstance(literal, (int, float)) and not isinstance(literal, bool):
                     pipe = {**pipe, "default": _clamp(literal, pipe.get("min"), pipe.get("max"))}
-                elif literal is not None:
+                elif isinstance(literal, str):
                     pipe = {**pipe, "default": literal}
                 pipes[f"{node.get('address')}/s{index}/{name}"] = pipe
     return pipes
@@ -224,6 +248,11 @@ def resolve_surface(instrument: dict, surface: dict, instrument_name: str | None
         pipe = pipes.get(bind)
         if pipe is None:
             warnings.append(f"surface control binds unknown pipe {bind!r} — skipped")
+            continue
+        if "fed_by" in pipe:
+            warnings.append(f"surface control binds slot input {bind!r}, which a wire from "
+                            f"{pipe['fed_by']!r} feeds through its channel's face, so nothing can "
+                            f"set it live — skipped")
             continue
         label = control.get("label")
         if label is None:

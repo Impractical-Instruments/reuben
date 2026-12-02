@@ -9,8 +9,8 @@
 use eframe::egui;
 use reuben_api::authoring::{Boundary, SurfaceView};
 use reuben_api::surface::{
-    check_screen_doc, default_label, picks_a_variant, place, set_cols, slot_bind, split_slot_bind,
-    takes_a_value, Placement, SurfaceControl, SurfaceDoc,
+    bindable_inputs, check_screen_doc, default_label, picks_a_variant, place, set_cols,
+    split_slot_bind, takes_a_value, Placement, SurfaceControl, SurfaceDoc,
 };
 
 use super::model::{self, Arranged, Control, Kind, Panel};
@@ -61,7 +61,7 @@ pub struct EditList {
     pub doc: Doc,
     pub cells: Vec<Cell>,
     /// One control for each input no control binds, that a control could drive: the interface
-    /// inputs, then each mixer channel slot's, by channel and slot.
+    /// inputs, then each mixer channel slot's no wire feeds, by channel and slot.
     pub unbound: Vec<SurfaceControl>,
     /// The doc as the server holds it; with no doc, as the generated panel's creation writes it.
     surface: SurfaceDoc,
@@ -99,14 +99,7 @@ impl EditList {
                 control,
             })
             .collect::<Vec<_>>();
-        let own = (boundary.inputs.iter()).map(|port| (port.name.clone(), port));
-        let slots = boundary.channels.iter().flat_map(|channel| {
-            (channel.slots.iter().enumerate()).flat_map(move |(index, slot)| {
-                (slot.inputs.iter())
-                    .map(move |port| (slot_bind(&channel.address, index, &port.name), port))
-            })
-        });
-        let unbound = (own.chain(slots))
+        let unbound = bindable_inputs(boundary)
             .filter(|(bind, _)| !cells.iter().any(|cell| cell.control.bind == *bind))
             .filter_map(|(bind, port)| {
                 // A value and an enum take their default widget; a note input has none.
@@ -894,12 +887,13 @@ mod tests {
     }
 
     /// [`boundary`] as a mixer: one channel `/vox` whose slot 1 plays a processor with a `tone`
-    /// and an audio input, after an empty slot 0.
+    /// and an audio input, after a slot 0 whose one input a wire feeds through the channel's face.
     fn mixer() -> Boundary {
         let mut mixer = boundary();
         mixer.channels = serde_json::from_value(json!([{
             "address": "/vox",
-            "slots": [{"inputs": []}, {"inputs": [
+            "slots": [{"inputs": [{"name": "level", "kind": "value", "min": 0.0, "max": 1.0}],
+                       "fed": ["level"]}, {"inputs": [
                 {"name": "tone", "kind": "value", "min": 0.0, "max": 1.0},
                 {"name": "sidechain", "kind": "signal"}
             ]}]
@@ -909,7 +903,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mixer_offers_each_slot_input_no_control_binds_after_its_own() {
+    fn a_mixer_offers_each_slot_input_no_control_binds_and_no_wire_feeds_after_its_own() {
         let list = EditList::new(
             &view(true, json!([{"control": {"bind": "cutoff"}}])),
             &mixer(),

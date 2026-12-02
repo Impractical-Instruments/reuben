@@ -112,7 +112,7 @@ pub fn panel(
 /// One line under a control, which its cell has room for: the prompt while its input is armed, the
 /// note the last learn left on it, or else its routes' tags. Tags that do not fit show as the first
 /// and a count of the rest. Hovering shows every tag.
-fn tag_area(ui: &mut egui::Ui, tags: &[(usize, String)], learning: Option<&Learning>) {
+pub(super) fn tag_area(ui: &mut egui::Ui, tags: &[(usize, String)], learning: Option<&Learning>) {
     let small = |text: &str| egui::RichText::new(text).small().weak();
     let all = (tags.iter().map(|(_, tag)| tag.as_str()))
         .collect::<Vec<_>>()

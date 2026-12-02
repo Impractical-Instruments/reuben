@@ -37,7 +37,8 @@ pub use screen::{
     COVERS_NO_CELL, NO_PLACE_ON_THE_GRID, PAST_THE_RIGHT_EDGE, SKIPPED_TAKES_A_CELL,
 };
 pub use slot::{
-    bound_input, input_address, rebind, relocate, slot_bind, split_slot_bind, SlotChange,
+    bindable_inputs, bound_input, input_address, rebind, relocate, slot_bind, split_slot_bind,
+    SlotChange,
 };
 
 /// The one `surface_version` this reader knows.
