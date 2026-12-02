@@ -4993,6 +4993,9 @@ fn gap_under_menu(harness: &Harness<'_, Editor>) -> f32 {
     harness.get_by_label("Add node").rect().top() - harness.get_by_label("File").rect().bottom()
 }
 
+/// How far under the bottom of the menu row the canvas starts, in points.
+const MENU_TO_CANVAS: f32 = 11.0;
+
 #[test]
 fn the_menu_row_is_one_row_tall_and_is_the_only_top_panel() {
     let scratch = Scratch::new("ui_menu_row_height");
@@ -5013,6 +5016,13 @@ fn the_menu_row_is_one_row_tall_and_is_the_only_top_panel() {
     // central panel's margin, so they start at the same height; a panel between the menu and the
     // canvas that shows only with an instrument open would push the canvas below the line.
     let in_session = gap_under_menu(&harness);
+    // The 11 points are the menu panel's bottom margin and the central panel's top margin, which
+    // is where the canvas starts. Any further top panel adds a row, over 10 points more, in
+    // whichever state it is drawn in; a theme change to either margin means updating this.
+    assert!(
+        in_session <= MENU_TO_CANVAS + 4.0,
+        "the canvas starts {in_session} under the menu row, not about {MENU_TO_CANVAS}"
+    );
     file_close(&mut harness);
     let empty = harness.get_by_label(EMPTY_WINDOW).rect().top() - file.bottom();
     assert!(
