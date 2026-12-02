@@ -14,7 +14,6 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use eframe::egui;
 use reuben_api::engine::{Channel, ChannelError, TcpTransport, Token, DEFAULT_CONNECT_TIMEOUT};
 
 use crate::sends::{Live, Sends};
@@ -157,27 +156,6 @@ impl Link {
     /// What the probe found changed since the last call, oldest first. Never waits.
     pub fn changes(&self) -> Vec<Change> {
         self.changes.try_iter().collect()
-    }
-}
-
-/// The bar in place of the audio settings while attached: the editor chooses no device for an
-/// engine it did not start. Says when the engine stops answering, which ends nothing.
-pub fn show(ui: &mut egui::Ui, link: &Link) {
-    let addr = link.addr();
-    match link.up() {
-        Some(true) => {
-            ui.label(format!("Attached to the engine on {addr}"));
-        }
-        None => {
-            ui.label(format!("Reaching the engine on {addr}…"));
-        }
-        Some(false) => {
-            let said = match link.refusal() {
-                Some(message) => format!("The engine on {addr} refused this editor: {message}"),
-                None => format!("The engine on {addr} is not answering; trying again"),
-            };
-            ui.colored_label(ui.visuals().warn_fg_color, said);
-        }
     }
 }
 

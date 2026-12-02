@@ -15,14 +15,20 @@ pub struct Asked {
     pub step: Option<Direction>,
 }
 
-/// Draw the menu bar in a panel of its own along the top of the window.
-pub fn show(ui: &mut egui::Ui, session: Option<&Session>) -> Asked {
+/// Draw the menu bar in a panel of its own along the top of the window, with `right` drawn at its
+/// right end.
+pub fn show(
+    ui: &mut egui::Ui,
+    session: Option<&Session>,
+    right: impl FnOnce(&mut egui::Ui),
+) -> Asked {
     let mut asked = Asked::default();
     egui::Panel::top("menu").show(ui, |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| file(ui, &mut asked));
             ui.menu_button("Edit", |ui| asked.step = session::edit_menu(ui, session));
             ui.menu_button("Help", help);
+            right(ui);
         });
     });
     asked

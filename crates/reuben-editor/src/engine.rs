@@ -81,6 +81,10 @@ pub struct Engine {
     /// again with another profile. `None` when no start was ever attempted.
     config: Option<EngineConfig>,
     report: Vec<Line>,
+    /// Why the audio device did not open, when the engine fell back to none.
+    audio_error: Option<String>,
+    /// Why OSC-in is off, when it was asked for and did not bind.
+    osc_in_off: Option<String>,
     /// The installed document (source, content hash) a restart to fit its input was last tried
     /// for, on this run of the engine. A restart that could not happen is not tried again every
     /// frame.
@@ -107,6 +111,8 @@ impl Engine {
             unfollowed: None,
             config: None,
             report: Vec::new(),
+            audio_error: None,
+            osc_in_off: None,
             refit_tried: None,
             plays: None,
             offered: Vec::new(),
@@ -256,8 +262,10 @@ impl Engine {
                 Level::Error,
                 format!("OSC-in is off ({why}); instruments still open and edit"),
             ));
+            engine.osc_in_off = Some(why);
         }
         if let Some(e) = device {
+            engine.audio_error = Some(e.to_string());
             engine.push(Line::new(
                 Level::Error,
                 format!(
@@ -646,6 +654,8 @@ impl Engine {
             unfollowed: None,
             config,
             report,
+            audio_error: None,
+            osc_in_off: None,
             refit_tried: None,
             plays: None,
             offered: Vec::new(),
@@ -680,6 +690,37 @@ impl Engine {
         self.running
             .as_ref()
             .map(|running| Live::Now(running.channel()))
+    }
+
+    /// Whether an embedded engine is running, with or without an audio device.
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// The sample rate and block size the embedded engine renders at.
+    pub fn audio_format(&self) -> Option<(f32, usize)> {
+        let running = self.running.as_ref()?;
+        Some((running.sample_rate(), running.block_size()))
+    }
+
+    /// Why the audio device did not open, when the embedded engine started without one.
+    pub fn audio_error(&self) -> Option<&str> {
+        self.audio_error.as_deref()
+    }
+
+    /// The address the embedded engine listens for OSC on, when it does.
+    pub fn osc_in_addr(&self) -> Option<String> {
+        Some(self.running.as_ref()?.osc_in_addr()?.to_string())
+    }
+
+    /// Why OSC-in is off, when it was asked for and did not bind.
+    pub fn osc_in_off(&self) -> Option<&str> {
+        self.osc_in_off.as_deref()
+    }
+
+    /// The `host:port` the embedded engine sends OSC to, when one is set.
+    pub fn osc_out_target(&self) -> Option<&str> {
+        self.running.as_ref()?.osc_out_target()
     }
 
     /// Everything starting the engine reported, in order.

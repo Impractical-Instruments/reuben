@@ -689,10 +689,12 @@ fn an_editor_attached_to_a_running_engine_plays_it_and_swaps_its_saves() {
             top.display().to_string()
         );
         assert_eq!(harness.state().controls.binds(), vec!["level"]);
-        harness.get_by_label(&format!(
+        hover_indicator(&mut harness, "Engine");
+        harness.get_by_label_contains(&format!(
             "Attached to the engine on {}",
             played.engine_addr().unwrap()
         ));
+        harness.get_by_label_contains("Engine: Attached, answering");
 
         // Moving the fader reaches the engine it is attached to.
         harness.get_by_role(Role::Slider).focus();
@@ -758,16 +760,15 @@ fn an_editor_attached_with_the_token_follows_a_token_server() {
 
         let wrong = Token::new("guess").expect("a token");
         let mut refused = harness(attached_with(addr.clone(), Some(wrong), &config, None));
-        let says =
-            format!("The engine on {addr} refused this editor: the engine refused this token");
         step_until(&mut refused, "said the engine refused it", |editor| {
             editor
                 .engine
                 .link()
                 .is_some_and(|link| link.refusal().is_some())
         });
-        refused.run_steps(2);
-        refused.get_by_label(&says);
+        hover_indicator(&mut refused, "Engine");
+        refused.get_by_label_contains("Engine: Refused");
+        refused.get_by_label_contains("the engine refused this token");
         assert!(
             refused.state().session.is_none(),
             "a refused editor opens nothing"
@@ -2306,6 +2307,13 @@ fn many_report_lines_do_not_grow_the_top_bar_without_bound() {
     assert!(
         canvas < 400.0,
         "200 report lines pushed the canvas to y = {canvas}"
+    );
+    hover_indicator(&mut harness, "Engine");
+    let tip = harness.get_by_label_contains("Engine: No engine").rect();
+    assert!(
+        tip.bottom() < 400.0,
+        "the tooltip runs to y = {}",
+        tip.bottom()
     );
 }
 
@@ -4522,4 +4530,254 @@ fn a_mixer_the_engine_does_not_have_open_is_read_only_with_why() {
         );
         harness.state_mut().engine.shutdown();
     });
+}
+
+/// Hover the indicator `name` until its details are up.
+fn hover_indicator(harness: &mut Harness<'_, Editor>, name: &str) {
+    harness.get_by_label(name).hover();
+    for _ in 0..6 {
+        harness.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// Move the pointer off every indicator and let their details go.
+fn unhover(harness: &mut Harness<'_, Editor>) {
+    harness.hover_at(egui::pos2(10.0, 600.0));
+    harness.run_steps(3);
+}
+
+#[test]
+fn a_local_engine_reads_running_on_every_indicator() {
+    let scratch = Scratch::new("ui_indicators_local");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor_with(&top, &config, |config| EngineConfig {
+        osc_out: Some("127.0.0.1:9".to_string()),
+        ..config
+    }));
+
+    hover_indicator(&mut harness, "Engine");
+    harness.get_by_label_contains("Engine: Local, running");
+    unhover(&mut harness);
+    hover_indicator(&mut harness, "Audio");
+    harness.get_by_label_contains("Audio: Running");
+    harness.get_by_label_contains("Device: default device");
+    harness.get_by_label_contains("Sample rate:");
+    harness.get_by_label_contains("Buffer size:");
+    unhover(&mut harness);
+    hover_indicator(&mut harness, "OSC");
+    harness.get_by_label_contains("OSC: in off, out sending");
+    harness.get_by_label_contains("OSC-in is off.");
+    harness.get_by_label_contains("OSC-out sending to 127.0.0.1:9");
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn the_indicators_share_the_menu_bars_row_and_its_right_end() {
+    let scratch = Scratch::new("ui_indicators_row");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let harness = harness(editor(&top, &config));
+
+    let file = harness.get_by_label("File").rect();
+    let engine = harness.get_by_label("Engine").rect();
+    let audio = harness.get_by_label("Audio").rect();
+    let osc = harness.get_by_label("OSC").rect();
+    for indicator in [engine, audio, osc] {
+        assert!(
+            (indicator.center().y - file.center().y).abs() < 2.0,
+            "{indicator:?} is not on the menu bar's row {file:?}"
+        );
+    }
+    assert!(engine.right() < audio.left() && audio.right() < osc.left());
+    assert!(osc.right() > 1280.0 - 40.0, "OSC ends at {}", osc.right());
+    // Nothing to say: no strip, so the bar below the menu starts where the device row does.
+    assert!(harness.query_by_label("Dismiss").is_none());
+}
+
+#[test]
+fn a_click_pins_the_details_until_a_click_elsewhere() {
+    let scratch = Scratch::new("ui_indicators_pin");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+
+    harness.get_by_label("Audio").click();
+    harness.run_steps(3);
+    harness.get_by_label_contains("Audio: Running");
+    // Moved away, the pinned details stay.
+    harness.hover_at(egui::pos2(10.0, 600.0));
+    harness.run_steps(3);
+    harness.get_by_label_contains("Audio: Running");
+    harness.get_by_label("Add node").click();
+    harness.run_steps(3);
+    assert!(harness.query_by_label_contains("Audio: Running").is_none());
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn an_engine_that_did_not_start_reads_as_none_and_says_why() {
+    let scratch = Scratch::new("ui_indicators_none");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut editor = editor(&top, &config);
+    editor.engine = Engine::not_started("io-map does-not-exist.json: no such file");
+    let mut harness = harness(editor);
+
+    hover_indicator(&mut harness, "Engine");
+    harness.get_by_label_contains("Engine: No engine");
+    harness.get_by_label_contains("io-map does-not-exist.json: no such file");
+    unhover(&mut harness);
+    hover_indicator(&mut harness, "Audio");
+    harness.get_by_label_contains("Audio: Off");
+    unhover(&mut harness);
+    hover_indicator(&mut harness, "OSC");
+    harness.get_by_label_contains("OSC: Off");
+}
+
+#[test]
+fn an_audio_device_that_did_not_open_and_a_taken_osc_port_read_as_such() {
+    let scratch = Scratch::new("ui_indicators_fallback");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let engine = Engine::start_or_headless(
+        EngineConfig {
+            engine_addr: None,
+            ..EngineConfig::new(Instrument::Path(top.clone()))
+        },
+        |config| match config.osc_in {
+            Some(addr) => Err(reuben_native::engine::StartError::OscIn {
+                addr,
+                error: std::io::Error::new(std::io::ErrorKind::AddrInUse, "in use"),
+            }),
+            None => Err(reuben_native::engine::StartError::Audio(
+                reuben_native::audio::AudioError::NoDevice,
+            )),
+        },
+        reuben_native::engine::start_headless,
+    );
+    let mut editor = editor(&top, &config);
+    editor.engine.shutdown();
+    editor.engine = engine;
+    let mut harness = harness(editor);
+
+    hover_indicator(&mut harness, "Audio");
+    harness.get_by_label_contains("Audio: Failed to start");
+    harness.get_by_label_contains("Device: default device");
+    unhover(&mut harness);
+    hover_indicator(&mut harness, "OSC");
+    harness.get_by_label_contains("OSC: in off, out not set");
+    harness.get_by_label_contains("OSC-in is off:");
+    harness.get_by_label_contains("OSC-out is not set.");
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn an_attached_engine_that_answers_and_one_that_does_not() {
+    use reuben_native::test_support::{start_headless, within};
+
+    let scratch = Scratch::new("ui_indicators_attached");
+    let config = TempConfig::new();
+    let top = echoing(&scratch, 0.2);
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let played = start_headless(crate::engine::test_support::config(top.clone()))
+            .expect("the engine starts");
+        let addr = played.engine_addr().expect("bound").to_string();
+        let mut harness = harness(attached(addr.clone(), &config, None));
+        step_until(&mut harness, "answered", |editor| {
+            editor.engine.link().and_then(crate::link::Link::up) == Some(true)
+        });
+        hover_indicator(&mut harness, "Engine");
+        harness.get_by_label_contains("Engine: Attached, answering");
+        harness.get_by_label_contains(&format!("Attached to the engine on {addr}"));
+        unhover(&mut harness);
+        hover_indicator(&mut harness, "Audio");
+        harness.get_by_label_contains("Audio: Attached");
+        harness.get_by_label_contains("The engine owns the audio device.");
+        unhover(&mut harness);
+        hover_indicator(&mut harness, "OSC");
+        harness.get_by_label_contains("OSC: Attached");
+        harness.state_mut().engine.shutdown();
+        reuben_native::diagnostics::log_snapshot(&played.shutdown());
+    });
+
+    // Nothing listens at the port the engine just freed.
+    let addr = {
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+        socket.local_addr().expect("its address").to_string()
+    };
+    let mut harness = harness(attached(addr, &TempConfig::new(), None));
+    step_until(&mut harness, "found it silent", |editor| {
+        editor.engine.link().and_then(crate::link::Link::up) == Some(false)
+    });
+    hover_indicator(&mut harness, "Engine");
+    harness.get_by_label_contains("Engine: Not answering");
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_held_instrument_lists_its_faults_on_the_engine_indicator() {
+    use reuben_native::test_support::within;
+
+    let scratch = Scratch::new("ui_indicators_held");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    within(crate::engine::test_support::HANG_SECS, move || {
+        let mut harness = harness(editor(&top, &config));
+        let channel = harness.state().engine.channel().expect("the engine runs");
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&top).expect("read")).expect("json");
+        doc["nodes"]
+            .as_array_mut()
+            .expect("nodes")
+            .push(json!({"type": "no_such_operator", "address": "/x"}));
+        std::fs::write(&top, doc.to_string()).expect("write the broken instrument");
+        channel
+            .open(top.display().to_string(), None)
+            .expect("the open ran");
+        step_until(&mut harness, "held the broken instrument", |editor| {
+            matches!(
+                editor.session.as_ref().map(|s| s.status()),
+                Some(Status::Held(_))
+            )
+        });
+        hover_indicator(&mut harness, "Engine");
+        harness.get_by_label_contains("Engine: Instrument does not play");
+        harness.get_by_label_contains("no_such_operator");
+        // The bar itself no longer prints it.
+        assert!(harness
+            .query_by_label_contains("does not play as it is")
+            .is_none());
+        harness.state_mut().engine.shutdown();
+    });
+}
+
+#[test]
+fn the_strip_is_absent_with_nothing_to_show_and_present_for_a_rejected_edit_or_a_refused_close() {
+    let scratch = Scratch::new("ui_strip");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    assert!(harness.query_by_label("Dismiss").is_none());
+    harness.state_mut().close_refused = Some("ui was not closed: stale".into());
+    harness.run_steps(2);
+    harness.get_by_label_contains("ui was not closed");
+    harness.get_by_label("Dismiss").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Dismiss").is_none());
+    *harness
+        .state_mut()
+        .session
+        .as_mut()
+        .expect("a session")
+        .feedback_mut() = Some(Feedback::Conflict {
+        source: top.display().to_string(),
+    });
+    harness.run_steps(2);
+    harness.get_by_label_contains("did not land");
+    harness.get_by_label("Dismiss").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label_contains("did not land").is_none());
+    harness.state_mut().engine.shutdown();
 }
