@@ -12,6 +12,8 @@ allow = [
     "Apache-2.0",
     "MIT",
     "BSD-3-Clause",
+    # BSD-3 without the endorsement clause (arrayref, under tiny-skia and the Wayland window frame).
+    "BSD-2-Clause",
     # Permissive (inotify, inotify-sys, libloading).
     "ISC",
     # Boost: permissive, no notice required in a binary (clipboard-win, error-code, under arboard).

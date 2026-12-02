@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 eframe.workspace = true
+winit.workspace = true
 clap.workspace = true
 # As a library: the engine entry point `reuben play` is a caller of, and the flags it starts from.
 reuben-native = { path = "../reuben-native" }
