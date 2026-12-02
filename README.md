@@ -2,7 +2,7 @@
 
 Deterministic CI performance trend: callgrind **instruction counts (Ir)** for rendering **1 s of audio** (375 × 128-frame blocks @ 48 kHz), recorded on every direct push to `dev`. Instruction counts don't jitter — every visible move is a real code change (or a toolchain bump).
 
-**314 commits** · 2026-07-12 → 2026-12-02 · 27925 data points · last: `db9847cd` (2026-12-02T10:43:39-05:00)
+**315 commits** · 2026-07-12 → 2026-12-02 · 28031 data points · last: `656d5aa0` (2026-12-02T10:56:32-05:00)
 
 *Companion trend: the **main** series lives on the [`bench-history`](https://github.com/Impractical-Instruments/reuben/tree/bench-history) branch.*
 
