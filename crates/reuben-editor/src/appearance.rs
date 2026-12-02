@@ -36,6 +36,7 @@ struct Stored {
 }
 
 pub struct Appearance {
+    #[allow(dead_code)] // Read by `pick`, which the Settings window will drive.
     dir: ConfigDir,
     choice: ThemeChoice,
     /// What the last load or save said went wrong; a successful change of choice clears it.
@@ -67,6 +68,7 @@ impl Appearance {
 
     /// Draw the three choices. A change takes effect at once and is then saved; a failed save
     /// leaves the new theme in place and becomes the [`notice`](Self::notice).
+    #[allow(dead_code)] // Drawn by the Settings window, not yet by the bar.
     pub fn switch(&mut self, ui: &mut egui::Ui) {
         let mut chosen = self.choice;
         ui.weak("Theme");
@@ -78,6 +80,7 @@ impl Appearance {
         }
     }
 
+    #[allow(dead_code)] // Called by `switch`.
     fn pick(&mut self, ui: &egui::Ui, chosen: ThemeChoice) {
         self.choice = chosen;
         self.notice = None;

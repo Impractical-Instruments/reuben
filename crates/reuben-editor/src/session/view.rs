@@ -118,32 +118,31 @@ pub fn trail(
     asked
 }
 
-/// Draw the session's rows of the top bar: undo and redo, and whether the engine plays the
-/// instrument. Returns the undo or redo clicked.
-pub fn bar(ui: &mut egui::Ui, session: &Session) -> Option<Direction> {
-    let asked = undo(ui, session);
-    let name = session.tree().top().name();
-    status(ui, session.status(), &name);
-    asked
-}
-
-fn undo(ui: &mut egui::Ui, session: &Session) -> Option<Direction> {
-    let mut asked = None;
-    ui.horizontal(|ui| {
-        let ctx = ui.ctx().clone();
-        for (direction, label, shortcut) in [
-            (Direction::Undo, "Undo", UNDO),
-            (Direction::Redo, "Redo", REDO),
-        ] {
-            let enabled = session.undo().next(direction).is_some();
-            let button = egui::Button::new(label).shortcut_text(ctx.format_shortcut(&shortcut));
-            if ui.add_enabled(enabled, button).clicked() {
-                asked = Some(direction);
-            }
-        }
-    });
+/// Draw the session's rows of the top bar: the undo note, and whether the engine plays the
+/// instrument.
+pub fn bar(ui: &mut egui::Ui, session: &Session) {
     if let Some(note) = session.undo().note() {
         ui.colored_label(ui.visuals().warn_fg_color, note);
+    }
+    let name = session.tree().top().name();
+    status(ui, session.status(), &name);
+}
+
+/// Draw the Edit menu's items, each showing its shortcut and enabled while there is a step to
+/// take. Returns the undo or redo clicked; with no `session` both are disabled.
+pub fn edit_menu(ui: &mut egui::Ui, session: Option<&Session>) -> Option<Direction> {
+    let mut asked = None;
+    let ctx = ui.ctx().clone();
+    for (direction, label, shortcut) in [
+        (Direction::Undo, "Undo", UNDO),
+        (Direction::Redo, "Redo", REDO),
+    ] {
+        let enabled = session.is_some_and(|s| s.undo().next(direction).is_some());
+        let button = egui::Button::new(label).shortcut_text(ctx.format_shortcut(&shortcut));
+        if ui.add_enabled(enabled, button).clicked() {
+            asked = Some(direction);
+            ui.close();
+        }
     }
     asked
 }
