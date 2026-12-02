@@ -150,8 +150,8 @@ impl Engine {
 
     /// Take in what the attached engine's link found since the last call: what it plays, when that
     /// changed — on the first probe too, and after it stopped answering — and is a file the editor
-    /// can open, is kept for [`unfollowed`](Self::unfollowed); the report names it, or says why it
-    /// cannot be opened. Never waits; does nothing when not attached.
+    /// can open, is kept for [`unfollowed`](Self::unfollowed); when it cannot be opened, the report
+    /// says why. Never waits; does nothing when not attached.
     pub fn follow_link(&mut self) {
         let Some(link) = self.attached.as_ref() else {
             return;

@@ -7,11 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use super::Choice;
 use crate::config::ConfigDir;
+use crate::latest::Latest;
 
 const FILE: &str = "recent.json";
-
-/// How many names the list keeps. Opening one more drops the oldest.
-pub const KEEP: usize = 10;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -28,7 +26,7 @@ fn same(a: &str, b: &str) -> bool {
 /// The recent names, and the directory they are stored in.
 pub struct Recent {
     dir: ConfigDir,
-    names: Vec<String>,
+    names: Latest,
     /// What loading or the last save reported, for the message strip.
     pub warning: Option<String>,
 }
@@ -38,15 +36,9 @@ impl Recent {
     /// and a warning.
     pub fn load(dir: ConfigDir) -> Self {
         let (stored, warning) = dir.load::<Stored>(FILE);
-        let mut names: Vec<String> = Vec::with_capacity(KEEP);
-        for name in stored.files {
-            if !names.iter().any(|n| same(n, &name)) && names.len() < KEEP {
-                names.push(name);
-            }
-        }
         Self {
             dir,
-            names,
+            names: Latest::load(stored.files, same),
             warning,
         }
     }
@@ -54,20 +46,18 @@ impl Recent {
     /// Most recent first.
     #[cfg(test)]
     pub fn names(&self) -> &[String] {
-        &self.names
+        self.names.items()
     }
 
     /// Put `name` first and store the list.
     pub fn opened(&mut self, name: &str) {
-        self.names.retain(|n| !same(n, name));
-        self.names.insert(0, name.to_string());
-        self.names.truncate(KEEP);
+        self.names.put(name);
         self.warning = self
             .dir
             .save(
                 FILE,
                 &Stored {
-                    files: self.names.clone(),
+                    files: self.names.items().to_vec(),
                 },
             )
             .err()
@@ -83,7 +73,7 @@ impl Recent {
         offered: Option<&[String]>,
         embedded: bool,
     ) -> Vec<(&'a str, Option<Choice>)> {
-        (self.names.iter())
+        (self.names.items().iter())
             .map(|name| {
                 let choice = match offered {
                     Some(offered) if offered.contains(name) => Some(Choice::Open(name.clone())),
@@ -100,6 +90,7 @@ impl Recent {
 mod tests {
     use super::*;
     use crate::config::test_support::TempConfig;
+    use crate::latest::KEEP;
 
     #[test]
     fn an_opened_file_comes_first_and_survives_a_reload() {

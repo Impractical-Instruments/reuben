@@ -126,9 +126,8 @@ pub fn name_of(path: &Path) -> String {
     crate::names::lexical(path).display().to_string()
 }
 
-/// Bring `engine` up to what it has installed: its report names the instrument, and, once the
-/// session's tree is what it plays, an engine whose input stream does not fit it is restarted
-/// on it through `start`. A restart that fails leaves the session saying nothing plays. After any
+/// Bring `engine` up to what it has installed: once the session's tree is what it plays, an engine
+/// whose input stream does not fit it is restarted on it through `start`. A restart that fails leaves the session saying nothing plays. After any
 /// restart the session's undo history is cleared, since the new server holds none of its states.
 /// `reloaded` is whether the session read its tree again since the last call, which lets a
 /// restart refused for files that did not load be tried again. Called every frame.
@@ -303,21 +302,8 @@ impl Files {
     /// Add what this has to say to `strip`: why the last open was refused, and a recent list that
     /// was not saved.
     pub fn say<'a>(&'a mut self, strip: &mut Strip<'a>, warn: egui::Color32, error: egui::Color32) {
-        if let Some(warning) = self.recent.warning.clone() {
-            strip.text(warn, warning);
-        }
-        if let Some(why) = self.error.clone() {
-            let dismissed = &mut self.error;
-            strip.row(move |ui| {
-                // The button leads: a refusal names whole paths, and would push it off the window.
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Dismiss").clicked() {
-                        *dismissed = None;
-                    }
-                    ui.colored_label(error, why);
-                });
-            });
-        }
+        strip.dismissable(warn, &mut self.recent.warning);
+        strip.dismissable(error, &mut self.error);
     }
 
     /// The recent names, most recent first, each with what choosing it does; see [`Recent::rows`].
@@ -339,9 +325,14 @@ impl Files {
         library.dirs.first().map(PathBuf::from)
     }
 
-    /// Drop what the last engine's server answered, and any answer still on its way: the next
-    /// showing asks the engine there is now.
+    /// Drop what the last engine's server answered, any answer still on its way, and a refusal it
+    /// gave: the next showing asks the engine there is now.
     pub fn forget_engine(&mut self) {
+        self.forget_answers();
+        self.error = None;
+    }
+
+    fn forget_answers(&mut self) {
         self.library = None;
         self.fetching = None;
         self.offered = None;
@@ -357,7 +348,7 @@ impl Files {
         if wanted {
             self.fetch(channel, ctx);
         } else {
-            self.forget_engine();
+            self.forget_answers();
         }
     }
 

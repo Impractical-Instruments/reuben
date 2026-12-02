@@ -85,8 +85,8 @@ note-off. `cargo reuben-play` aliases `cargo run -p reuben-native --bin reuben -
 ## More
 
 - **[instruments/index.md](instruments/index.md)** — the instrument library, one line each.
-- **[docs/attach.md](docs/attach.md)** — attaching the editor to a running engine, locally or
-  from another machine.
+- **[docs/attach.md](docs/attach.md)** — attaching the editor to a running engine, by flag or
+  from its Engine menu, locally or from another machine.
 - **[docs/agents/authoring.md](docs/agents/authoring.md)** — the instrument format and how to
   build or change an instrument.
 - **[docs/agents/operator-dev.md](docs/agents/operator-dev.md)** — writing a new Operator in Rust.

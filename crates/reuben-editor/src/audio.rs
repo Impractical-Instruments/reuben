@@ -46,7 +46,7 @@ pub struct AudioChoice {
     pub buffer_size: Option<u32>,
 }
 
-/// The stored [`AudioChoice`], the devices it can be made from, and the bar that edits it.
+/// The stored [`AudioChoice`], the devices it can be made from, and the Settings window section that edits it.
 pub struct AudioSettings {
     dir: ConfigDir,
     list: ListDevices,
@@ -63,7 +63,7 @@ pub struct AudioSettings {
 impl AudioSettings {
     /// Read the stored choice from `dir` and list the output devices. Neither can fail: an
     /// unreadable file is the default choice and a failed listing is no devices, each with a
-    /// warning the bar shows.
+    /// warning the Settings window shows.
     pub fn load(dir: ConfigDir) -> Self {
         Self::load_with(dir, devices::output_devices)
     }
@@ -225,8 +225,8 @@ impl AudioSettings {
         })
     }
 
-    /// The Settings window's Audio section: one menu each for the device, the sample rate and the buffer size, a row apiece. Picking in any
-    /// of them stores the choice and restarts `engine` on it.
+    /// The Settings window's Audio section: one menu each for the device, the sample rate and the
+    /// buffer size, a row apiece. Picking in any of them stores the choice and restarts `engine` on it.
     pub fn ui(&mut self, ui: &mut egui::Ui, engine: &mut Engine) {
         let shown = self.shown(engine);
         let mut choice = shown.clone();
@@ -702,7 +702,7 @@ pub(crate) mod tests {
             let shown = settings.shown(&engine);
             assert_eq!(shown.output_device.as_deref(), Some("USB Audio Pro"));
 
-            // What the bar does when only the sample rate menu changes.
+            // What the Settings window does when only the sample rate menu changes.
             let picked = AudioChoice {
                 sample_rate: Some(48_000),
                 ..shown

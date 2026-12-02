@@ -44,7 +44,9 @@ pub fn show(
     let mut asked = Asked::default();
     egui::Panel::top("menu").show(ui, |ui| {
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| file(ui, &mut asked, files, embedded));
+            ui.menu_button("File", |ui| {
+                file(ui, &mut asked, files, embedded, session.is_some())
+            });
             ui.menu_button("Edit", |ui| asked.step = session::edit_menu(ui, session));
             ui.menu_button("Engine", |ui| engine(ui, &mut asked, attached));
             ui.menu_button("Help", help);
@@ -54,7 +56,7 @@ pub fn show(
     asked
 }
 
-fn file(ui: &mut egui::Ui, asked: &mut Asked, files: &mut Files, embedded: bool) {
+fn file(ui: &mut egui::Ui, asked: &mut Asked, files: &mut Files, embedded: bool, open: bool) {
     let mut dialog = |ui: &mut egui::Ui, label: &str, which: Dialog| {
         if ui.button(label).clicked() {
             asked.dialog = Some(which);
@@ -73,7 +75,10 @@ fn file(ui: &mut egui::Ui, asked: &mut Asked, files: &mut Files, embedded: bool)
         ui.close();
     }
     ui.separator();
-    if ui.button("Close").clicked() {
+    let close = ui
+        .add_enabled(open, egui::Button::new("Close"))
+        .on_disabled_hover_text("Nothing is open.");
+    if close.clicked() {
         asked.close = true;
         ui.close();
     }

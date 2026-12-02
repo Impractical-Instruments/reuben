@@ -65,8 +65,9 @@ impl Appearance {
         self.choice
     }
 
-    /// Draw the three choices as a labelled row of a two-column grid. A change takes effect at once and is then saved; a failed save
-    /// leaves the new theme in place and becomes the [`notice`](Self::notice).
+    /// Draw the three choices as a labelled row of a two-column grid. A change takes effect at
+    /// once and is then saved; a failed save leaves the new theme in place and becomes the
+    /// [`notice`](Self::notice).
     pub fn switch(&mut self, ui: &mut egui::Ui) {
         let mut chosen = self.choice;
         egui::Grid::new("appearance_settings")
