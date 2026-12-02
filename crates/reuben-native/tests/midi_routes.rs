@@ -455,3 +455,98 @@ fn a_device_port_routes_and_its_loss_is_counted() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// A slot processor whose output is its `level` input as a signal, so a probe on `/dc` reads back
+/// the value a route delivered: 20 dBFS is a level of 10, 40 dBFS a level of 100.
+const DC: &str = r#"{"format_version":4,"instrument":"dc",
+    "interface":{"inputs":{"level":{"type":"f32","default":0.0,"min":0.0,"max":10.0}},
+                 "outputs":{"out":{"from":"/dc"}}},
+    "nodes":[{"type":"add_f32_signal","address":"/dc","inputs":{"a":{"from":"/level"}}}]}"#;
+
+/// The peak of the slot `/c1/s0`'s `/dc` output once it rises past `floor_dbfs`, sending CC 74 at
+/// full scale on channel 2 until it does; `None` if it does not within [`SETTLE`]. The probe is
+/// asked for again whenever its lease has run out.
+fn slot_peak_past(channel: &Channel, floor_dbfs: f32) -> Option<f32> {
+    let deadline = Instant::now() + SETTLE;
+    loop {
+        cc(channel, 2, 1.0);
+        let meters = channel.get_meters().expect("meters");
+        match meters.probes.first() {
+            Some(probe) if probe.ports[0].level.peak_dbfs > floor_dbfs => {
+                return Some(probe.ports[0].level.peak_dbfs);
+            }
+            Some(_) => {}
+            None => {
+                let probed = channel
+                    .set_probes(vec![vec!["/c1/s0/dc".to_string()]])
+                    .expect("set_probes");
+                assert_eq!(probed.len(), 1, "{probed:?}");
+            }
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[test]
+fn a_slot_instruments_new_range_reaches_its_routes() {
+    let dir = TempDir::new("midi_slot_range_edit");
+    seed(&dir.0, "inst", None);
+    let engine = start(&dir.0, "inst");
+    let channel = engine.channel();
+    std::fs::write(dir.0.join("dc.json"), DC).expect("dc");
+    let source = dir.0.join("mix.json").display().to_string();
+    let call = |tool: &str, mut args: serde_json::Value, on: &str| {
+        args["source"] = serde_json::json!(on);
+        let CallOutcome::Called { output, .. } = channel.call(tool, args.clone()).expect(tool)
+        else {
+            panic!("{tool} {args}");
+        };
+        assert_eq!(output["written"], true, "{tool} {args}: {output}");
+    };
+    call("new_mixer", serde_json::json!({}), &source);
+    let opened = channel.open(source.clone(), None).expect("open");
+    assert!(matches!(opened, SwapOutcome::Installed(_)), "{opened:?}");
+    call(
+        "add_instrument_resource",
+        serde_json::json!({"id": "dc", "resource_source": "dc.json"}),
+        &source,
+    );
+    call(
+        "add_mixer_channel",
+        serde_json::json!({"address": "/c1"}),
+        &source,
+    );
+    call(
+        "set_instrument_channel_slot",
+        serde_json::json!({"channel": "/c1", "index": 0, "patch": "dc", "mode": "insert"}),
+        &source,
+    );
+    write_map(
+        &dir.0,
+        "mix",
+        r#"{"surface_version":1,"instrument":"mix","controls":[
+            {"bind":"/c1/s0/level","midi":{"kind":"cc","channel":2,"cc":74}}]}"#,
+    );
+    let old = slot_peak_past(&channel, 10.0).expect("CC 74 never reached the slot");
+    assert!(
+        (old - 20.0).abs() < 1.0,
+        "full scale is the old max, 10: {old} dBFS"
+    );
+
+    // Only the slot instrument's own file changes: the mixer's document, and its hash, do not.
+    let hash = channel.get_document().expect("document").content_hash;
+    call(
+        "set_instrument_interface_input_meta",
+        serde_json::json!({"name": "level", "max": 100.0}),
+        &dir.0.join("dc.json").display().to_string(),
+    );
+    assert_eq!(channel.get_document().expect("document").content_hash, hash);
+    let new = slot_peak_past(&channel, 30.0).expect("the route kept the old range");
+    assert!(
+        (new - 40.0).abs() < 1.0,
+        "full scale is the new max, 100: {new} dBFS"
+    );
+}
