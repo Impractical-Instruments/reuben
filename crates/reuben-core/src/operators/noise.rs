@@ -83,7 +83,6 @@ impl Operator for Noise {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

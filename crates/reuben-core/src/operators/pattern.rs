@@ -137,7 +137,9 @@ const HELD_CAP: usize = 32;
 pub fn address_seed(address: &str) -> i32 {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
-    let hash = address.bytes().fold(OFFSET, |h, b| (h ^ u64::from(b)).wrapping_mul(PRIME));
+    let hash = address
+        .bytes()
+        .fold(OFFSET, |h, b| (h ^ u64::from(b)).wrapping_mul(PRIME));
     (hash >> 32) as u32 as i32
 }
 
@@ -592,8 +594,7 @@ mod tests {
         /// frame, address, arg)` in `sends` at its frame. Returns every event the blocks emitted.
         fn run_to(&mut self, end: usize, sends: &[(usize, &str, Arg)]) -> Vec<Ev> {
             let mut out = Vec::new();
-            let mut master: Vec<Vec<f32>> =
-                vec![vec![0.0; self.block]; self.plan.config.channels];
+            let mut master: Vec<Vec<f32>> = vec![vec![0.0; self.block]; self.plan.config.channels];
             while self.at < end {
                 let start = self.at;
                 let msgs: Vec<Message> = (sends.iter())
@@ -666,7 +667,9 @@ mod tests {
             } else {
                 let i = (sounding.iter())
                     .position(|&(_, s)| s == p)
-                    .unwrap_or_else(|| panic!("a note-off at {f} for {p:?}, which is not sounding"));
+                    .unwrap_or_else(|| {
+                        panic!("a note-off at {f} for {p:?}, which is not sounding")
+                    });
                 sounding.remove(i);
             }
         }
@@ -697,11 +700,20 @@ mod tests {
                 on(b(8), 0),
             ]
         );
-        assert!(!b(1).is_multiple_of(32), "the onsets fall off block boundaries");
+        assert!(
+            !b(1).is_multiple_of(32),
+            "the onsets fall off block boundaries"
+        );
     }
 
     fn performance(block: usize) -> Vec<Ev> {
-        let mut r = rig("0 [3 5?] <7 [~ 2]> 1|4", TEMPO, 4, PatternMode::Degree, block);
+        let mut r = rig(
+            "0 [3 5?] <7 [~ 2]> 1|4",
+            TEMPO,
+            4,
+            PatternMode::Degree,
+            block,
+        );
         let mut evs = r.run_to(
             b(26),
             &[
@@ -740,7 +752,10 @@ mod tests {
                 on(65_536, 0)
             ]
         );
-        assert!(16_384usize.is_multiple_of(128), "every onset is a block's first frame");
+        assert!(
+            16_384usize.is_multiple_of(128),
+            "every onset is a block's first frame"
+        );
     }
 
     #[test]
@@ -851,7 +866,10 @@ mod tests {
         let mut r = rig("<300 2000>", TEMPO, 4, PatternMode::Value, 128);
         let end = b(12) + 1;
         let evs = r.run_to(end, &[]);
-        assert!(notes_before(&evs, end).is_empty(), "value mode emits no notes");
+        assert!(
+            notes_before(&evs, end).is_empty(),
+            "value mode emits no notes"
+        );
         assert_eq!(
             values_before(&evs, end),
             vec![(0, 300.0), (b(4), 2000.0), (b(8), 300.0), (b(12), 2000.0)]
@@ -930,11 +948,7 @@ mod tests {
         );
         assert_eq!(
             got,
-            vec![
-                on(0, 0),
-                off(change, 0),
-                (b(4), Pitch::Absolute(0.0), true),
-            ]
+            vec![on(0, 0), off(change, 0), (b(4), Pitch::Absolute(0.0), true),]
         );
     }
 
@@ -948,7 +962,10 @@ mod tests {
         let evs = r.run_to(start + 128, &[]);
         assert_eq!(values_before(&evs, usize::MAX), vec![(start, 300.0)]);
         let evs = r.run_to(start + 256, &[]);
-        assert!(values_before(&evs, usize::MAX).is_empty(), "then nothing repeats");
+        assert!(
+            values_before(&evs, usize::MAX).is_empty(),
+            "then nothing repeats"
+        );
     }
 
     /// The note-ons of `text` played by a pattern node at `address`, its `seed` Constant set when
@@ -983,7 +1000,10 @@ mod tests {
     }
 
     fn onsets_at(address: &str, text: &str) -> Vec<usize> {
-        notes_at(address, None, text).into_iter().map(|n| n.0).collect()
+        notes_at(address, None, text)
+            .into_iter()
+            .map(|n| n.0)
+            .collect()
     }
 
     #[test]
@@ -997,7 +1017,11 @@ mod tests {
             snare.len()
         );
         assert_ne!(hats, snare, "two nodes with one shape choose independently");
-        assert_eq!(hats, onsets_at("/hats", "0*16?"), "a node replays its choices");
+        assert_eq!(
+            hats,
+            onsets_at("/hats", "0*16?"),
+            "a node replays its choices"
+        );
         assert_eq!(
             hats,
             onsets_at("/hats", "2*16?"),
@@ -1009,7 +1033,11 @@ mod tests {
 
     #[test]
     fn the_address_seed_is_the_upper_half_of_the_fnv1a_hash() {
-        assert_eq!(address_seed(""), 0xcbf2_9ce4_u32 as i32, "FNV-1a's offset basis");
+        assert_eq!(
+            address_seed(""),
+            0xcbf2_9ce4_u32 as i32,
+            "FNV-1a's offset basis"
+        );
         assert_ne!(address_seed("/hats"), address_seed("/snare"));
     }
 
@@ -1017,7 +1045,10 @@ mod tests {
     fn a_seed_equal_to_the_address_seed_plays_as_no_seed() {
         let unset = notes_at("/hats", None, RANDOM);
         assert!(unset.len() > 8 && unset.len() < 64, "{unset:?}");
-        assert_eq!(notes_at("/hats", Some(address_seed("/hats")), RANDOM), unset);
+        assert_eq!(
+            notes_at("/hats", Some(address_seed("/hats")), RANDOM),
+            unset
+        );
         assert_ne!(
             notes_at("/hats", Some(address_seed("/hats").wrapping_add(1)), RANDOM),
             unset,
@@ -1051,10 +1082,15 @@ mod tests {
         r.run_to(b(1) + 1, &[]);
         let p = r.pattern;
         let fresh = r.plan.nodes[p].op.spawn();
-        let mut d = crate::op_driver::OpDriver::from_boxed(fresh, Arc::new(Pattern::contract()), SR);
+        let mut d =
+            crate::op_driver::OpDriver::from_boxed(fresh, Arc::new(Pattern::contract()), SR);
         d.set(IN_PAT, prepared("4"));
         let emits = d.render(128).emits().to_vec();
-        assert_eq!(emits.len(), 1, "the copy seeks from its own first frame: {emits:?}");
+        assert_eq!(
+            emits.len(),
+            1,
+            "the copy seeks from its own first frame: {emits:?}"
+        );
         assert_eq!(emits[0].frame, 0);
     }
 }

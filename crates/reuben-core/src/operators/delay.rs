@@ -149,7 +149,6 @@ impl Operator for Delay {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

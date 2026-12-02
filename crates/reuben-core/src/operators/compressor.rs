@@ -173,7 +173,6 @@ impl Operator for Compressor {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

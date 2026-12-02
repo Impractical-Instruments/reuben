@@ -68,7 +68,6 @@ impl Operator for Pan {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

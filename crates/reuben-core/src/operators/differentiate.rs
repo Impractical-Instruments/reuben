@@ -59,7 +59,6 @@ impl Operator for DifferentiateF32Signal {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

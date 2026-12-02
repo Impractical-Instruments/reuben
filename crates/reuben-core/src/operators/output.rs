@@ -47,7 +47,6 @@ impl Operator for Output {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

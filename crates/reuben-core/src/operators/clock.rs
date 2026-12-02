@@ -340,7 +340,6 @@ impl Operator for Clock {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -642,7 +641,10 @@ mod tests {
         let mut at = 0;
         // `OpDriver::push` frames are relative to each `render` call and replay on every later
         // call, so a run with resets is one call (still split into `BLOCK_SIZE` blocks).
-        assert!(resets.is_empty() || chunk >= total, "resets need a single render call");
+        assert!(
+            resets.is_empty() || chunk >= total,
+            "resets need a single render call"
+        );
         for &r in resets {
             d.push(IN_SYNC, r, Note::new(Pitch::Degree(0), 1.0));
         }
@@ -715,9 +717,7 @@ mod tests {
                     );
                 }
                 // Announced at frame 0, then emitted exactly at every wrap: no block-start repeats.
-                let want_emits: Vec<usize> = (0..total)
-                    .filter(|&i| i == 0 || wraps[i])
-                    .collect();
+                let want_emits: Vec<usize> = (0..total).filter(|&i| i == 0 || wraps[i]).collect();
                 assert_eq!(emits, want_emits, "{tempo} BPM, chunk {chunk}");
             }
         }
@@ -761,12 +761,19 @@ mod tests {
         // Just under 1 in f64 rounds to 1.0 in f32; the emitted phase must stay below it.
         let start = 1.0 - 1e-12;
         assert_eq!(start as f32, 1.0, "the case under test rounds up when cast");
-        let clock = Clock { phase: start, ..Clock::new() };
+        let clock = Clock {
+            phase: start,
+            ..Clock::new()
+        };
         let mut d = OpDriver::for_type(clock, SR);
         d.set(IN_TEMPO, 1.0).set(IN_DIVISION, 1.0).render(2);
         let phase = d.output(OUT_PHASE).to_vec();
         assert!(phase[0] < 1.0, "phase {} reached 1.0", phase[0]);
-        assert_eq!(PHASE_CEIL.to_bits(), 1.0f32.to_bits() - 1, "one ulp below 1.0");
+        assert_eq!(
+            PHASE_CEIL.to_bits(),
+            1.0f32.to_bits() - 1,
+            "one ulp below 1.0"
+        );
         assert_eq!(phase[0], PHASE_CEIL);
         assert!(phase[1] < 0.01, "and wraps on the next frame: {}", phase[1]);
     }
@@ -789,7 +796,10 @@ mod tests {
     fn beat_wraps_to_zero_past_i32_max() {
         // Start one beat short of `i32::MAX`. At 999 BPM a beat is ~2883 frames, so 7000 frames
         // cross two wraps: MAX-1 -> MAX -> 0, the same locate a `sync` performs.
-        let clock = Clock { beat: i32::MAX - 1, ..Clock::new() };
+        let clock = Clock {
+            beat: i32::MAX - 1,
+            ..Clock::new()
+        };
         let (_, beat, _) = run_beat(clock, 7_000, 128, 999.0, &[]);
         let mut seen = vec![beat[0]];
         for &b in &beat[1..] {
@@ -816,7 +826,10 @@ mod tests {
             vec![(0, Arg::F32(1.0)), (0, Arg::I32(0))],
             "the gate's first rising edge, and beat's announcement; later blocks repeat nothing"
         );
-        assert!(d.render(1024).emits().is_empty(), "steady state emits nothing");
+        assert!(
+            d.render(1024).emits().is_empty(),
+            "steady state emits nothing"
+        );
 
         d.on_transplant();
         let after = d.render(1024).emits().to_vec();
@@ -840,7 +853,10 @@ mod tests {
     ) -> (Vec<u32>, Vec<(usize, usize, crate::message::Arg)>) {
         let mut d = OpDriver::for_type(op, sr);
         d.set(IN_TEMPO, tempo).set(IN_DIVISION, 1.0);
-        assert!(resets.is_empty() || chunk >= total, "resets need a single render call");
+        assert!(
+            resets.is_empty() || chunk >= total,
+            "resets need a single render call"
+        );
         for &r in resets {
             d.push(IN_SYNC, r, Note::new(Pitch::Degree(0), 1.0));
         }
@@ -850,7 +866,11 @@ mod tests {
             let n = chunk.min(total - at);
             d.render(n);
             phase.extend(d.output(OUT_PHASE).iter().map(|v| v.to_bits()));
-            emits.extend(d.emits().iter().map(|e| (at + e.frame, e.port, e.arg.clone())));
+            emits.extend(
+                d.emits()
+                    .iter()
+                    .map(|e| (at + e.frame, e.port, e.arg.clone())),
+            );
             at += n;
         }
         (phase, emits)
@@ -922,6 +942,9 @@ mod tests {
             .unwrap();
         assert!(beat > 200, "the run wraps far past the cap");
         // A wrap after the last frame is still pending, not yet emitted.
-        assert!(last == beat || last == beat - 1, "last beat {last}, want ~{beat}");
+        assert!(
+            last == beat || last == beat - 1,
+            "last beat {last}, want ~{beat}"
+        );
     }
 }

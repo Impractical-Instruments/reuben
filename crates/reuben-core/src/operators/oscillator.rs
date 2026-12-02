@@ -101,7 +101,6 @@ impl Operator for Oscillator {
     }
 }
 
-
 /// PolyBLEP residual for a sawtooth discontinuity at phase wrap (0/1 boundary).
 ///
 /// `t` is the phase in turns [0, 1); `dt` is the per-sample phase increment.

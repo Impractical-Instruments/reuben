@@ -389,7 +389,6 @@ impl Operator for Resonator {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -806,9 +805,12 @@ mod tests {
     /// Magnitude of the DFT of `buf` at `f`, normalized by length.
     fn tone(buf: &[f32], f: f32) -> f32 {
         let w = core::f32::consts::TAU * f / SR;
-        let (re, im) = buf.iter().enumerate().fold((0.0f32, 0.0f32), |(re, im), (i, &x)| {
-            (re + x * (w * i as f32).cos(), im - x * (w * i as f32).sin())
-        });
+        let (re, im) = buf
+            .iter()
+            .enumerate()
+            .fold((0.0f32, 0.0f32), |(re, im), (i, &x)| {
+                (re + x * (w * i as f32).cos(), im - x * (w * i as f32).sin())
+            });
         (re * re + im * im).sqrt() / buf.len() as f32
     }
 
@@ -825,9 +827,15 @@ mod tests {
         let full = ping_with(Resonator::new(), 24_000, m);
         let four = ping_with(Resonator::with_modes(4), 24_000, m);
         let p2 = (tone(&full, 2.0 * m.freq), tone(&four, 2.0 * m.freq));
-        assert!((p2.0 - p2.1).abs() < p2.0 * 0.05, "the 2nd partial moved: {p2:?}");
+        assert!(
+            (p2.0 - p2.1).abs() < p2.0 * 0.05,
+            "the 2nd partial moved: {p2:?}"
+        );
         let p6 = (tone(&full, 6.0 * m.freq), tone(&four, 6.0 * m.freq));
-        assert!(p6.1 < p6.0 * 0.01, "the 6th partial survived a 4-mode bank: {p6:?}");
+        assert!(
+            p6.1 < p6.0 * 0.01,
+            "the 6th partial survived a 4-mode bank: {p6:?}"
+        );
     }
 
     #[test]

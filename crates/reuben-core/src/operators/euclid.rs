@@ -154,7 +154,6 @@ impl Operator for Euclid {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

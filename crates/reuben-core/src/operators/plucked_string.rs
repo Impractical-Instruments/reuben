@@ -77,7 +77,11 @@ const SEED: u32 = 0x2545_F491;
 
 /// `x` clamped to `0..=1`, or `nan` for a NaN: `f32::clamp` passes a NaN through.
 fn unit(x: f32, nan: f32) -> f32 {
-    if x.is_nan() { nan } else { x.clamp(0.0, 1.0) }
+    if x.is_nan() {
+        nan
+    } else {
+        x.clamp(0.0, 1.0)
+    }
 }
 
 pub struct PluckedString {
@@ -235,7 +239,8 @@ impl PluckedString {
         self.loop_gain = (per_period / loss_mag).min(LOOP_GAIN_MAX);
         self.in_gain = 1.0 - self.loop_gain * loss_mag;
 
-        let colour = PLUCK_COLOUR_MIN * Float::powf(PLUCK_COLOUR_MAX / PLUCK_COLOUR_MIN, brightness);
+        let colour =
+            PLUCK_COLOUR_MIN * Float::powf(PLUCK_COLOUR_MAX / PLUCK_COLOUR_MIN, brightness);
         let cutoff = (freq * colour).min(0.45 * sample_rate);
         let q = Float::exp(-TAU * cutoff / sample_rate);
         self.pluck_pole = q;
@@ -267,7 +272,13 @@ impl PluckedString {
         let amp = velocity * PLUCK_GAIN * self.pluck_norm;
         let q = self.pluck_pole;
         let start = (self.head + len - n) % len;
-        let at = |k: usize| if start + k >= len { start + k - len } else { start + k };
+        let at = |k: usize| {
+            if start + k >= len {
+                start + k - len
+            } else {
+                start + k
+            }
+        };
 
         let seed = self.rng;
         let mut settled = (0.0f32, 0.0f32);
@@ -586,7 +597,10 @@ mod tests {
         );
         let diff: Vec<f32> = out.windows(2).map(|w| w[1] - w[0]).collect();
         let rms_hz = rms(&diff) / rms(&out) * SR / core::f32::consts::TAU;
-        assert!(rms_hz < 220.0 * 2.5, "a dark 220 Hz pluck has an RMS frequency of {rms_hz} Hz");
+        assert!(
+            rms_hz < 220.0 * 2.5,
+            "a dark 220 Hz pluck has an RMS frequency of {rms_hz} Hz"
+        );
     }
 
     #[test]
@@ -622,7 +636,10 @@ mod tests {
             ))
         };
         let ratio = at(0.6) / at(1.0);
-        assert!((ratio - 0.6).abs() < 0.01, "0.6 velocity is {ratio} of full");
+        assert!(
+            (ratio - 0.6).abs() < 0.01,
+            "0.6 velocity is {ratio} of full"
+        );
     }
 
     #[test]
@@ -651,9 +668,19 @@ mod tests {
         let first = peak(d.render((0.3 * SR) as usize).output(OUT_OUT));
         let held = rms(d.render((0.3 * SR) as usize).output(OUT_OUT));
         let decayed = rms(d.set(IN_GATE, 0.0).render(1024).output(OUT_OUT));
-        let again = peak(d.set(IN_GATE, 1.0).render((0.3 * SR) as usize).output(OUT_OUT));
-        assert!(held < first * 0.5, "a held gate kept plucking: {held} after {first}");
-        assert!(again > decayed * 2.0, "a new edge did not pluck: {again} after {decayed}");
+        let again = peak(
+            d.set(IN_GATE, 1.0)
+                .render((0.3 * SR) as usize)
+                .output(OUT_OUT),
+        );
+        assert!(
+            held < first * 0.5,
+            "a held gate kept plucking: {held} after {first}"
+        );
+        assert!(
+            again > decayed * 2.0,
+            "a new edge did not pluck: {again} after {decayed}"
+        );
     }
 
     #[test]
@@ -675,7 +702,10 @@ mod tests {
         .output(OUT_OUT)
         .to_vec();
         let gain_db = 20.0 * (rms(span(&out, 3.0, 4.0)) / core::f32::consts::FRAC_1_SQRT_2).log10();
-        assert!(gain_db.abs() < 1.5, "a tone at the fundamental passes at {gain_db:.2} dB");
+        assert!(
+            gain_db.abs() < 1.5,
+            "a tone at the fundamental passes at {gain_db:.2} dB"
+        );
     }
 
     #[test]
@@ -739,10 +769,17 @@ mod tests {
             },
         );
         d.render((0.3 * SR) as usize);
-        let out = d.set(IN_FREQ, 330.0).render(SR as usize).output(OUT_OUT).to_vec();
+        let out = d
+            .set(IN_FREQ, 330.0)
+            .render(SR as usize)
+            .output(OUT_OUT)
+            .to_vec();
         assert!(out.iter().all(|s| s.is_finite()));
         let off = cents(peak_hz(span(&out, 0.2, 1.0), 330.0), 330.0);
-        assert!(off.abs() < 3.0, "retuned string is {off:.1} cents from 330 Hz");
+        assert!(
+            off.abs() < 3.0,
+            "retuned string is {off:.1} cents from 330 Hz"
+        );
     }
 
     #[test]

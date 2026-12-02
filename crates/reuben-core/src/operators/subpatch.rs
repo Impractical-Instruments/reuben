@@ -53,7 +53,6 @@ impl Operator for Subpatch {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

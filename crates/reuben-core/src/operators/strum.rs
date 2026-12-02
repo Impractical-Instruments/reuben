@@ -153,7 +153,6 @@ impl Operator for Strum {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

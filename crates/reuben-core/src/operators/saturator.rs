@@ -129,7 +129,6 @@ impl Operator for Saturator {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

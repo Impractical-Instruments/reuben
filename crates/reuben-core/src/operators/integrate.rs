@@ -59,7 +59,6 @@ impl Operator for IntegrateF32Signal {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

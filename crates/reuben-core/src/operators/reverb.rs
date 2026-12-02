@@ -174,7 +174,6 @@ impl Operator for Reverb {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -174,7 +174,6 @@ impl Operator for Envelope {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

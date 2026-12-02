@@ -79,7 +79,6 @@ impl Operator for OscOut {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

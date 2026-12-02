@@ -185,7 +185,6 @@ impl Operator for Filter {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
