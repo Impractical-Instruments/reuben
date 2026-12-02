@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 
 use crate::authoring::{Boundary, PortInfo, COLS_AT_LEAST_ONE, NAMES_NO_CONTROL, TOO_NARROW};
 use crate::surface::grid::{footprint, lay_out, reflow, Cells, Item, Misplaced, Unplaceable};
+use crate::surface::slot::{bound_input, split_slot_bind};
 use crate::surface::{SurfaceControl, SurfaceDoc};
 
 /// How a reader's message for a control it skips for having no place on the grid ends.
@@ -72,9 +73,14 @@ pub struct Placed {
 }
 
 /// The default label for an input: underscores become spaces and each word's first letter is
-/// uppercased (`kick_step1` -> `Kick Step1`). Every surface-doc reader derives it the same way, so
+/// uppercased (`kick_step1` -> `Kick Step1`). A slot input's address reads as its channel, slot and
+/// input (`/vox/s1/tone` -> `Vox S1 Tone`). Every surface-doc reader derives it the same way, so
 /// the labels match across surfaces.
 pub fn default_label(name: &str) -> String {
+    if let Some((channel, index, input)) = split_slot_bind(name) {
+        let channel = channel.trim_start_matches('/').replace('/', " ");
+        return default_label(&format!("{channel} s{index} {input}"));
+    }
     name.replace('_', " ")
         .split(' ')
         .map(|word| {
@@ -126,6 +132,28 @@ fn fits(widget: &str, port: &PortInfo) -> bool {
     }
 }
 
+/// The widget a control with none drives `port` with: a fader for a value with no device channel,
+/// a selector for an enum with variants; `None` for every other input.
+fn default_widget(port: &PortInfo) -> Option<&'static str> {
+    if port.channel.is_none() && takes_a_value(port) {
+        Some("fader")
+    } else if picks_a_variant(port) {
+        Some("selector")
+    } else {
+        None
+    }
+}
+
+/// Whether `port`'s kind is no reason to skip `control`: its widget, or the default one, can drive
+/// it. A widget the schema does not name is a reason of its own, not the input's.
+pub(crate) fn drives(control: &SurfaceControl, port: &PortInfo) -> bool {
+    match control.widget.as_deref() {
+        Some(widget) if !WIDGETS.contains(&widget) => true,
+        Some(widget) => fits(widget, port),
+        None => default_widget(port).is_some(),
+    }
+}
+
 /// Checks one control of a screen doc against `boundary`. `Err` is why the control cannot be used;
 /// `Ok` carries the resolved control and a warning for each adjustment made to it.
 pub fn check_screen_control(
@@ -133,16 +161,11 @@ pub fn check_screen_control(
     boundary: &Boundary,
 ) -> Result<(ScreenControl, Vec<String>), String> {
     let bind = &control.bind;
-    let Some(port) = boundary.inputs.iter().find(|p| &p.name == bind) else {
-        return Err(format!(
-            "surface control binds `{bind}`, which is not an interface input — skipped"
-        ));
-    };
+    let port = bound_input(boundary, bind)
+        .map_err(|why| format!("surface control binds `{bind}`, {why} — skipped"))?;
     let label = control.label.clone().unwrap_or_else(|| default_label(bind));
-    let widget = match control.widget.as_deref() {
+    let widget = match control.widget.as_deref().or_else(|| default_widget(port)) {
         Some(widget) => widget,
-        None if port.channel.is_none() && takes_a_value(port) => "fader",
-        None if picks_a_variant(port) => "selector",
         None => {
             return Err(format!(
                 "surface control `{label}` binds `{bind}` ({}) with no `widget`, and that input \
@@ -552,6 +575,7 @@ mod tests {
         assert_eq!(default_label("kick_step1"), "Kick Step1");
         assert_eq!(default_label("mix2out"), "Mix2out");
         assert_eq!(default_label("tempo"), "Tempo");
+        assert_eq!(default_label("/vox/s1/low_cut"), "Vox S1 Low Cut");
     }
 
     fn value_port(name: &str) -> PortInfo {

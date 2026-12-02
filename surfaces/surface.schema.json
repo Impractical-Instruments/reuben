@@ -35,7 +35,7 @@
       "required": ["bind"],
       "properties": {
         "bind": {
-          "description": "Interface input pipe name (no leading slash). OSC address derives as /<bind>/in. A bind naming no pipe is a warning; the control is skipped.",
+          "description": "Interface input pipe name (no leading slash). OSC address derives as /<bind>/in. On a mixer's screen doc, a channel slot processor's input by its address, /<channel>/s<i>/<input>, sending to /<channel>/s<i>/<input>/in. A bind naming no pipe is a warning; the control is skipped.",
           "type": "string",
           "minLength": 1
         },

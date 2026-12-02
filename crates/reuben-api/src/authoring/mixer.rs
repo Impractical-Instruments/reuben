@@ -22,13 +22,15 @@ use super::result::{
     EditResult, MixerChannel, MixerNonconformance, MixerRoute, MixerRouteTarget, MixerSource,
     MixerView,
 };
-use super::surface_verbs::{set_instrument_mixer_surface, NO_MIXER_SURFACE};
+use super::surface_verbs::{rebind_slot_controls, set_instrument_mixer_surface, NO_MIXER_SURFACE};
 use super::verbs::{
     batch_op, edit_instrument_batch, edit_summary, expect_conflict, read_document, run_edit,
     Answer, Refusal,
 };
 use crate::resources::{has_mixer_surface, Adapter, Created, Resources};
-use crate::surface::{mixer_surface_hash, ChannelLook, MixerSurface, SurfaceKind, MIXER_TEMPLATE};
+use crate::surface::{
+    mixer_surface_hash, ChannelLook, MixerSurface, SlotChange, SurfaceKind, MIXER_TEMPLATE,
+};
 use plan::Desk;
 
 /// What the refusal of an edit that would leave a mixer unreadable as one says, before its
@@ -234,7 +236,8 @@ pub fn add_mixer_channel(
     Ok(answer)
 }
 
-/// Remove a channel; every route into it goes nowhere, and the mixer surface forgets it.
+/// Remove a channel; every route into it goes nowhere, the mixer surface forgets it, and the
+/// screen doc drops every control bound to one of its slots.
 pub fn remove_mixer_channel(
     args: &RemoveMixerChannel,
     resources: &dyn Resources,
@@ -254,6 +257,10 @@ pub fn remove_mixer_channel(
             channels
         });
         restyle(&mut answer, &args.source, resources, Some(order), looks);
+        let gone = SlotChange::RemoveChannel {
+            channel: args.channel.clone(),
+        };
+        rebind_slot_controls(&mut answer, &args.source, &[gone], resources);
     }
     Ok(answer)
 }

@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 
 use crate::authoring::*;
 use crate::surface::{
-    is_no_place_on_the_grid, is_skipped_takes_a_cell, render_surface, surface_hash, SurfaceDoc,
-    SurfaceKind,
+    is_no_place_on_the_grid, is_skipped_takes_a_cell, render_surface, surface_hash, SlotChange,
+    SurfaceDoc, SurfaceKind,
 };
 
 /// Sources are exact keys. An instrument `<stem>.json` keeps its surface docs at
@@ -1419,4 +1419,61 @@ fn a_widget_change_moves_no_later_control_with_no_at() {
         [None, None, None, None, Some([1, 1]), Some([2, 1])],
         "the knob frees 0,1, which the last two would otherwise each shift one cell back into"
     );
+}
+
+#[test]
+fn a_slot_move_rebinds_a_mixer_that_does_not_load_and_a_replace_says_it_cannot() {
+    let store = store();
+    store.write_text("mix.json", "{ not a document").unwrap();
+    let mixer = r#"{"template":"mixer","surface_version":1,"instrument":"mix"}"#;
+    store.write_text("surfaces/mix.mixer.json", mixer).unwrap();
+    let screen = json!({"surface_version": 1, "instrument": "mix",
+                        "controls": [{"bind": "/vox/s0/tone"}, {"bind": "/vox/s1/tone"}]});
+    store
+        .write_text("surfaces/mix.json", &screen.to_string())
+        .unwrap();
+    let written = || Answer {
+        output: EditResult {
+            report: Report {
+                ok: true,
+                errors: Vec::new(),
+                warnings: Vec::new(),
+            },
+            pre_existing: Vec::new(),
+            written: true,
+            hash: String::new(),
+            notes: Vec::new(),
+            zoom: String::new(),
+        },
+        summary: String::new(),
+    };
+    let binds = || -> Vec<String> {
+        let doc = SurfaceDoc::parse(&store.read_text("surfaces/mix.json").unwrap()).unwrap();
+        doc.controls.into_iter().map(|c| c.bind).collect()
+    };
+    let vox = || "/vox".to_string();
+
+    let mut moved = written();
+    let change = SlotChange::Move {
+        channel: vox(),
+        from: 0,
+        to: 1,
+    };
+    super::rebind_slot_controls(&mut moved, "mix.json", &[change], &store);
+    assert_eq!(
+        binds(),
+        ["/vox/s1/tone", "/vox/s0/tone"],
+        "{:?}",
+        moved.output
+    );
+
+    let mut replaced = written();
+    let change = SlotChange::Replace {
+        channel: vox(),
+        index: 0,
+    };
+    super::rebind_slot_controls(&mut replaced, "mix.json", &[change], &store);
+    assert_eq!(binds(), ["/vox/s1/tone", "/vox/s0/tone"]);
+    let notes = replaced.output.notes.join("\n");
+    assert!(notes.contains("was not rewritten"), "{notes}");
 }

@@ -363,8 +363,10 @@ fn not_an_instrument_child(tool: &str, args: &Value) -> Option<String> {
     not_an_instrument_name(args.get("patch_source").and_then(Value::as_str)?)
 }
 
-/// Whether `tool` may name one of the open instrument's surface docs: the surface verbs, and a
-/// restore, which is how a surface edit is undone. Every other verb names instruments only.
+/// Whether `tool` may name or write one of the open instrument's surface docs: the surface verbs;
+/// the verbs whose edit of a mixer writes a surface doc beside it, the channel and slot verbs and a
+/// batch; and a restore, which is how a surface edit is undone. Every other verb names instruments
+/// only.
 fn reaches_surfaces(tool: &str) -> bool {
     matches!(
         tool,
@@ -377,6 +379,10 @@ fn reaches_surfaces(tool: &str) -> bool {
             | "set_instrument_mixer_surface"
             | "add_mixer_channel"
             | "remove_mixer_channel"
+            | "set_instrument_channel_slot"
+            | "remove_instrument_channel_slot"
+            | "move_instrument_channel_slot"
+            | "edit_instrument_batch"
             | "restore_instrument"
     )
 }

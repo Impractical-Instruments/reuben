@@ -668,3 +668,295 @@ fn an_index_past_the_channels_is_refused() {
     }
     assert_eq!(dir.read(), before);
 }
+
+/// The screen doc of the mixer at `dir`: each control's `label` and `bind`.
+fn screen_binds(dir: &Dir) -> Vec<(String, String)> {
+    let text = std::fs::read_to_string(dir.0.join("surfaces/mix.json")).unwrap();
+    let doc: Value = serde_json::from_str(&text).unwrap();
+    (doc["controls"].as_array().unwrap().iter())
+        .map(|c| {
+            let field = |key: &str| c[key].as_str().unwrap_or_default().to_string();
+            (field("label"), field("bind"))
+        })
+        .collect()
+}
+
+fn labelled(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    (pairs.iter())
+        .map(|(label, bind)| (label.to_string(), bind.to_string()))
+        .collect()
+}
+
+/// A mixer at `dir` with one channel `/c1` playing `tone` in three slots, and a screen doc with a
+/// control `A`, `B`, `C` on each slot's `freq`, set through the surface verb.
+fn three_slot_binds(dir: &Dir) -> Served {
+    let mut s = Served::mixer(dir);
+    tones(&mut s, dir, 1);
+    for index in 1..=2 {
+        s.edit(
+            dir,
+            "set_instrument_channel_slot",
+            json!({"channel": "/c1", "index": index, "patch": "tone", "mode": "insert"}),
+        );
+    }
+    for (index, label) in ["A", "B", "C"].into_iter().enumerate() {
+        let set = s.edit(
+            dir,
+            "set_instrument_surface_control",
+            json!({"surface": "screen",
+                   "control": {"bind": format!("/c1/s{index}/freq"), "label": label}}),
+        );
+        assert_eq!(set["report"]["warnings"], json!([]), "{set}");
+    }
+    s
+}
+
+fn screen_changes(events: &Receiver<Event>) -> usize {
+    (events.try_iter())
+        .filter(|e| {
+            matches!(
+                e,
+                Event::SurfaceChanged {
+                    surface: SurfaceKind::Screen,
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+#[test]
+fn a_slot_bind_is_checked_against_the_slot_processors_inputs() {
+    let dir = Dir::new("slot_bind_checked");
+    let mut s = three_slot_binds(&dir);
+    let view = s.call(
+        "describe_instrument_surface",
+        json!({"source": dir.source(), "surface": "screen"}),
+    );
+    let controls = view["controls"].as_array().unwrap();
+    assert!(
+        controls.iter().all(|c| c.get("skipped").is_none()),
+        "{view}"
+    );
+    let refused = s.call(
+        "set_instrument_surface_control",
+        json!({"source": dir.source(), "surface": "screen",
+               "control": {"bind": "/c1/s0/nope"}}),
+    );
+    assert_eq!(refused["written"], false, "{refused}");
+    assert!(
+        refused
+            .to_string()
+            .contains("slot 0 of `/c1` has no input `nope`"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn a_stale_slot_bind_is_reported_skipped_with_why() {
+    let dir = Dir::new("slot_bind_stale");
+    let mut s = Served::mixer(&dir);
+    tones(&mut s, &dir, 1);
+    std::fs::write(
+        dir.0.join("surfaces/mix.json"),
+        r#"{"surface_version":1,"instrument":"mix","controls":[
+            {"bind":"/c1/s0/freq"},{"bind":"/c1/s4/freq"},{"bind":"/c9/s0/freq"}]}"#,
+    )
+    .unwrap();
+    let view = s.call(
+        "describe_instrument_surface",
+        json!({"source": dir.source(), "surface": "screen"}),
+    );
+    let skipped: Vec<&str> = (view["controls"].as_array().unwrap().iter())
+        .map(|c| c["skipped"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(skipped[0], "", "{view}");
+    assert!(skipped[1].contains("`/c1` has 1 slot(s)"), "{view}");
+    assert!(skipped[2].contains("no channel `/c9`"), "{view}");
+}
+
+#[test]
+fn moving_a_slot_moves_the_binds_on_every_slot_it_shifts() {
+    let dir = Dir::new("slot_bind_move");
+    let mut s = three_slot_binds(&dir);
+    let events = s.state.subscribe();
+    let moved = s.edit(
+        &dir,
+        "move_instrument_channel_slot",
+        json!({"channel": "/c1", "from": 0, "to": 2}),
+    );
+    assert_eq!(
+        screen_binds(&dir),
+        labelled(&[
+            ("A", "/c1/s2/freq"),
+            ("B", "/c1/s0/freq"),
+            ("C", "/c1/s1/freq")
+        ])
+    );
+    assert_eq!(screen_changes(&events), 1, "the panel hears the rewrite");
+    assert!(
+        moved.to_string().contains("now binds `/c1/s2/freq`"),
+        "{moved}"
+    );
+}
+
+#[test]
+fn removing_a_slot_drops_its_binds_and_moves_the_later_ones_down() {
+    let dir = Dir::new("slot_bind_remove");
+    let mut s = three_slot_binds(&dir);
+    s.edit(
+        &dir,
+        "remove_instrument_channel_slot",
+        json!({"channel": "/c1", "index": 1}),
+    );
+    assert_eq!(
+        screen_binds(&dir),
+        labelled(&[("A", "/c1/s0/freq"), ("C", "/c1/s1/freq")])
+    );
+}
+
+#[test]
+fn inserting_a_slot_moves_the_later_binds_up_in_a_verb_and_in_a_batch() {
+    let dir = Dir::new("slot_bind_insert");
+    let mut s = three_slot_binds(&dir);
+    s.edit(
+        &dir,
+        "set_instrument_channel_slot",
+        json!({"channel": "/c1", "index": 1, "patch": "tone", "mode": "insert"}),
+    );
+    assert_eq!(
+        screen_binds(&dir),
+        labelled(&[
+            ("A", "/c1/s0/freq"),
+            ("B", "/c1/s2/freq"),
+            ("C", "/c1/s3/freq")
+        ])
+    );
+    s.edit(
+        &dir,
+        "edit_instrument_batch",
+        json!({"steps": [
+            {"verb": "set_instrument_channel_slot", "channel": "/c1", "index": 0,
+             "patch": "tone", "mode": "insert"},
+            {"verb": "move_instrument_channel_slot", "channel": "/c1", "from": 4, "to": 1}]}),
+    );
+    assert_eq!(
+        screen_binds(&dir),
+        labelled(&[
+            ("A", "/c1/s2/freq"),
+            ("B", "/c1/s4/freq"),
+            ("C", "/c1/s1/freq")
+        ])
+    );
+}
+
+#[test]
+fn replacing_a_slot_keeps_a_bind_only_where_the_new_processor_takes_it() {
+    let dir = Dir::new("slot_bind_replace");
+    let mut s = three_slot_binds(&dir);
+    let pitch = TONE
+        .replace(r#""freq":{"type""#, r#""pitch":{"type""#)
+        .replace(r#"{"from":"/freq"}"#, r#"{"from":"/pitch"}"#);
+    std::fs::write(dir.0.join("pitch.json"), pitch).unwrap();
+    s.edit(
+        &dir,
+        "add_instrument_resource",
+        json!({"id": "pitch", "resource_source": "pitch.json"}),
+    );
+    std::fs::write(dir.0.join("tone2.json"), TONE).unwrap();
+    s.edit(
+        &dir,
+        "add_instrument_resource",
+        json!({"id": "tone2", "resource_source": "tone2.json"}),
+    );
+    let replaced = s.edit(
+        &dir,
+        "set_instrument_channel_slot",
+        json!({"channel": "/c1", "index": 0, "patch": "tone2", "mode": "replace"}),
+    );
+    assert_eq!(screen_binds(&dir).len(), 3, "{replaced}");
+    let replaced = s.edit(
+        &dir,
+        "set_instrument_channel_slot",
+        json!({"channel": "/c1", "index": 1, "patch": "pitch", "mode": "replace"}),
+    );
+    assert_eq!(
+        screen_binds(&dir),
+        labelled(&[("A", "/c1/s0/freq"), ("C", "/c1/s2/freq")])
+    );
+    assert!(
+        replaced
+            .to_string()
+            .contains("removed surface control `/c1/s1/freq`"),
+        "{replaced}"
+    );
+}
+
+#[test]
+fn removing_a_channel_drops_every_bind_on_its_slots() {
+    let dir = Dir::new("slot_bind_channel");
+    let mut s = three_slot_binds(&dir);
+    s.edit(
+        &dir,
+        "set_instrument_surface_control",
+        json!({"surface": "screen", "control": {"bind": "master", "label": "M"}}),
+    );
+    s.edit(&dir, "remove_mixer_channel", json!({"channel": "/c1"}));
+    assert_eq!(screen_binds(&dir), labelled(&[("M", "master")]));
+}
+
+#[test]
+fn a_new_slots_inputs_are_live_values_the_engine_names_when_it_resets_them() {
+    let dir = Dir::new("slot_bind_reset");
+    let mut s = Served::mixer(&dir);
+    tones(&mut s, &dir, 1);
+    let events = s.state.subscribe();
+    s.edit(
+        &dir,
+        "set_instrument_channel_slot",
+        json!({"channel": "/c1", "index": 1, "patch": "tone", "mode": "insert"}),
+    );
+    let reset: Vec<String> = (events.try_iter())
+        .find_map(|e| match e {
+            Event::Changed { reset, .. } => reset,
+            _ => None,
+        })
+        .expect("a Changed event that says what it reset");
+    assert!(reset.contains(&"/c1/s1/freq/in".to_string()), "{reset:?}");
+}
+
+#[test]
+fn a_screen_doc_that_cannot_be_rewritten_is_reported_and_the_slot_edit_stands() {
+    let dir = Dir::new("slot_bind_unparsed");
+    let mut s = three_slot_binds(&dir);
+    std::fs::write(dir.0.join("surfaces/mix.json"), "{ not a doc").unwrap();
+    let moved = s.edit(
+        &dir,
+        "move_instrument_channel_slot",
+        json!({"channel": "/c1", "from": 0, "to": 2}),
+    );
+    assert!(
+        moved
+            .to_string()
+            .contains("was not rewritten to follow the slots"),
+        "{moved}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("surfaces/mix.json")).unwrap(),
+        "{ not a doc"
+    );
+}
+
+#[test]
+fn a_slot_input_rests_at_the_literal_the_slot_sets_on_it() {
+    let dir = Dir::new("slot_bind_literal");
+    let mut s = Served::mixer(&dir);
+    tones(&mut s, &dir, 1);
+    let boundary = s.call("describe_boundary", json!({"source": dir.source()}));
+    let freq = &boundary["channels"][0]["slots"][0]["inputs"][0];
+    assert_eq!(freq["name"], "freq", "{boundary}");
+    assert_eq!(
+        freq["default"], 110.0,
+        "the slot's literal, not tone's 220: {boundary}"
+    );
+}

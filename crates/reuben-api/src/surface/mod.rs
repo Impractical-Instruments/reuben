@@ -3,15 +3,17 @@
 //! screen doc (`<stem>.json`) and a MIDI map (`<stem>.midi.json`). The third kind, a mixer surface
 //! (`<stem>.mixer.json`), has a shape of its own: see [`mixer`].
 //!
-//! A surface doc names inputs and says how to present or drive them; it carries no ranges or
-//! defaults of its own beyond an optional narrowing. Checking a screen control against the
-//! instrument is [`screen::check_screen_control`].
+//! A surface doc names inputs and says how to present or drive them — on a mixer's screen doc, its
+//! channel slots' inputs too ([`slot`]); it carries no ranges or defaults of its own beyond an
+//! optional narrowing. Checking a screen control against the instrument is
+//! [`screen::check_screen_control`].
 
 pub mod grid;
 pub mod midi;
 pub mod mixer;
 pub mod pattern;
 pub mod screen;
+pub mod slot;
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -34,6 +36,7 @@ pub use screen::{
     place, set_cols, takes_a_value, Moved, Placed, Placement, Resized, ScreenControl,
     COVERS_NO_CELL, NO_PLACE_ON_THE_GRID, PAST_THE_RIGHT_EDGE, SKIPPED_TAKES_A_CELL,
 };
+pub use slot::{bound_input, input_address, rebind, slot_bind, split_slot_bind, SlotChange};
 
 /// The one `surface_version` this reader knows.
 const SURFACE_VERSION: i64 = 1;
@@ -90,7 +93,8 @@ pub struct SurfaceDoc {
 /// One entry of a surface doc's `controls`.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct SurfaceControl {
-    /// The interface input's name.
+    /// The interface input's name; on a mixer's screen doc, a channel slot input's address,
+    /// `/<channel>/s<i>/<input>`, too.
     pub bind: String,
     /// The name shown; defaults to the input's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]

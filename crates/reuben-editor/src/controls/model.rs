@@ -10,8 +10,8 @@ use serde_json::json;
 
 use reuben_api::surface::grid::{default_span, first_free};
 use reuben_api::surface::{
-    check_screen_control, check_screen_doc, picks_a_variant, Cells, ScreenControl, SurfaceControl,
-    SurfaceDoc, DEFAULT_COLS,
+    bound_input, check_screen_control, check_screen_doc, input_address, picks_a_variant, Cells,
+    ScreenControl, SurfaceControl, SurfaceDoc, DEFAULT_COLS,
 };
 
 /// The widget kinds this panel draws. A surface doc may name others (`xy-pad`, `grid`,
@@ -34,10 +34,11 @@ pub struct Panel {
     pub warnings: Vec<String>,
 }
 
-/// One control: the interface input it drives and how it is presented.
+/// One control: the input it drives and how it is presented.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Control {
-    /// The interface input's name. Several controls may share one.
+    /// The interface input's name, or a mixer channel slot input's address. Several controls may
+    /// share one.
     pub bind: String,
     pub label: String,
     pub cells: Cells,
@@ -91,10 +92,10 @@ pub enum Gesture {
 }
 
 impl Control {
-    /// Where every message for this control goes: the interface input is a node at `/<name>`, and
-    /// it takes external control on its one port, `in`.
+    /// Where every message for this control goes: the input's `in` port, an interface input's at
+    /// `/<name>/in` and a mixer channel slot input's at `/<channel>/s<i>/<input>/in`.
     pub fn address(&self) -> String {
-        format!("/{}/in", self.bind)
+        input_address(&self.bind)
     }
 
     /// The live control message `gesture` sends, or `None` when the gesture is not one this kind
@@ -346,11 +347,7 @@ pub(super) fn resolve(control: &SurfaceControl, boundary: &Boundary) -> Result<K
 
 /// What the panel draws a checked control as, or why it does not draw it.
 fn kind_of(checked: &ScreenControl, boundary: &Boundary) -> Result<Kind, String> {
-    let port = boundary
-        .inputs
-        .iter()
-        .find(|p| p.name == checked.bind)
-        .expect("the check found the input");
+    let port = bound_input(boundary, &checked.bind).expect("the check found the input");
     let label = &checked.label;
     let kind = match checked.widget.as_str() {
         widget @ (FADER | RADIAL) => {
@@ -484,6 +481,7 @@ mod tests {
             dark_inputs: Vec::new(),
             dark_outputs: Vec::new(),
             warnings: Vec::new(),
+            channels: Vec::new(),
         }
     }
 
@@ -848,6 +846,28 @@ mod tests {
             kind: Kind::Keyboard,
         };
         assert_eq!(control.address(), "/cutoff/in");
+    }
+
+    #[test]
+    fn a_control_on_a_mixer_slots_input_draws_from_it_and_sends_to_it() {
+        let mut mixer = boundary(vec![ranged("master", "value", 1.0, 0.0, 4.0)]);
+        mixer.channels = vec![reuben_api::authoring::ChannelSlots {
+            address: "/vox".to_string(),
+            slots: vec![
+                reuben_api::authoring::SlotInputs::default(),
+                reuben_api::authoring::SlotInputs {
+                    inputs: vec![ranged("tone", "value", 0.5, 0.0, 1.0)],
+                    unread: None,
+                },
+            ],
+        }];
+        let panel = Panel::from_surface(&doc(r#"[{"bind":"/vox/s1/tone"}]"#), &mixer);
+        assert!(panel.warnings.is_empty(), "{:?}", panel.warnings);
+        let control = &panel.controls[0];
+        assert_eq!(control.label, "Vox S1 Tone");
+        assert!(matches!(control.kind, Kind::Value { rest, .. } if rest == 0.5));
+        let message = control.message(Gesture::Set(0.25)).expect("a message");
+        assert_eq!(message.address, "/vox/s1/tone/in");
     }
 
     #[test]

@@ -275,6 +275,62 @@ class DefaultSurfaceTest(unittest.TestCase):
         self.assertTrue(all(w["kind"] == "fader" and w["widget"] == "fader" for w in widgets))
 
 
+class SlotBindTest(unittest.TestCase):
+    """A mixer's control bound to a channel slot processor's input, `/<channel>/s<i>/<input>`."""
+
+    MIXER = {
+        "format_version": 4,
+        "instrument": "mix",
+        "resources": {"tone": "procs/tone.json"},
+        "interface": {"inputs": {"master": {"type": "f32", "default": 1.0, "min": 0.0,
+                                            "max": 4.0}}},
+        "nodes": [{"type": "channel", "address": "/vox",
+                   "slots": [{"patch": "tone"}, {"patch": "missing"},
+                             {"patch": "tone", "inputs": {"low_cut": 800.0}},
+                             {"patch": "tone", "inputs": {"low_cut": 9000.0}}]}],
+    }
+    TONE = {"format_version": 4, "instrument": "tone",
+            "interface": {"inputs": {"low_cut": {"type": "f32", "default": 200.0, "min": 20.0,
+                                                 "max": 2000.0}}}}
+
+    def slots(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "procs").mkdir()
+            (root / "procs" / "tone.json").write_text(json.dumps(self.TONE))
+            return g.slot_pipes(self.MIXER, root / "mix.json")
+
+    def test_every_readable_slot_processors_pipes_are_bindable_by_address(self):
+        self.assertEqual(sorted(self.slots()),
+                         ["/vox/s0/low_cut", "/vox/s2/low_cut", "/vox/s3/low_cut"])
+
+    def test_a_slot_control_rests_at_the_literal_the_slot_sets(self):
+        doc = surface({"bind": "/vox/s0/low_cut"}, {"bind": "/vox/s2/low_cut"},
+                      {"bind": "/vox/s3/low_cut"}, instrument="mix")
+        widgets, _ = g.resolve_surface(self.MIXER, doc, "mix", self.slots())
+        self.assertEqual([w["default"] for w in widgets], [200.0, 800.0, 2000.0])
+
+    def test_a_slot_control_sends_to_the_slot_inputs_in_port(self):
+        doc = surface({"bind": "/vox/s2/low_cut"}, {"bind": "master"}, instrument="mix")
+        widgets, warnings = g.resolve_surface(self.MIXER, doc, "mix", self.slots())
+        self.assertEqual(warnings, [])
+        self.assertEqual([w["address"] for w in widgets], ["/vox/s2/low_cut/in", "/master/in"])
+        self.assertEqual(widgets[0]["label"], "Vox S2 Low Cut")
+        self.assertEqual((widgets[0]["min"], widgets[0]["max"]), (20.0, 2000.0))
+
+    def test_a_stale_slot_bind_is_skipped_loudly(self):
+        doc = surface({"bind": "/vox/s1/low_cut"}, instrument="mix")
+        widgets, warnings = g.resolve_surface(self.MIXER, doc, "mix", self.slots())
+        self.assertEqual(widgets, [])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("/vox/s1/low_cut", warnings[0])
+
+    def test_only_a_slot_address_reads_as_one(self):
+        self.assertEqual(g.split_slot_bind("/vox/s1/tone"), ("/vox", 1, "tone"))
+        for bind in ["tone", "/vox/s01/tone", "/vox/s/tone", "/vox/s1/", "/s1/tone"]:
+            self.assertIsNone(g.split_slot_bind(bind), bind)
+
+
 class SurfaceDocLookupTest(unittest.TestCase):
     """File resolution order: <stem>.<target>.json ?? <stem>.json ?? None."""
 
