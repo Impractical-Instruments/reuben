@@ -176,7 +176,6 @@ impl Operator for Sequencer {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

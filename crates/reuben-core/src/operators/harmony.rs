@@ -149,7 +149,6 @@ impl Operator for HarmonyOp {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -46,10 +46,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::config::AudioConfig;
-use crate::descriptor::{Descriptor, Port, PortType};
-use crate::graph::{Graph, NodeKey};
 use crate::coordinator::retire::retire_to;
+use crate::descriptor::{Descriptor, Port, PortType};
 use crate::engine::PENDING_CAP;
+use crate::graph::{Graph, NodeKey};
 use crate::message::{Arg, Message};
 use crate::operator::{Io, Operator};
 use crate::operators::pipe::unchanged;
@@ -99,7 +99,10 @@ pub fn drives(name: &str) -> bool {
 /// one.
 pub fn own_input(name: &str) -> bool {
     let own = Voicer::contract();
-    own.inputs.iter().chain(&own.constants).any(|p| p.name == name)
+    own.inputs
+        .iter()
+        .chain(&own.constants)
+        .any(|p| p.name == name)
 }
 
 /// The interface inputs of `voice` a Voicer forwards, in name order: every Value input it does not
@@ -131,12 +134,11 @@ pub fn forwarded_inputs(voice: &Graph) -> Vec<Forwarded<'_>> {
 /// refuses a voice patch that has them.
 pub fn forwarding_descriptor(forwarded: &[Forwarded<'_>]) -> Descriptor {
     let mut d = Voicer::contract();
-    d.inputs.extend(
-        FORWARD_PORTS
-            .iter()
-            .zip(forwarded)
-            .map(|(&name, f)| Port { name, ..f.port.clone() }),
-    );
+    d.inputs
+        .extend(FORWARD_PORTS.iter().zip(forwarded).map(|(&name, f)| Port {
+            name,
+            ..f.port.clone()
+        }));
     d
 }
 
@@ -609,7 +611,10 @@ impl Operator for Voicer {
             ..
         } = self;
         // Set together with `slots` at `on_instantiate`; a `None` here would skip the commit below.
-        debug_assert!(scratch.is_some(), "a Voicer with voices has no render scratch");
+        debug_assert!(
+            scratch.is_some(),
+            "a Voicer with voices has no render scratch"
+        );
         let Some(scratch) = scratch.as_mut() else {
             return;
         };
@@ -707,7 +712,6 @@ impl Operator for Voicer {
         })
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -823,7 +827,10 @@ mod tests {
         assert_eq!((generation, f.changed), (1, 1), "a first value is a change");
 
         let again = steps("1 2");
-        assert!(f.observe(&again, &mut generation).is_some(), "the old reference retires");
+        assert!(
+            f.observe(&again, &mut generation).is_some(),
+            "the old reference retires"
+        );
         assert_eq!(generation, 1, "an equal text is no change");
         assert!(matches!((&f.latest, &again),
             (Some(Arg::Prepared(a)), Arg::Prepared(b)) if a.ptr_eq(b)));
@@ -848,14 +855,14 @@ mod tests {
         use alloc::sync::Arc;
 
         use super::*;
-        use crate::message::Arg;
-        use crate::operators::envelope::{self, Envelope};
-        use crate::operators::mul::mul_f32_signal::{self, MulF32Signal};
         use crate::descriptor::Port;
         use crate::graph::NodeKey;
+        use crate::message::Arg;
         use crate::operators::chord::{self, Chord};
+        use crate::operators::envelope::{self, Envelope};
         use crate::operators::filter::Filter;
         use crate::operators::harmony::{self, HarmonyOp};
+        use crate::operators::mul::mul_f32_signal::{self, MulF32Signal};
         use crate::operators::oscillator::{self, Oscillator};
         use crate::operators::pipe::Pipe;
         use crate::plan::PortKind;
@@ -933,7 +940,11 @@ mod tests {
 
         fn note(address: &str, velocity: f32) -> Message {
             let notes = format!("{address}/notes");
-            Message::new(&notes, Arg::Note(Note::new(Pitch::Absolute(69.0), velocity)), 0)
+            Message::new(
+                &notes,
+                Arg::Note(Note::new(Pitch::Absolute(69.0), velocity)),
+                0,
+            )
         }
 
         fn render(r: &mut Renderer, plan: &mut Plan, messages: &[Message], seconds: f32) {
@@ -958,7 +969,10 @@ mod tests {
 
             render(&mut r, &mut plan, &[note("/v", 1.0), note("/v", 1.0)], 0.5);
             let held = peak(&slots, "/osc");
-            assert!((held - 1.0).abs() <= 1e-3, "two voices peak {held}, not 2.0");
+            assert!(
+                (held - 1.0).abs() <= 1e-3,
+                "two voices peak {held}, not 2.0"
+            );
 
             // Both voices keep rendering, silent past their 1 ms release: two renders a block, one
             // commit.
@@ -1067,8 +1081,14 @@ mod tests {
                     .find(|p| p.name == "mode")
                     .expect("the filter's mode port");
                 let mut desc = Pipe::descriptor();
-                desc.inputs = vec![Port { name: "in", ..mode.clone() }];
-                desc.outputs = vec![Port { name: "out", ..mode }];
+                desc.inputs = vec![Port {
+                    name: "in",
+                    ..mode.clone()
+                }];
+                desc.outputs = vec![Port {
+                    name: "out",
+                    ..mode
+                }];
                 let pipe = Box::new(Pipe::new(PortKind::Value));
                 (g.add_boxed("/mode", pipe, Arc::new(desc)), 0)
             });

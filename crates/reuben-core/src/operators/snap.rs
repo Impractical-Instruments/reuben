@@ -76,7 +76,6 @@ impl Operator for Snap {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

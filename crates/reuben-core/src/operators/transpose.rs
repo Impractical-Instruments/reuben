@@ -63,7 +63,6 @@ impl Operator for Transpose {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

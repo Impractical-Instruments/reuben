@@ -97,7 +97,6 @@ impl Operator for Lfo {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

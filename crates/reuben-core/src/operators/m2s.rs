@@ -140,7 +140,6 @@ impl Operator for M2s {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

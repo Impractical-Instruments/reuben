@@ -86,7 +86,8 @@ mix_width!(16, Mix16, mix16, "mix16", {
 });
 
 /// The built-in widths, as census data.
-pub(crate) const OPERATORS: &[OpReg] = &[op_reg!(Mix2), op_reg!(Mix4), op_reg!(Mix8), op_reg!(Mix16)];
+pub(crate) const OPERATORS: &[OpReg] =
+    &[op_reg!(Mix2), op_reg!(Mix4), op_reg!(Mix8), op_reg!(Mix16)];
 
 /// The ceiling of every `gainₖ`'s declared range, applied to every gain the operator reads: the
 /// declared range bounds only knob-set values, not a wired signal or a raw OSC float.
@@ -95,7 +96,11 @@ const GAIN_MAX: f32 = 4.0;
 /// The gain a channel actually applies: 0 for anything not above 0 (NaN included), so a muted
 /// channel contributes nothing whatever its source holds, and at most [`GAIN_MAX`].
 fn effective_gain(g: f32) -> f32 {
-    if g > 0.0 { g.min(GAIN_MAX) } else { 0.0 }
+    if g > 0.0 {
+        g.min(GAIN_MAX)
+    } else {
+        0.0
+    }
 }
 
 /// One source this block: its samples, its gain samples, and whether the gain is `varying`.
@@ -167,8 +172,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::mix16::{OUT_OUT, IN_IN1, IN_IN2, IN_IN3, IN_IN4, IN_IN5, IN_IN6, IN_IN7, IN_IN8, IN_IN9, IN_IN16,
-        IN_GAIN1, IN_GAIN2, IN_GAIN3, IN_GAIN4, IN_GAIN5, IN_GAIN6, IN_GAIN9};
+    use super::mix16::{
+        IN_GAIN1, IN_GAIN2, IN_GAIN3, IN_GAIN4, IN_GAIN5, IN_GAIN6, IN_GAIN9, IN_IN1, IN_IN16,
+        IN_IN2, IN_IN3, IN_IN4, IN_IN5, IN_IN6, IN_IN7, IN_IN8, IN_IN9, OUT_OUT,
+    };
     use super::*;
     use crate::op_driver::OpDriver;
 

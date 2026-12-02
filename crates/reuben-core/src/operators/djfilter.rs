@@ -135,7 +135,6 @@ impl Operator for Djfilter {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

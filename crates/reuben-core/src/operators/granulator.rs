@@ -246,7 +246,6 @@ impl Operator for Granulator {
     }
 }
 
-
 /// Write `n` frames of silence to the audio output.
 fn silence(io: &mut Io, n: usize) {
     io.write(OUT_AUDIO)[..n].fill(0.0);

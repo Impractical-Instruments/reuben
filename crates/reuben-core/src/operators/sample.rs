@@ -142,7 +142,11 @@ fn xfade_len(lo: f64, hi: f64, next_lo: f64, next_hi: f64, max: f64) -> Option<f
 fn region(a: f32, b: f32, frames: usize) -> (f64, f64) {
     let a = a.clamp(0.0, 1.0) as f64 * frames as f64;
     let b = b.clamp(0.0, 1.0) as f64 * frames as f64;
-    if a <= b { (a, b) } else { (b, a) }
+    if a <= b {
+        (a, b)
+    } else {
+        (b, a)
+    }
 }
 
 impl Operator for SamplePlayer {
@@ -239,7 +243,11 @@ impl Operator for SamplePlayer {
                             // Frames whose playhead is still short of the fade window. A rounding
                             // miss only hands a plain frame to the seam path, which plays it the same.
                             let k = Float::ceil(ahead / rate);
-                            if k < (n - i) as f64 { i + k as usize } else { n }
+                            if k < (n - i) as f64 {
+                                i + k as usize
+                            } else {
+                                n
+                            }
                         } else {
                             n
                         };
@@ -655,11 +663,15 @@ mod tests {
     }
 
     fn set_loop(d: &mut OpDriver, on: f32, lo: f32, hi: f32) {
-        d.set(IN_LOOP, on).set(IN_LOOP_START, lo).set(IN_LOOP_END, hi);
+        d.set(IN_LOOP, on)
+            .set(IN_LOOP_START, lo)
+            .set(IN_LOOP_END, hi);
     }
 
     fn max_step(out: &[f32]) -> f32 {
-        out.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+        out.windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max)
     }
 
     #[test]
@@ -691,7 +703,10 @@ mod tests {
             assert_eq!(out[i], out[i + period], "pass repeats at {i}");
         }
         // It never stops while the gate is held.
-        assert!(out[n - 100..].iter().all(|&s| s > 0.0), "still looping at the end");
+        assert!(
+            out[n - 100..].iter().all(|&s| s > 0.0),
+            "still looping at the end"
+        );
     }
 
     #[test]
@@ -719,7 +734,10 @@ mod tests {
         assert_eq!(out[100], 100.0, "plays in from start");
         let lo = (LOOP_LEN / 2) as f32;
         // Outside the seams every later sample sits inside the region.
-        assert!(out[LOOP_LEN..].iter().all(|&s| s >= lo - 1.0), "stays in the loop");
+        assert!(
+            out[LOOP_LEN..].iter().all(|&s| s >= lo - 1.0),
+            "stays in the loop"
+        );
     }
 
     #[test]
@@ -734,7 +752,11 @@ mod tests {
         let rest = LOOP_LEN * 3;
         let b = run(&mut p, rest, &vec![1.0; rest], None, ROOT_A4);
         let to_old_end = LOOP_LEN - 1_000 - XF;
-        assert_eq!(b[to_old_end - 1], (LOOP_LEN - XF - 1) as f32, "old pass completes");
+        assert_eq!(
+            b[to_old_end - 1],
+            (LOOP_LEN - XF - 1) as f32,
+            "old pass completes"
+        );
         let (lo, hi) = ((LOOP_LEN / 4) as f32, (LOOP_LEN / 2) as f32);
         let after = &b[LOOP_LEN - 1_000..];
         assert_eq!(after[0], lo + XF as f32, "lands in the new region");
@@ -744,7 +766,10 @@ mod tests {
             after.iter().all(|&s| s >= lo && s < ceiling),
             "loops the new region"
         );
-        assert!(max_step(&b) < 0.01 * LOOP_LEN as f32, "no hard jump at the moved seam");
+        assert!(
+            max_step(&b) < 0.01 * LOOP_LEN as f32,
+            "no hard jump at the moved seam"
+        );
     }
 
     #[test]
@@ -758,7 +783,11 @@ mod tests {
         let rest = LOOP_LEN;
         let b = run(&mut p, rest, &vec![1.0; rest], None, ROOT_A4);
         let left = LOOP_LEN - (XF + 1_000);
-        assert_eq!(b[left - 1], (LOOP_LEN - 1) as f32, "plays to the last frame");
+        assert_eq!(
+            b[left - 1],
+            (LOOP_LEN - 1) as f32,
+            "plays to the last frame"
+        );
         assert!(b[left..].iter().all(|&s| s == 0.0), "then stops");
     }
 
@@ -789,7 +818,10 @@ mod tests {
         // A short linear fade, not a cut: the first released sample is still nearly full.
         assert!(out[held] > at_fall * 0.9, "no cut at the fall");
         assert!(out[held + REL / 2] < out[held], "fading");
-        assert!(out[held + REL..].iter().all(|&s| s == 0.0), "silent after the fade");
+        assert!(
+            out[held + REL..].iter().all(|&s| s == 0.0),
+            "silent after the fade"
+        );
     }
 
     #[test]
@@ -801,7 +833,11 @@ mod tests {
         gate.extend([1.0; 10]);
         let out = run(&mut p, 20, &gate, None, ROOT_A4);
         assert!(out[9] > 0.0, "fading, not cut");
-        assert_eq!(&out[10..14], &[0.0, 1.0, 2.0, 3.0], "restarts from start at full level");
+        assert_eq!(
+            &out[10..14],
+            &[0.0, 1.0, 2.0, 3.0],
+            "restarts from start at full level"
+        );
     }
 
     #[test]

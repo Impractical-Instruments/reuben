@@ -184,7 +184,6 @@ impl Operator for Chord {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,7 +227,9 @@ mod tests {
     fn a_press_past_the_held_roots_releases_the_oldest_first() {
         // MAX_HELD roots pressed at frames 0.., then one more at frame 100: the oldest root (0)
         // releases its triad at that frame, before the new root's note-ons.
-        let mut events: Vec<_> = (0..MAX_HELD as i32).map(|r| set(10 * r, 1.0, r as usize)).collect();
+        let mut events: Vec<_> = (0..MAX_HELD as i32)
+            .map(|r| set(10 * r, 1.0, r as usize))
+            .collect();
         events.push(set(500, 1.0, 100));
         let emits = run(128, 3.0, &events);
         let at_100: Vec<(i32, f32)> = emits
@@ -238,7 +239,14 @@ mod tests {
             .collect();
         assert_eq!(
             at_100,
-            vec![(0, 0.0), (2, 0.0), (4, 0.0), (500, 1.0), (502, 1.0), (504, 1.0)]
+            vec![
+                (0, 0.0),
+                (2, 0.0),
+                (4, 0.0),
+                (500, 1.0),
+                (502, 1.0),
+                (504, 1.0)
+            ]
         );
         // Releasing the evicted root later emits nothing: it is no longer held.
         events.push(set(0, 0.0, 110));
@@ -250,7 +258,9 @@ mod tests {
     fn a_re_press_makes_a_root_the_last_to_be_released() {
         // Twelve roots held, root 0 re-pressed, then a thirteenth: root 10, now the least recently
         // pressed, releases, not root 0.
-        let mut events: Vec<_> = (0..MAX_HELD as i32).map(|r| set(10 * r, 1.0, r as usize)).collect();
+        let mut events: Vec<_> = (0..MAX_HELD as i32)
+            .map(|r| set(10 * r, 1.0, r as usize))
+            .collect();
         events.push(set(0, 1.0, 50));
         events.push(set(500, 1.0, 100));
         let emits = run(128, 3.0, &events);
@@ -410,7 +420,15 @@ mod tests {
         let re_pairs: Vec<(i32, f32)> = re.iter().map(|e| (deg(e), vel(e))).collect();
         assert_eq!(
             re_pairs,
-            vec![(0, 0.0), (2, 0.0), (4, 0.0), (6, 0.0), (0, 1.0), (2, 1.0), (4, 1.0)]
+            vec![
+                (0, 0.0),
+                (2, 0.0),
+                (4, 0.0),
+                (6, 0.0),
+                (0, 1.0),
+                (2, 1.0),
+                (4, 1.0)
+            ]
         );
         emits.extend(re);
         emits.extend(run_io(&mut c, 128, 3.0, &[set(0, 0.0, 0)]));
@@ -422,7 +440,11 @@ mod tests {
     fn an_unchanged_re_press_pairs_every_note_on_with_a_note_off() {
         // Press, re-press at the same size, release: the re-press releases the first triad, so the
         // release leaves no second voice per tone sounding.
-        let emits = run(128, 3.0, &[set(0, 1.0, 0), set(0, 1.0, 64), set(0, 0.0, 96)]);
+        let emits = run(
+            128,
+            3.0,
+            &[set(0, 1.0, 0), set(0, 1.0, 64), set(0, 0.0, 96)],
+        );
         let at_64: Vec<(i32, f32)> = emits
             .iter()
             .filter(|e| e.frame == 64)
@@ -459,7 +481,12 @@ mod tests {
         let emits = run(
             256,
             3.0,
-            &[set(0, 1.0, 0), set(2, 1.0, 10), set(0, 0.0, 20), set(2, 0.0, 30)],
+            &[
+                set(0, 1.0, 0),
+                set(2, 1.0, 10),
+                set(0, 0.0, 20),
+                set(2, 0.0, 30),
+            ],
         );
         assert_eq!(at(&emits, 20), vec![(0, 0.0)]);
         assert_eq!(at(&emits, 30), vec![(2, 0.0), (4, 0.0), (6, 0.0)]);
@@ -474,7 +501,13 @@ mod tests {
         let emits = run(
             128,
             3.0,
-            &[set(0, 1.0, 0), set(2, 1.0, 10), set(0, 1.0, 20), set(0, 0.0, 30), set(2, 0.0, 40)],
+            &[
+                set(0, 1.0, 0),
+                set(2, 1.0, 10),
+                set(0, 1.0, 20),
+                set(0, 0.0, 30),
+                set(2, 0.0, 40),
+            ],
         );
         assert_eq!(at(&emits, 20), vec![(0, 0.0), (0, 1.0)]);
         assert_eq!(at(&emits, 30), vec![(0, 0.0)]);
@@ -487,7 +520,9 @@ mod tests {
     fn eviction_releases_only_degrees_no_other_held_chord_sounds() {
         // Roots 0,2,4,...,22 held (twelve); each chord shares its upper two tones with the next.
         // A thirteenth press evicts root 0: of 0,2,4 only degree 0 is sounded by no other chord.
-        let mut events: Vec<_> = (0..MAX_HELD as i32).map(|r| set(2 * r, 1.0, r as usize)).collect();
+        let mut events: Vec<_> = (0..MAX_HELD as i32)
+            .map(|r| set(2 * r, 1.0, r as usize))
+            .collect();
         events.push(set(100, 1.0, 100));
         let emits = run(128, 3.0, &events);
         assert_eq!(
