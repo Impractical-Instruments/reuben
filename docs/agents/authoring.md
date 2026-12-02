@@ -67,7 +67,10 @@ after restores the built-in's content into the copy, and a `new_instrument` aime
 library lands in the user library. A reference from a document in directory `d` resolves beside it
 first, then in `d` under the user library, then in `d` under the built-in one, then at the top of
 each, so a copy still finds every built-in it did not shadow. Delete the copy to get the built-in
-back.
+back. The copies' surface docs go in `surfaces/` beside the user library, i.e. in the library root's
+parent (`--instrument-root ~/x` puts them in `~/surfaces`), not in the root itself: a `surfaces/`
+inside the root would list its docs as instruments. Where a library is the default `instruments/`,
+that is the repo's own layout.
 
 Why the steps are what they are:
 
