@@ -95,6 +95,18 @@ pub trait Resources {
         source.to_string()
     }
 
+    /// `source`, a [`canonical`](Self::canonical) source, as the store's medium knows the document
+    /// there, whatever spelling named it: a symlink followed, a `\\?\` prefix or another case on a
+    /// volume that ignores case settled. It decides whether a source lies under a library root, so
+    /// no other spelling of a document in a read-only root passes for a writable one. A part that
+    /// does not exist yet is kept as spelled.
+    ///
+    /// Defaults to `source`, which is right for a store whose sources are exact keys: there is no
+    /// other spelling to settle.
+    fn real_source(&self, source: &str) -> String {
+        source.to_string()
+    }
+
     /// Where `instrument`'s surface doc of `surface` kind lives, or where the first write to it
     /// creates it. `instrument` is a canonical source and so is the answer, so a
     /// [`read_text`](Self::read_text) or [`write_text`](Self::write_text) on it names the same
@@ -146,6 +158,10 @@ impl Resources for Anchored<'_> {
             .canonical(source, referrer.or(Some(&self.referrer)))
     }
 
+    fn real_source(&self, source: &str) -> String {
+        self.store.real_source(source)
+    }
+
     fn surface_source(&self, instrument: &str, surface: SurfaceKind) -> Option<String> {
         self.store.surface_source(instrument, surface)
     }
@@ -194,6 +210,10 @@ impl Resources for ScopedTo<'_> {
         }
     }
 
+    fn real_source(&self, source: &str) -> String {
+        self.store.real_source(source)
+    }
+
     fn surface_source(&self, instrument: &str, surface: SurfaceKind) -> Option<String> {
         self.store.surface_source(instrument, surface)
     }
@@ -228,6 +248,10 @@ impl Resources for Undecoded<'_> {
 
     fn canonical(&self, source: &str, referrer: Option<&str>) -> String {
         self.0.canonical(source, referrer)
+    }
+
+    fn real_source(&self, source: &str) -> String {
+        self.0.real_source(source)
     }
 
     fn surface_source(&self, instrument: &str, surface: SurfaceKind) -> Option<String> {
@@ -337,6 +361,10 @@ impl<R: Resources + ?Sized> Resources for alloc::sync::Arc<R> {
         (**self).canonical(source, referrer)
     }
 
+    fn real_source(&self, source: &str) -> String {
+        (**self).real_source(source)
+    }
+
     fn surface_source(&self, instrument: &str, surface: SurfaceKind) -> Option<String> {
         (**self).surface_source(instrument, surface)
     }
@@ -369,6 +397,10 @@ impl<R: Resources + ?Sized> Resources for alloc::boxed::Box<R> {
 
     fn canonical(&self, source: &str, referrer: Option<&str>) -> String {
         (**self).canonical(source, referrer)
+    }
+
+    fn real_source(&self, source: &str) -> String {
+        (**self).real_source(source)
     }
 
     fn surface_source(&self, instrument: &str, surface: SurfaceKind) -> Option<String> {

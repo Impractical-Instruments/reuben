@@ -9,7 +9,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use reuben_core::Registry;
 use reuben_document::edit as core_edit;
@@ -143,19 +143,22 @@ fn remove_made(state: &ChannelState, made: &[(String, String)]) {
 }
 
 /// The host's two libraries: the user library as the store spells a source, and the built-in one
-/// as a real path, so that no spelling of a built-in (a symlink, a `\\?\` prefix, another case on a
-/// volume that ignores it) passes for a writable document.
-struct Libraries {
+/// as the store's [`real_source`](Resources::real_source), so that no spelling of a built-in passes
+/// for a writable document.
+struct Libraries<'a> {
+    store: &'a dyn Resources,
     builtin: PathBuf,
     surfaces: Option<PathBuf>,
     user: Option<PathBuf>,
 }
 
-impl Libraries {
+impl<'a> Libraries<'a> {
     /// `None` when the host has no built-in library, which leaves every document writable.
-    fn of(state: &ChannelState) -> Option<Self> {
-        let builtin = real(Path::new(&state.host.builtin_root()?));
+    fn of(state: &'a ChannelState) -> Option<Self> {
+        let store: &dyn Resources = &*state.store;
+        let builtin = PathBuf::from(store.real_source(&state.host.builtin_root()?));
         Some(Self {
+            store,
             surfaces: builtin.parent().map(|parent| parent.join(SURFACES_DIR)),
             builtin,
             user: state.host.user_root().map(PathBuf::from),
@@ -168,7 +171,7 @@ impl Libraries {
     /// user library. Either way the search that found a surface doc beside the original finds its
     /// copy beside the copy.
     fn copy_of(&self, source: &str) -> Option<Result<String, Stop>> {
-        let source = real(Path::new(source));
+        let source = PathBuf::from(self.store.real_source(source));
         let (relative, in_surfaces) = match source.strip_prefix(&self.builtin) {
             Ok(relative) => (relative, false),
             Err(_) => (source.strip_prefix(self.surfaces.as_ref()?).ok()?, true),
@@ -185,26 +188,10 @@ impl Libraries {
 
     /// Whether `source` is built-in, and so never written.
     fn holds(&self, source: &str) -> bool {
-        let source = real(Path::new(source));
+        let source = PathBuf::from(self.store.real_source(source));
         source.starts_with(&self.builtin)
             || (self.surfaces.as_ref()).is_some_and(|surfaces| source.starts_with(surfaces))
     }
-}
-
-/// `path`, which must already be absolute and lexically normalized, as a store spells a source, with
-/// its longest existing ancestor resolved to the real path the filesystem knows it by,
-/// and the rest, which does not exist yet, kept as spelled. `path` itself where nothing of it
-/// resolves, as in a store that is no filesystem.
-fn real(path: &Path) -> PathBuf {
-    for ancestor in path.ancestors() {
-        if let Ok(resolved) = std::fs::canonicalize(ancestor) {
-            return match path.strip_prefix(ancestor) {
-                Ok(rest) if !rest.as_os_str().is_empty() => resolved.join(rest),
-                _ => resolved,
-            };
-        }
-    }
-    path.to_path_buf()
 }
 
 /// The directory beside a library that holds its documents' surface docs.
@@ -329,7 +316,7 @@ pub(crate) fn staged_builtin_writes(state: &ChannelState) -> Vec<String> {
 /// `target` is now edited at, or `None` when the open instrument does not reach it.
 fn copy_into_user(
     state: &ChannelState,
-    libraries: &Libraries,
+    libraries: &Libraries<'_>,
     target: &str,
     moved: &mut Moved,
 ) -> Result<Option<String>, Stop> {
@@ -458,7 +445,7 @@ fn routes(state: &ChannelState, top: &str, target: &str) -> Option<Vec<String>> 
 /// a commit that stops part-way removes what it had written.
 fn stage_copies(
     state: &ChannelState,
-    libraries: &Libraries,
+    libraries: &Libraries<'_>,
     copies: &[(String, String)],
     moved: &mut Moved,
 ) -> Result<(), Stop> {

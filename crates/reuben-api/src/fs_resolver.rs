@@ -332,6 +332,23 @@ impl Resources for FsResolver {
             .to_string()
     }
 
+    /// The longest existing ancestor of `source` resolved to the real path the filesystem knows it
+    /// by, with the rest, which does not exist yet, kept as spelled. Where nothing of it resolves,
+    /// `source` made absolute against the base directory and lexically normalized.
+    fn real_source(&self, source: &str) -> String {
+        let path = normalize(&self.base_dir.join(source));
+        for ancestor in path.ancestors() {
+            if let Ok(resolved) = std::fs::canonicalize(ancestor) {
+                let real = match path.strip_prefix(ancestor) {
+                    Ok(rest) if !rest.as_os_str().is_empty() => resolved.join(rest),
+                    _ => resolved,
+                };
+                return real.display().to_string();
+            }
+        }
+        path.display().to_string()
+    }
+
     /// Where the doc is, or where the first write creates it, in `canonical`'s spelling: beside the
     /// first of the instrument's other surface docs it has, else in the nearest searched directory
     /// that already has a `surfaces/`, else in a `surfaces/` beside the instrument.
@@ -451,6 +468,26 @@ mod tests {
         assert!((buf.sample(1, 1) + 1.0).abs() < 1e-3, "R1 ~ -1");
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// A source through a symlinked directory is the source through its target, and a tail that
+    /// does not exist yet, as a document a verb is about to create, keeps its spelling.
+    #[cfg(unix)]
+    #[test]
+    fn real_source_follows_a_link_and_keeps_a_missing_tail() {
+        let dir = std::env::temp_dir().join(format!("reuben_real_source_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        std::os::unix::fs::symlink(dir.join("target"), dir.join("link")).unwrap();
+        let resolver = FsResolver::new(&dir);
+        let real = std::fs::canonicalize(dir.join("target")).unwrap();
+
+        let via = dir.join("link/new/a.json").display().to_string();
+        assert_eq!(
+            resolver.real_source(&via),
+            real.join("new/a.json").display().to_string()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
