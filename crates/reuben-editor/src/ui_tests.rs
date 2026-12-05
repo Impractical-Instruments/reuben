@@ -6155,7 +6155,7 @@ fn clicking_a_slots_name_opens_its_window_and_a_drag_does_not() {
 }
 
 #[test]
-fn a_slots_context_menu_replaces_opens_its_graph_and_removes() {
+fn a_slots_context_menu_replaces_and_opens_its_graph() {
     let scratch = Scratch::new("ui_mixer_slot_context_menu");
     let config = TempConfig::new();
     let top = mixer(&scratch, 1);
@@ -6179,6 +6179,37 @@ fn a_slots_context_menu_replaces_opens_its_graph_and_removes() {
     assert_ne!(session.viewed().source, session.top());
 
     harness.state_mut().engine.shutdown();
+}
+
+/// Where the strip after `/c0` starts: how wide `/c0`'s strip is.
+fn next_strip_x(harness: &Harness<'_, Editor>) -> f32 {
+    harness.get_by_label("Add slot to /c1").rect().min.x
+}
+
+#[test]
+fn a_long_patch_name_widens_its_strip_by_no_more_than_the_name_width() {
+    let long = "a_patch_with_a_very_long_name_indeed_yes_really";
+    let config = TempConfig::new();
+
+    let empty_scratch = Scratch::new("ui_mixer_strip_width_empty");
+    let empty_top = mixer(&empty_scratch, 2);
+    let mut empty = harness(editor(&empty_top, &config));
+    empty.run_steps(4);
+    let bare = next_strip_x(&empty);
+    empty.state_mut().engine.shutdown();
+
+    let scratch = Scratch::new("ui_mixer_strip_width_slotted");
+    let top = mixer(&scratch, 2);
+    slotted_with(&top, &[long]);
+    let mut slotted = harness(editor(&top, &config));
+    slotted.run_steps(4);
+    let held = next_strip_x(&slotted);
+    slotted.state_mut().engine.shutdown();
+
+    assert!(
+        held - bare <= crate::mixer::SLOT_NAME_WIDTH,
+        "a slot widened its strip from {bare} to {held}"
+    );
 }
 
 #[test]

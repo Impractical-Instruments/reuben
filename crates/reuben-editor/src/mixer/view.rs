@@ -407,8 +407,8 @@ fn restyled(at: Strip<'_>, change: impl FnOnce(&mut ChannelLook)) -> Ask {
     }
 }
 
-/// The widest a slot's patch name is drawn before it is truncated.
-const SLOT_NAME_WIDTH: f32 = 96.0;
+/// Roughly a fader/pan column, so a slot's name adds no more width than that to its strip.
+pub(crate) const SLOT_NAME_WIDTH: f32 = 96.0;
 
 /// The slots of a strip: each its processor's name, clicked to open its window, dragged onto
 /// another to move there, or right-clicked to replace it, open its graph, or remove it; then a
@@ -428,7 +428,11 @@ fn slots(
             let id = egui::Id::new(("mixer slot", address, index));
             let dragged = ui.dnd_drag_source(id, index, |ui| {
                 ui.set_max_width(SLOT_NAME_WIDTH);
-                ui.add(egui::Label::new(&held.patch).truncate())
+                ui.add(
+                    egui::Label::new(&held.patch)
+                        .truncate()
+                        .show_tooltip_when_elided(false),
+                )
             });
             // Laid over the drag source: egui gives no click to a widget under one that senses
             // drags only.
