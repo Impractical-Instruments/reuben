@@ -622,15 +622,29 @@ fn slots(
     }
 }
 
-/// Whether the first audio input of a channel's face, slot 0's or with no slots the strip's own, is
-/// fed by no wire: what a source added into the channel feeds.
+/// Whether no wire feeds any input of the first audio unit of a channel's face, slot 0's or with no
+/// slots the strip's own: what a source added into the channel feeds, and refuses to while either
+/// side of it is fed. The unit is the server's: audio is a signal with no declared range, and an
+/// `x_l`/`x_r` pair is one unit, met at its left wherever its right sits.
 fn unfed_audio(node: &StructureNode) -> bool {
-    let audio =
-        (node.ports.inputs.iter()).find(|p| !p.constant && p.kind == "signal" && p.min.is_none());
-    audio.is_some_and(|port| {
-        !(node.inputs.iter())
-            .any(|i| i.name == port.name && matches!(i.value, InputValue::Wire { .. }))
-    })
+    let audio: Vec<&str> = (node.ports.inputs.iter())
+        .filter(|p| !p.constant && p.kind == "signal" && p.min.is_none())
+        .map(|p| p.name.as_str())
+        .collect();
+    let partner = |name: &str, from: &str, to: &str| {
+        let stem = name.strip_suffix(from)?;
+        (audio.iter().copied()).find(|other| other.strip_suffix(to) == Some(stem))
+    };
+    let unit = audio
+        .iter()
+        .find_map(|&name| match partner(name, "_l", "_r") {
+            Some(right) => Some(vec![name, right]),
+            None => partner(name, "_r", "_l").is_none().then(|| vec![name]),
+        });
+    let fed = |name: &str| {
+        (node.inputs.iter()).any(|i| i.name == name && matches!(i.value, InputValue::Wire { .. }))
+    };
+    unit.is_some_and(|unit| !unit.into_iter().any(fed))
 }
 
 /// A menu adding a source that reads a hardware input and feeds this strip's channel.
@@ -980,5 +994,50 @@ fn slot_window(
         };
         let steps = holds.number(&field.target, (document, at.hash), value, holding, changed);
         asks.extend(steps.into_iter().map(Ask::Step));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// A channel node whose face lists audio inputs `face` in that order, with `wired` fed.
+    fn channel(face: &[&str], wired: &[&str]) -> StructureNode {
+        let inputs: Vec<_> = (face
+            .iter()
+            .map(|name| json!({"name": name, "kind": "signal"})))
+        .chain([json!({"name": "gain", "kind": "value", "min": 0.0, "max": 2.0})])
+        .collect();
+        let fed: Vec<_> = (wired.iter())
+            .map(|name| {
+                let from = json!({"kind": "interface_input", "name": "x"});
+                json!({"name": name, "value": {"kind": "wire", "from": from}})
+            })
+            .collect();
+        serde_json::from_value(json!({
+            "address": "/c", "type_name": "channel", "inputs": fed,
+            "ports": {"inputs": inputs, "outputs": []}
+        }))
+        .expect("a channel node")
+    }
+
+    #[test]
+    fn a_pair_with_either_side_fed_offers_no_feed() {
+        assert!(unfed_audio(&channel(&["in_l", "in_r"], &[])));
+        assert!(!unfed_audio(&channel(&["in_l", "in_r"], &["in_r"])));
+        assert!(!unfed_audio(&channel(&["in_l", "in_r"], &["in_l"])));
+    }
+
+    #[test]
+    fn the_feed_checks_the_first_audio_unit_the_server_feeds() {
+        // A pair is one unit, met at its left, wherever its right sits.
+        assert!(!unfed_audio(&channel(&["x_r", "x_l", "mono"], &["x_l"])));
+        assert!(unfed_audio(&channel(&["x_r", "x_l", "mono"], &["mono"])));
+        assert!(!unfed_audio(&channel(&["x_r", "mono", "x_l"], &["mono"])));
+        assert!(unfed_audio(&channel(&["x_r", "mono", "x_l"], &["x_r"])));
+        assert!(unfed_audio(&channel(&["mono", "x_l", "x_r"], &["x_l"])));
+        assert!(!unfed_audio(&channel(&[], &[])), "no audio input to feed");
     }
 }
