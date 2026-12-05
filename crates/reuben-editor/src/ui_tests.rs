@@ -4669,7 +4669,7 @@ fn opening_builtin_slot_follows_copy() {
             builtin_root: Some(lib.clone()),
             ..config
         }));
-        harness.get_by_label("Edit graph of /c0 slot 0").click();
+        slot_menu(&mut harness, 0, "Edit graph of /c0 slot 0");
         harness.run_steps(4);
         let editor = harness.state_mut();
         let session = editor.session.as_mut().expect("a session");
@@ -5928,13 +5928,30 @@ fn slotted_with(top: &Path, patches: &[&str]) {
     }
 }
 
-/// Open slot `index` of `/c0`'s window with its "UI" button.
+/// The name of slot `index` of `/c0`, which holds `patch`.
+fn slot_name(index: usize, patch: &str) -> String {
+    format!("/c0 slot {index}: {patch}")
+}
+
+/// Open slot `index` of `/c0`'s window by clicking its name.
 fn open_slot_window(harness: &mut Harness<'_, Editor>, index: usize) {
-    let button = format!("Controls of /c0 slot {index}");
-    harness.get_by_label(&button).scroll_to_me();
+    let patch = slots_of(harness, "/c0")[index].clone();
+    let name = slot_name(index, &patch);
+    harness.get_by_label(&name).scroll_to_me();
     harness.run_steps(20);
-    harness.get_by_label(&button).click();
+    harness.get_by_label(&name).click();
     harness.run_steps(4);
+}
+
+/// Right-click slot `index` of `/c0`'s name and pick the context-menu entry labelled `entry`.
+fn slot_menu(harness: &mut Harness<'_, Editor>, index: usize, entry: &str) {
+    let patch = slots_of(harness, "/c0")[index].clone();
+    harness
+        .get_by_label(&slot_name(index, &patch))
+        .click_secondary();
+    harness.run_steps(2);
+    harness.get_by_label(entry).click();
+    harness.run_steps(2);
 }
 
 /// The literal slot `index` of `/c0` holds for `input`, in the viewed document.
@@ -5966,7 +5983,7 @@ fn a_slot_shows_no_faders_on_its_strip_and_opens_its_controls_in_a_window() {
 
     assert!(harness.query_by_label("/c0 s0 amount").is_none());
     assert!(harness.query_by_label("Amount").is_none(), "no control yet");
-    assert!(harness.query_by_label("Edit graph of /c0 slot 0").is_some());
+    assert!(harness.query_by_label("/c0 slot 0: alpha").is_some());
     open_slot_window(&mut harness, 0);
     assert_eq!(harness.state().mixer.slot_windows(), ["/c0 · s0 · alpha"]);
     assert!(harness.query_by_label("/c0 · s0 · alpha").is_some());
@@ -6109,31 +6126,72 @@ fn slot_windows_open_side_by_side_and_one_asked_for_again_comes_to_the_front() {
 }
 
 #[test]
-fn double_clicking_a_slots_name_opens_its_window() {
-    let scratch = Scratch::new("ui_mixer_slot_window_double_click");
+fn clicking_a_slots_name_opens_its_window_and_a_drag_does_not() {
+    let scratch = Scratch::new("ui_mixer_slot_window_click");
     let config = TempConfig::new();
     let top = mixer(&scratch, 1);
-    slotted(&top);
+    slotted_with(&top, &["alpha", "beta"]);
     let mut harness = harness(editor(&top, &config));
 
     let alpha = harness.get_by_label("/c0 slot 0: alpha").rect().center();
-    harness.hover_at(alpha);
-    harness.run_steps(1);
-    // The harness steps its clock a quarter second a frame, past a double-click's usual delay.
-    harness
-        .ctx
-        .options_mut(|o| o.input_options.max_double_click_delay = 2.0);
-    for pressed in [true, false, true, false] {
+    let beta = harness.get_by_label("/c0 slot 1: beta").rect().center();
+    for (pos, pressed) in [(alpha, true), (beta, false)] {
+        harness.event(egui::Event::PointerMoved(pos));
         harness.event(egui::Event::PointerButton {
-            pos: alpha,
+            pos,
             button: egui::PointerButton::Primary,
             pressed,
             modifiers: egui::Modifiers::NONE,
         });
-        harness.run_steps(1);
+        harness.run_steps(2);
     }
+    assert!(harness.state().mixer.slot_windows().is_empty());
+    assert_eq!(slots_of(&harness, "/c0"), ["beta", "alpha"]);
+
+    harness.get_by_label("/c0 slot 0: beta").click();
+    harness.run_steps(4);
+    assert_eq!(harness.state().mixer.slot_windows(), ["/c0 · s0 · beta"]);
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_slots_context_menu_replaces_opens_its_graph_and_removes() {
+    let scratch = Scratch::new("ui_mixer_slot_context_menu");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted_with(&top, &["alpha", "beta"]);
+    let mut harness = harness(editor(&top, &config));
+    assert!(harness.query_by_label("Remove /c0 slot 0").is_none());
+
+    harness.get_by_label("/c0 slot 0: alpha").click_secondary();
     harness.run_steps(2);
-    assert_eq!(harness.state().mixer.slot_windows(), ["/c0 · s0 · alpha"]);
+    harness.get_by_label("Replace /c0 slot 0").click();
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "beta")
+        .click();
+    harness.run_steps(4);
+    assert_eq!(slots_of(&harness, "/c0"), ["beta", "beta"]);
+
+    slot_menu(&mut harness, 1, "Edit graph of /c0 slot 1");
+    harness.run_steps(4);
+    let session = harness.state().session.as_ref().expect("a session");
+    assert_ne!(session.viewed().source, session.top());
+
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_slots_context_menu_removes_it() {
+    let scratch = Scratch::new("ui_mixer_slot_context_remove");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    slotted_with(&top, &["alpha", "beta"]);
+    let mut harness = harness(editor(&top, &config));
+
+    slot_menu(&mut harness, 0, "Remove /c0 slot 0");
+    harness.run_steps(4);
+    assert_eq!(slots_of(&harness, "/c0"), ["beta"]);
     harness.state_mut().engine.shutdown();
 }
 
@@ -6147,8 +6205,7 @@ fn a_slot_window_closes_when_its_slot_plays_another_patch() {
     open_slot_window(&mut harness, 0);
     open_slot_window(&mut harness, 1);
 
-    harness.get_by_label("Replace /c0 slot 0").click();
-    harness.run_steps(2);
+    slot_menu(&mut harness, 0, "Replace /c0 slot 0");
     harness
         .get_by_role_and_label(egui::accesskit::Role::Button, "beta")
         .click();
@@ -6523,7 +6580,7 @@ fn a_slot_window_closes_when_its_slot_is_removed() {
     open_slot_window(&mut harness, 0);
     open_slot_window(&mut harness, 1);
 
-    harness.get_by_label("Remove /c0 slot 0").click();
+    slot_menu(&mut harness, 0, "Remove /c0 slot 0");
     harness.run_steps(4);
     assert_eq!(slots_of(&harness, "/c0"), ["beta"]);
     assert_eq!(harness.state().mixer.slot_windows(), ["/c0 · s0 · beta"]);
