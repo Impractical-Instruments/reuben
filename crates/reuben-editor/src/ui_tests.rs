@@ -4774,6 +4774,122 @@ fn a_fresh_mixer_takes_a_library_processor_into_a_slot_in_one_step() {
     harness.state_mut().engine.shutdown();
 }
 
+/// The mixer `top` validated by the window, as the server would answer it.
+fn validated(top: &Path) -> reuben_api::authoring::Report {
+    use reuben_api::authoring::{validate_instrument, ValidateInstrument};
+
+    let source = top.display().to_string();
+    let args = ValidateInstrument {
+        source: source.clone(),
+    };
+    validate_instrument(&args, &FsResolver::for_document(&source))
+        .expect("the mixer is validated")
+        .output
+}
+
+#[test]
+fn a_strip_feeds_its_first_slot_from_a_hardware_input() {
+    use reuben_api::authoring::MixerSource;
+
+    let scratch = Scratch::new("ui_mixer_feed_from_input");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    let lib = top.parent().expect("in the library").to_path_buf();
+    std::fs::create_dir_all(lib.join("patches")).expect("create the patch directory");
+    std::fs::write(lib.join("patches/alpha.json"), processor("alpha")).expect("write the patch");
+    let mut harness = harness(editor(&top, &config));
+
+    harness.get_by_label("Add slot to /c0").scroll_to_me();
+    harness.run_steps(20);
+    harness.get_by_label("Add slot to /c0").click();
+    harness.run_steps(2);
+    harness.get_by_label("patches/alpha.json").click();
+    harness.run_steps(4);
+    harness.get_by_label("Feed /c0 from input").scroll_to_me();
+    harness.run_steps(20);
+    harness.get_by_label("Feed /c0 from input").click();
+    harness.run_steps(2);
+    harness.get_by_label("Feed /c0 from input 0").click();
+    harness.run_steps(4);
+
+    let session = harness.state().session.as_ref().expect("a session");
+    assert_eq!(session.feedback(), None);
+    assert_eq!(harness.state().mixer.notice(), None);
+    let read = described(&top);
+    assert_eq!(
+        read.sources,
+        [MixerSource {
+            pipe: "c0_in".to_string(),
+            to: vec!["/c0.in".to_string()],
+        }],
+        "slot 0's audio input is fed from the new source"
+    );
+    let structure = session.tree().top().read.as_ref().expect("reads");
+    let pipe = (structure.inputs.iter())
+        .find(|p| p.port.name == "c0_in")
+        .expect("the source's interface input");
+    assert_eq!(
+        (pipe.port.kind.as_str(), pipe.port.channel),
+        ("signal", Some(0))
+    );
+    let report = validated(&top);
+    assert!(report.ok && report.errors.is_empty(), "{report:?}");
+    assert!(
+        harness.query_by_label("Feed /c0 from input").is_none(),
+        "a fed input offers no feed"
+    );
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_source_is_added_into_a_channel_and_removed_from_the_mixer() {
+    use reuben_api::authoring::MixerSource;
+
+    let scratch = Scratch::new("ui_mixer_sources");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 2);
+    let mut harness = harness(editor(&top, &config));
+
+    harness.get_by_label("new source name").focus();
+    harness.run_steps(2);
+    harness.get_by_label("new source name").type_text("mic");
+    harness.run_steps(2);
+    harness.get_by_label("new source channel").click();
+    harness.run_steps(2);
+    harness.get_by_label("into /c1").click();
+    harness.run_steps(2);
+    harness.get_by_label("Add source").click();
+    harness.run_steps(4);
+
+    let session = harness.state().session.as_ref().expect("a session");
+    assert_eq!(session.feedback(), None);
+    assert_eq!(harness.state().mixer.notice(), None);
+    let read = described(&top);
+    assert_eq!(
+        read.sources,
+        [MixerSource {
+            pipe: "mic".to_string(),
+            to: vec!["/c1.in_l".to_string(), "/c1.in_r".to_string()],
+        }]
+    );
+    let structure = session.tree().top().read.as_ref().expect("reads");
+    let pipe = (structure.inputs.iter())
+        .find(|p| p.port.name == "mic")
+        .expect("the source's interface input");
+    assert_eq!(pipe.port.channel, Some(0), "audio reads input 0 by default");
+    let report = validated(&top);
+    assert!(report.ok && report.errors.is_empty(), "{report:?}");
+
+    harness.get_by_label("Remove source mic").click();
+    harness.run_steps(4);
+    assert_eq!(harness.state().mixer.notice(), None);
+    assert!(described(&top).sources.is_empty());
+    let session = harness.state().session.as_ref().expect("a session");
+    let structure = session.tree().top().read.as_ref().expect("reads");
+    assert!(!structure.inputs.iter().any(|p| p.port.name == "mic"));
+    harness.state_mut().engine.shutdown();
+}
+
 #[test]
 fn copy_to_editable_of_a_builtin_mixer_lands_in_the_user_library() {
     use reuben_native::test_support::within;
