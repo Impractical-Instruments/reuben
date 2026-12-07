@@ -5,8 +5,8 @@ use std::path::Path;
 
 use eframe::egui;
 use reuben_api::authoring::{
-    InputValue, InstrumentStructure, MixerChannel, MixerNonconformance, MixerRouteTarget,
-    MixerRouteTo, MixerView as Read, PortInfo, StructureNode,
+    source_feed_inputs, InputValue, InstrumentStructure, MixerChannel, MixerNonconformance,
+    MixerRouteTarget, MixerRouteTo, MixerView as Read, PortInfo, StructureNode,
 };
 use reuben_api::engine::ProbeLevels;
 use reuben_api::surface::{slot_bind, ChannelLook};
@@ -622,29 +622,14 @@ fn slots(
     }
 }
 
-/// Whether no wire feeds any input of the first audio unit of a channel's face, slot 0's or with no
-/// slots the strip's own: what a source added into the channel feeds, and refuses to while either
-/// side of it is fed. The unit is the server's: audio is a signal with no declared range, and an
-/// `x_l`/`x_r` pair is one unit, met at its left wherever its right sits.
+/// Whether no wire feeds either input of the audio unit a source added into a channel feeds — slot
+/// 0's, or with no slots the strip's own. A fed side refuses the source.
 fn unfed_audio(node: &StructureNode) -> bool {
-    let audio: Vec<&str> = (node.ports.inputs.iter())
-        .filter(|p| !p.constant && p.kind == "signal" && p.min.is_none())
-        .map(|p| p.name.as_str())
-        .collect();
-    let partner = |name: &str, from: &str, to: &str| {
-        let stem = name.strip_suffix(from)?;
-        (audio.iter().copied()).find(|other| other.strip_suffix(to) == Some(stem))
-    };
-    let unit = audio
-        .iter()
-        .find_map(|&name| match partner(name, "_l", "_r") {
-            Some(right) => Some(vec![name, right]),
-            None => partner(name, "_r", "_l").is_none().then(|| vec![name]),
-        });
     let fed = |name: &str| {
         (node.inputs.iter()).any(|i| i.name == name && matches!(i.value, InputValue::Wire { .. }))
     };
-    unit.is_some_and(|unit| !unit.into_iter().any(fed))
+    source_feed_inputs(&node.ports.inputs)
+        .is_some_and(|(left, right)| !fed(left) && !right.is_some_and(fed))
 }
 
 /// A menu adding a source that reads a hardware input and feeds this strip's channel.

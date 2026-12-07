@@ -35,7 +35,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::Diag;
-use crate::format::channel::{audio_units, channel_width, Audio, ChannelPort};
+pub use crate::format::channel::ChannelPort;
+use crate::format::channel::{audio_units, channel_width, Audio};
 use crate::format::{InputPipeDoc, InstrumentDoc, NormalizedDoc, CHANNEL};
 use crate::introspect::PortInfo;
 use crate::resources::ResourceResolver;
@@ -99,7 +100,7 @@ pub fn is_audio(port: &PortInfo) -> bool {
 /// The face inputs of a channel, `inputs`, that another channel's strip audio routed to it feeds:
 /// its first audio unit, `(left, Some(right))` for a pair and `(mono, None)` for a mono input.
 /// `None` when it has no audio input.
-pub fn strip_route_inputs(inputs: &[PortInfo]) -> Option<(&str, Option<&str>)> {
+pub fn strip_route_inputs<P: ChannelPort>(inputs: &[P]) -> Option<(&str, Option<&str>)> {
     audio_units(inputs)
         .into_iter()
         .next()

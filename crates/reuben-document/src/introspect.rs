@@ -443,14 +443,16 @@ impl ChannelPort for PortInfo {
     fn name(&self) -> &str {
         &self.name
     }
-    /// Only a port with a numeric range carries `min`: an input pipe that declares one, or an
-    /// output fed from such a port.
     fn is_audio(&self) -> bool {
-        is_chain_audio(
-            self.kind == port_kind(&PortType::F32Buffer),
-            self.min.is_some(),
-        )
+        is_audio_port(&self.kind, self.min)
     }
+}
+
+/// Whether a port described as [`PortInfo`] by its `kind` and `min` is audio as a channel's chain
+/// reads it: a signal with no declared range. Only a port with a numeric range carries `min`: an
+/// input pipe that declares one, or an output fed from such a port.
+pub fn is_audio_port(kind: &str, min: Option<f64>) -> bool {
+    is_chain_audio(kind == port_kind(&PortType::F32Buffer), min.is_some())
 }
 
 /// The face a `channel` node shows, by the loader's [`channel_face_rule`], from its slots'
