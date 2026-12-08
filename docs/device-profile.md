@@ -75,9 +75,12 @@ therefore always selects that device, even when another device's name contains i
 
 ## Input mapping, applied by the input stream
 
-`input.device`/`input.map` are applied by the input stream, which opens **only when
+`input.device`/`input.map` are applied by the input stream, which is open **only while
 the played instrument binds input channels** — an instrument without input pipes never touches
-an input device. `input.map` runs device→logical (the reverse direction of `output.map`), and
+an input device. A swap that changes how many input channels the instrument binds reopens the
+input stream at the new width, live, and a swap to an instrument binding none closes it; the
+output stream and the engine keep running. `input.map` runs device→logical (the reverse direction
+of `output.map`), and
 the same warn+degrade policy applies at stream startup: out-of-range pairs are dropped with a
 warning, and a logical input channel nothing feeds reads silence. The input device runs at its
 own rate; audio is resampled (with drift compensation) into the engine rate, so
@@ -86,7 +89,8 @@ mismatched-rate and dual-device setups work.
 One deliberate exception to "never fatal": when the played
 instrument explicitly binds input channels but **no input device exists at all** (or none
 matches `input.device`), `play` fails fast instead of playing silently — the same precedent as
-a missing output device.
+a missing output device. A swap is never refused for it: an input stream that cannot open at
+swap time leaves the instrument's input pipes silent, with a warning on the swap report.
 
 ## Sample-rate / buffer-size negotiation
 
