@@ -141,8 +141,7 @@ pub struct Coordinator {
     /// Coordinator device-free.
     installed_channels: usize,
     /// The currently-installed engine's logical input channel count ([`Engine::input_channels`]).
-    /// The native shell reads it to decide the input dark-degrade warning: an engine
-    /// that binds input channels no open stream provides degrades to silence with a loud warning.
+    /// The native shell reads it to open the input stream at the width the engine binds.
     installed_input_channels: usize,
     /// `content_hash(&doc)`, kept beside `doc` so reading it is a copy, not a re-serialization.
     installed_hash: String,
@@ -255,8 +254,8 @@ impl Coordinator {
     }
 
     /// The currently-installed engine's logical input channel count ([`Engine::input_channels`]).
-    /// The native shell reads it to raise the input dark-degrade warning when a
-    /// swapped-in engine binds input channels no open stream provides.
+    /// The native shell reads it to reopen the input stream when a swapped-in engine binds
+    /// another width.
     pub fn installed_input_channels(&self) -> usize {
         self.installed_input_channels
     }
@@ -478,7 +477,7 @@ impl Coordinator {
 
         // The new engine's logical geometry, captured before it is boxed into the mailbox — the
         // native shell reads it back (via the installed-geometry accessors) to rebuild the device
-        // output map off-thread and to compute the input dark-degrade warning.
+        // output map off-thread and to reopen the input stream at the new input width.
         let new_channels = engine.channels();
         let new_input_channels = engine.input_channels();
         let new_routes = Arc::clone(engine.prepared_routes());
@@ -2038,7 +2037,7 @@ mod tests {
     #[test]
     fn installed_channels_reflect_the_installed_engine_geometry() {
         // The native shell reads these to build the device output map off-thread and
-        // to compute the input dark-degrade warning: both need the *currently
+        // to fit the input stream: both need the *currently
         // installed* engine's logical channel geometry, which the Coordinator holds even though the
         // engine itself has crossed into the mailbox.
         let (mut coord, side, _w) = Coordinator::install_initial(

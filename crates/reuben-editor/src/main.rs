@@ -556,12 +556,7 @@ impl Editor {
             self.follow_open(name, ui.ctx());
             return;
         }
-        file::follow(
-            session,
-            &mut self.engine,
-            poll.reloaded,
-            reuben_native::engine::start,
-        );
+        file::follow(session, &mut self.engine);
         // A Swap holding the engine's Coordinator keeps what it installed unknown: look again
         // shortly rather than on the next input event.
         if self.engine.busy() {

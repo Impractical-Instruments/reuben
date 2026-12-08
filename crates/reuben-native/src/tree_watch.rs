@@ -295,11 +295,8 @@ mod tests {
         )
         .expect("initial install");
         let (control_tx, control_rx) = ring_pair(Diagnostics::new());
-        let host = NativeHost::new(Diagnostics::new(), control_tx).with_render_config(Arc::new(
-            HeadlessRenderConfig {
-                opened_input_channels: 0,
-            },
-        ));
+        let host = NativeHost::new(Diagnostics::new(), control_tx)
+            .with_render_config(Arc::new(HeadlessRenderConfig));
         let state = ChannelState::new(
             coordinator,
             Arc::new(host),
@@ -349,11 +346,8 @@ mod tests {
         )
         .expect("initial install");
         let (control_tx, control_rx) = ring_pair(Diagnostics::new());
-        let host = NativeHost::new(Diagnostics::new(), control_tx).with_render_config(Arc::new(
-            HeadlessRenderConfig {
-                opened_input_channels: 0,
-            },
-        ));
+        let host = NativeHost::new(Diagnostics::new(), control_tx)
+            .with_render_config(Arc::new(HeadlessRenderConfig));
         let top_s = top_path.display().to_string();
         let state = ChannelState::new(
             coordinator,
@@ -424,11 +418,8 @@ mod tests {
         )
         .expect("initial install");
         let (control_tx, control_rx) = ring_pair(Diagnostics::new());
-        let host = NativeHost::new(Diagnostics::new(), control_tx).with_render_config(Arc::new(
-            HeadlessRenderConfig {
-                opened_input_channels: 0,
-            },
-        ));
+        let host = NativeHost::new(Diagnostics::new(), control_tx)
+            .with_render_config(Arc::new(HeadlessRenderConfig));
         let state = ChannelState::new(
             coordinator,
             Arc::new(host),
