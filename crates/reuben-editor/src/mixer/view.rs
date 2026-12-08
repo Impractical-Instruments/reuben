@@ -407,8 +407,12 @@ fn restyled(at: Strip<'_>, change: impl FnOnce(&mut ChannelLook)) -> Ask {
     }
 }
 
-/// The slots of a strip: each its processor, dragged onto another to move there, replaced, its
-/// window opened, its graph opened, or removed; then a menu adding one at the end.
+/// Roughly a fader/pan column, so a slot's name adds no more width than that to its strip.
+pub(crate) const SLOT_NAME_WIDTH: f32 = 96.0;
+
+/// The slots of a strip: each its processor's name, clicked to open its window, dragged onto
+/// another to move there, or right-clicked to replace it, open its graph, or remove it; then a
+/// menu adding one at the end.
 fn slots(
     ui: &mut egui::Ui,
     mixer: &mut MixerView,
@@ -422,7 +426,14 @@ fn slots(
     for (index, held) in node.slots.iter().enumerate() {
         let row = ui.horizontal(|ui| {
             let id = egui::Id::new(("mixer slot", address, index));
-            let dragged = ui.dnd_drag_source(id, index, |ui| ui.label(&held.patch));
+            let dragged = ui.dnd_drag_source(id, index, |ui| {
+                ui.set_max_width(SLOT_NAME_WIDTH);
+                ui.add(
+                    egui::Label::new(&held.patch)
+                        .truncate()
+                        .show_tooltip_when_elided(false),
+                )
+            });
             // Laid over the drag source: egui gives no click to a widget under one that senses
             // drags only.
             let title = ui
@@ -431,57 +442,59 @@ fn slots(
                     id.with("click"),
                     egui::Sense::click(),
                 )
-                .on_hover_text(
-                    "Drag onto another slot to move it there; double-click for its controls.",
-                );
+                .on_hover_text(format!(
+                    "{}\nClick for its controls; right-click for more; drag onto another slot \
+                     to move it there.",
+                    held.patch
+                ));
             name(
                 ui,
                 &title,
                 &format!("{address} slot {index}: {}", held.patch),
             );
-            let mut picked = held.patch.clone();
-            let combo = egui::ComboBox::from_id_salt(("mixer slot patch", address, index))
-                .selected_text("…")
-                .width(24.0)
-                .show_ui(ui, |ui| {
-                    for entry in &patches {
-                        ui.selectable_value(&mut picked, entry.id.clone(), &entry.id)
-                            .on_hover_text(&entry.source);
-                    }
-                });
-            name(
-                ui,
-                &combo.response,
-                &format!("Replace {address} slot {index}"),
-            );
-            if picked != held.patch {
-                edits.push(SlotEdit::Replace {
-                    index,
-                    patch: picked,
-                });
-            }
-            let controls = ui.small_button("UI");
-            name(
-                ui,
-                &controls,
-                &format!("Controls of {address} slot {index}"),
-            );
-            if controls.clicked() || title.double_clicked() {
+            if title.clicked() {
                 asks.push(Ask::OpenSlot {
                     channel: address.clone(),
                     index,
                 });
             }
-            let open = ui.small_button("edit graph");
-            name(ui, &open, &format!("Edit graph of {address} slot {index}"));
-            if open.clicked() {
-                asks.push(Ask::Enter(format!("{address}/s{index}")));
-            }
-            let remove = ui.small_button("×");
-            name(ui, &remove, &format!("Remove {address} slot {index}"));
-            if remove.clicked() {
-                edits.push(SlotEdit::Remove(index));
-            }
+            title.context_menu(|ui| {
+                let replace = ui.menu_button("Replace", |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(240.0)
+                        .show(ui, |ui| {
+                            for entry in &patches {
+                                let shown = ui
+                                    .selectable_label(entry.id == held.patch, &entry.id)
+                                    .on_hover_text(&entry.source);
+                                if shown.clicked() && entry.id != held.patch {
+                                    edits.push(SlotEdit::Replace {
+                                        index,
+                                        patch: entry.id.clone(),
+                                    });
+                                    ui.close();
+                                }
+                            }
+                        });
+                });
+                name(
+                    ui,
+                    &replace.response,
+                    &format!("Replace {address} slot {index}"),
+                );
+                let open = ui.button("Edit graph");
+                name(ui, &open, &format!("Edit graph of {address} slot {index}"));
+                if open.clicked() {
+                    asks.push(Ask::Enter(format!("{address}/s{index}")));
+                    ui.close();
+                }
+                let remove = ui.button("Remove");
+                name(ui, &remove, &format!("Remove {address} slot {index}"));
+                if remove.clicked() {
+                    edits.push(SlotEdit::Remove(index));
+                    ui.close();
+                }
+            });
         });
         if let Some(from) = row.response.dnd_release_payload::<usize>() {
             if *from != index {
