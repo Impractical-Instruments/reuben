@@ -10,6 +10,7 @@ Issues and specs for this repo live as GitHub Issues. Use the `gh` CLI for all o
 - **Comment on an issue**: `gh issue comment <number> --body "..."`
 - **Apply / remove labels**: `gh issue edit <number> --add-label "..."` / `--remove-label "..."`
 - **Close**: `gh issue close <number> --comment "..."`
+- **Take an issue**: `gh issue edit <number> --add-assignee ii-impy`, before any other work on it. An agent never starts on an issue that already has an assignee: someone holds it. Leaving it unfinished, remove the assignee (`--remove-assignee ii-impy`) and say why in a comment.
 
 Infer the repo from `git remote -v` — `gh` does this automatically when run inside a clone.
 
@@ -70,10 +71,10 @@ Used when charting an initiative whose shape is not yet known, and working it un
 The operations:
 
 - **Map**: `gh issue create --label wayfinder:map`, with the Notes / Decisions-so-far / Fog body.
-- **Child ticket**: an issue linked to the map as a GitHub sub-issue (`gh api` on the sub-issues endpoint). Where sub-issues are not enabled, add the child to a task list in the map body and put `Part of #<map>` at the top of the child body. Label it with the `wayfinder:` label that names how it gets resolved — never `wayfinder:map`, which marks the map issue itself and belongs to no child. Once claimed, the ticket is assigned to the driving dev.
+- **Child ticket**: an issue linked to the map as a GitHub sub-issue (`gh api` on the sub-issues endpoint). Where sub-issues are not enabled, add the child to a task list in the map body and put `Part of #<map>` at the top of the child body. Label it with the `wayfinder:` label that names how it gets resolved — never `wayfinder:map`, which marks the map issue itself and belongs to no child. Once claimed, the ticket is assigned to whoever drives it: `ii-impy` when an agent does.
 - **Blocking**: GitHub's **native issue dependencies** — the canonical, UI-visible representation. Add an edge with `gh api --method POST repos/<owner>/<repo>/issues/<child>/dependencies/blocked_by -F issue_id=<blocker-db-id>`, where `<blocker-db-id>` is the blocker's numeric **database id** (`gh api repos/<owner>/<repo>/issues/<n> --jq .id`, *not* the `#number` and *not* the `node_id`). GitHub reports `issue_dependencies_summary.blocked_by` — open blockers only, which is the live gate. Where dependencies are not available, fall back to a `Blocked by: #<n>, #<n>` line at the top of the child body. A ticket is unblocked when every blocker is closed.
 - **Frontier query**: list the map's open children (`gh issue list --state open`, scoped to the map's sub-issues / task list), drop any with an open blocker (`issue_dependencies_summary.blocked_by > 0`, or an open issue in the `Blocked by` line) or an assignee; first in map order wins.
-- **Claim**: `gh issue edit <n> --add-assignee @me` — the session's first write.
+- **Claim**: take the ticket as under Conventions (`gh issue edit <n> --add-assignee ii-impy`) — the session's first write.
 - **Resolve**: `gh issue comment <n> --body "<answer>"`, then `gh issue close <n>`, then append a context pointer (gist + link) to the map's Decisions-so-far.
 
 ## Agent identity
