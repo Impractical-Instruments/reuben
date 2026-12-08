@@ -40,7 +40,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -364,7 +364,10 @@ where
     let logical = slot.channels();
     let in_channels = slot.input_channels();
     let (input_coord, input_render) = swap_pair::<InputConfig>();
-    let mut input = InputSlot::new(input_render);
+    // Seeded with the core block so the first input buffer fits a callback of that length; the
+    // callback raises it to the longest it sees.
+    let max_frames = Arc::new(AtomicUsize::new(block_size));
+    let mut input = InputSlot::new(input_render, Arc::clone(&max_frames));
 
     // The initial device output map, plus the parallel render mailbox a swap ships the *next* map
     // across. The callback owns the render end + the active map; the engine-channel server
@@ -383,9 +386,6 @@ where
     // callback (audio-thread allocation only while warming up — and, once per swap that *widens*
     // the logical output, on that swap's ramp-ducked transition block — never in steady state).
     let mut buf: Vec<f32> = Vec::new();
-    // The input-side dual of `buf`. Same growth policy, a reopen that widens the input standing in
-    // for a widening swap; empty for a no-input instrument.
-    let mut in_buf: Vec<f32> = Vec::new();
     // Warn at most once if a rig sends OSC out with no target configured.
     let mut warned_no_target = false;
 
@@ -451,7 +451,7 @@ where
                 // Between a swap and the reopen it publishes, the engine and the stage disagree on
                 // the width for a block or two: the engine reads silence then
                 // (`fill_duplex(&[])`), not a stage of another width.
-                let fed = input.feed(in_channels, frames, &mut in_buf);
+                let fed = input.feed(in_channels, frames);
                 slot.fill_duplex(fed, &mut buf[..frames * logical]);
                 diag_for_callback.record_wired_writes_dropped(slot.take_dropped_wired_writes());
                 diag_for_callback
@@ -519,6 +519,7 @@ where
             input_coord,
             owner,
             Arc::clone(&input_meters),
+            max_frames,
         )),
         heartbeat,
     });
@@ -686,12 +687,32 @@ impl OutputMapSlot {
 }
 
 /// What crosses the input render mailbox: the stage of the input stream open now, or `None` while
-/// no input stream is open.
+/// no input stream is open, and the buffer the callback stages its input in. The buffer is sized
+/// off-thread for the longest callback seen so far, so a reopen that widens the input allocates
+/// nothing on the audio thread, and goes home with the retiree to be freed off it too.
 struct InputConfig {
     stage: Option<InputStage>,
+    buf: Vec<f32>,
 }
 
 impl InputConfig {
+    /// No stage and no buffer.
+    fn closed() -> Self {
+        Self {
+            stage: None,
+            buf: Vec::new(),
+        }
+    }
+
+    /// `stage`, with a buffer for `frames` frames of its width.
+    fn open(stage: InputStage, frames: usize) -> Self {
+        let buf = vec![0.0; frames * stage.channels()];
+        Self {
+            stage: Some(stage),
+            buf,
+        }
+    }
+
     #[cfg(test)]
     fn channels(&self) -> usize {
         self.stage.as_ref().map_or(0, InputStage::channels)
@@ -707,15 +728,24 @@ struct InputSlot {
     render: RenderMailbox<InputConfig>,
     active: Box<InputConfig>,
     stranded: Option<Box<InputConfig>>,
+    /// The longest callback seen, in frames, shared with [`InputFeed`] so it sizes the next
+    /// config's buffer; written only here.
+    max_frames: Arc<AtomicUsize>,
+    /// How often [`feed`](Self::feed) had to grow a buffer on the audio thread.
+    #[cfg(test)]
+    grown: usize,
 }
 
 impl InputSlot {
     /// A slot feeding nothing until the first install. Allocates: call it off the audio thread.
-    fn new(render: RenderMailbox<InputConfig>) -> Self {
+    fn new(render: RenderMailbox<InputConfig>, max_frames: Arc<AtomicUsize>) -> Self {
         Self {
             render,
-            active: Box::new(InputConfig { stage: None }),
+            active: Box::new(InputConfig::closed()),
             stranded: None,
+            max_frames,
+            #[cfg(test)]
+            grown: 0,
         }
     }
 
@@ -740,23 +770,26 @@ impl InputSlot {
     }
 
     /// This callback's interleaved input for an engine binding `engine_inputs` channels over
-    /// `frames` frames, staged in `in_buf`; `&[]` unless the active stage is exactly that wide.
-    /// `in_buf` grows only when the input is wider or the callback longer than any before.
-    fn feed<'a>(
-        &mut self,
-        engine_inputs: usize,
-        frames: usize,
-        in_buf: &'a mut Vec<f32>,
-    ) -> &'a [f32] {
-        match &mut self.active.stage {
+    /// `frames` frames; `&[]` unless the active stage is exactly that wide. The active config's
+    /// buffer grows here only for a callback longer than any before it was sized, which is warmup.
+    fn feed(&mut self, engine_inputs: usize, frames: usize) -> &[f32] {
+        if frames > self.max_frames.load(Ordering::Relaxed) {
+            self.max_frames.store(frames, Ordering::Relaxed);
+        }
+        let InputConfig { stage, buf } = &mut *self.active;
+        match stage {
             // A stage is at least one channel wide, so a fit implies the engine binds input.
             Some(stage) if stage.channels() == engine_inputs => {
                 let n = frames * engine_inputs;
-                if in_buf.len() < n {
-                    in_buf.resize(n, 0.0);
+                if buf.len() < n {
+                    buf.resize(n, 0.0);
+                    #[cfg(test)]
+                    {
+                        self.grown += 1;
+                    }
                 }
-                stage.fill(&mut in_buf[..n]);
-                &in_buf[..n]
+                stage.fill(&mut buf[..n]);
+                &buf[..n]
             }
             _ => &[],
         }
@@ -775,6 +808,8 @@ struct InputFeed {
     owner: InputOwner,
     open_width: usize,
     bank: Arc<LiveBank>,
+    /// The callback's longest block, in frames: what a new config's buffer is sized for.
+    max_frames: Arc<AtomicUsize>,
 }
 
 impl InputFeed {
@@ -782,12 +817,14 @@ impl InputFeed {
         mailbox: CoordinatorMailbox<InputConfig>,
         owner: InputOwner,
         bank: Arc<LiveBank>,
+        max_frames: Arc<AtomicUsize>,
     ) -> Self {
         Self {
             mailbox,
             owner,
             open_width: 0,
             bank,
+            max_frames,
         }
     }
 
@@ -807,7 +844,11 @@ impl InputFeed {
             },
         };
         let opened = stage.is_some();
-        let installed = self.install(Box::new(InputConfig { stage }), heartbeat);
+        let cfg = match stage {
+            Some(stage) => InputConfig::open(stage, self.max_frames.load(Ordering::Relaxed)),
+            None => InputConfig::closed(),
+        };
+        let installed = self.install(Box::new(cfg), heartbeat);
         if !installed {
             result = result.and(Err(AudioError::InputNotTaken));
         }
@@ -1637,7 +1678,12 @@ mod tests {
     fn no_input() -> Mutex<InputFeed> {
         let (owner, _thread, _log) = fake_owner(None);
         let (coord, _render) = swap_pair::<InputConfig>();
-        Mutex::new(InputFeed::new(coord, owner, LiveBank::new(Bank::none())))
+        Mutex::new(InputFeed::new(
+            coord,
+            owner,
+            LiveBank::new(Bank::none()),
+            Arc::new(AtomicUsize::new(64)),
+        ))
     }
 
     /// An instrument whose logical output width is `max_channel + 1` (floor 2): one
@@ -1848,25 +1894,19 @@ mod tests {
     #[test]
     fn input_slot_feeds_a_stage_only_while_the_engine_binds_its_width() {
         let (mut coord, render) = swap_pair::<InputConfig>();
-        let mut slot = InputSlot::new(render);
-        let mut in_buf = Vec::new();
-        assert!(
-            slot.feed(0, 16, &mut in_buf).is_empty(),
-            "no stage, no input"
-        );
+        let mut slot = InputSlot::new(render, Arc::new(AtomicUsize::new(16)));
+        assert!(slot.feed(0, 16).is_empty(), "no stage, no input");
 
         coord
-            .install(Box::new(InputConfig {
-                stage: Some(stage(2)),
-            }))
+            .install(Box::new(InputConfig::open(stage(2), 16)))
             .expect("install a 2-wide stage");
         slot.sync();
         assert_eq!(slot.active_channels(), 2);
         assert!(
-            slot.feed(1, 16, &mut in_buf).is_empty(),
+            slot.feed(1, 16).is_empty(),
             "an engine binding another width reads silence"
         );
-        assert_eq!(slot.feed(2, 16, &mut in_buf).len(), 32);
+        assert_eq!(slot.feed(2, 16).len(), 32);
         let retiree = coord
             .try_reclaim()
             .expect("the displaced config is posted back for off-thread drop");
@@ -1876,97 +1916,164 @@ mod tests {
         );
 
         coord
-            .install(Box::new(InputConfig { stage: None }))
+            .install(Box::new(InputConfig::closed()))
             .expect("install a closed input");
         slot.sync();
         assert_eq!(slot.active_channels(), 0);
-        assert!(
-            slot.feed(2, 16, &mut in_buf).is_empty(),
-            "width 0: `&[]` fed"
-        );
-        assert!(slot.feed(0, 16, &mut in_buf).is_empty());
+        assert!(slot.feed(2, 16).is_empty(), "width 0: `&[]` fed");
+        assert!(slot.feed(0, 16).is_empty());
         let retiree = coord.try_reclaim().expect("the 2-wide stage comes home");
         assert_eq!(retiree.stage.map(|s| s.channels()), Some(2));
+        assert_eq!(retiree.buf.len(), 32, "its buffer goes home with it");
+        assert_eq!(slot.grown, 0);
     }
 
-    /// A [`NativeRenderConfig`] over a 2-channel device whose input opens through `owner`, with a
-    /// fake callback syncing both slots and ticking the heartbeat until the returned flag is set.
-    /// The callback reports its active input width through the returned counter.
-    fn publisher_with_callback(
-        owner: crate::input::InputOwner,
-    ) -> (
-        NativeRenderConfig,
-        Arc<std::sync::atomic::AtomicBool>,
-        Arc<std::sync::atomic::AtomicUsize>,
-        std::thread::JoinHandle<()>,
-    ) {
-        use std::sync::atomic::{AtomicBool, AtomicUsize};
-        let (map_coord, map_render) = swap_pair::<RenderConfig>();
-        let (input_coord, input_render) = swap_pair::<InputConfig>();
-        let heartbeat = RenderHeartbeat::default();
-        let publisher = NativeRenderConfig {
-            mailbox: Mutex::new(map_coord),
-            device_channels: 2,
-            output_map: BTreeMap::new(),
-            input: Mutex::new(InputFeed::new(
-                input_coord,
-                owner,
-                LiveBank::new(Bank::none()),
-            )),
-            heartbeat: heartbeat.clone(),
-        };
-        let stop = Arc::new(AtomicBool::new(false));
-        let width = Arc::new(AtomicUsize::new(0));
-        let cb = {
-            let (stop, width) = (Arc::clone(&stop), Arc::clone(&width));
-            std::thread::spawn(move || {
-                let mut maps = OutputMapSlot::new(
-                    map_render,
-                    Box::new(RenderConfig {
-                        map: OutputMap::Identity,
-                        logical: 2,
-                    }),
-                );
-                let mut input = InputSlot::new(input_render);
-                while !stop.load(Ordering::SeqCst) {
-                    maps.sync(2);
-                    input.sync();
-                    width.store(input.active_channels(), Ordering::SeqCst);
-                    heartbeat.tick(Duration::from_millis(1));
+    #[test]
+    fn a_reopen_sizes_the_buffer_for_the_longest_callback_so_the_callback_never_grows_it() {
+        let max_frames = Arc::new(AtomicUsize::new(16));
+        let (owner, _thread, _log) = fake_owner(None);
+        let (coord, render) = swap_pair::<InputConfig>();
+        let mut slot = InputSlot::new(render, Arc::clone(&max_frames));
+        let mut feed = InputFeed::new(coord, owner, LiveBank::new(Bank::none()), max_frames);
+
+        // A callback longer than the seed: recorded for the next config to be sized by.
+        assert!(slot.feed(0, 48).is_empty());
+
+        // Open 1 wide, then widen to 3; the callback takes each install between the polls.
+        for width in [1, 3] {
+            std::thread::scope(|scope| {
+                let fitting = scope.spawn(|| feed.fit(width, &RenderHeartbeat::default()));
+                while !fitting.is_finished() {
+                    slot.sync();
                     std::thread::sleep(Duration::from_millis(1));
                 }
-            })
-        };
-        (publisher, stop, width, cb)
+                fitting.join().unwrap().expect("opens");
+            });
+            assert_eq!(slot.active_channels(), width);
+            assert!(
+                slot.active.buf.len() >= 48 * width,
+                "sized off-thread before the first feed"
+            );
+            assert_eq!(slot.feed(width, 48).len(), 48 * width);
+        }
+        assert_eq!(slot.grown, 0, "no growth on the audio thread");
     }
 
-    fn input_bank_width(publisher: &NativeRenderConfig) -> usize {
-        publisher.input.lock().unwrap().bank.get().channels()
+    /// A fake callback over a [`NativeRenderConfig`] whose input opens through a fake owner.
+    struct Rig {
+        publisher: NativeRenderConfig,
+        log: Log,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        /// While set, the callback skips its input sync: it holds whatever stage it has.
+        hold: Arc<std::sync::atomic::AtomicBool>,
+        width: Arc<AtomicUsize>,
+        grown: Arc<AtomicUsize>,
+        cb: Option<std::thread::JoinHandle<()>>,
+        _thread: crate::input::InputOwnerThread,
+    }
+
+    impl Rig {
+        /// A 2-channel device whose input refuses to open `fail_at` wide. The callback syncs both
+        /// slots, feeds 64 frames of its stage's width, and ticks the heartbeat every millisecond.
+        fn new(fail_at: Option<usize>) -> Self {
+            use std::sync::atomic::AtomicBool;
+            let (owner, thread, log) = fake_owner(fail_at);
+            let (map_coord, map_render) = swap_pair::<RenderConfig>();
+            let (input_coord, input_render) = swap_pair::<InputConfig>();
+            let heartbeat = RenderHeartbeat::default();
+            let max_frames = Arc::new(AtomicUsize::new(64));
+            let publisher = NativeRenderConfig {
+                mailbox: Mutex::new(map_coord),
+                device_channels: 2,
+                output_map: BTreeMap::new(),
+                input: Mutex::new(InputFeed::new(
+                    input_coord,
+                    owner,
+                    LiveBank::new(Bank::none()),
+                    Arc::clone(&max_frames),
+                )),
+                heartbeat: heartbeat.clone(),
+            };
+            let stop = Arc::new(AtomicBool::new(false));
+            let hold = Arc::new(AtomicBool::new(false));
+            let width = Arc::new(AtomicUsize::new(0));
+            let grown = Arc::new(AtomicUsize::new(0));
+            let cb = {
+                let (stop, hold, width, grown) = (
+                    Arc::clone(&stop),
+                    Arc::clone(&hold),
+                    Arc::clone(&width),
+                    Arc::clone(&grown),
+                );
+                std::thread::spawn(move || {
+                    let mut maps = OutputMapSlot::new(
+                        map_render,
+                        Box::new(RenderConfig {
+                            map: OutputMap::Identity,
+                            logical: 2,
+                        }),
+                    );
+                    let mut input = InputSlot::new(input_render, max_frames);
+                    while !stop.load(Ordering::SeqCst) {
+                        maps.sync(2);
+                        if !hold.load(Ordering::SeqCst) {
+                            input.sync();
+                        }
+                        let w = input.active_channels();
+                        let _ = input.feed(w, 64);
+                        width.store(w, Ordering::SeqCst);
+                        grown.store(input.grown, Ordering::SeqCst);
+                        heartbeat.tick(Duration::from_millis(1));
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                })
+            };
+            Self {
+                publisher,
+                log,
+                stop,
+                hold,
+                width,
+                grown,
+                cb: Some(cb),
+                _thread: thread,
+            }
+        }
+
+        fn width(&self) -> usize {
+            self.width.load(Ordering::SeqCst)
+        }
+
+        fn bank_width(&self) -> usize {
+            self.publisher.input.lock().unwrap().bank.get().channels()
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(cb) = self.cb.take() {
+                let _ = cb.join();
+            }
+        }
     }
 
     #[test]
     fn publish_reopens_the_input_stream_when_the_width_changes_and_closes_it_at_zero() {
-        let (owner, _thread, log): (_, _, Log) = fake_owner(None);
-        let (publisher, stop, width, cb) = publisher_with_callback(owner);
+        let rig = Rig::new(None);
+        let publisher = &rig.publisher;
+        let log = &rig.log;
 
         assert!(publisher.publish(2, 1).is_empty());
-        assert_eq!(
-            width.load(Ordering::SeqCst),
-            1,
-            "the callback holds the 1-wide stage"
-        );
-        assert_eq!(
-            input_bank_width(&publisher),
-            1,
-            "the meters read the new stream"
-        );
+        assert_eq!(rig.width(), 1, "the callback holds the 1-wide stage");
+        assert_eq!(rig.bank_width(), 1, "the meters read the new stream");
         assert_eq!(log.events(), ["open 1"]);
 
         assert!(publisher.publish(2, 1).is_empty());
         assert_eq!(log.events(), ["open 1"], "the same width opens nothing");
 
         assert!(publisher.publish(2, 2).is_empty());
-        assert_eq!(width.load(Ordering::SeqCst), 2);
+        assert_eq!(rig.width(), 2);
         assert_eq!(
             log.events(),
             ["open 1", "open 2", "stop 1", "drop 1"],
@@ -1974,48 +2081,68 @@ mod tests {
         );
 
         assert!(publisher.publish(2, 0).is_empty());
-        assert_eq!(width.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            input_bank_width(&publisher),
-            0,
-            "a closed input meters nothing"
-        );
+        assert_eq!(rig.width(), 0);
+        assert_eq!(rig.bank_width(), 0, "a closed input meters nothing");
         assert_eq!(
             log.events(),
             ["open 1", "open 2", "stop 1", "drop 1", "stop 2", "drop 2"],
             "width 0 closes the stream"
         );
+        assert_eq!(rig.grown.load(Ordering::SeqCst), 0);
+    }
 
-        stop.store(true, Ordering::SeqCst);
-        cb.join().expect("callback joined");
+    #[test]
+    fn the_old_stream_stops_only_once_the_callback_has_let_go_of_its_stage() {
+        let rig = Rig::new(None);
+        assert!(rig.publisher.publish(2, 1).is_empty());
+
+        // The callback keeps the 1-wide stage, so the retiree that proves it let go never comes.
+        rig.hold.store(true, Ordering::SeqCst);
+        std::thread::scope(|scope| {
+            let publishing = scope.spawn(|| rig.publisher.publish(2, 2));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !rig.log.events().contains(&"open 2".to_string()) {
+                assert!(Instant::now() < deadline, "the new stream never opened");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // Well inside the retiree poll's 500 ms bound.
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(
+                rig.log.events(),
+                ["open 1", "open 2"],
+                "the old stream runs while the callback may still read its stage"
+            );
+            assert_eq!(rig.width(), 1);
+
+            rig.hold.store(false, Ordering::SeqCst);
+            assert!(publishing.join().unwrap().is_empty());
+        });
+        assert_eq!(rig.width(), 2);
+        assert_eq!(rig.log.events(), ["open 1", "open 2", "stop 1", "drop 1"]);
     }
 
     #[test]
     fn an_input_stream_that_cannot_open_at_swap_time_dark_degrades_with_a_warning() {
-        let (owner, _thread, log) = fake_owner(Some(3));
-        let (publisher, stop, width, cb) = publisher_with_callback(owner);
-        assert!(publisher.publish(2, 1).is_empty());
+        let rig = Rig::new(Some(3));
+        assert!(rig.publisher.publish(2, 1).is_empty());
 
-        let warnings = publisher.publish(2, 3);
+        let warnings = rig.publisher.publish(2, 3);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         let message = &warnings[0].message;
         assert!(message.contains("dark-degrade"), "{message}");
         assert!(message.contains("no default input device"), "{message}");
-        assert_eq!(width.load(Ordering::SeqCst), 0, "no stage feeds the engine");
-        assert_eq!(input_bank_width(&publisher), 0);
+        assert_eq!(rig.width(), 0, "no stage feeds the engine");
+        assert_eq!(rig.bank_width(), 0);
         assert_eq!(
-            log.events(),
+            rig.log.events(),
             ["open 1", "stop 1", "drop 1"],
             "no stream runs that nothing reads"
         );
 
         assert!(
-            publisher.publish(2, 1).is_empty(),
+            rig.publisher.publish(2, 1).is_empty(),
             "a later swap opens again"
         );
-        assert_eq!(width.load(Ordering::SeqCst), 1);
-
-        stop.store(true, Ordering::SeqCst);
-        cb.join().expect("callback joined");
+        assert_eq!(rig.width(), 1);
     }
 }

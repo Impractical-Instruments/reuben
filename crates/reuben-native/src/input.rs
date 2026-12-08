@@ -30,6 +30,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -702,10 +703,13 @@ impl InputStage {
     }
 }
 
-/// How long a request to the input owner thread waits for its answer. Opening a device is the
-/// slow request: a few hundred milliseconds is ordinary on some hosts, so this is generous. It runs
-/// under the Coordinator lock, so it is bounded: an owner that does not answer in time is reported
-/// as [`AudioError::InputUnanswered`], and its late answer is discarded.
+/// How long an open waits for the input owner thread's answer, and how long stopping the engine
+/// waits for that thread to exit. Opening a device is the slow request: a few hundred milliseconds
+/// is ordinary on some hosts, so this is generous. An open runs under the Coordinator lock, and
+/// clients waiting behind that lock give up after 5 s: this bound plus the swap's four 500 ms
+/// polls (the output map's install, the input's install and retiree, the engine's reclaim) stays
+/// under it. An owner that does not answer in time is reported as
+/// [`AudioError::InputUnanswered`] and marked wedged.
 const INPUT_OWNER_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What the input owner thread needs of a stream it holds: a way to stop it before dropping it,
@@ -743,18 +747,25 @@ enum Reply {
 /// The asking end of the input owner thread: every input stream is built, kept and dropped on that
 /// one thread, because a cpal `Stream` is `!Send`. Only the stage and the meter bank cross back.
 ///
-/// One request at a time, each answered within [`INPUT_OWNER_TIMEOUT`]. Requests are numbered, so
-/// an answer that arrives after its request gave up is recognised and discarded.
+/// One request at a time. Requests are numbered, so an answer that arrives after its request gave
+/// up is recognised and discarded.
 pub(crate) struct InputOwner {
     requests: Sender<Request>,
     replies: Receiver<Reply>,
     seq: u64,
+    /// Set once an open went unanswered: the thread is stuck in a driver call, so every later open
+    /// fails at once rather than holding the Coordinator lock for the full timeout again, and
+    /// stopping the engine does not wait for the thread.
+    wedged: Arc<AtomicBool>,
 }
 
 impl InputOwner {
     /// Open and start a stream `width` channels wide, held beside the one open now until
     /// [`settle`](Self::settle).
     pub(crate) fn open(&mut self, width: usize) -> Result<(InputStage, Arc<Bank>), AudioError> {
+        if self.wedged.load(Ordering::Relaxed) {
+            return Err(AudioError::InputUnanswered);
+        }
         self.seq += 1;
         let seq = self.seq;
         if self.requests.send(Request::Open { seq, width }).is_err() {
@@ -762,19 +773,30 @@ impl InputOwner {
         }
         match self.answer(seq) {
             Some(Reply::Opened { opened, .. }) => opened,
-            _ => Err(AudioError::InputUnanswered),
+            Some(Reply::Settled { .. }) => Err(AudioError::InputUnanswered),
+            None => {
+                self.wedged.store(true, Ordering::Relaxed);
+                Err(AudioError::InputUnanswered)
+            }
         }
     }
 
     /// Stop and drop the stream open before the last [`open`](Self::open), and keep the one it
     /// opened when `keep`, else stop and drop that too. Call it only once the output callback has
     /// let go of the old stream's stage, so it never reads a ring nothing fills.
+    ///
+    /// Does not wait for the drop: the request channel is FIFO, so a later open is handled after
+    /// it. Its answer is read only by tests, which observe what it dropped.
     pub(crate) fn settle(&mut self, keep: bool) {
         self.seq += 1;
         let seq = self.seq;
-        if self.requests.send(Request::Settle { seq, keep }).is_ok() {
+        let sent = self.requests.send(Request::Settle { seq, keep }).is_ok();
+        #[cfg(test)]
+        if sent && !self.wedged.load(Ordering::Relaxed) {
             let _ = self.answer(seq);
         }
+        #[cfg(not(test))]
+        let _ = sent;
     }
 
     fn answer(&mut self, seq: u64) -> Option<Reply> {
@@ -797,10 +819,13 @@ impl InputOwner {
 }
 
 /// The input owner thread itself. [`shutdown`](Self::shutdown) has it stop and drop every stream
-/// it holds and exit; dropping this does that too, and joins it.
+/// it holds and exit; dropping this does that too, and joins it unless it is stuck.
 pub(crate) struct InputOwnerThread {
     requests: Sender<Request>,
     handle: Option<JoinHandle<()>>,
+    /// Disconnects when the thread exits, after dropping its streams.
+    exited: Receiver<()>,
+    wedged: Arc<AtomicBool>,
 }
 
 impl InputOwnerThread {
@@ -812,7 +837,18 @@ impl InputOwnerThread {
 impl Drop for InputOwnerThread {
     fn drop(&mut self) {
         self.shutdown();
-        if let Some(handle) = self.handle.take() {
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        // A thread stuck in a driver call (an open, or a stop at shutdown) would hang the engine's
+        // stop, and with it a restart on a device change. Such a thread is detached instead: it
+        // drops its streams and exits if the call ever returns.
+        let exited = !self.wedged.load(Ordering::Relaxed)
+            && matches!(
+                self.exited.recv_timeout(INPUT_OWNER_TIMEOUT),
+                Err(RecvTimeoutError::Disconnected)
+            );
+        if exited {
             let _ = handle.join();
         }
     }
@@ -827,9 +863,12 @@ where
 {
     let (request_tx, request_rx) = mpsc::channel::<Request>();
     let (reply_tx, reply_rx) = mpsc::channel::<Reply>();
+    let (exit_tx, exited) = mpsc::channel::<()>();
+    let wedged = Arc::new(AtomicBool::new(false));
     let handle = std::thread::Builder::new()
         .name("reuben-input".to_string())
         .spawn(move || {
+            let _exit = exit_tx;
             let mut current: Option<S> = None;
             let mut incoming: Option<S> = None;
             let retire = |stream: Option<S>| {
@@ -869,10 +908,13 @@ where
             requests: request_tx.clone(),
             replies: reply_rx,
             seq: 0,
+            wedged: Arc::clone(&wedged),
         },
         InputOwnerThread {
             requests: request_tx,
             handle: Some(handle),
+            exited,
+            wedged,
         },
     ))
 }
@@ -939,10 +981,16 @@ pub(crate) mod test_support {
         }
     }
 
-    /// A stand-in for a cpal input stream, `width` wide, logging its open, stop and drop.
+    /// A stand-in for a cpal input stream, `width` wide, logging its stop and drop.
     pub(crate) struct FakeStream {
         width: usize,
         log: Log,
+    }
+
+    impl FakeStream {
+        pub(crate) fn new(width: usize, log: Log) -> Self {
+            Self { width, log }
+        }
     }
 
     impl OwnedInput for FakeStream {
@@ -1600,5 +1648,36 @@ mod tests {
         drop(thread);
         assert!(matches!(owner.open(1), Err(AudioError::InputUnanswered)));
         owner.settle(true);
+    }
+
+    #[test]
+    fn an_owner_stuck_in_an_open_is_wedged_and_not_waited_for_again() {
+        use super::test_support::{FakeStream, Log};
+        let (release, stuck) = mpsc::channel::<()>();
+        let stuck = std::sync::Mutex::new(stuck);
+        let (mut owner, thread) = spawn_input_owner(move |width| {
+            if width == 9 {
+                // Blocks until the test lets go, as a driver call that never returns would.
+                let _ = stuck.lock().unwrap().recv();
+            }
+            Ok((
+                FakeStream::new(width, Log::default()),
+                super::test_support::stage(width),
+                Bank::new(width, 48_000.0),
+            ))
+        })
+        .expect("the owner thread starts");
+
+        assert!(matches!(owner.open(9), Err(AudioError::InputUnanswered)));
+        let start = Instant::now();
+        assert!(matches!(owner.open(1), Err(AudioError::InputUnanswered)));
+        owner.settle(false);
+        drop(thread);
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "a wedged owner is neither asked nor joined (took {:?})",
+            start.elapsed()
+        );
+        drop(release);
     }
 }
