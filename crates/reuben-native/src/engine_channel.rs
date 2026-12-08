@@ -17,10 +17,10 @@
 //!   indistinguishable at the render callback and OSC-the-binary-protocol stays at `play`'s
 //!   foreign edge;
 //! - [`NativeHost::publish_render_config`] rebuilds the device output map off-thread against the
-//!   *retained* device channel count (streams are fixed at `play` start) and ships it across the
-//!   render mailbox, so the callback installs Engine + map together. A swapped-in engine binding
-//!   input channels no open stream provides **dark-degrades to silence** with a loud swap-report
-//!   warning, never an error or a crash;
+//!   *retained* device channel count and ships it across the render mailbox, so the callback
+//!   installs Engine + map together, and reopens the input stream when the swapped-in engine binds
+//!   another input width. An input stream that cannot open **dark-degrades to silence** with a
+//!   loud swap-report warning, never an error or a crash;
 //! - [`NativeHost::retire_poll`] supplies the wait the window's deferred free polls over — a gate
 //!   that tells a running device from a stopped one, so a reclaim that will never land gives up at
 //!   the liveness grace instead of holding the Coordinator lock to the full timeout.
@@ -176,26 +176,24 @@ impl SwapPollGate {
     }
 }
 
-/// Publish the render-side config for a freshly-installed engine and report any dark-degrade
-/// warnings — the **native device seam** of the mailbox swap.
+/// Publish the render-side config for a freshly-installed engine — the **native device seam** of
+/// the mailbox swap.
 ///
 /// After [`Coordinator::swap_document`](reuben_api::engine::Coordinator::swap_document) commits,
-/// this rebuilds the device **output map**
-/// off-thread against the *retained* device channel count (streams are fixed at `play` start)
-/// and ships it across the render mailbox to the RT callback, so the callback
-/// installs Engine + map together. It also decides the **input dark-degrade**: a swapped-in
-/// engine that binds input channels no open stream provides degrades to silence, and this returns
-/// the loud swap-report warning (know-and-say) — not an error, not a crash.
+/// this rebuilds the device **output map** off-thread against the *retained* device channel count
+/// and ships it across the render mailbox to the RT callback, so the callback installs Engine + map
+/// together. When the swapped-in engine binds another input width, it also reopens the input
+/// stream at that width. An input stream that cannot open **dark-degrades** the engine's input
+/// pipes to silence, and this returns the loud swap-report warning (know-and-say) — not an error,
+/// not a crash.
 ///
-/// `play` wires the production implementation (the native map mailbox, in `audio.rs`); a headless
-/// test uses [`HeadlessRenderConfig`], which builds no map (there is no device) but still computes
-/// the dark-degrade warning from the retained geometry, so the swap **logic** — including the
-/// warning — is exercised with no cpal device.
+/// `play` wires the production implementation (in `audio.rs`); a host with no device uses
+/// [`HeadlessRenderConfig`], which publishes nothing.
 ///
 /// `Send + Sync` because a connection-handler thread calls it (under the Coordinator lock).
 pub trait RenderConfigPublisher: Send + Sync {
     /// Publish the render config for the just-installed engine with `logical` output channels and
-    /// `input_channels` input channels, and return any dark-degrade warnings to fold into the
+    /// `input_channels` input channels, and return any warnings to fold into the
     /// [`SwapReport`](reuben_api::engine::SwapReport).
     fn publish(&self, logical: usize, input_channels: usize) -> Vec<Diag>;
 
@@ -213,20 +211,14 @@ pub trait RenderConfigPublisher: Send + Sync {
     fn render_liveness(&self) -> Option<RenderLiveness>;
 }
 
-/// The default [`RenderConfigPublisher`] for a headless [`NativeHost`]: no
-/// device, so no output map is built or shipped, but the **input dark-degrade** warning is still
-/// computed from the retained input-stream geometry — the device-independent half the integration
-/// and unit tests drive. `opened_input_channels` is how many logical input channels the input
-/// stream that opened at `play` start provides (`0` = output-only, no input stream). Production
-/// overrides this with the real native map publisher.
-pub struct HeadlessRenderConfig {
-    /// Logical input channels the play-start input stream provides; `0` for an output-only stream.
-    pub opened_input_channels: usize,
-}
+/// The default [`RenderConfigPublisher`] for a headless [`NativeHost`]: no device, so no output
+/// map and no input stream. Its input width follows the engine's, its bound input pipes read
+/// silence, and it never warns.
+pub struct HeadlessRenderConfig;
 
 impl RenderConfigPublisher for HeadlessRenderConfig {
-    fn publish(&self, _logical: usize, input_channels: usize) -> Vec<Diag> {
-        dark_degrade_warning(input_channels, self.opened_input_channels)
+    fn publish(&self, _logical: usize, _input_channels: usize) -> Vec<Diag> {
+        Vec::new()
     }
 
     /// No device, no render callback: report no liveness, so a swap's reclaim bails at the floor
@@ -235,47 +227,6 @@ impl RenderConfigPublisher for HeadlessRenderConfig {
     fn render_liveness(&self) -> Option<RenderLiveness> {
         None
     }
-}
-
-/// Whether an input stream opened `opened_input_channels` wide feeds an engine that binds
-/// `input_channels`. The render callback feeds input only on an exact match; on any other, the
-/// engine's input pipes read silence, and a stream with nothing to feed runs unread. Only a
-/// restart, which opens the stream for the instrument it starts on, changes the width.
-pub fn input_stream_fits(input_channels: usize, opened_input_channels: usize) -> bool {
-    input_channels == opened_input_channels
-}
-
-/// The input dark-degrade warning, shared by the headless and production publishers so the two
-/// can't drift. It fires whenever [`input_stream_fits`] does not: a swapped-in engine binding
-/// `input_channels` logical input channels while the open input stream provides
-/// `opened_input_channels` is fed no input at all, so every bound input pipe reads silence; and an
-/// engine binding none leaves the stream running unread. A warning, never an error: the engine
-/// stays alive, and only a restart opens a stream of another width.
-pub(crate) fn dark_degrade_warning(
-    input_channels: usize,
-    opened_input_channels: usize,
-) -> Vec<Diag> {
-    if input_stream_fits(input_channels, opened_input_channels) {
-        return Vec::new();
-    }
-    let message = if input_channels == 0 {
-        format!(
-            "swapped-in instrument binds no input channels, but the {opened_input_channels}-channel \
-             input stream opened at `play` start keeps running, unread; restart `play` to close it"
-        )
-    } else {
-        format!(
-            "swapped-in instrument binds {input_channels} input channel(s) but the open input \
-             stream provides {opened_input_channels} (fixed at `play` start); its input pipes \
-             dark-degrade to silence. The engine stays alive and silent; restart `play` with a \
-             matching input-binding instrument to capture live input."
-        )
-    };
-    vec![Diag {
-        node: None,
-        port: None,
-        message,
-    }]
 }
 
 /// The native seams the window's engine verbs are served over: the control ingress, the counters,
@@ -336,8 +287,8 @@ impl NativeHost {
     /// The seam `play` (or a test) fills: the live [`Diagnostics`] surface the callback feeds, and
     /// the control ingress it drains.
     ///
-    /// Built with the headless [`HeadlessRenderConfig`] (output-only: any input-binding swap
-    /// dark-degrades) — production wires the real native map publisher with
+    /// Built with the headless [`HeadlessRenderConfig`] (no device, so nothing to publish) —
+    /// production wires the real native publisher with
     /// [`with_render_config`](Self::with_render_config). That one *is* a builder step because it
     /// has a working default; the control ingress has none, so it is a parameter.
     pub fn new(diagnostics: Arc<Diagnostics>, control: ControlProducer) -> Self {
@@ -359,9 +310,7 @@ impl NativeHost {
             meters: Meters::none(),
             probes,
             control: Mutex::new(control),
-            render_config: Arc::new(HeadlessRenderConfig {
-                opened_input_channels: 0,
-            }),
+            render_config: Arc::new(HeadlessRenderConfig),
             hold: None,
             library_root: None,
             builtin_root: None,
@@ -485,9 +434,9 @@ impl NativeHost {
         self
     }
 
-    /// Wire the production render-config seam (`play`'s native map publisher). Without this a swap
-    /// updates the installed document + reclaims the retiree but ships no output map and reports
-    /// the headless dark-degrade warning (the test seam).
+    /// Wire the production render-config seam (`play`'s native publisher). Without this a swap
+    /// updates the installed document + reclaims the retiree but ships no output map and opens no
+    /// input stream (the test seam).
     pub fn with_render_config(mut self, render_config: Arc<dyn RenderConfigPublisher>) -> Self {
         self.render_config = render_config;
         self
@@ -1230,8 +1179,7 @@ mod tests {
         )
     }
 
-    /// A minimal instrument that binds logical input channel 0: the swapped-in engine
-    /// wants live input, which an output-only stream can't provide — the dark-degrade case.
+    /// A minimal instrument that binds logical input channel 0.
     const MIC_PASSTHRU: &str = r#"{ "format_version": 3, "instrument": "mic-passthru",
         "interface": {
             "inputs": { "mic": { "type": "f32_buffer", "channel": 0 } },
@@ -1240,27 +1188,19 @@ mod tests {
 
     /// A document that fails to load — an unknown operator type — so validation rejects it.
     /// A Coordinator-backed [`ChannelState`] with a live [`FakeCallback`] draining its mailbox
-    /// and its control ingress, plus the base document's content hash. `opened_input_channels` sets
-    /// the headless render config's input-stream geometry (`0` = output-only, so an input-binding
-    /// swap dark-degrades).
+    /// and its control ingress, plus the base document's content hash.
     ///
     /// The harness is [`crate::test_support::FakeCallback`], shared with the integration tests, so
     /// there is exactly one mirror of the real callback's control drain.
-    fn swap_fixture(
-        base: &str,
-        opened_input_channels: usize,
-    ) -> (ChannelState, FakeCallback, String) {
+    fn swap_fixture(base: &str) -> (ChannelState, FakeCallback, String) {
         let staged = no_store();
         let (coordinator, side, _warnings) =
             reuben_api::engine::install_initial(base, staged.clone(), cfg())
                 .expect("initial install");
         let base_hash = coordinator.installed_hash();
         let (control_tx, control_rx) = ring_pair(Diagnostics::new());
-        let host = NativeHost::new(Diagnostics::new(), control_tx).with_render_config(Arc::new(
-            HeadlessRenderConfig {
-                opened_input_channels,
-            },
-        ));
+        let host = NativeHost::new(Diagnostics::new(), control_tx)
+            .with_render_config(Arc::new(HeadlessRenderConfig));
         let state = ChannelState::new(coordinator, Arc::new(host), served(staged));
         (state, FakeCallback::spawn(side, control_rx), base_hash)
     }
@@ -1347,9 +1287,7 @@ mod tests {
         let host = Arc::new(
             NativeHost::new(diagnostics, control_tx)
                 .with_library_root(Some(library.0.clone()))
-                .with_render_config(Arc::new(HeadlessRenderConfig {
-                    opened_input_channels: 0,
-                })),
+                .with_render_config(Arc::new(HeadlessRenderConfig)),
         );
         let state = ChannelState::new(
             coordinator,
@@ -1869,11 +1807,8 @@ mod tests {
             reuben_api::engine::install_initial(BASE_DOC, staged.clone(), cfg())
                 .expect("initial install");
         let (control_tx, control_rx) = ring_pair(Diagnostics::new());
-        let host = NativeHost::new(Diagnostics::new(), control_tx).with_render_config(Arc::new(
-            HeadlessRenderConfig {
-                opened_input_channels: 0,
-            },
-        ));
+        let host = NativeHost::new(Diagnostics::new(), control_tx)
+            .with_render_config(Arc::new(HeadlessRenderConfig));
         let state = ChannelState::new(coordinator, Arc::new(host), served(staged))
             .with_installed_source(Some(source.clone()));
         let cb = FakeCallback::spawn(side, control_rx);
@@ -1932,7 +1867,7 @@ mod tests {
     fn a_subscriber_that_disconnects_while_idle_is_dropped() {
         use reuben_api::engine::{TcpTransport, DEFAULT_CONNECT_TIMEOUT};
 
-        let (state, cb, _) = swap_fixture(BASE_DOC, 0);
+        let (state, cb, _) = swap_fixture(BASE_DOC);
         let server = ChannelServer::bind("127.0.0.1:0", state.clone()).expect("bind");
         let transport = TcpTransport::new(server.local_addr().to_string(), DEFAULT_CONNECT_TIMEOUT);
 
@@ -1950,7 +1885,7 @@ mod tests {
     fn a_request_after_subscribe_ends_the_stream() {
         use std::io::{BufRead, Read};
 
-        let (state, cb, _) = swap_fixture(BASE_DOC, 0);
+        let (state, cb, _) = swap_fixture(BASE_DOC);
         let server = ChannelServer::bind("127.0.0.1:0", state.clone()).expect("bind");
         let stream = TcpStream::connect(server.local_addr()).expect("connect");
         stream
@@ -2002,7 +1937,7 @@ mod tests {
             return;
         };
 
-        let (state, cb, _) = swap_fixture(BASE_DOC, 0);
+        let (state, cb, _) = swap_fixture(BASE_DOC);
         let token = Token::new("s3cret").expect("a token");
         let server = ChannelServer::bind_admitting(
             "0.0.0.0:0",
@@ -2041,14 +1976,14 @@ mod tests {
 
     #[test]
     fn ping_is_answered_with_pong() {
-        let (state, cb, _) = swap_fixture(BASE_DOC, 0);
+        let (state, cb, _) = swap_fixture(BASE_DOC);
         assert_eq!(dispatch(&state, &Request::Ping.to_ndjson()), Response::Pong);
         cb.stop();
     }
 
     #[test]
     fn get_document_returns_the_coordinators_hash() {
-        let (state, cb, base_hash) = swap_fixture(BASE_DOC, 0);
+        let (state, cb, base_hash) = swap_fixture(BASE_DOC);
         match dispatch(&state, &Request::GetDocument.to_ndjson()) {
             Response::Document(snapshot) => {
                 assert_eq!(snapshot.content_hash, base_hash);
@@ -2105,7 +2040,7 @@ mod tests {
     #[test]
     fn a_probed_node_is_metered_through_the_real_channel() {
         use reuben_api::engine::{Channel, InProcess};
-        let (state, cb, _) = swap_fixture(BASE_DOC, 0);
+        let (state, cb, _) = swap_fixture(BASE_DOC);
         let channel = Channel::new(InProcess::new(state));
         assert!(channel.get_meters().expect("meters").probes.is_empty());
         let resolved = channel
@@ -2256,28 +2191,17 @@ mod tests {
     }
 
     #[test]
-    fn input_binding_open_onto_output_only_stream_dark_degrades_with_a_warning() {
-        // The initial rig is output-only (`opened_input_channels: 0`). An open of an
-        // instrument that binds an input channel installs and stays silent-but-alive — a loud
-        // swap-report WARNING, never an error or a crash.
-        let (state, cb, _, library) = open_fixture(BASE_DOC, "dark_degrade");
+    fn input_binding_open_on_a_headless_host_installs_without_a_warning() {
+        // No device: the headless host's input width follows the engine, so an open of an
+        // instrument binding an input channel is no dark-degrade. Its pipes read silence.
+        let (state, cb, _, library) = open_fixture(BASE_DOC, "headless_input");
         match dispatch(
             &state,
             &library.open("mic.json", MIC_PASSTHRU, None).to_ndjson(),
         ) {
             Response::SwapReport(report) => {
-                assert!(
-                    report.report.ok,
-                    "dark-degrade is not an error — the engine stays alive: {report:?}"
-                );
-                assert!(
-                    report
-                        .report
-                        .warnings
-                        .iter()
-                        .any(|w| w.message.contains("dark-degrade")),
-                    "the swap report carries the loud dark-degrade warning: {report:?}"
-                );
+                assert!(report.report.ok, "{report:?}");
+                assert!(report.report.warnings.is_empty(), "{report:?}");
             }
             other => panic!("expected SwapReport, got {other:?}"),
         }
@@ -2419,7 +2343,7 @@ mod tests {
         // `queue_osc` — the exact call a decoded UDP datagram reaches — so this proves the door
         // delivered `{address, [Arg]}` to the engine, not merely that a sink was poked. Distinct
         // values per atom kind so a mis-mapped variant can't pass.
-        let (state, cb, _) = swap_fixture(BASE_DOC, 0);
+        let (state, cb, _) = swap_fixture(BASE_DOC);
         let request = Request::Send {
             messages: vec![
                 ControlMessage {
@@ -2464,7 +2388,7 @@ mod tests {
     /// good message ahead of it, rides along unapplied), then prove nothing reached the callback:
     /// a later good send is the first and only thing queued.
     fn assert_refused_whole(doc: &str, refused: ControlMessage, says: &str) {
-        let (state, cb, _) = swap_fixture(doc, 0);
+        let (state, cb, _) = swap_fixture(doc);
         let address = refused.address.clone();
         let good = ControlMessage {
             address: "/osc/waveform".to_string(),
@@ -2528,7 +2452,7 @@ mod tests {
         // so concurrent handler threads cannot interleave into each other's gestures and the
         // callback cannot split one across two blocks. Asserting on the drained batch SIZES is what
         // distinguishes that from three single-message pushes that happen to arrive in order.
-        let (state, cb, _) = swap_fixture(BASE_DOC, 0);
+        let (state, cb, _) = swap_fixture(BASE_DOC);
         let request = Request::Send {
             messages: (0..3)
                 .map(|i| ControlMessage {
@@ -2552,7 +2476,7 @@ mod tests {
         // A client bug that drops its messages must not read as a working send. The tool surface
         // rejects this too, but the channel is its own contract — netcat and any future door reach
         // it without going through that tool.
-        let (state, cb, _) = swap_fixture(BASE_DOC, 0);
+        let (state, cb, _) = swap_fixture(BASE_DOC);
         let request = Request::Send {
             messages: Vec::new(),
         };
@@ -2571,7 +2495,7 @@ mod tests {
         // The batch lands whole in one render callback, so its size is an RT concern, not just a
         // request-size one. The limit is enforced here — the door advertising it is a courtesy, not
         // the guarantee — and nothing is queued when it trips.
-        let (state, cb, _) = swap_fixture(BASE_DOC, 0);
+        let (state, cb, _) = swap_fixture(BASE_DOC);
         let request = Request::Send {
             messages: (0..MAX_SEND_BATCH + 1)
                 .map(|_| ControlMessage {
@@ -2606,53 +2530,12 @@ mod tests {
 
     #[test]
     fn an_unreadable_line_is_a_channel_error() {
-        let (state, cb, _) = swap_fixture(BASE_DOC, 0);
+        let (state, cb, _) = swap_fixture(BASE_DOC);
         match dispatch(&state, "{not json}\n") {
             Response::Error { message } => assert!(message.contains("unreadable request")),
             other => panic!("a malformed request must return Error, got {other:?}"),
         }
         cb.stop();
-    }
-
-    #[test]
-    fn an_input_stream_fits_only_an_engine_binding_exactly_its_width() {
-        assert!(input_stream_fits(0, 0), "no input, no stream");
-        assert!(input_stream_fits(2, 2));
-        assert!(!input_stream_fits(1, 0), "input bound, no stream");
-        assert!(!input_stream_fits(0, 1), "a stream nothing reads");
-        assert!(
-            !input_stream_fits(1, 2),
-            "the callback feeds only an exact width"
-        );
-    }
-
-    #[test]
-    fn dark_degrade_warning_fires_only_on_unmatched_input_geometry() {
-        // The pure rule: a warning on any width mismatch, none when the widths match.
-        assert!(
-            dark_degrade_warning(0, 0).is_empty(),
-            "no input, no warning"
-        );
-        assert!(
-            dark_degrade_warning(2, 2).is_empty(),
-            "matched geometry is silent"
-        );
-        assert!(
-            !dark_degrade_warning(1, 0).is_empty(),
-            "input onto output-only stream warns"
-        );
-        assert!(
-            !dark_degrade_warning(3, 2).is_empty(),
-            "a wider input than the stream warns"
-        );
-        assert!(
-            !dark_degrade_warning(1, 2).is_empty(),
-            "the callback feeds only an exact width, so a wider stream feeds nothing"
-        );
-        assert!(
-            !dark_degrade_warning(0, 1).is_empty(),
-            "a stream nothing reads is reported"
-        );
     }
 
     #[test]

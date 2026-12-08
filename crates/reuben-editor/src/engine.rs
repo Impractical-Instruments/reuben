@@ -6,7 +6,7 @@
 //! Starting never panics. Whatever [`reuben_native::engine::start`] reports becomes a [`Line`] the
 //! window shows, printed to the terminal as well.
 //!
-//! The audio streams are fixed when the engine starts, so a change of device profile is a
+//! The audio devices are chosen when the engine starts, so a change of device profile is a
 //! [`restart`](Engine::restart_with): the engine stops, frees its ports, and starts again on the
 //! instrument it was playing. Voice state and uncommitted live values do not survive it.
 
@@ -18,7 +18,6 @@ use reuben_agent_tools::names;
 use reuben_api::authoring::{Report, ValidateInstrument};
 use reuben_api::engine::{call_tool, Channel, Installed, SwapOutcome, Token};
 use reuben_native::engine::{self, EngineConfig, Instrument, RunningEngine, StartError};
-use reuben_native::engine_channel::input_stream_fits;
 use reuben_native::profile::DeviceProfile;
 
 use crate::link::{Change, Link};
@@ -73,7 +72,7 @@ pub struct Playing {
 pub struct Engine {
     running: Option<RunningEngine>,
     /// Set only by [`attach`](Self::attach), and then `running` and `config` stay `None` for good:
-    /// what restarts or refits an embedded engine finds nothing to act on.
+    /// what restarts an embedded engine finds nothing to act on.
     attached: Option<Link>,
     /// What the attached engine was last seen to play, until the editor follows it.
     unfollowed: Option<Playing>,
@@ -85,10 +84,6 @@ pub struct Engine {
     audio_error: Option<String>,
     /// Why OSC-in is off, when it was asked for and did not bind.
     osc_in_off: Option<String>,
-    /// The installed document (source, content hash) a restart to fit its input was last tried
-    /// for, on this run of the engine. A restart that could not happen is not tried again every
-    /// frame.
-    refit_tried: Option<(Option<String>, String)>,
     /// The file the engine was last seen to have installed, and the hash of what it installed from
     /// it: kept through a Swap that holds it, and `None` while that is not known or the document
     /// has no file.
@@ -113,7 +108,6 @@ impl Engine {
             report: Vec::new(),
             audio_error: None,
             osc_in_off: None,
-            refit_tried: None,
             plays: None,
             offered: Vec::new(),
             restarted: false,
@@ -359,23 +353,12 @@ impl Engine {
         profile: DeviceProfile,
         start: impl FnMut(EngineConfig) -> Result<RunningEngine, StartError>,
     ) {
-        self.restart(profile, start, "audio output not changed");
-    }
-
-    /// [`restart_with`](Self::restart_with), saying `refused` first when the file does not load.
-    /// Returns whether the engine was stopped to start again.
-    fn restart(
-        &mut self,
-        profile: DeviceProfile,
-        start: impl FnMut(EngineConfig) -> Result<RunningEngine, StartError>,
-        refused: &str,
-    ) -> bool {
         let Some(mut config) = self.config.clone() else {
-            return false;
+            return;
         };
         let mut unsourced = None;
-        // Open but playing nothing, as a document that does not load is: there is no input width
-        // to keep, so the restart starts on nothing and opens it again.
+        // Open but playing nothing, as a document that does not load is: there is nothing to start
+        // on, so the restart starts on nothing and opens it again.
         let mut reopen = None;
         // What the server plays, by the name it plays it under: the file the new start reads.
         let mut playing = None;
@@ -406,17 +389,20 @@ impl Engine {
             if let Err(why) = loads(&running.channel(), source) {
                 self.push(Line::new(
                     Level::Error,
-                    format!("{refused}: {source} does not load to start again from: {why}"),
+                    format!(
+                        "audio output not changed: {source} does not load to start again from: \
+                         {why}"
+                    ),
                 ));
-                return false;
+                return;
             }
         }
         config.profile = profile;
         let offered = std::mem::take(&mut self.offered);
         self.shutdown();
-        // Started on the open instrument rather than on nothing and then opened: the input stream's
-        // width is fixed by what the engine starts on. A device that no longer opens falls back to
-        // none, as at launch, so the server is not lost with it.
+        // Started on the open instrument rather than on nothing and then opened, so it plays from
+        // its first block. A device that no longer opens falls back to none, as at launch, so the
+        // server is not lost with it.
         *self = Self::start_or_headless(config, start, engine::start_headless);
         for dir in &offered {
             self.offer_dir(dir);
@@ -434,7 +420,6 @@ impl Engine {
                 ),
             ));
         }
-        true
     }
 
     /// Have the restarted server open `name` again, which played nothing before the restart.
@@ -529,20 +514,6 @@ impl Engine {
         config.instrument = instrument;
     }
 
-    /// Whether the running engine's input stream fits the instrument it has installed now; `None`
-    /// when no engine runs or it cannot say without waiting.
-    #[cfg(test)]
-    pub(crate) fn input_fits(&self) -> Option<bool> {
-        let running = self.running.as_ref()?;
-        match running.installed() {
-            Installed::Known { input_channels, .. } => Some(input_stream_fits(
-                input_channels,
-                running.opened_input_channels(),
-            )),
-            Installed::Busy | Installed::Poisoned => None,
-        }
-    }
-
     /// Take `source`, installed as `content_hash`, as what the engine plays, as when a Swap of it
     /// answers that it landed. What the engine is next seen to play replaces it: an attached
     /// engine's link reports on its next probe whether or not that differs from its last report,
@@ -566,67 +537,6 @@ impl Engine {
     /// Whether a Swap holds the running engine, so what it has installed is not known yet.
     pub fn busy(&self) -> bool {
         self.installed() == Some(Installed::Busy)
-    }
-
-    /// Restart through `start` on the instrument installed now, with the same profile, when the
-    /// input stream the engine opened does not fit it: the stream's width is fixed at start, so a
-    /// Swap to an instrument binding other input leaves its input pipes silent, or a stream
-    /// running that nothing reads. Returns whether the engine was stopped to restart, whether or
-    /// not the start succeeded.
-    ///
-    /// A restart refused because the file does not load is not tried again for the same installed
-    /// document until [`retry_fit`](Self::retry_fit). Never waits unless it restarts.
-    pub fn fit_input(
-        &mut self,
-        start: impl FnMut(EngineConfig) -> Result<RunningEngine, StartError>,
-    ) -> bool {
-        let Some(running) = &self.running else {
-            return false;
-        };
-        let opened = running.opened_input_channels();
-        let Installed::Known {
-            input_channels,
-            content_hash,
-            source,
-        } = running.installed()
-        else {
-            return false;
-        };
-        if input_stream_fits(input_channels, opened) {
-            return false;
-        }
-        let tried = (source, content_hash);
-        if self.refit_tried.as_ref() == Some(&tried) {
-            return false;
-        }
-        let Some(profile) = self.profile().cloned() else {
-            return false;
-        };
-        let name = tried
-            .0
-            .clone()
-            .unwrap_or_else(|| "the instrument installed".to_string());
-        self.refit_tried = Some(tried);
-        if !self.restart(profile, start, "input not reopened") {
-            return false;
-        }
-        // A start that failed has already said why.
-        if self.running.is_some() {
-            self.push(Line::new(
-                Level::Info,
-                format!(
-                    "restarted the engine on {name}: it binds {input_channels} input channel(s), \
-                     and the input stream opened for the instrument before it has {opened}"
-                ),
-            ));
-        }
-        true
-    }
-
-    /// Let [`fit_input`](Self::fit_input) try again a restart it was refused, as when the files
-    /// it could not load have changed.
-    pub fn retry_fit(&mut self) {
-        self.refit_tried = None;
     }
 
     /// What the last start was asked to play, or was since Swapped to; `None` when no start was
@@ -660,7 +570,6 @@ impl Engine {
             report,
             audio_error: None,
             osc_in_off: None,
-            refit_tried: None,
             plays: None,
             offered: Vec::new(),
             restarted: false,
@@ -1327,7 +1236,6 @@ mod tests {
             engine.restart_with(DeviceProfile::default(), |_| {
                 panic!("an attached engine is not restarted")
             });
-            assert!(!engine.fit_input(|_| panic!("an attached engine is not refit")));
 
             engine.shutdown();
             assert!(engine.channel().is_none());

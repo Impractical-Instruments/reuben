@@ -8,8 +8,8 @@
 //! Once a profile parses, it is never a load error again: a map entry naming a channel that
 //! turns out not to exist on the real device is a **reality mismatch**, handled by warn +
 //! degrade at the point the mismatch is discovered (`audio.rs`'s output path; `crate::input`'s
-//! input path). `input.*` is applied by the input stream, which opens only when the played
-//! instrument binds input channels.
+//! input path). `input.*` is applied by the input stream, which is open only while the played
+//! instrument binds input channels, and reopens at a swap that changes how many it binds.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -42,8 +42,9 @@ pub struct SideProfile {
 pub struct DeviceProfile {
     #[serde(default)]
     pub output: SideProfile,
-    /// Applied by the input stream (`crate::input`), which opens only when the
-    /// played instrument binds input channels — see the module doc.
+    /// Applied by the input stream (`crate::input`), which is open only while the played
+    /// instrument binds input channels, and reopens at a swap that changes how many — see the
+    /// module doc.
     #[serde(default)]
     pub input: SideProfile,
     /// Preferred output sample rate in Hz, requested against the device's supported configs

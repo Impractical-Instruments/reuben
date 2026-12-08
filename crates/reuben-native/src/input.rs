@@ -3,6 +3,11 @@
 //! (`InputMap` mapping device frames onto logical channels); [`InputStage`], owned by the
 //! output callback, drains it and resamples to the engine rate at a servoed ratio.
 //!
+//! A cpal `Stream` is `!Send`, so every input stream is built, kept and dropped on one input
+//! owner thread (`spawn_input_owner`). A swap that changes the input width asks it for a stream
+//! of the new width and gets back only the `Send` parts: the stage and the meter bank. The old
+//! stream drops there once the output callback has let go of its stage.
+//!
 //! Two invariants callers depend on: the producer commits **whole frames at a time**, so the
 //! consumer never observes a torn frame; and both callbacks are RT-safe after startup — the ring
 //! is preallocated, `LinearResampler`'s state is two frames, and every policy decision is
@@ -24,9 +29,14 @@
 //! capacity is much larger (`RING_HEADROOM_SECS`) and is headroom, not latency.
 
 use std::collections::BTreeMap;
+use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
-use cpal::traits::{DeviceTrait, HostTrait};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream};
 
 use crate::audio::{find_named_device, for_each_duplicate_target, validate_map_pairs, AudioError};
@@ -71,9 +81,10 @@ const MAX_GEOMETRY_INPUT_RATE: f64 = 1_536_000.0;
 ///
 /// Only called when the played instrument binds input channels (`logical_channels > 0`) — an
 /// instrument without input pipes never touches an input device. Failures to *open* (no
-/// device, no name match, unusable config, no f32-capable config, build error) are fatal
-/// [`AudioError`]s: the instrument explicitly asked for live input, so silently playing
-/// without a device would violate "know and say" (a deliberate carve-out). Channel-count
+/// device, no name match, unusable config, no f32-capable config, build error) are
+/// [`AudioError`]s, fatal at `play` start: the instrument explicitly asked for live input, so
+/// silently playing without a device would violate "know and say" (a deliberate carve-out). At a
+/// swap the same failure is a warning on the swap report instead, never a refused swap. Channel-count
 /// mismatches between the device and the instrument are the non-fatal path: warn once,
 /// zero-fill, keep playing.
 ///
@@ -609,6 +620,11 @@ impl InputStage {
         }
     }
 
+    /// The logical input channels this stage provides.
+    pub(crate) fn channels(&self) -> usize {
+        self.channels
+    }
+
     /// Fill `out` (interleaved logical input at the engine rate, `frames * channels` long)
     /// from the ring. Called once per output callback, on the output thread. RT-safe: no
     /// allocation, no locks; the ring ops are wait-free, and every bulk trim is O(1)
@@ -684,6 +700,334 @@ impl InputStage {
         if let Ok(chunk) = self.consumer.read_chunk(samples) {
             chunk.commit_all();
         }
+    }
+}
+
+/// How long an open waits for the input owner thread's answer, and how long stopping the engine
+/// waits for that thread to exit. Opening a device is the slow request: a few hundred milliseconds
+/// is ordinary on some hosts, so this is generous. An open runs under the Coordinator lock, and
+/// clients waiting behind that lock give up after 5 s: this bound plus the swap's four 500 ms
+/// polls (the output map's install, the input's install and retiree, the engine's reclaim) stays
+/// under it. An owner that does not answer in time is reported as
+/// [`AudioError::InputUnanswered`] and marked wedged.
+const INPUT_OWNER_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// What the input owner thread needs of a stream it holds: a way to stop it before dropping it,
+/// since a drop alone does not stop every host's stream (see
+/// [`Streams::pause`](crate::audio::Streams::pause)).
+pub(crate) trait OwnedInput {
+    fn stop(&self);
+}
+
+impl OwnedInput for Stream {
+    fn stop(&self) {
+        let _ = self.pause();
+    }
+}
+
+/// A stream opened some width, the stage the output callback reads it through, and its meters.
+pub(crate) type Opened<S> = Result<(S, InputStage, Arc<Bank>), AudioError>;
+
+enum Request {
+    Open { seq: u64, width: usize },
+    Settle { seq: u64, keep: bool },
+    Shutdown,
+}
+
+enum Reply {
+    Opened {
+        seq: u64,
+        opened: Result<(InputStage, Arc<Bank>), AudioError>,
+    },
+    Settled {
+        seq: u64,
+    },
+}
+
+/// The asking end of the input owner thread: every input stream is built, kept and dropped on that
+/// one thread, because a cpal `Stream` is `!Send`. Only the stage and the meter bank cross back.
+///
+/// One request at a time. Requests are numbered, so an answer that arrives after its request gave
+/// up is recognised and discarded.
+pub(crate) struct InputOwner {
+    requests: Sender<Request>,
+    replies: Receiver<Reply>,
+    seq: u64,
+    /// Set once an open went unanswered: the thread is stuck in a driver call, so every later open
+    /// fails at once rather than holding the Coordinator lock for the full timeout again, and
+    /// stopping the engine does not wait for the thread.
+    wedged: Arc<AtomicBool>,
+}
+
+impl InputOwner {
+    /// Open and start a stream `width` channels wide, held beside the one open now until
+    /// [`settle`](Self::settle).
+    pub(crate) fn open(&mut self, width: usize) -> Result<(InputStage, Arc<Bank>), AudioError> {
+        if self.wedged.load(Ordering::Relaxed) {
+            return Err(AudioError::InputUnanswered);
+        }
+        self.seq += 1;
+        let seq = self.seq;
+        if self.requests.send(Request::Open { seq, width }).is_err() {
+            return Err(AudioError::InputUnanswered);
+        }
+        match self.answer(seq) {
+            Some(Reply::Opened { opened, .. }) => opened,
+            Some(Reply::Settled { .. }) => Err(AudioError::InputUnanswered),
+            None => {
+                self.wedged.store(true, Ordering::Relaxed);
+                Err(AudioError::InputUnanswered)
+            }
+        }
+    }
+
+    /// Stop and drop the stream open before the last [`open`](Self::open), and keep the one it
+    /// opened when `keep`, else stop and drop that too. Call it only once the output callback has
+    /// let go of the old stream's stage, so it never reads a ring nothing fills.
+    ///
+    /// Does not wait for the drop: the request channel is FIFO, so a later open is handled after
+    /// it. Its answer is read only by tests, which observe what it dropped.
+    pub(crate) fn settle(&mut self, keep: bool) {
+        self.seq += 1;
+        let seq = self.seq;
+        let sent = self.requests.send(Request::Settle { seq, keep }).is_ok();
+        #[cfg(test)]
+        if sent && !self.wedged.load(Ordering::Relaxed) {
+            let _ = self.answer(seq);
+        }
+        #[cfg(not(test))]
+        let _ = sent;
+    }
+
+    fn answer(&mut self, seq: u64) -> Option<Reply> {
+        let deadline = Instant::now() + INPUT_OWNER_TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.replies.recv_timeout(left) {
+                Ok(reply) => {
+                    let answered = match &reply {
+                        Reply::Opened { seq, .. } | Reply::Settled { seq } => *seq,
+                    };
+                    if answered == seq {
+                        return Some(reply);
+                    }
+                }
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+    }
+}
+
+/// The input owner thread itself. [`shutdown`](Self::shutdown) has it stop and drop every stream
+/// it holds and exit; dropping this does that too, and joins it unless it is stuck.
+pub(crate) struct InputOwnerThread {
+    requests: Sender<Request>,
+    handle: Option<JoinHandle<()>>,
+    /// Disconnects when the thread exits, after dropping its streams.
+    exited: Receiver<()>,
+    wedged: Arc<AtomicBool>,
+}
+
+impl InputOwnerThread {
+    pub(crate) fn shutdown(&self) {
+        let _ = self.requests.send(Request::Shutdown);
+    }
+}
+
+impl Drop for InputOwnerThread {
+    fn drop(&mut self) {
+        self.shutdown();
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        // A thread stuck in a driver call (an open, or a stop at shutdown) would hang the engine's
+        // stop, and with it a restart on a device change. Such a thread is detached instead: it
+        // drops its streams and exits if the call ever returns.
+        let exited = !self.wedged.load(Ordering::Relaxed)
+            && matches!(
+                self.exited.recv_timeout(INPUT_OWNER_TIMEOUT),
+                Err(RecvTimeoutError::Disconnected)
+            );
+        if exited {
+            let _ = handle.join();
+        }
+    }
+}
+
+/// Start the input owner thread, which opens each stream through `opener` (width → stream) and
+/// holds it until a [`settle`](InputOwner::settle) or shutdown drops it.
+pub(crate) fn spawn_input_owner<S, F>(mut opener: F) -> io::Result<(InputOwner, InputOwnerThread)>
+where
+    S: OwnedInput + 'static,
+    F: FnMut(usize) -> Opened<S> + Send + 'static,
+{
+    let (request_tx, request_rx) = mpsc::channel::<Request>();
+    let (reply_tx, reply_rx) = mpsc::channel::<Reply>();
+    let (exit_tx, exited) = mpsc::channel::<()>();
+    let wedged = Arc::new(AtomicBool::new(false));
+    let handle = std::thread::Builder::new()
+        .name("reuben-input".to_string())
+        .spawn(move || {
+            let _exit = exit_tx;
+            let mut current: Option<S> = None;
+            let mut incoming: Option<S> = None;
+            let retire = |stream: Option<S>| {
+                if let Some(stream) = stream {
+                    stream.stop();
+                }
+            };
+            while let Ok(request) = request_rx.recv() {
+                let reply = match request {
+                    Request::Open { seq, width } => {
+                        // A stream opened for a request that gave up waiting was never settled.
+                        retire(incoming.take());
+                        let opened = opener(width).map(|(stream, stage, bank)| {
+                            incoming = Some(stream);
+                            (stage, bank)
+                        });
+                        Reply::Opened { seq, opened }
+                    }
+                    Request::Settle { seq, keep } => {
+                        retire(current.take());
+                        if keep {
+                            current = incoming.take();
+                        } else {
+                            retire(incoming.take());
+                        }
+                        Reply::Settled { seq }
+                    }
+                    Request::Shutdown => break,
+                };
+                let _ = reply_tx.send(reply);
+            }
+            retire(incoming.take());
+            retire(current.take());
+        })?;
+    Ok((
+        InputOwner {
+            requests: request_tx.clone(),
+            replies: reply_rx,
+            seq: 0,
+            wedged: Arc::clone(&wedged),
+        },
+        InputOwnerThread {
+            requests: request_tx,
+            handle: Some(handle),
+            exited,
+            wedged,
+        },
+    ))
+}
+
+/// [`open_input`] at `width`, started: the opener the input owner thread runs for a device.
+pub(crate) fn device_opener(
+    profile: DeviceProfile,
+    engine_rate: f32,
+    block_size: usize,
+    diagnostics: Arc<Diagnostics>,
+) -> impl FnMut(usize) -> Opened<Stream> + Send + 'static {
+    move |width| {
+        // `cpal::Host` is not `Send` on every platform, so the owner thread makes its own.
+        let host = cpal::default_host();
+        let (stream, stage, bank) = open_input(
+            &host,
+            &profile,
+            width,
+            engine_rate,
+            block_size,
+            Arc::clone(&diagnostics),
+        )?;
+        stream.play().map_err(AudioError::PlayInput)?;
+        Ok((stream, stage, bank))
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::sync::Mutex;
+    use std::thread::ThreadId;
+
+    use super::*;
+
+    /// What the fake streams did, in order, and on which thread.
+    #[derive(Clone, Default)]
+    pub(crate) struct Log(Arc<Mutex<Vec<(String, ThreadId)>>>);
+
+    impl Log {
+        fn push(&self, event: String) {
+            let mut events = self.0.lock().unwrap();
+            events.push((event, std::thread::current().id()));
+        }
+
+        /// The events, without their threads.
+        pub(crate) fn events(&self) -> Vec<String> {
+            self.0
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(e, _)| e.clone())
+                .collect()
+        }
+
+        /// Every thread an event happened on, each once.
+        pub(crate) fn threads(&self) -> Vec<ThreadId> {
+            let mut threads: Vec<ThreadId> = Vec::new();
+            for (_, thread) in self.0.lock().unwrap().iter() {
+                if !threads.contains(thread) {
+                    threads.push(*thread);
+                }
+            }
+            threads
+        }
+    }
+
+    /// A stand-in for a cpal input stream, `width` wide, logging its stop and drop.
+    pub(crate) struct FakeStream {
+        width: usize,
+        log: Log,
+    }
+
+    impl FakeStream {
+        pub(crate) fn new(width: usize, log: Log) -> Self {
+            Self { width, log }
+        }
+    }
+
+    impl OwnedInput for FakeStream {
+        fn stop(&self) {
+            self.log.push(format!("stop {}", self.width));
+        }
+    }
+
+    impl Drop for FakeStream {
+        fn drop(&mut self) {
+            self.log.push(format!("drop {}", self.width));
+        }
+    }
+
+    /// A stage `channels` wide over a ring nothing produces into.
+    pub(crate) fn stage(channels: usize) -> InputStage {
+        let (_producer, consumer) = rtrb::RingBuffer::new(64 * channels);
+        InputStage::new(consumer, channels, 1.0, 8, 48, 64, Diagnostics::new())
+    }
+
+    /// An owner thread over fake streams, refusing to open `fail_at` channels wide.
+    pub(crate) fn fake_owner(fail_at: Option<usize>) -> (InputOwner, InputOwnerThread, Log) {
+        let log = Log::default();
+        let opener_log = log.clone();
+        let (owner, thread) = spawn_input_owner(move |width| {
+            if Some(width) == fail_at {
+                return Err(AudioError::NoInputDevice);
+            }
+            opener_log.push(format!("open {width}"));
+            let stream = FakeStream {
+                width,
+                log: opener_log.clone(),
+            };
+            Ok((stream, stage(width), Bank::new(width, 48_000.0)))
+        })
+        .expect("the owner thread starts");
+        (owner, thread, log)
     }
 }
 
@@ -1239,5 +1583,101 @@ mod tests {
             stage.servo.ratio(stage.nominal_ratio) > 1.0,
             "surplus residual must speed consumption up"
         );
+    }
+
+    // --- The input owner thread (fake streams, no device) --------------------------------
+
+    use super::test_support::fake_owner;
+
+    #[test]
+    fn the_owner_thread_opens_and_drops_every_stream_on_itself() {
+        let (mut owner, thread, log) = fake_owner(None);
+        let (stage, bank) = owner.open(2).expect("opens");
+        assert_eq!(stage.channels(), 2);
+        assert_eq!(bank.channels(), 2);
+        owner.settle(true);
+        assert_eq!(log.events(), ["open 2"]);
+
+        let _ = owner.open(1).expect("opens");
+        assert_eq!(
+            log.events(),
+            ["open 2", "open 1"],
+            "the old stream runs until the new one is settled"
+        );
+        owner.settle(true);
+        assert_eq!(log.events(), ["open 2", "open 1", "stop 2", "drop 2"]);
+
+        drop(thread);
+        assert_eq!(
+            log.events(),
+            ["open 2", "open 1", "stop 2", "drop 2", "stop 1", "drop 1"],
+            "shutting the owner down stops and drops what it holds"
+        );
+        let threads = log.threads();
+        assert_eq!(
+            threads.len(),
+            1,
+            "one thread opened and dropped every stream"
+        );
+        assert_ne!(threads[0], std::thread::current().id());
+    }
+
+    #[test]
+    fn an_open_the_owner_could_not_make_leaves_the_old_stream_until_settled() {
+        let (mut owner, _thread, log) = fake_owner(Some(3));
+        let _ = owner.open(1).expect("opens");
+        owner.settle(true);
+        assert!(matches!(owner.open(3), Err(AudioError::NoInputDevice)));
+        assert_eq!(log.events(), ["open 1"]);
+        owner.settle(false);
+        assert_eq!(log.events(), ["open 1", "stop 1", "drop 1"]);
+    }
+
+    #[test]
+    fn a_settle_that_keeps_nothing_drops_the_stream_just_opened() {
+        let (mut owner, _thread, log) = fake_owner(None);
+        let _ = owner.open(2).expect("opens");
+        owner.settle(false);
+        assert_eq!(log.events(), ["open 2", "stop 2", "drop 2"]);
+    }
+
+    #[test]
+    fn an_owner_that_has_shut_down_answers_every_open_with_an_error() {
+        let (mut owner, thread, _log) = fake_owner(None);
+        thread.shutdown();
+        drop(thread);
+        assert!(matches!(owner.open(1), Err(AudioError::InputUnanswered)));
+        owner.settle(true);
+    }
+
+    #[test]
+    fn an_owner_stuck_in_an_open_is_wedged_and_not_waited_for_again() {
+        use super::test_support::{FakeStream, Log};
+        let (release, stuck) = mpsc::channel::<()>();
+        let stuck = std::sync::Mutex::new(stuck);
+        let (mut owner, thread) = spawn_input_owner(move |width| {
+            if width == 9 {
+                // Blocks until the test lets go, as a driver call that never returns would.
+                let _ = stuck.lock().unwrap().recv();
+            }
+            Ok((
+                FakeStream::new(width, Log::default()),
+                super::test_support::stage(width),
+                Bank::new(width, 48_000.0),
+            ))
+        })
+        .expect("the owner thread starts");
+
+        assert!(matches!(owner.open(9), Err(AudioError::InputUnanswered)));
+        let start = Instant::now();
+        assert!(matches!(owner.open(1), Err(AudioError::InputUnanswered)));
+        owner.settle(false);
+        drop(thread);
+        assert!(
+            start.elapsed() < Duration::from_millis(500),
+            "a wedged owner is neither asked nor joined (took {:?})",
+            start.elapsed()
+        );
+        drop(release);
     }
 }
