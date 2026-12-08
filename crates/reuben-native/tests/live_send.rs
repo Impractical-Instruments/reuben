@@ -41,11 +41,8 @@ fn serve() -> Server {
     let (coordinator, side, _) = install_initial(RIG, NoResources, AudioConfig::new(48_000.0, 128))
         .expect("the rig installs");
     let (control_tx, control_rx) = ring_pair(Diagnostics::new());
-    let host = NativeHost::new(Diagnostics::new(), control_tx).with_render_config(Arc::new(
-        HeadlessRenderConfig {
-            opened_input_channels: 0,
-        },
-    ));
+    let host = NativeHost::new(Diagnostics::new(), control_tx)
+        .with_render_config(Arc::new(HeadlessRenderConfig));
     let state = ChannelState::new(coordinator, Arc::new(host), served(no_store()));
     let server = ChannelServer::bind("127.0.0.1:0", state).expect("bind the engine channel");
     Server {

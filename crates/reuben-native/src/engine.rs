@@ -241,7 +241,6 @@ pub struct RunningEngine {
     sample_rate: f32,
     block_size: usize,
     warnings: Vec<LoadWarning>,
-    opened_input_channels: usize,
 }
 
 /// What keeps the render side running: the device streams, or the headless stand-in.
@@ -306,15 +305,7 @@ impl RunningEngine {
         self.channel_error.as_ref()
     }
 
-    /// Logical input channels the input stream provides: as many as the instrument the engine
-    /// started on binds, fixed until the engine stops. `0` when no input stream opened.
-    pub fn opened_input_channels(&self) -> usize {
-        self.opened_input_channels
-    }
-
-    /// What the engine has installed now, read without waiting. Its input fits the input stream
-    /// when [`input_stream_fits`](crate::engine_channel::input_stream_fits) says so for its
-    /// `input_channels` and [`opened_input_channels`](Self::opened_input_channels).
+    /// What the engine has installed now, read without waiting.
     pub fn installed(&self) -> Installed {
         match &self.state {
             Some(state) => state.try_installed(),
@@ -659,16 +650,15 @@ pub(crate) fn start_with(
     let store = Arc::new(DocumentHistory::new(staged.clone()));
     let build =
         |cfg: AudioConfig| reuben_api::engine::install_initial(&instrument_json, staged, cfg);
-    let (
-        output,
-        diagnostics,
-        meters,
-        coordinator,
-        render_config,
-        warnings,
-        audio_config,
-        opened_input,
-    ): (_, _, _, _, Arc<dyn RenderConfigPublisher>, _, _, _) = match render {
+    let (output, diagnostics, meters, coordinator, render_config, warnings, audio_config): (
+        _,
+        _,
+        _,
+        _,
+        Arc<dyn RenderConfigPublisher>,
+        _,
+        _,
+    ) = match render {
         Render::Device => {
             let mut negotiated = None;
             let live = audio::start(
@@ -695,7 +685,6 @@ pub(crate) fn start_with(
                 live.render_config,
                 live.warnings,
                 audio_config,
-                live.opened_input_channels,
             )
         }
         Render::Headless {
@@ -707,9 +696,6 @@ pub(crate) fn start_with(
             if let Some(slot) = outbound {
                 *slot = osc_out_tx.clone();
             }
-            // Sized as a device start sizes its input stream, so a swap is judged against the
-            // same geometry. No input is fed: the bound pipes read silence.
-            let opened_input = coordinator.installed_input_channels();
             let driver = HeadlessDriver::spawn(
                 side,
                 cfg,
@@ -725,12 +711,9 @@ pub(crate) fn start_with(
                 Arc::clone(&diagnostics),
                 Meters::none(),
                 coordinator,
-                Arc::new(HeadlessRenderConfig {
-                    opened_input_channels: opened_input,
-                }),
+                Arc::new(HeadlessRenderConfig),
                 warnings,
                 cfg,
-                opened_input,
             )
         }
     };
@@ -792,7 +775,6 @@ pub(crate) fn start_with(
         sample_rate: audio_config.sample_rate,
         block_size: audio_config.block_size,
         warnings,
-        opened_input_channels: opened_input,
     })
 }
 

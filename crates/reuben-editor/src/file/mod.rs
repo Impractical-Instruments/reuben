@@ -15,14 +15,13 @@ use reuben_agent_tools::names;
 use reuben_api::authoring::{NewInstrument, NewMixer};
 use reuben_api::engine::wire::Library;
 use reuben_api::engine::{Channel, SwapOutcome};
-use reuben_native::engine::{EngineConfig, RunningEngine, StartError};
 
 use self::library::Entry;
 use self::recent::Recent;
 use crate::config::ConfigDir;
 use crate::edit::{self, Verb};
 use crate::engine::Engine;
-use crate::session::{Session, Status};
+use crate::session::Session;
 use crate::strip::Strip;
 use crate::theme;
 
@@ -126,25 +125,11 @@ pub fn name_of(path: &Path) -> String {
     crate::names::lexical(path).display().to_string()
 }
 
-/// Bring `engine` up to what it has installed: once the session's tree is what it plays, an engine
-/// whose input stream does not fit it is restarted on it through `start`. A restart that fails leaves the session saying nothing plays. After any
-/// restart the session's undo history is cleared, since the new server holds none of its states.
-/// `reloaded` is whether the session read its tree again since the last call, which lets a
-/// restart refused for files that did not load be tried again. Called every frame.
-pub fn follow(
-    session: &mut Session,
-    engine: &mut Engine,
-    reloaded: bool,
-    start: impl FnMut(EngineConfig) -> Result<RunningEngine, StartError>,
-) {
+/// Bring `engine` up to what it has installed, and clear the session's undo history after a restart
+/// (a change of device profile), since the new server holds none of its states. A Swap that changes
+/// the input width is no restart: the engine reopens its input stream itself. Called every frame.
+pub fn follow(session: &mut Session, engine: &mut Engine) {
     engine.follow_installed();
-    if reloaded {
-        engine.retry_fit();
-    }
-    if session.status() == &Status::Current && engine.fit_input(start) && engine.channel().is_none()
-    {
-        session.refresh(&|| None);
-    }
     if engine.take_restarted() {
         session.forget_undo(RESTARTED);
     }
@@ -545,10 +530,9 @@ impl Files {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use reuben_api::authoring::{set_instrument_name, SetInstrumentName};
-    use reuben_api::engine::{open_instrument, OpenInstrument};
-    use reuben_api::FsResolver;
-    use reuben_native::engine::Instrument;
+    use reuben_api::authoring::{AddInstrumentInterfaceInput, SetInstrumentName};
+    use reuben_api::engine::{open_instrument, Installed, OpenInstrument};
+    use reuben_native::engine::{EngineConfig, Instrument, RunningEngine, StartError};
     use reuben_native::profile::DeviceProfile;
     use reuben_native::test_support::{start_headless, within};
 
@@ -556,7 +540,7 @@ mod tests {
     use crate::config::test_support::TempConfig;
     use crate::engine::test_support::{silent, HANG_SECS};
     use crate::session::test_support::Scratch;
-    use crate::session::Direction;
+    use crate::session::{Direction, Status};
 
     /// The headless engine on ephemeral loopback ports, so parallel tests never collide.
     fn headless(mut config: EngineConfig) -> Result<RunningEngine, StartError> {
@@ -676,229 +660,9 @@ mod tests {
             swapped_in(&mut session, &engine);
             assert_eq!(plays(&engine), Some(name(&second)));
 
-            follow(&mut session, &mut engine, false, |_| {
-                panic!("a running engine is not started again")
-            });
+            follow(&mut session, &mut engine);
             assert_eq!(engine.instrument(), Some(&Instrument::Path(second.clone())));
             engine.shutdown();
-        });
-    }
-
-    /// Whether the installed instrument fits the input stream, once nothing holds the Coordinator.
-    /// The engine's own threads (the MIDI route watch reads what plays after every Swap) hold it
-    /// briefly, and what is installed reads as busy meanwhile; the editor looks again on its next
-    /// frame. Waiting here also lets a `follow` that comes next find the Coordinator free.
-    fn fits(engine: &Engine) -> Option<bool> {
-        let deadline = Instant::now() + Duration::from_secs(HANG_SECS);
-        loop {
-            let fits = engine.input_fits();
-            if fits.is_some() || engine.running().is_none() {
-                return fits;
-            }
-            assert!(Instant::now() < deadline, "the Coordinator stays busy");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    /// Assert `engine` was restarted onto `path` with an input stream wide enough for it.
-    fn restarted_with_input(engine: &Engine, path: &Path) {
-        let running = engine.running().expect("the restarted engine runs");
-        assert_eq!(running.opened_input_channels(), 1);
-        assert_eq!(fits(engine), Some(true));
-        assert_eq!(
-            engine.instrument(),
-            Some(&Instrument::Path(path.to_path_buf()))
-        );
-        assert_eq!(plays(engine), Some(name(path)));
-    }
-
-    #[test]
-    fn opening_an_instrument_that_reads_input_restarts_an_engine_with_no_input_stream() {
-        within(HANG_SECS, || {
-            let scratch = Scratch::new("file_input");
-            let lib = scratch.library();
-            let mut engine = launched(&lib);
-            let _first = opened(&lib.join("default.json"), &engine);
-            assert_eq!(
-                engine.running().map(RunningEngine::opened_input_channels),
-                Some(0)
-            );
-
-            let mic = lib.join("mic-space.json");
-            let mut session = opened(&mic, &engine);
-            swapped_in(&mut session, &engine);
-            assert_eq!(fits(&engine), Some(false), "mic-space would read silence");
-
-            follow(&mut session, &mut engine, false, headless);
-            restarted_with_input(&engine, &mic);
-            assert_eq!(session.status(), &Status::Current);
-
-            follow(&mut session, &mut engine, false, |_| {
-                panic!("an engine whose input fits is not restarted again")
-            });
-            engine.shutdown();
-        });
-    }
-
-    #[test]
-    fn an_external_write_that_adds_an_input_pipe_restarts_the_engine_on_it() {
-        within(HANG_SECS, || {
-            let scratch = Scratch::new("file_input_reload");
-            let lib = scratch.library();
-            let mut engine = launched(&lib);
-            let path = lib.join("default.json");
-            let mut session = opened(&path, &engine);
-
-            // Another program rewrites the open file as an instrument reading input channel 0.
-            let text = std::fs::read_to_string(lib.join("mic-space.json")).unwrap();
-            std::fs::write(&path, text).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(HANG_SECS);
-            loop {
-                session.refresh(&|| engine.channel());
-                let reread = (session.tree().top().read.as_ref())
-                    .is_ok_and(|top| top.instrument == "mic-space");
-                // The engine follows the write itself; the session reads what it follows.
-                let installed = engine.input_fits() == Some(false);
-                if reread && installed && session.status() == &Status::Current {
-                    break;
-                }
-                assert!(Instant::now() < deadline, "{:?}", session.status());
-                std::thread::sleep(Duration::from_millis(5));
-            }
-
-            follow(&mut session, &mut engine, false, headless);
-            restarted_with_input(&engine, &path);
-            engine.shutdown();
-        });
-    }
-
-    #[test]
-    fn opening_an_instrument_with_no_input_restarts_an_engine_whose_input_stream_runs() {
-        within(HANG_SECS, || {
-            let scratch = Scratch::new("file_input_reverse");
-            let lib = scratch.library();
-            let mut engine = launched(&lib);
-            let mic = lib.join("mic-space.json");
-            let mut mic_session = opened(&mic, &engine);
-            follow(&mut mic_session, &mut engine, false, headless);
-            assert_eq!(
-                engine.running().map(RunningEngine::opened_input_channels),
-                Some(1)
-            );
-
-            let plain = lib.join("default.json");
-            let mut session = opened(&plain, &engine);
-            swapped_in(&mut session, &engine);
-            follow(&mut session, &mut engine, false, headless);
-            let running = engine.running().expect("the restarted engine runs");
-            assert_eq!(running.opened_input_channels(), 0, "no stream runs unread");
-            assert_eq!(plays(&engine), Some(name(&plain)));
-            engine.shutdown();
-        });
-    }
-
-    /// An engine with `default.json` of a scratch library opened, then mic-space opened over it,
-    /// its input not yet fitted.
-    fn mic_swapped_in(test: &str) -> (Scratch, PathBuf, Session, Engine) {
-        let scratch = Scratch::new(test);
-        let lib = scratch.library();
-        let engine = launched(&lib);
-        let _first = opened(&lib.join("default.json"), &engine);
-        let mic = lib.join("mic-space.json");
-        let mut session = opened(&mic, &engine);
-        swapped_in(&mut session, &engine);
-        assert_eq!(fits(&engine), Some(false));
-        (scratch, mic, session, engine)
-    }
-
-    fn errors(engine: &Engine) -> Vec<String> {
-        (engine.report().iter())
-            .filter(|line| line.level == crate::engine::Level::Error)
-            .map(|line| line.text.clone())
-            .collect()
-    }
-
-    #[test]
-    fn a_refused_input_restart_is_not_retried_every_frame_but_is_once_the_files_change() {
-        within(HANG_SECS, || {
-            let (_scratch, mic, mut session, mut engine) = mic_swapped_in("file_refit_refused");
-            let text = std::fs::read_to_string(&mic).unwrap();
-
-            std::fs::write(&mic, BROKEN).unwrap();
-            follow(&mut session, &mut engine, false, |_| {
-                panic!("a file that does not load is not started on")
-            });
-            assert!(engine.running().is_some(), "mic-space plays on");
-            let refused = errors(&engine);
-            assert_eq!(refused.len(), 1, "{refused:?}");
-            assert!(
-                refused[0].starts_with("input not reopened: "),
-                "{}",
-                refused[0]
-            );
-
-            for _ in 0..3 {
-                follow(&mut session, &mut engine, false, |_| panic!("tried again"));
-            }
-            assert_eq!(errors(&engine), refused, "nothing new each frame");
-
-            std::fs::write(&mic, text).unwrap();
-            follow(&mut session, &mut engine, true, headless);
-            restarted_with_input(&engine, &mic);
-            engine.shutdown();
-        });
-    }
-
-    #[test]
-    fn a_refused_input_restart_is_retried_when_another_document_is_installed() {
-        within(HANG_SECS, || {
-            let (_scratch, mic, mut session, mut engine) = mic_swapped_in("file_refit_new_hash");
-            let text = std::fs::read_to_string(&mic).unwrap();
-            std::fs::write(&mic, BROKEN).unwrap();
-            follow(&mut session, &mut engine, false, |_| panic!("not loadable"));
-            assert_eq!(errors(&engine).len(), 1);
-
-            // The file comes back changed, and something other than the session opens it again.
-            std::fs::write(&mic, text).unwrap();
-            let renamed = set_instrument_name(
-                &SetInstrumentName {
-                    source: name(&mic),
-                    name: "mic-space-2".to_string(),
-                    expect: None,
-                },
-                &FsResolver::for_document(&name(&mic)).stat_only(),
-            )
-            .expect("the verb ran")
-            .output;
-            assert!(renamed.written, "{:?}", renamed.report);
-            let opened = open_instrument(
-                &OpenInstrument {
-                    name: name(&mic),
-                    expect: None,
-                },
-                &engine.channel().expect("running"),
-            )
-            .expect("the open reached the engine");
-            assert!(opened.output.report.report.ok, "{}", opened.summary);
-
-            follow(&mut session, &mut engine, false, headless);
-            restarted_with_input(&engine, &mic);
-            engine.shutdown();
-        });
-    }
-
-    #[test]
-    fn a_failed_input_restart_leaves_the_session_saying_nothing_plays() {
-        within(HANG_SECS, || {
-            let (_scratch, _mic, mut session, mut engine) = mic_swapped_in("file_refit_failed");
-            // A engine address off loopback is refused before anything starts.
-            follow(&mut session, &mut engine, false, |mut config| {
-                config.osc_in = Some("127.0.0.1:0".to_string());
-                config.engine_addr = Some("192.0.2.1:9".to_string());
-                start_headless(config)
-            });
-            assert!(engine.channel().is_none());
-            assert_eq!(session.status(), &Status::NoEngine);
         });
     }
 
@@ -920,9 +684,83 @@ mod tests {
             .expect("the open reached the engine");
             assert!(answer.output.report.report.ok, "{}", answer.summary);
 
-            follow(&mut session, &mut engine, false, headless);
+            follow(&mut session, &mut engine);
             assert_eq!(engine.instrument(), Some(&Instrument::Path(other.clone())));
             assert_eq!(plays(&engine), Some(name(&other)));
+            engine.shutdown();
+        });
+    }
+
+    fn errors(engine: &Engine) -> Vec<String> {
+        (engine.report().iter())
+            .filter(|line| line.level == crate::engine::Level::Error)
+            .map(|line| line.text.clone())
+            .collect()
+    }
+
+    /// The input channels the engine has installed, once nothing holds the Coordinator: the
+    /// engine's own threads hold it briefly after every Swap.
+    fn installed_inputs(engine: &Engine) -> usize {
+        let running = engine.running().expect("the engine runs");
+        let deadline = Instant::now() + Duration::from_secs(HANG_SECS);
+        loop {
+            if let Installed::Known { input_channels, .. } = running.installed() {
+                return input_channels;
+            }
+            assert!(Instant::now() < deadline, "the Coordinator stays busy");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn an_edit_that_changes_the_input_width_keeps_undo_and_does_not_restart() {
+        within(HANG_SECS, || {
+            let scratch = Scratch::new("file_input_width");
+            let lib = scratch.library();
+            let mut engine = launched(&lib);
+            let addr = engine.running().and_then(RunningEngine::engine_addr);
+            let mut session = opened(&lib.join("default.json"), &engine);
+            assert_eq!(installed_inputs(&engine), 0);
+
+            let source = session.top().to_string();
+            let edit = crate::edit::write(&mut session, &|| engine.channel(), &source, |expect| {
+                Verb::of(
+                    names::ADD_INSTRUMENT_INTERFACE_INPUT,
+                    &AddInstrumentInterfaceInput {
+                        source: source.clone(),
+                        name: "mic".to_string(),
+                        type_name: "f32_buffer".to_string(),
+                        channel: Some(0),
+                        expect,
+                        ..Default::default()
+                    },
+                )
+            })
+            .expect("the verb ran");
+            assert!(edit.written, "{:?}", edit.report);
+            assert_eq!(installed_inputs(&engine), 1);
+
+            follow(&mut session, &mut engine);
+            assert_eq!(
+                engine.running().and_then(RunningEngine::engine_addr),
+                addr,
+                "the same server runs"
+            );
+            assert_eq!(session.undo().note(), None);
+            assert!(session.undo().next(Direction::Undo).is_some());
+
+            // Undo is itself a Swap back to no input channels, served by the history that survived.
+            let restored =
+                crate::edit::restore(&mut session, &|| engine.channel(), Direction::Undo);
+            assert!(
+                !matches!(restored, crate::edit::Restored::Nothing),
+                "{restored:?}"
+            );
+            assert_eq!(installed_inputs(&engine), 0);
+            follow(&mut session, &mut engine);
+            assert_eq!(engine.running().and_then(RunningEngine::engine_addr), addr);
+            assert_eq!(session.undo().note(), None);
+            assert!(session.undo().next(Direction::Redo).is_some());
             engine.shutdown();
         });
     }
@@ -988,9 +826,7 @@ mod tests {
             rename(&mut session, &engine);
 
             engine.restart_with(DeviceProfile::default(), headless);
-            follow(&mut session, &mut engine, false, |_| {
-                panic!("a restarted engine whose input fits is not restarted again")
-            });
+            follow(&mut session, &mut engine);
             assert!(session.undo().next(Direction::Undo).is_none());
             assert_eq!(session.undo().note(), Some(RESTARTED));
             assert_eq!(
@@ -1020,31 +856,6 @@ mod tests {
             assert!(engine.running().is_some(), "{:?}", engine.report());
             assert_eq!(errors(&engine), Vec::<String>::new());
             assert_eq!(playing(&engine), (Some(name(&broken)), String::new()));
-            engine.shutdown();
-        });
-    }
-
-    #[test]
-    fn an_engine_started_without_its_device_survives_an_input_refit() {
-        within(HANG_SECS, || {
-            let scratch = Scratch::new("file_refit_no_device");
-            let lib = scratch.library();
-            let no_device = |_: EngineConfig| -> Result<RunningEngine, StartError> {
-                Err(StartError::Audio(
-                    reuben_native::audio::AudioError::NoDevice,
-                ))
-            };
-            let mut engine = Engine::start_or_headless(silent(&lib), no_device, headless);
-            assert!(engine.running().is_some());
-            let mic = lib.join("mic-space.json");
-            let mut session = opened(&mic, &engine);
-            swapped_in(&mut session, &engine);
-            assert_eq!(fits(&engine), Some(false));
-
-            follow(&mut session, &mut engine, false, no_device);
-            assert!(engine.channel().is_some(), "{:?}", engine.report());
-            assert_eq!(plays(&engine), Some(name(&mic)));
-            assert!(library_of(&engine).instruments.len() > 1);
             engine.shutdown();
         });
     }
@@ -1279,16 +1090,13 @@ mod tests {
 
             let broken = lib.join("broken.json");
             std::fs::write(&broken, BROKEN).unwrap();
-            let mut session = opened(&broken, &engine);
+            let session = opened(&broken, &engine);
             assert!(
                 matches!(session.status(), Status::Held(_)),
                 "{:?}",
                 session.status()
             );
             assert_eq!(playing(&engine), (Some(name(&broken)), String::new()));
-            follow(&mut session, &mut engine, false, |_| {
-                panic!("nothing restarts on a document that does not load")
-            });
             engine.shutdown();
         });
     }

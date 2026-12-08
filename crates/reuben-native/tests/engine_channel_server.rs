@@ -8,8 +8,8 @@
 //!
 //! Exercises: the verbs that read (ping, get_document, get_diagnostics, get_meters) over the wire
 //! in order; `get_meters` reading the levels a callback metered; `open` installing via the
-//! mailbox with real survivor stats and `expect` arbitration; an input-binding open onto an
-//! output-only stream dark-degrading to silence with a warning; `send` converging at the engine's
+//! mailbox with real survivor stats and `expect` arbitration; a device publisher's dark-degrade
+//! warning riding an input-binding open's swap report; `send` converging at the engine's
 //! `queue_osc`; and a clean shutdown with an idle client connected.
 
 use std::io::{BufRead, BufReader, Write};
@@ -18,6 +18,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use reuben_api::authoring::Diag;
 use reuben_api::engine::{
     credential_line, ChannelState, Conflict, ControlArg, ControlMessage, DiagnosticsReport,
     DocumentSnapshot, MetersReport, Request, Response, TcpTransport, Token, Transport,
@@ -26,8 +27,10 @@ use reuben_api::engine::{
 use reuben_api::render::{Arg, AudioConfig};
 use reuben_native::control::ring_pair;
 use reuben_native::diagnostics::Diagnostics;
-use reuben_native::engine_channel::{ChannelServer, HeadlessRenderConfig, NativeHost};
-use reuben_native::meters::{Bank, Load, Meters};
+use reuben_native::engine_channel::{
+    ChannelServer, HeadlessRenderConfig, NativeHost, RenderConfigPublisher, RenderLiveness,
+};
+use reuben_native::meters::{Bank, LiveBank, Load, Meters};
 use reuben_native::osc::OscIn;
 use reuben_native::test_support::{no_store, served, FakeCallback};
 
@@ -56,31 +59,47 @@ fn envelope_doc(env_addr: &str) -> String {
     )
 }
 
-/// A minimal instrument binding logical input channel 0 — live input an output-only
-/// stream can't provide, the dark-degrade case.
+/// A minimal instrument binding logical input channel 0.
 const MIC_PASSTHRU: &str = r#"{ "format_version": 3, "instrument": "mic-passthru",
     "interface": {
         "inputs": { "mic": { "type": "f32_buffer", "channel": 0 } },
         "outputs": { "out": { "from": "/mic" } } },
     "nodes": [] }"#;
 
+/// A device publisher whose input stream never opens: every engine binding input dark-degrades.
+struct NoInput;
+
+impl RenderConfigPublisher for NoInput {
+    fn publish(&self, _logical: usize, input_channels: usize) -> Vec<Diag> {
+        if input_channels == 0 {
+            return Vec::new();
+        }
+        vec![Diag {
+            node: None,
+            port: None,
+            message: "no input stream; its input pipes dark-degrade to silence".to_string(),
+        }]
+    }
+
+    fn render_liveness(&self) -> Option<RenderLiveness> {
+        None
+    }
+}
+
 /// A Coordinator-backed [`ChannelState`] over `doc`, a live [`FakeCallback`] draining its mailbox
-/// and its control ingress, and the base document's content hash. `opened_input_channels` is the
-/// headless render config's input-stream geometry (`0` = output-only, so an input-binding swap
-/// dark-degrades).
+/// and its control ingress, and the base document's content hash.
 ///
 /// The control sink is wired exactly as `play` wires it — the engine-channel server on the producing end
 /// of a control ring pair and the callback draining it. The harness is the crate's
 /// [`FakeCallback`], shared with the unit tests, so one mirror of the real callback serves both.
-fn wired(doc: &str, opened_input_channels: usize) -> (ChannelState, FakeCallback, String) {
-    wired_watching(doc, opened_input_channels, Diagnostics::new())
+fn wired(doc: &str) -> (ChannelState, FakeCallback, String) {
+    wired_watching(doc, Diagnostics::new())
 }
 
 /// [`wired`] with the counter surface passed in, for the one test that has to still hold a handle
 /// to it after the host has taken its own — `play` holds one the same way.
 fn wired_watching(
     doc: &str,
-    opened_input_channels: usize,
     diagnostics: Arc<Diagnostics>,
 ) -> (ChannelState, FakeCallback, String) {
     let staged = no_store();
@@ -88,11 +107,8 @@ fn wired_watching(
         reuben_api::engine::install_initial(doc, staged.clone(), cfg()).expect("initial install");
     let base_hash = coordinator.installed_hash();
     let (control_tx, control_rx) = ring_pair(Diagnostics::new());
-    let host = NativeHost::new(diagnostics, control_tx).with_render_config(Arc::new(
-        HeadlessRenderConfig {
-            opened_input_channels,
-        },
-    ));
+    let host =
+        NativeHost::new(diagnostics, control_tx).with_render_config(Arc::new(HeadlessRenderConfig));
     let state = ChannelState::new(coordinator, Arc::new(host), served(staged));
     (state, FakeCallback::spawn(side, control_rx), base_hash)
 }
@@ -126,7 +142,7 @@ impl Library {
 /// [`wired`] with `doc` playing from a [`Library`] the host offers and the server's store reads,
 /// so a client can open what it writes there. `case` keeps concurrent tests apart.
 fn wired_library(doc: &str, case: &str) -> (ChannelState, FakeCallback, String, Library) {
-    wired_library_in(doc, case, "")
+    wired_library_in(doc, case, "", Arc::new(HeadlessRenderConfig))
 }
 
 /// [`wired_library`] with the library at `sub` inside the case directory, so a test can lay
@@ -135,6 +151,7 @@ fn wired_library_in(
     doc: &str,
     case: &str,
     sub: &str,
+    render_config: Arc<dyn RenderConfigPublisher>,
 ) -> (ChannelState, FakeCallback, String, Library) {
     use reuben_api::resources::Resources;
     use reuben_api::staged::Staged;
@@ -155,9 +172,7 @@ fn wired_library_in(
     let (control_tx, control_rx) = ring_pair(Diagnostics::new());
     let host = NativeHost::new(Diagnostics::new(), control_tx)
         .with_library_root(Some(library.0.clone()))
-        .with_render_config(Arc::new(HeadlessRenderConfig {
-            opened_input_channels: 0,
-        }));
+        .with_render_config(render_config);
     let state = ChannelState::new(coordinator, Arc::new(host), served(staged))
         .with_installed_source(Some(top.display().to_string()));
     (
@@ -219,7 +234,7 @@ fn expected_hash(doc: &str) -> String {
 
 #[test]
 fn serves_the_read_verbs_over_loopback_ndjson_in_order() {
-    let (state, cb, base_hash) = wired(BASE_DOC, 0);
+    let (state, cb, base_hash) = wired(BASE_DOC);
     let server =
         ChannelServer::bind("127.0.0.1:0", state).expect("bind loopback engine-channel port");
     let addr = server.local_addr();
@@ -271,7 +286,7 @@ fn get_meters_reads_the_levels_the_callbacks_metered() {
         reuben_api::engine::install_initial(BASE_DOC, staged.clone(), cfg()).expect("install");
     let meters = Meters {
         outputs: Bank::new(2, 48_000.0),
-        inputs: Bank::new(1, 48_000.0),
+        inputs: LiveBank::new(Bank::new(1, 48_000.0)),
         load: Some(Arc::new(Load::default())),
     };
     let diagnostics = Diagnostics::new();
@@ -290,7 +305,7 @@ fn get_meters_reads_the_levels_the_callbacks_metered() {
     // Left at full scale, right silent; the input at half scale.
     let block: Vec<f32> = (0..128).flat_map(|_| [1.0, 0.0]).collect();
     meters.outputs.meter(&block, 128);
-    meters.inputs.meter(&[0.5; 128], 128);
+    meters.inputs.get().meter(&[0.5; 128], 128);
     // One callback that took three quarters of its budget, and one that overran it.
     let load = meters.load.as_ref().expect("a load");
     let budget = Duration::from_micros(2_000);
@@ -333,7 +348,7 @@ fn get_meters_reads_the_levels_the_callbacks_metered() {
 
 #[test]
 fn responses_come_back_one_per_request_in_pipelined_order() {
-    let (state, cb, _) = wired(BASE_DOC, 0);
+    let (state, cb, _) = wired(BASE_DOC);
     let server = ChannelServer::bind("127.0.0.1:0", state).expect("bind");
     let client = TcpStream::connect(server.local_addr()).expect("connect");
     let mut writer = client.try_clone().unwrap();
@@ -458,7 +473,12 @@ fn open_over_the_wire_installs_via_the_mailbox_with_real_survivor_stats() {
 fn new_mixer_writes_its_surface_into_a_surfaces_dir_beside_the_library() {
     // The repo's own layout: `instruments/` is the library root and `surfaces/` sits beside it,
     // outside every directory the host offers.
-    let (state, cb, _, library) = wired_library_in(BASE_DOC, "new_mixer_beside", "instruments");
+    let (state, cb, _, library) = wired_library_in(
+        BASE_DOC,
+        "new_mixer_beside",
+        "instruments",
+        Arc::new(HeadlessRenderConfig),
+    );
     let surfaces = library.1.join("surfaces");
     std::fs::create_dir_all(&surfaces).expect("surfaces dir");
     let server = ChannelServer::bind("127.0.0.1:0", state).expect("bind");
@@ -486,10 +506,10 @@ fn new_mixer_writes_its_surface_into_a_surfaces_dir_beside_the_library() {
 
 #[test]
 fn input_binding_open_over_the_wire_dark_degrades_and_stays_alive() {
-    // The initial rig is output-only (no input stream). An open of an instrument
-    // that binds an input channel installs and stays silent-but-alive — a loud swap-report WARNING,
-    // never an error or a crash. The FakeCallback keeps rendering (the process stays alive).
-    let (state, cb, _, library) = wired_library(BASE_DOC, "dark_degrade");
+    // A device whose input stream could not open at the swapped-in width: the open installs and
+    // stays silent-but-alive — a loud swap-report WARNING, never an error or a crash. The
+    // FakeCallback keeps rendering (the process stays alive).
+    let (state, cb, _, library) = wired_library_in(BASE_DOC, "dark_degrade", "", Arc::new(NoInput));
     let server = ChannelServer::bind("127.0.0.1:0", state).expect("bind");
     let client = TcpStream::connect(server.local_addr()).expect("connect");
     let mut writer = client.try_clone().unwrap();
@@ -576,7 +596,7 @@ fn send_over_the_wire_reaches_the_engines_queue_osc() {
     // a decoded external OSC datagram reaches. That convergence is the point of the verb: the
     // sidecar ships `{address, [Arg]}` in this channel's framing and OSC-the-binary-protocol never
     // enters the loop.
-    let (state, cb, _) = wired(BASE_DOC, 0);
+    let (state, cb, _) = wired(BASE_DOC);
     let server = ChannelServer::bind("127.0.0.1:0", state).expect("bind");
     let client = TcpStream::connect(server.local_addr()).expect("connect");
     let mut writer = client.try_clone().unwrap();
@@ -633,7 +653,7 @@ fn concurrent_sends_never_interleave_into_each_others_gestures() {
         "interface":{"outputs":{"out":{"from":"/a.audio"}}},
         "nodes":[{"type":"oscillator","address":"/a"},{"type":"oscillator","address":"/b"},
                  {"type":"oscillator","address":"/c"}]}"#;
-    let (state, cb, _) = wired(TRIO_DOC, 0);
+    let (state, cb, _) = wired(TRIO_DOC);
     let server = ChannelServer::bind("127.0.0.1:0", state).expect("bind");
     let addr = server.local_addr();
 
@@ -709,7 +729,7 @@ fn shuts_down_cleanly_with_an_idle_client_still_connected() {
     // `play` holds its own handle to the counter surface — the host takes a clone — so the
     // exit-time flush below outlives the state the server consumed.
     let diagnostics = Diagnostics::new();
-    let (state, cb, _) = wired_watching(BASE_DOC, 0, Arc::clone(&diagnostics));
+    let (state, cb, _) = wired_watching(BASE_DOC, Arc::clone(&diagnostics));
     let server = ChannelServer::bind("127.0.0.1:0", state).expect("bind");
     let _idle = TcpStream::connect(server.local_addr()).expect("connect");
 
@@ -723,7 +743,7 @@ fn shuts_down_cleanly_with_an_idle_client_still_connected() {
 
 #[test]
 fn a_request_line_past_the_cap_is_answered_with_an_error_and_the_connection_closed() {
-    let (state, cb, _) = wired(BASE_DOC, 0);
+    let (state, cb, _) = wired(BASE_DOC);
     let server = ChannelServer::bind("127.0.0.1:0", state).expect("bind");
     let client = TcpStream::connect(server.local_addr()).expect("connect");
     let mut writer = client.try_clone().unwrap();
@@ -821,7 +841,7 @@ fn on_loopback(server: &ChannelServer) -> std::net::SocketAddr {
 
 #[test]
 fn a_bind_beyond_loopback_without_a_token_is_refused() {
-    let (state, cb, _) = wired(BASE_DOC, 0);
+    let (state, cb, _) = wired(BASE_DOC);
     let refused = ChannelServer::bind_with_token("0.0.0.0:0", state, None)
         .err()
         .expect("refused");
@@ -835,7 +855,7 @@ fn a_bind_beyond_loopback_without_a_token_is_refused() {
 
 #[test]
 fn a_loopback_client_needs_no_token_on_a_server_that_has_one() {
-    let (state, cb, _) = wired(BASE_DOC, 0);
+    let (state, cb, _) = wired(BASE_DOC);
     let server = ChannelServer::bind_with_token("0.0.0.0:0", state, Some(token("good")))
         .expect("bind with a token");
     assert_eq!(ping_with(on_loopback(&server), None), Response::Pong);
@@ -849,7 +869,7 @@ fn a_loopback_client_needs_no_token_on_a_server_that_has_one() {
 
 #[test]
 fn a_wrong_token_is_refused_even_from_loopback() {
-    let (state, cb, _) = wired(BASE_DOC, 0);
+    let (state, cb, _) = wired(BASE_DOC);
     let server = ChannelServer::bind_with_token("0.0.0.0:0", state, Some(token("good")))
         .expect("bind with a token");
     assert_eq!(
@@ -868,7 +888,7 @@ fn a_wrong_token_is_refused_even_from_loopback() {
 
 #[test]
 fn a_credential_after_the_first_line_is_unreadable() {
-    let (state, cb, _) = wired(BASE_DOC, 0);
+    let (state, cb, _) = wired(BASE_DOC);
     let server = ChannelServer::bind_with_token("0.0.0.0:0", state, Some(token("good")))
         .expect("bind with a token");
     let client = TcpStream::connect(on_loopback(&server)).expect("connect");
@@ -891,7 +911,7 @@ fn a_credential_after_the_first_line_is_unreadable() {
 
 #[test]
 fn a_server_without_a_token_ignores_a_credential() {
-    let (state, cb, _) = wired(BASE_DOC, 0);
+    let (state, cb, _) = wired(BASE_DOC);
     let server = ChannelServer::bind("127.0.0.1:0", state).expect("bind");
     assert_eq!(
         ping_with(server.local_addr(), Some(token("any"))),
@@ -905,7 +925,7 @@ fn a_server_without_a_token_ignores_a_credential() {
 /// the server does not reset the connection under it.
 #[test]
 fn a_refusal_survives_a_request_that_arrives_after_it() {
-    let (state, cb, _) = wired(BASE_DOC, 0);
+    let (state, cb, _) = wired(BASE_DOC);
     let server = ChannelServer::bind_with_token("0.0.0.0:0", state, Some(token("good")))
         .expect("bind with a token");
     let client = TcpStream::connect(on_loopback(&server)).expect("connect");

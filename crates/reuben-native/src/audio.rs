@@ -9,12 +9,12 @@
 //! applied whole and pushed back to its producer, so no batch is ever freed on the audio thread. A
 //! producer facing a full pair drops the batch and counts it (see [`crate::control`]).
 //!
-//! **Streams are fixed at `play` start**: a swap never reopens a device. The device
-//! output map is rebuilt off-thread for the new engine's logical width (against the *retained*
-//! device channel count) and shipped across a **parallel render mailbox** ([`swap_pair`]) that the
-//! callback drains — the native dual of the core install mailbox, keeping core device-free.
-//! The callback installs the new map only when the engine's width has caught up to it, so map and
-//! buffer always agree; the transition block is ducked by the ramp.
+//! **The output stream is fixed at `play` start**: a swap never reopens the output device. The
+//! device output map is rebuilt off-thread for the new engine's logical width (against the
+//! *retained* device channel count) and shipped across a **parallel render mailbox**
+//! ([`swap_pair`]) that the callback drains — the native dual of the core install mailbox, keeping
+//! core device-free. The callback installs the new map only when the engine's width has caught up
+//! to it, so map and buffer always agree; the transition block is ducked by the ramp.
 //!
 //! This module owns the **logical→device channel map**: `map_frame` places the instrument's
 //! *logical* master channels onto the real device's channel count (an explicit `output.map` in the
@@ -26,12 +26,15 @@
 //! the audio time it produced is an output xrun, counted through the shared
 //! [`crate::diagnostics::Diagnostics`] surface.
 //!
-//! When the played instrument binds input channels, [`start`] also opens the input side
-//! ([`crate::input`]): a cpal input stream feeding a lock-free SPSC ring that this module's output
-//! callback drains — resampled and drift-compensated into the engine rate — into
-//! [`RenderSlot::fill_duplex`]. A swap to an input-binding engine while no input stream is open
-//! **dark-degrades to silence** (the callback feeds `&[]`); the loud warning rode the swap
-//! report, raised on the engine-channel thread at swap time.
+//! While the played instrument binds input channels, an input stream is open ([`crate::input`]):
+//! a cpal input stream feeding a lock-free SPSC ring that this module's output callback drains —
+//! resampled and drift-compensated into the engine rate — into [`RenderSlot::fill_duplex`]. A swap
+//! that changes the input width reopens **only the input stream**, at the new width, and closes it
+//! at width 0. The stream lives on its own owner thread, since a cpal `Stream` is `!Send`; its
+//! stage crosses to the callback over a second render mailbox, the input dual of the output map's.
+//! The callback feeds a stage only while the engine binds exactly its width, and otherwise feeds
+//! `&[]`. An input stream that cannot open at swap time **dark-degrades to silence**, with a loud
+//! warning on the swap report; only at `play` start is that failure fatal.
 //!
 //! The returned [`Streams`] must be kept alive for audio to keep playing.
 
@@ -53,10 +56,9 @@ use reuben_api::render::{
 
 use crate::control::ControlDrain;
 use crate::diagnostics::Diagnostics;
-use crate::engine_channel::{
-    dark_degrade_warning, input_stream_fits, RenderConfigPublisher, RenderLiveness, SwapPollGate,
-};
-use crate::meters::{Bank, Load, Meters};
+use crate::engine_channel::{RenderConfigPublisher, RenderLiveness, SwapPollGate};
+use crate::input::{InputOwner, InputOwnerThread, InputStage};
+use crate::meters::{Bank, LiveBank, Load, Meters};
 use crate::osc::ControlBatch;
 use crate::profile::DeviceProfile;
 
@@ -176,6 +178,12 @@ pub enum AudioError {
     BuildInput(cpal::BuildStreamError),
     /// Starting input capture failed.
     PlayInput(cpal::PlayStreamError),
+    /// The thread that owns the input streams could not be started.
+    InputThread(std::io::Error),
+    /// The thread that owns the input streams did not answer in time, or has stopped.
+    InputUnanswered,
+    /// The audio callback did not take the reopened input in time: audio has stopped.
+    InputNotTaken,
     /// The instrument would not load or plan at the negotiated device config. Reached before any
     /// stream is built, so nothing was opened.
     Instrument(FromDocumentError),
@@ -222,6 +230,16 @@ impl fmt::Display for AudioError {
             }
             AudioError::BuildInput(e) => write!(f, "build input stream: {e}"),
             AudioError::PlayInput(e) => write!(f, "play input stream: {e}"),
+            AudioError::InputThread(e) => write!(f, "start the input stream's thread: {e}"),
+            AudioError::InputUnanswered => {
+                write!(f, "the input stream's thread did not answer")
+            }
+            AudioError::InputNotTaken => {
+                write!(
+                    f,
+                    "the audio callback did not take the input stream; is audio running?"
+                )
+            }
             AudioError::Instrument(e) => write!(f, "{e}"),
         }
     }
@@ -236,23 +254,27 @@ impl std::error::Error for AudioError {
             AudioError::Build(e) | AudioError::BuildInput(e) => Some(e),
             AudioError::Play(e) | AudioError::PlayInput(e) => Some(e),
             AudioError::Instrument(e) => Some(e),
+            AudioError::InputThread(e) => Some(e),
             AudioError::NoDevice
             | AudioError::NoMatchingDevice(_)
             | AudioError::UnsupportedFormat(_)
             | AudioError::NoInputDevice
             | AudioError::NoMatchingInputDevice(_)
             | AudioError::UnsupportedInputFormat(_)
-            | AudioError::NoInputChannels => None,
+            | AudioError::NoInputChannels
+            | AudioError::InputUnanswered
+            | AudioError::InputNotTaken => None,
         }
     }
 }
 
 /// The live cpal streams [`start`] returns — keep the whole struct alive for audio to keep
-/// flowing. `input` is `Some` only when the played instrument binds input channels:
-/// an instrument without input pipes never touches an input device.
+/// flowing. The input stream is not here: the thread `input` names owns it, opening one only while
+/// the played instrument binds input channels, so an instrument without input pipes never touches
+/// an input device.
 pub struct Streams {
     pub output: Stream,
-    pub input: Option<Stream>,
+    input: InputOwnerThread,
 }
 
 impl Streams {
@@ -263,9 +285,7 @@ impl Streams {
     /// alone would leave the callback rendering.
     pub fn pause(&self) {
         let _ = self.output.pause();
-        if let Some(input) = &self.input {
-            let _ = input.pause();
-        }
+        self.input.shutdown();
     }
 }
 
@@ -275,8 +295,8 @@ impl Streams {
 /// as the device seam a swap publishes its output map through. [`warnings`](LiveAudio::warnings)
 /// are the initial instrument's non-fatal load warnings, for the caller to surface.
 pub struct LiveAudio {
-    /// The live cpal stream(s) — dropping this stops audio (streams are fixed for the session;
-    /// a swap never reopens them).
+    /// The live cpal streams — dropping this stops audio. A swap that changes the input width
+    /// reopens only the input stream.
     pub streams: Streams,
     /// The shared xrun/ring counter surface both callbacks feed.
     pub diagnostics: Arc<Diagnostics>,
@@ -284,14 +304,11 @@ pub struct LiveAudio {
     pub meters: Meters,
     /// The passive Coordinator: the engine channel owns it and drives every swap.
     pub coordinator: Coordinator,
-    /// The native device seam the engine-channel server publishes each swap's output map + dark-degrade
-    /// warning through ([`RenderConfigPublisher`]).
+    /// The native device seam the engine-channel server publishes each swap's output map and input
+    /// width through ([`RenderConfigPublisher`]).
     pub render_config: Arc<dyn RenderConfigPublisher>,
     /// The initial instrument's non-fatal load warnings.
     pub warnings: Vec<LoadWarning>,
-    /// Logical input channels the input stream provides, fixed for the session; `0` when the
-    /// initial instrument binds none and no input stream opened.
-    pub opened_input_channels: usize,
 }
 
 /// Start live playback on an output device, per `profile` (see the module doc for the swap/output-
@@ -308,7 +325,8 @@ pub struct LiveAudio {
 /// [`DeviceProfile::default`] for today's behavior (default devices, identity maps). The device
 /// output map is returned as [`LiveAudio::render_config`] ([`NativeRenderConfig`]). When the built
 /// engine binds input channels, the input side opens on the profile's `input.device` (default
-/// input device otherwise) through [`crate::input::InputStage`]. `control` is every producer's
+/// input device otherwise) through [`crate::input::InputStage`], and failing to open it fails the
+/// start. `control` is every producer's
 /// ring into the callback; `diagnostics` is the counter surface both callbacks feed, returned as
 /// [`LiveAudio::diagnostics`].
 pub fn start<F>(
@@ -345,6 +363,8 @@ where
     let mut slot = RenderSlot::new(render_side);
     let logical = slot.channels();
     let in_channels = slot.input_channels();
+    let (input_coord, input_render) = swap_pair::<InputConfig>();
+    let mut input = InputSlot::new(input_render);
 
     // The initial device output map, plus the parallel render mailbox a swap ships the *next* map
     // across. The callback owns the render end + the active map; the engine-channel server
@@ -363,7 +383,8 @@ where
     // callback (audio-thread allocation only while warming up — and, once per swap that *widens*
     // the logical output, on that swap's ramp-ducked transition block — never in steady state).
     let mut buf: Vec<f32> = Vec::new();
-    // The input-side dual of `buf`. Same warmup-only growth policy; empty for a no-input instrument.
+    // The input-side dual of `buf`. Same growth policy, a reopen that widens the input standing in
+    // for a widening swap; empty for a no-input instrument.
     let mut in_buf: Vec<f32> = Vec::new();
     // Warn at most once if a rig sends OSC out with no target configured.
     let mut warned_no_target = false;
@@ -376,27 +397,10 @@ where
     let heartbeat = RenderHeartbeat::new(callback_budget(block_size, sample_rate));
     let heartbeat_for_callback = heartbeat.clone();
 
-    // Input opens ONLY when the *initial* played instrument binds input channels;
-    // its width is fixed for the session. A later swap that binds input while no matching stream is
-    // open dark-degrades (the callback feeds `&[]`); the warning rode the swap report.
-    let opened_input_channels = in_channels;
     let output_meters = Bank::new(channels, sample_rate);
     let meters_for_callback = Arc::clone(&output_meters);
     let load = Arc::new(Load::default());
     let load_for_callback = Arc::clone(&load);
-    let (input_stream, mut input_stage, input_meters) = if in_channels > 0 {
-        let (stream, stage, meters) = crate::input::open_input(
-            &host,
-            profile,
-            in_channels,
-            sample_rate,
-            block_size,
-            Arc::clone(&diagnostics),
-        )?;
-        (Some(stream), Some(stage), meters)
-    } else {
-        (None, None, Bank::none())
-    };
 
     let stream = device
         .build_output_stream(
@@ -429,6 +433,10 @@ where
                     "output map width must track the live engine's logical width"
                 );
 
+                // Take a reopened input stream's stage, if one was published: pointer moves and
+                // at most one atomic drain and one post, the displaced stage going back for
+                // off-thread drop.
+                input.sync();
                 let in_channels = slot.input_channels();
                 let frames = data.len() / channels;
 
@@ -440,23 +448,11 @@ where
                     buf.resize(frames * logical, 0.0);
                 }
 
-                // Input: feed the ring only when a stream is open AND its fixed width matches the
-                // engine's; otherwise dark-degrade to silence (a swap changed the input geometry,
-                // which needs a `play` restart). `fill_duplex(&[])`
-                // stages honest device silence into the engine's bound input pipes.
-                let input: &[f32] = match &mut input_stage {
-                    // A stage exists only for a stream at least one channel wide, so a fit
-                    // implies the engine binds input.
-                    Some(stage) if input_stream_fits(in_channels, opened_input_channels) => {
-                        if in_buf.len() < frames * in_channels {
-                            in_buf.resize(frames * in_channels, 0.0);
-                        }
-                        stage.fill(&mut in_buf[..frames * in_channels]);
-                        &in_buf[..frames * in_channels]
-                    }
-                    _ => &[],
-                };
-                slot.fill_duplex(input, &mut buf[..frames * logical]);
+                // Between a swap and the reopen it publishes, the engine and the stage disagree on
+                // the width for a block or two: the engine reads silence then
+                // (`fill_duplex(&[])`), not a stage of another width.
+                let fed = input.feed(in_channels, frames, &mut in_buf);
+                slot.fill_duplex(fed, &mut buf[..frames * logical]);
                 diag_for_callback.record_wired_writes_dropped(slot.take_dropped_wired_writes());
                 diag_for_callback
                     .record_control_messages_dropped_full(slot.take_dropped_queue_full());
@@ -506,23 +502,40 @@ where
         .map_err(AudioError::Build)?;
 
     stream.play().map_err(AudioError::Play)?;
-    // Output first, then input: the output callback is already pulling (reading warmup
-    // zeros), so the ring prefills against a live consumer instead of flooding.
-    if let Some(input) = &input_stream {
-        input.play().map_err(AudioError::PlayInput)?;
-    }
 
+    let (owner, owner_thread) = crate::input::spawn_input_owner(crate::input::device_opener(
+        profile.clone(),
+        sample_rate,
+        block_size,
+        Arc::clone(&diagnostics),
+    ))
+    .map_err(AudioError::InputThread)?;
+    let input_meters = LiveBank::new(Bank::none());
     let render_config = Arc::new(NativeRenderConfig {
         mailbox: Mutex::new(map_coord),
         device_channels: channels,
         output_map: profile.output.map.clone(),
-        opened_input_channels,
+        input: Mutex::new(InputFeed::new(
+            input_coord,
+            owner,
+            Arc::clone(&input_meters),
+        )),
         heartbeat,
     });
+    // Output first, then input: the output callback is already pulling (reading warmup
+    // zeros), so the ring prefills against a live consumer instead of flooding. Opened the way a
+    // swap reopens it; only here is a failure fatal.
+    let opened = (render_config.input.lock())
+        .expect("input feed poisoned")
+        .fit(in_channels, &render_config.heartbeat);
+    if let Err(e) = opened {
+        let _ = stream.pause();
+        return Err(e);
+    }
     Ok(LiveAudio {
         streams: Streams {
             output: stream,
-            input: input_stream,
+            input: owner_thread,
         },
         diagnostics,
         meters: Meters {
@@ -533,7 +546,6 @@ where
         coordinator,
         render_config,
         warnings,
-        opened_input_channels,
     })
 }
 
@@ -673,11 +685,191 @@ impl OutputMapSlot {
     }
 }
 
+/// What crosses the input render mailbox: the stage of the input stream open now, or `None` while
+/// no input stream is open.
+struct InputConfig {
+    stage: Option<InputStage>,
+}
+
+impl InputConfig {
+    #[cfg(test)]
+    fn channels(&self) -> usize {
+        self.stage.as_ref().map_or(0, InputStage::channels)
+    }
+}
+
+/// The RT-side input install slot, the input dual of [`OutputMapSlot`]. A published stage is
+/// taken at once and used only while the engine binds exactly its width, so unlike the output map
+/// it need not wait for the engine to catch up. The same discipline: pointer moves, at most one
+/// atomic drain and one post, **no alloc, free, lock, or drop on the render thread**; the
+/// displaced config is posted back for off-thread drop, and a refused post is stashed and re-posted.
+struct InputSlot {
+    render: RenderMailbox<InputConfig>,
+    active: Box<InputConfig>,
+    stranded: Option<Box<InputConfig>>,
+}
+
+impl InputSlot {
+    /// A slot feeding nothing until the first install. Allocates: call it off the audio thread.
+    fn new(render: RenderMailbox<InputConfig>) -> Self {
+        Self {
+            render,
+            active: Box::new(InputConfig { stage: None }),
+            stranded: None,
+        }
+    }
+
+    /// Take a newly published stage. RT-safe.
+    fn sync(&mut self) {
+        if let Some(retiree) = self.stranded.take() {
+            if let Err(returned) = self.render.post_retiree(retiree) {
+                self.stranded = Some(returned);
+            }
+        }
+        // While a retiree is stranded, a second displaced config would have nowhere to go but a
+        // drop here, so the install waits in its slot.
+        if self.stranded.is_some() {
+            return;
+        }
+        if let Some(cfg) = self.render.take_install() {
+            let old = std::mem::replace(&mut self.active, cfg);
+            if let Err(returned) = self.render.post_retiree(old) {
+                self.stranded = Some(returned);
+            }
+        }
+    }
+
+    /// This callback's interleaved input for an engine binding `engine_inputs` channels over
+    /// `frames` frames, staged in `in_buf`; `&[]` unless the active stage is exactly that wide.
+    /// `in_buf` grows only when the input is wider or the callback longer than any before.
+    fn feed<'a>(
+        &mut self,
+        engine_inputs: usize,
+        frames: usize,
+        in_buf: &'a mut Vec<f32>,
+    ) -> &'a [f32] {
+        match &mut self.active.stage {
+            // A stage is at least one channel wide, so a fit implies the engine binds input.
+            Some(stage) if stage.channels() == engine_inputs => {
+                let n = frames * engine_inputs;
+                if in_buf.len() < n {
+                    in_buf.resize(n, 0.0);
+                }
+                stage.fill(&mut in_buf[..n]);
+                &in_buf[..n]
+            }
+            _ => &[],
+        }
+    }
+
+    #[cfg(test)]
+    fn active_channels(&self) -> usize {
+        self.active.channels()
+    }
+}
+
+/// The off-thread end of the input reopen: the input mailbox's coordinator end, the asking end of
+/// the input owner thread, the width open now, and the bank the meters read.
+struct InputFeed {
+    mailbox: CoordinatorMailbox<InputConfig>,
+    owner: InputOwner,
+    open_width: usize,
+    bank: Arc<LiveBank>,
+}
+
+impl InputFeed {
+    fn new(
+        mailbox: CoordinatorMailbox<InputConfig>,
+        owner: InputOwner,
+        bank: Arc<LiveBank>,
+    ) -> Self {
+        Self {
+            mailbox,
+            owner,
+            open_width: 0,
+            bank,
+        }
+    }
+
+    /// Make the open input stream `width` wide: open a new one (none at `0`), ship its stage to
+    /// the callback, and once the callback has let go of the old stage, drop the old stream on the
+    /// owner thread. On an error no input stream is left open, and a later call with the same
+    /// width tries again.
+    fn fit(&mut self, width: usize, heartbeat: &RenderHeartbeat) -> Result<(), AudioError> {
+        if width == self.open_width {
+            return Ok(());
+        }
+        let (stage, bank, mut result) = match width {
+            0 => (None, Bank::none(), Ok(())),
+            _ => match self.owner.open(width) {
+                Ok((stage, bank)) => (Some(stage), bank, Ok(())),
+                Err(e) => (None, Bank::none(), Err(e)),
+            },
+        };
+        let opened = stage.is_some();
+        let installed = self.install(Box::new(InputConfig { stage }), heartbeat);
+        if !installed {
+            result = result.and(Err(AudioError::InputNotTaken));
+        }
+        let keep = opened && installed;
+        self.owner.settle(keep);
+        self.open_width = if keep { width } else { 0 };
+        self.bank.set(if keep { bank } else { Bank::none() });
+        result
+    }
+
+    /// Install `cfg` and wait for the callback's retiree, which proves it has let go of the
+    /// stage before. Both polls are bounded as [`NativeRenderConfig::publish`]'s map install is.
+    /// `false` when the install gave up: audio has stopped, and `cfg` is dropped here.
+    fn install(&mut self, mut cfg: Box<InputConfig>, heartbeat: &RenderHeartbeat) -> bool {
+        let mut gate =
+            SwapPollGate::start(Some(heartbeat.liveness()), RENDER_CONFIG_INSTALL_TIMEOUT);
+        loop {
+            let _ = self.mailbox.try_reclaim();
+            match self.mailbox.install(cfg) {
+                Ok(()) => break,
+                Err(SwapInFlight { rejected }) => {
+                    cfg = rejected;
+                    if gate.give_up(Some(heartbeat.liveness().callbacks)) {
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+        // A retiree that does not come home in time is reclaimed by the next install's poll;
+        // the callback has not run since, so it reads no old stage in the meantime.
+        let mut gate =
+            SwapPollGate::start(Some(heartbeat.liveness()), RENDER_CONFIG_INSTALL_TIMEOUT);
+        while self.mailbox.try_reclaim().is_none() {
+            if gate.give_up(Some(heartbeat.liveness().callbacks)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+}
+
+/// The swap report's warning for an input stream that could not reopen `width` wide.
+fn input_not_reopened(width: usize, error: &AudioError) -> Diag {
+    Diag {
+        node: None,
+        port: None,
+        message: format!(
+            "swapped-in instrument binds {width} input channel(s), but no input stream could \
+             open at that width ({error}); its input pipes dark-degrade to silence. The engine \
+             stays alive; the next swap binding input tries again."
+        ),
+    }
+}
+
 /// The production [`RenderConfigPublisher`]: the native device seam of the swap.
 /// After [`Coordinator::swap_document`] commits, [`publish`](RenderConfigPublisher::publish)
 /// rebuilds the device output map off-thread for the new engine's logical width against the
 /// *retained* `device_channels`, ships it across the render mailbox for the callback to install
-/// (synchronized to the engine, `OutputMapSlot`), and returns the input dark-degrade warning.
+/// (synchronized to the engine, `OutputMapSlot`), and reopens the input stream when the new engine
+/// binds another input width (`InputSlot`), returning a warning when it could not.
 /// The engine-channel server calls it under the Coordinator lock, one swap at a time.
 pub struct NativeRenderConfig {
     /// The coordinator end of the parallel render mailbox; `Mutex` only to take `&mut` for the
@@ -688,8 +880,8 @@ pub struct NativeRenderConfig {
     /// The profile's `output.map` (fixed for the session): logical→device pairs, or empty for the
     /// implicit broadcast/downmix/zero-fill policy.
     output_map: BTreeMap<usize, usize>,
-    /// Logical input channels the (fixed) input stream provides; `0` for an output-only stream.
-    opened_input_channels: usize,
+    /// The input stream's reopen; `Mutex` for the same reason as `mailbox`.
+    input: Mutex<InputFeed>,
     /// The render callback's liveness heartbeat — shared with the callback so `publish`'s bounded
     /// install poll (and the engine-channel thread's reclaim) can bail early when audio has stopped.
     heartbeat: RenderHeartbeat,
@@ -738,8 +930,11 @@ impl RenderConfigPublisher for NativeRenderConfig {
                 }
             }
         }
-        // The input dark-degrade decision is native geometry too.
-        dark_degrade_warning(input_channels, self.opened_input_channels)
+        let mut input = self.input.lock().expect("input feed poisoned");
+        match input.fit(input_channels, &self.heartbeat) {
+            Ok(()) => Vec::new(),
+            Err(e) => vec![input_not_reopened(input_channels, &e)],
+        }
     }
 
     fn render_liveness(&self) -> Option<RenderLiveness> {
@@ -1438,6 +1633,13 @@ mod tests {
         );
     }
 
+    /// An input feed for a publisher no test here asks to open input.
+    fn no_input() -> Mutex<InputFeed> {
+        let (owner, _thread, _log) = fake_owner(None);
+        let (coord, _render) = swap_pair::<InputConfig>();
+        Mutex::new(InputFeed::new(coord, owner, LiveBank::new(Bank::none())))
+    }
+
     /// An instrument whose logical output width is `max_channel + 1` (floor 2): one
     /// oscillator broadcast to logical channels 0 and `max_channel`. `width_doc(1)` is 2 wide,
     /// `width_doc(3)` is 4 wide — distinct docs the Coordinator swaps between.
@@ -1490,7 +1692,7 @@ mod tests {
             mailbox: Mutex::new(map_coord),
             device_channels,
             output_map: profile_map.clone(),
-            opened_input_channels: 0,
+            input: no_input(),
             heartbeat: RenderHeartbeat::default(),
         };
         let initial_map = build_output_map(&profile_map, init_logical, device_channels);
@@ -1580,7 +1782,7 @@ mod tests {
             mailbox: Mutex::new(map_coord),
             device_channels: 2,
             output_map: BTreeMap::new(),
-            opened_input_channels: 0,
+            input: no_input(),
             heartbeat: RenderHeartbeat::default(),
         };
         // First publish fills the single in-flight slot (installs immediately).
@@ -1608,7 +1810,7 @@ mod tests {
             mailbox: Mutex::new(map_coord),
             device_channels: 2,
             output_map: BTreeMap::new(),
-            opened_input_channels: 0,
+            input: no_input(),
             heartbeat: heartbeat.clone(),
         };
         let _ = publisher.publish(1, 0); // fill the in-flight slot so the next install is refused
@@ -1637,5 +1839,183 @@ mod tests {
             "a live callback keeps the poll on the full ~{RENDER_CONFIG_INSTALL_TIMEOUT:?} deadline, \
              not the grace (took {elapsed:?})"
         );
+    }
+
+    // --- Input reopen: the callback's slot and the publisher's feed -----------------------
+
+    use crate::input::test_support::{fake_owner, stage, Log};
+
+    #[test]
+    fn input_slot_feeds_a_stage_only_while_the_engine_binds_its_width() {
+        let (mut coord, render) = swap_pair::<InputConfig>();
+        let mut slot = InputSlot::new(render);
+        let mut in_buf = Vec::new();
+        assert!(
+            slot.feed(0, 16, &mut in_buf).is_empty(),
+            "no stage, no input"
+        );
+
+        coord
+            .install(Box::new(InputConfig {
+                stage: Some(stage(2)),
+            }))
+            .expect("install a 2-wide stage");
+        slot.sync();
+        assert_eq!(slot.active_channels(), 2);
+        assert!(
+            slot.feed(1, 16, &mut in_buf).is_empty(),
+            "an engine binding another width reads silence"
+        );
+        assert_eq!(slot.feed(2, 16, &mut in_buf).len(), 32);
+        let retiree = coord
+            .try_reclaim()
+            .expect("the displaced config is posted back for off-thread drop");
+        assert!(
+            retiree.stage.is_none(),
+            "the retiree is the empty start config"
+        );
+
+        coord
+            .install(Box::new(InputConfig { stage: None }))
+            .expect("install a closed input");
+        slot.sync();
+        assert_eq!(slot.active_channels(), 0);
+        assert!(
+            slot.feed(2, 16, &mut in_buf).is_empty(),
+            "width 0: `&[]` fed"
+        );
+        assert!(slot.feed(0, 16, &mut in_buf).is_empty());
+        let retiree = coord.try_reclaim().expect("the 2-wide stage comes home");
+        assert_eq!(retiree.stage.map(|s| s.channels()), Some(2));
+    }
+
+    /// A [`NativeRenderConfig`] over a 2-channel device whose input opens through `owner`, with a
+    /// fake callback syncing both slots and ticking the heartbeat until the returned flag is set.
+    /// The callback reports its active input width through the returned counter.
+    fn publisher_with_callback(
+        owner: crate::input::InputOwner,
+    ) -> (
+        NativeRenderConfig,
+        Arc<std::sync::atomic::AtomicBool>,
+        Arc<std::sync::atomic::AtomicUsize>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        let (map_coord, map_render) = swap_pair::<RenderConfig>();
+        let (input_coord, input_render) = swap_pair::<InputConfig>();
+        let heartbeat = RenderHeartbeat::default();
+        let publisher = NativeRenderConfig {
+            mailbox: Mutex::new(map_coord),
+            device_channels: 2,
+            output_map: BTreeMap::new(),
+            input: Mutex::new(InputFeed::new(
+                input_coord,
+                owner,
+                LiveBank::new(Bank::none()),
+            )),
+            heartbeat: heartbeat.clone(),
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let width = Arc::new(AtomicUsize::new(0));
+        let cb = {
+            let (stop, width) = (Arc::clone(&stop), Arc::clone(&width));
+            std::thread::spawn(move || {
+                let mut maps = OutputMapSlot::new(
+                    map_render,
+                    Box::new(RenderConfig {
+                        map: OutputMap::Identity,
+                        logical: 2,
+                    }),
+                );
+                let mut input = InputSlot::new(input_render);
+                while !stop.load(Ordering::SeqCst) {
+                    maps.sync(2);
+                    input.sync();
+                    width.store(input.active_channels(), Ordering::SeqCst);
+                    heartbeat.tick(Duration::from_millis(1));
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        };
+        (publisher, stop, width, cb)
+    }
+
+    fn input_bank_width(publisher: &NativeRenderConfig) -> usize {
+        publisher.input.lock().unwrap().bank.get().channels()
+    }
+
+    #[test]
+    fn publish_reopens_the_input_stream_when_the_width_changes_and_closes_it_at_zero() {
+        let (owner, _thread, log): (_, _, Log) = fake_owner(None);
+        let (publisher, stop, width, cb) = publisher_with_callback(owner);
+
+        assert!(publisher.publish(2, 1).is_empty());
+        assert_eq!(
+            width.load(Ordering::SeqCst),
+            1,
+            "the callback holds the 1-wide stage"
+        );
+        assert_eq!(
+            input_bank_width(&publisher),
+            1,
+            "the meters read the new stream"
+        );
+        assert_eq!(log.events(), ["open 1"]);
+
+        assert!(publisher.publish(2, 1).is_empty());
+        assert_eq!(log.events(), ["open 1"], "the same width opens nothing");
+
+        assert!(publisher.publish(2, 2).is_empty());
+        assert_eq!(width.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            log.events(),
+            ["open 1", "open 2", "stop 1", "drop 1"],
+            "the old stream drops after the new stage is installed"
+        );
+
+        assert!(publisher.publish(2, 0).is_empty());
+        assert_eq!(width.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            input_bank_width(&publisher),
+            0,
+            "a closed input meters nothing"
+        );
+        assert_eq!(
+            log.events(),
+            ["open 1", "open 2", "stop 1", "drop 1", "stop 2", "drop 2"],
+            "width 0 closes the stream"
+        );
+
+        stop.store(true, Ordering::SeqCst);
+        cb.join().expect("callback joined");
+    }
+
+    #[test]
+    fn an_input_stream_that_cannot_open_at_swap_time_dark_degrades_with_a_warning() {
+        let (owner, _thread, log) = fake_owner(Some(3));
+        let (publisher, stop, width, cb) = publisher_with_callback(owner);
+        assert!(publisher.publish(2, 1).is_empty());
+
+        let warnings = publisher.publish(2, 3);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let message = &warnings[0].message;
+        assert!(message.contains("dark-degrade"), "{message}");
+        assert!(message.contains("no default input device"), "{message}");
+        assert_eq!(width.load(Ordering::SeqCst), 0, "no stage feeds the engine");
+        assert_eq!(input_bank_width(&publisher), 0);
+        assert_eq!(
+            log.events(),
+            ["open 1", "stop 1", "drop 1"],
+            "no stream runs that nothing reads"
+        );
+
+        assert!(
+            publisher.publish(2, 1).is_empty(),
+            "a later swap opens again"
+        );
+        assert_eq!(width.load(Ordering::SeqCst), 1);
+
+        stop.store(true, Ordering::SeqCst);
+        cb.join().expect("callback joined");
     }
 }

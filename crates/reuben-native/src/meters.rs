@@ -5,7 +5,7 @@
 //! reader sees a held value rather than whatever its own poll rate happens to catch.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use reuben_api::engine::{
@@ -133,11 +133,33 @@ impl Load {
     }
 }
 
+/// The bank of the input stream open now. A swap that reopens the input stream replaces it, and
+/// closing the stream leaves a bank with no channels.
+///
+/// Locked only off the audio thread: the input callback meters its own `Arc<Bank>`, and this is
+/// how the reader finds that one.
+#[derive(Debug)]
+pub struct LiveBank(Mutex<Arc<Bank>>);
+
+impl LiveBank {
+    pub fn new(bank: Arc<Bank>) -> Arc<Self> {
+        Arc::new(Self(Mutex::new(bank)))
+    }
+
+    pub fn get(&self) -> Arc<Bank> {
+        Arc::clone(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub(crate) fn set(&self, bank: Arc<Bank>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = bank;
+    }
+}
+
 /// Both directions' banks, and the output callback's load, as the engine-channel server reads them.
 #[derive(Debug, Clone)]
 pub struct Meters {
     pub outputs: Arc<Bank>,
-    pub inputs: Arc<Bank>,
+    pub inputs: Arc<LiveBank>,
     /// `None` on a host whose render has no real-time budget.
     pub load: Option<Arc<Load>>,
 }
@@ -147,7 +169,7 @@ impl Meters {
     pub fn none() -> Self {
         Self {
             outputs: Bank::none(),
-            inputs: Bank::none(),
+            inputs: LiveBank::new(Bank::none()),
             load: None,
         }
     }
@@ -156,7 +178,7 @@ impl Meters {
     pub fn report(&self, xruns: u64) -> MetersReport {
         MetersReport {
             outputs: self.outputs.levels(),
-            inputs: self.inputs.levels(),
+            inputs: self.inputs.get().levels(),
             frames: self.outputs.frames(),
             probes: Vec::new(),
             render: self.load.as_ref().map(|load| load.read(xruns)),
