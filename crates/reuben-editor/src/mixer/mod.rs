@@ -13,6 +13,8 @@
 
 mod slots;
 mod view;
+#[cfg(test)]
+pub(crate) use view::SLOT_NAME_WIDTH;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;

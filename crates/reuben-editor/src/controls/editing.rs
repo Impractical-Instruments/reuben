@@ -501,27 +501,31 @@ pub fn add(ui: &mut egui::Ui, unbound: &[SurfaceControl]) -> Option<Action> {
     let mut added = None;
     ui.add_enabled_ui(!unbound.is_empty(), |ui| {
         ui.menu_button("+ add", |ui| {
-            let mut heading = None;
-            for control in unbound {
-                let name = match split_slot_bind(&control.bind) {
-                    Some((channel, index, input)) => {
-                        if heading != Some((channel, index)) {
-                            heading = Some((channel, index));
-                            ui.separator();
-                            ui.weak(format!("{channel} slot {index}"));
+            egui::ScrollArea::vertical()
+                .max_height(240.0)
+                .show(ui, |ui| {
+                    let mut heading = None;
+                    for control in unbound {
+                        let name = match split_slot_bind(&control.bind) {
+                            Some((channel, index, input)) => {
+                                if heading != Some((channel, index)) {
+                                    heading = Some((channel, index));
+                                    ui.separator();
+                                    ui.weak(format!("{channel} slot {index}"));
+                                }
+                                input
+                            }
+                            None => &control.bind,
+                        };
+                        if ui.button(name).clicked() {
+                            added = Some(Action::Set {
+                                index: None,
+                                control: Box::new(control.clone()),
+                            });
+                            ui.close();
                         }
-                        input
                     }
-                    None => &control.bind,
-                };
-                if ui.button(name).clicked() {
-                    added = Some(Action::Set {
-                        index: None,
-                        control: Box::new(control.clone()),
-                    });
-                    ui.close();
-                }
-            }
+                });
         })
         .response
         .on_disabled_hover_text("Every input a control can drive has one.");
@@ -949,6 +953,43 @@ mod tests {
             panic!("an append");
         };
         assert_eq!(control.bind, "/vox/s1/tone");
+    }
+
+    #[test]
+    fn a_long_add_menu_scrolls_to_its_last_input() {
+        use egui_kittest::kittest::Queryable;
+        use egui_kittest::Harness;
+        let template = EditList::new(&view(true, json!([])), &mixer()).unbound[0].clone();
+        let unbound: Vec<SurfaceControl> = (0..80)
+            .map(|i| SurfaceControl {
+                bind: format!("/long/in{i}"),
+                ..template.clone()
+            })
+            .collect();
+        let mut harness = Harness::new_ui_state(
+            move |ui, added: &mut Option<Action>| {
+                *added = add(ui, &unbound).or(added.take());
+            },
+            None,
+        );
+        harness.run();
+        harness.get_by_label("+ add").click();
+        harness.run();
+        let screen = harness.ctx.content_rect();
+        harness.get_by_label("/long/in79").scroll_to_me();
+        harness.run();
+        let rect = harness.get_by_label("/long/in79").rect();
+        assert!(screen.contains_rect(rect), "{rect:?} is off {screen:?}");
+        harness.get_by_label("/long/in79").click();
+        harness.run();
+        let Some(Action::Set {
+            index: None,
+            control,
+        }) = harness.state().clone()
+        else {
+            panic!("an append");
+        };
+        assert_eq!(control.bind, "/long/in79");
     }
 
     #[test]
