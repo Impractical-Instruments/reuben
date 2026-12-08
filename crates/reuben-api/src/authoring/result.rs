@@ -692,6 +692,15 @@ impl PortInfo {
     }
 }
 
+impl reuben_document::mixer::ChannelPort for PortInfo {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn is_audio(&self) -> bool {
+        core_introspect::is_audio_port(&self.kind, self.min)
+    }
+}
+
 impl Boundary {
     pub(crate) fn from_core(b: &core_introspect::PatchBoundary) -> Self {
         Boundary {

@@ -5,14 +5,14 @@ use std::path::Path;
 
 use eframe::egui;
 use reuben_api::authoring::{
-    InstrumentStructure, MixerChannel, MixerNonconformance, MixerRouteTarget, MixerRouteTo,
-    MixerView as Read, PortInfo, StructureNode,
+    source_feed_inputs, InputValue, InstrumentStructure, MixerChannel, MixerNonconformance,
+    MixerRouteTarget, MixerRouteTo, MixerView as Read, PortInfo, StructureNode,
 };
 use reuben_api::engine::ProbeLevels;
 use reuben_api::surface::{slot_bind, ChannelLook};
 
 use super::slots::SlotWindow;
-use super::{Ask, MixerEdit, MixerView};
+use super::{Ask, MixerEdit, MixerView, AUDIO, SOURCE_TYPES};
 use crate::controls::{Held, LearnAt, Learning, MidiTags, Moved};
 use crate::inspector::{self, fields, pipe_field, slot_field, Control, Field, Holds, SlotEdit};
 use crate::meter_strip::fraction;
@@ -32,6 +32,9 @@ const METER_WIDTH: f32 = 5.0;
 const WIDEST: usize = 16;
 /// The route `describe_mixer` names a channel's strip audio by, the one route that can go to main.
 const STRIP_AUDIO: &str = "main";
+/// The hardware input channels a strip's feed menu offers; the mixer's own source control takes
+/// any.
+const FEED_INPUTS: usize = 8;
 
 /// Draw the mixer of the instrument `session` views, its strips reading their values from the
 /// session's read of it, and return what was asked of it. `levels` is the engine's latest reading
@@ -125,7 +128,7 @@ fn nonconforming(ui: &mut egui::Ui, reasons: &[MixerNonconformance], asks: &mut 
     }
 }
 
-/// The main channels' width and the `master` fader, and adding a channel.
+/// The main channels' width and the `master` fader, adding a channel, and the mixer's sources.
 fn main_section(
     ui: &mut egui::Ui,
     mixer: &mut MixerView,
@@ -179,6 +182,81 @@ fn main_section(
         ui.separator();
         if ui.button("Copy to editable graph").clicked() {
             asks.push(Ask::CopyToEditable);
+        }
+    });
+    sources(ui, mixer, read, asks);
+}
+
+/// Each source of the mixer, where it feeds and a button removing it, then one set up and added.
+fn sources(ui: &mut egui::Ui, mixer: &mut MixerView, read: &Read, asks: &mut Vec<Ask>) {
+    ui.horizontal_wrapped(|ui| {
+        crate::theme::section(ui, "Sources");
+        for source in &read.sources {
+            let fed = match source.to.is_empty() {
+                true => "feeds nothing".to_string(),
+                false => format!("→ {}", source.to.join(", ")),
+            };
+            ui.label(format!("{} {fed}", source.pipe));
+            let remove = ui.small_button("×");
+            name(ui, &remove, &format!("Remove source {}", source.pipe));
+            if remove.clicked() {
+                asks.push(Ask::Edit(MixerEdit::RemoveSource(source.pipe.clone())));
+            }
+            ui.separator();
+        }
+        let draft = &mut mixer.draft;
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut draft.name)
+                .hint_text("name")
+                .desired_width(70.0),
+        );
+        name(ui, &field, "new source name");
+        let shown = (SOURCE_TYPES.iter())
+            .find(|(ty, _)| *ty == draft.type_name)
+            .map_or(draft.type_name, |(_, called)| called);
+        let combo = egui::ComboBox::from_id_salt("new source type")
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                for (ty, called) in SOURCE_TYPES {
+                    ui.selectable_value(&mut draft.type_name, ty, called);
+                }
+            });
+        name(ui, &combo.response, "new source type");
+        let audio = draft.type_name == AUDIO;
+        if audio {
+            let input = ui.add(egui::DragValue::new(&mut draft.input).prefix("input "));
+            name(ui, &input, "new source input channel");
+        }
+        let shown = match &draft.to {
+            Some(to) => format!("into {to}"),
+            None => "feeds nothing yet".to_string(),
+        };
+        let combo = egui::ComboBox::from_id_salt("new source channel")
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut draft.to, None, "feeds nothing yet");
+                for channel in &read.channels {
+                    let address = Some(channel.address.clone());
+                    ui.selectable_value(
+                        &mut draft.to,
+                        address,
+                        format!("into {}", channel.address),
+                    );
+                }
+            });
+        name(ui, &combo.response, "new source channel");
+        let typed = draft.name.trim();
+        if ui
+            .add_enabled(!typed.is_empty(), egui::Button::new("Add source"))
+            .clicked()
+        {
+            asks.push(Ask::Edit(MixerEdit::AddSource {
+                name: typed.to_string(),
+                type_name: draft.type_name.to_string(),
+                channel: audio.then_some(draft.input),
+                to: draft.to.clone(),
+            }));
+            draft.name.clear();
         }
     });
 }
@@ -286,6 +364,9 @@ fn strip(
         }
     });
     slots(ui, mixer, at, session, asks);
+    if unfed_audio(at.node) {
+        feed(ui, at, asks);
+    }
     let face = fields(at.node);
     let face = |name: &str| face.iter().find(|f| f.target.name == name).cloned();
     ui.horizontal(|ui| {
@@ -552,6 +633,51 @@ fn slots(
             edit,
         }));
     }
+}
+
+/// Whether no wire feeds either input of the audio unit a source added into a channel feeds — slot
+/// 0's, or with no slots the strip's own. A fed side refuses the source.
+fn unfed_audio(node: &StructureNode) -> bool {
+    let fed = |name: &str| {
+        (node.inputs.iter()).any(|i| i.name == name && matches!(i.value, InputValue::Wire { .. }))
+    };
+    source_feed_inputs(&node.ports.inputs)
+        .is_some_and(|(left, right)| !fed(left) && !right.is_some_and(fed))
+}
+
+/// A menu adding a source that reads a hardware input and feeds this strip's channel.
+fn feed(ui: &mut egui::Ui, at: Strip<'_>, asks: &mut Vec<Ask>) {
+    let address = &at.channel.address;
+    let menu = ui.menu_button("feed from input…", |ui| {
+        for input in 0..FEED_INPUTS {
+            let pick = ui.button(format!("input {input}"));
+            name(ui, &pick, &format!("Feed {address} from input {input}"));
+            if pick.clicked() {
+                asks.push(Ask::Edit(MixerEdit::AddSource {
+                    name: source_name(address, at.top),
+                    type_name: AUDIO.to_string(),
+                    channel: Some(input),
+                    to: Some(address.clone()),
+                }));
+                ui.close();
+            }
+        }
+    });
+    name(ui, &menu.response, &format!("Feed {address} from input"));
+}
+
+/// A name for a source feeding the channel at `address` that no interface input of `top` holds and
+/// whose `/<name>` no node does.
+fn source_name(address: &str, top: &InstrumentStructure) -> String {
+    let stem = format!("{}_in", address.trim_start_matches('/').replace('/', "_"));
+    let taken = |name: &str| {
+        top.inputs.iter().any(|p| p.port.name == name)
+            || (top.nodes.iter()).any(|n| n.address.strip_prefix('/') == Some(name))
+    };
+    std::iter::once(stem.clone())
+        .chain((2..).map(|n| format!("{stem}_{n}")))
+        .find(|name| !taken(name))
+        .expect("an unbounded run of names has one no document holds")
 }
 
 /// Where one output of a strip goes, and a menu sending it elsewhere.
@@ -866,5 +992,50 @@ fn slot_window(
         };
         let steps = holds.number(&field.target, (document, at.hash), value, holding, changed);
         asks.extend(steps.into_iter().map(Ask::Step));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// A channel node whose face lists audio inputs `face` in that order, with `wired` fed.
+    fn channel(face: &[&str], wired: &[&str]) -> StructureNode {
+        let inputs: Vec<_> = (face
+            .iter()
+            .map(|name| json!({"name": name, "kind": "signal"})))
+        .chain([json!({"name": "gain", "kind": "value", "min": 0.0, "max": 2.0})])
+        .collect();
+        let fed: Vec<_> = (wired.iter())
+            .map(|name| {
+                let from = json!({"kind": "interface_input", "name": "x"});
+                json!({"name": name, "value": {"kind": "wire", "from": from}})
+            })
+            .collect();
+        serde_json::from_value(json!({
+            "address": "/c", "type_name": "channel", "inputs": fed,
+            "ports": {"inputs": inputs, "outputs": []}
+        }))
+        .expect("a channel node")
+    }
+
+    #[test]
+    fn a_pair_with_either_side_fed_offers_no_feed() {
+        assert!(unfed_audio(&channel(&["in_l", "in_r"], &[])));
+        assert!(!unfed_audio(&channel(&["in_l", "in_r"], &["in_r"])));
+        assert!(!unfed_audio(&channel(&["in_l", "in_r"], &["in_l"])));
+    }
+
+    #[test]
+    fn the_feed_checks_the_first_audio_unit_the_server_feeds() {
+        // A pair is one unit, met at its left, wherever its right sits.
+        assert!(!unfed_audio(&channel(&["x_r", "x_l", "mono"], &["x_l"])));
+        assert!(unfed_audio(&channel(&["x_r", "x_l", "mono"], &["mono"])));
+        assert!(!unfed_audio(&channel(&["x_r", "mono", "x_l"], &["mono"])));
+        assert!(unfed_audio(&channel(&["x_r", "mono", "x_l"], &["x_r"])));
+        assert!(unfed_audio(&channel(&["mono", "x_l", "x_r"], &["x_l"])));
+        assert!(!unfed_audio(&channel(&[], &[])), "no audio input to feed");
     }
 }

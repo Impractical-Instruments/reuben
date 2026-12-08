@@ -22,10 +22,10 @@ use std::path::Path;
 use reuben_agent_tools::names;
 use reuben_api::authoring::is_no_mixer_surface;
 use reuben_api::authoring::{
-    AddMixerChannel, DescribeInstrumentMixerSurface, DescribeMixer, InstrumentStructure,
-    MixerNonconformance, MixerRouteTo, MixerSurfaceView, MixerView as Read, RemoveMixerChannel,
-    ResourceEntry, SetInstrumentChannelSlotInput, SetMixerMainWidth, SetMixerRoute,
-    UnwireMixerPorts, WireMixerPorts,
+    AddMixerChannel, AddMixerSource, DescribeInstrumentMixerSurface, DescribeMixer,
+    InstrumentStructure, MixerNonconformance, MixerRouteTo, MixerSurfaceView, MixerView as Read,
+    RemoveMixerChannel, RemoveMixerSource, ResourceEntry, SetInstrumentChannelSlotInput,
+    SetMixerMainWidth, SetMixerRoute, UnwireMixerPorts, WireMixerPorts,
 };
 use reuben_api::engine::{
     call_tool, CallOutcome, Channel, Event, ListWhat, ONLY_THE_OPEN_SURFACES,
@@ -69,6 +69,8 @@ pub struct MixerView {
     adding: String,
     /// The output and the input picked to wire under "Advanced routing".
     wiring: (String, String),
+    /// The source set up under "Sources", until it is added.
+    draft: NewSource,
     /// Why the last change asked of the view did not land, until another does.
     notice: Option<String>,
     /// The slots whose controls are open in a window of their own.
@@ -322,6 +324,12 @@ impl MixerView {
         }
     }
 
+    /// Why the last change asked of the view did not land, until another does.
+    #[cfg(test)]
+    pub(crate) fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
     /// Say why a change asked of the view did not land, or clear it with `None`.
     pub fn answered(&mut self, why: Option<String>) {
         if why.is_some() {
@@ -330,6 +338,34 @@ impl MixerView {
         self.notice = why;
     }
 }
+
+/// A source as set up before it is added.
+struct NewSource {
+    name: String,
+    /// The interface input type: one of [`SOURCE_TYPES`].
+    type_name: &'static str,
+    /// The hardware input channel an audio source reads.
+    input: usize,
+    /// The channel it feeds; `None` feeds nothing yet.
+    to: Option<String>,
+}
+
+impl Default for NewSource {
+    fn default() -> Self {
+        NewSource {
+            name: String::new(),
+            type_name: AUDIO,
+            input: 0,
+            to: None,
+        }
+    }
+}
+
+/// The interface input type of an audio source.
+const AUDIO: &str = "f32_buffer";
+
+/// The types a source can be added as, each with what the view calls it.
+const SOURCE_TYPES: [(&str, &str); 2] = [(AUDIO, "audio"), ("note", "notes")];
 
 /// Why the mixer surface was not read.
 enum Unread {
@@ -408,6 +444,16 @@ pub enum MixerEdit {
     },
     Unwire(String),
     Width(usize),
+    /// A new interface input `name` of `type_name`, reading hardware input `channel` when it is
+    /// audio, fed into the channel at `to` when given.
+    AddSource {
+        name: String,
+        type_name: String,
+        channel: Option<usize>,
+        to: Option<String>,
+    },
+    /// The source `name` and every wire it fed.
+    RemoveSource(String),
     Slot {
         channel: String,
         edit: SlotEdit,
@@ -475,6 +521,30 @@ impl MixerEdit {
                 &SetMixerMainWidth {
                     source,
                     width,
+                    expect,
+                },
+            ),
+            MixerEdit::AddSource {
+                name,
+                type_name,
+                channel,
+                to,
+            } => Verb::of(
+                names::ADD_MIXER_SOURCE,
+                &AddMixerSource {
+                    source,
+                    name,
+                    type_name,
+                    channel,
+                    to,
+                    expect,
+                },
+            ),
+            MixerEdit::RemoveSource(name) => Verb::of(
+                names::REMOVE_MIXER_SOURCE,
+                &RemoveMixerSource {
+                    source,
+                    name,
                     expect,
                 },
             ),
@@ -636,6 +706,31 @@ mod tests {
         });
         assert!(view.take_stale());
         assert!(view.panels);
+    }
+
+    #[test]
+    fn a_source_edit_is_the_source_verb_on_the_mixer() {
+        let added = MixerEdit::AddSource {
+            name: "mic".to_string(),
+            type_name: "f32_buffer".to_string(),
+            channel: Some(0),
+            to: Some("/vox".to_string()),
+        }
+        .verb("/l/desk.json", Some("h".to_string()));
+        assert_eq!(added.tool, names::ADD_MIXER_SOURCE);
+        assert_eq!(
+            added.args,
+            json!({
+                "source": "/l/desk.json", "name": "mic", "type": "f32_buffer", "channel": 0,
+                "to": "/vox", "expect": "h"
+            })
+        );
+        let removed = MixerEdit::RemoveSource("mic".to_string()).verb("/l/desk.json", None);
+        assert_eq!(removed.tool, names::REMOVE_MIXER_SOURCE);
+        assert_eq!(
+            removed.args,
+            json!({"source": "/l/desk.json", "name": "mic", "expect": null})
+        );
     }
 
     #[test]

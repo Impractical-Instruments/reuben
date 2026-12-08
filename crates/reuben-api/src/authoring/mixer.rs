@@ -10,7 +10,7 @@ mod plan;
 
 use reuben_core::Registry;
 use reuben_document::edit as core_edit;
-use reuben_document::mixer::{read_mixer, RouteTarget};
+use reuben_document::mixer::{read_mixer, strip_route_inputs, RouteTarget};
 use reuben_document::{content_hash, NormalizedDoc};
 
 use super::args::{
@@ -20,7 +20,7 @@ use super::args::{
 };
 use super::result::{
     EditResult, MixerChannel, MixerNonconformance, MixerRoute, MixerRouteTarget, MixerSource,
-    MixerView, WrittenBeside,
+    MixerView, PortInfo, WrittenBeside,
 };
 use super::surface_verbs::{set_instrument_mixer_surface, NO_MIXER_SURFACE};
 use super::verbs::{
@@ -307,6 +307,13 @@ pub fn add_mixer_source(
     })
 }
 
+/// The face inputs of a channel, `inputs`, that a source added into it feeds, and that another
+/// channel's strip audio routed to it feeds: its first audio unit, `(left, Some(right))` for an
+/// `<x>_l`/`<x>_r` pair and `(mono, None)` for a mono input. `None` when it has no audio input.
+pub fn source_feed_inputs(inputs: &[PortInfo]) -> Option<(&str, Option<&str>)> {
+    strip_route_inputs(inputs)
+}
+
 /// Remove a source and every wire it fed.
 pub fn remove_mixer_source(
     args: &RemoveMixerSource,
@@ -586,4 +593,59 @@ fn unsurfaced(answer: &mut Answer<EditResult>, at: &str, why: &str) {
         "the mixer surface `{at}` was not written: {why}; the instrument edit stands"
     ));
     answer.summary = edit_summary(&answer.output);
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::string::{String, ToString};
+    use alloc::vec::Vec;
+
+    use super::source_feed_inputs;
+    use crate::authoring::PortInfo;
+
+    fn port(name: &str, kind: &str, min: Option<f64>) -> PortInfo {
+        PortInfo {
+            name: name.to_string(),
+            kind: kind.to_string(),
+            constant: false,
+            default: None,
+            min,
+            max: min.map(|_| 1.0),
+            unit: String::new(),
+            curve: None,
+            variants: Vec::new(),
+            channel: None,
+        }
+    }
+
+    fn signals(names: &[&str]) -> Vec<PortInfo> {
+        names.iter().map(|n| port(n, "signal", None)).collect()
+    }
+
+    #[test]
+    fn a_pair_is_met_at_its_left_wherever_its_right_sits() {
+        let inputs = signals(&["x_r", "x_l", "mono"]);
+        assert_eq!(source_feed_inputs(&inputs), Some(("x_l", Some("x_r"))));
+        let inputs = signals(&["x_r", "mono", "x_l"]);
+        assert_eq!(source_feed_inputs(&inputs), Some(("mono", None)));
+    }
+
+    #[test]
+    fn a_mono_input_is_its_own_unit() {
+        let inputs = signals(&["mono", "x_l", "x_r"]);
+        assert_eq!(source_feed_inputs(&inputs), Some(("mono", None)));
+    }
+
+    #[test]
+    fn a_ranged_signal_is_not_audio() {
+        let inputs = [port("cv", "signal", Some(0.0)), port("in", "signal", None)];
+        assert_eq!(source_feed_inputs(&inputs), Some(("in", None)));
+    }
+
+    #[test]
+    fn no_audio_input_feeds_nothing() {
+        let inputs = [port("cv", "signal", Some(0.0)), port("gain", "value", None)];
+        assert_eq!(source_feed_inputs(&inputs), None);
+        assert_eq!(source_feed_inputs(&[]), None);
+    }
 }

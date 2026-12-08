@@ -253,10 +253,11 @@ fn chain_edges(
     edges
 }
 
-/// A port as the channel face rule reads it — the loader's [`FacePort`], or a description's.
-pub(crate) trait ChannelPort: Clone {
+/// A port as the channel face rule reads it — the loader's `FacePort`, or a description's.
+pub trait ChannelPort: Clone {
     fn name(&self) -> &str;
-    /// [`is_chain_audio`], answered from this view's fields.
+    /// Whether the port is chain audio — a signal with no declared range — answered from this
+    /// view's fields.
     fn is_audio(&self) -> bool;
 }
 
