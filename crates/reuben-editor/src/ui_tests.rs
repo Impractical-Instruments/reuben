@@ -4810,11 +4810,20 @@ fn a_strip_feeds_its_first_slot_from_a_hardware_input() {
     harness.get_by_label("Feed /c0 from input").click();
     harness.run_steps(2);
     harness.get_by_label("Feed /c0 from input 0").click();
-    harness.run_steps(4);
+    harness.run_steps(20);
 
     let session = harness.state().session.as_ref().expect("a session");
     assert_eq!(session.feedback(), None);
     assert_eq!(harness.state().mixer.notice(), None);
+    assert_eq!(
+        session.undo().note(),
+        None,
+        "binding an input channel keeps the undo history"
+    );
+    assert!(session
+        .undo()
+        .next(crate::session::Direction::Undo)
+        .is_some());
     let read = described(&top);
     assert_eq!(
         read.sources,
