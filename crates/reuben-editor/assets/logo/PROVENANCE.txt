@@ -1,0 +1,12 @@
+icon-256.png: the editor's window icon, and the icon shipped with the Linux desktop entry.
+
+Source: ImpracticalInstruments-Icon-v1, from the Impractical Instruments logo set (2800x2800 RGBA: a
+black disc, centred at 1400,1400 with radius 1096, whose line art is cut out as transparent holes).
+
+Recipe: on a transparent 2800x2800 canvas draw a filled circle of #FDFCF9 (the editor theme's light
+CARD colour) centred at 1400,1400 with radius 1088, so it never shows past the disc edge; composite
+the source over it, so the line-art holes read as that light colour and everything outside the disc
+stays transparent; Lanczos-resize to 256x256, keeping RGBA. Saved as an RGBA PNG, not recompressed
+(no optipng or oxipng was available).
+
+© Impractical Instruments, used with permission.
