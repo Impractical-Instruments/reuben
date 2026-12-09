@@ -133,7 +133,7 @@ fn sample_swap_report() -> SwapReport {
 #[test]
 fn ping_returns_pong() {
     let stub = spawn_stub(|req| match req {
-        Request::Ping => Response::Pong,
+        Request::Ping => Response::Pong(Default::default()),
         other => Response::Error {
             message: format!("unexpected {other:?}"),
         },
@@ -430,7 +430,7 @@ fn engine_link_pings_reachable_only_when_the_engine_answers() {
     // wired into `ReubenServer` — `engine_status` reads it, and every other engine tool
     // act-then-maps its unreachable case.
     let live = spawn_stub(|req| match req {
-        Request::Ping => Response::Pong,
+        Request::Ping => Response::Pong(Default::default()),
         _ => Response::Error {
             message: "no".to_string(),
         },

@@ -309,6 +309,9 @@ pub struct LiveAudio {
     pub render_config: Arc<dyn RenderConfigPublisher>,
     /// The initial instrument's non-fatal load warnings.
     pub warnings: Vec<LoadWarning>,
+    /// How many channels the profile's input device offers, read once at start; `None` without
+    /// one.
+    pub device_input_channels: Option<u32>,
 }
 
 /// Start live playback on an output device, per `profile` (see the module doc for the swap/output-
@@ -502,6 +505,7 @@ where
         .map_err(AudioError::Build)?;
 
     stream.play().map_err(AudioError::Play)?;
+    let device_input_channels = crate::input::device_input_channels(&host, profile);
 
     let (owner, owner_thread) = crate::input::spawn_input_owner(crate::input::device_opener(
         profile.clone(),
@@ -547,6 +551,7 @@ where
         coordinator,
         render_config,
         warnings,
+        device_input_channels,
     })
 }
 

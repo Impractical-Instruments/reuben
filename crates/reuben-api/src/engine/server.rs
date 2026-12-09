@@ -79,7 +79,7 @@ use super::send::{prepare_send, PreparedMessage};
 use super::wire::{
     over_long_batch_refusal, over_long_probe_set_refusal, ChangedBy, Conflict, ControlMessage,
     DiagnosticsReport, DocumentSnapshot, Event, HeldSwap, ListWhat, MetersReport, MidiActivity,
-    Request, Response, SwapReport, EMPTY_BATCH_REFUSAL, MAX_PROBES, MAX_SEND_BATCH,
+    Pong, Request, Response, SwapReport, EMPTY_BATCH_REFUSAL, MAX_PROBES, MAX_SEND_BATCH,
 };
 
 /// The refusal of a host with no MIDI router, for both `SendMidi` and `GetMidiActivity`.
@@ -213,6 +213,13 @@ pub trait EngineHost: Send + Sync {
     /// right for a host whose drain never drops one.
     fn take_dropped_sends(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// How many channels the host's audio input device offers, for [`Response::Pong`]. Called
+    /// on every ping, so it answers from what the host already knows rather than asking the
+    /// device. Defaults to `None`, the answer of a host with no input device.
+    fn device_input_channels(&self) -> Option<u32> {
+        None
     }
 
     /// The running counters, as an owned copy taken off the audio thread. The window fills
@@ -692,7 +699,9 @@ enum Caller {
 
 fn serve(state: &ChannelState, request: Request, caller: Caller) -> Response {
     match request {
-        Request::Ping => Response::Pong,
+        Request::Ping => Response::Pong(Pong {
+            device_input_channels: state.host.device_input_channels(),
+        }),
         Request::GetDocument => get_document(state).unwrap_or_else(Response::from),
         Request::GetDiagnostics => Response::Diagnostics(DiagnosticsReport {
             // Counted in the engine, not the host.
@@ -1386,6 +1395,8 @@ mod tests {
         last_installed: Mutex<Option<Arc<ProbeSlots>>>,
         /// Whether `set_probes` is the node-metering host's, answering every path as resolved.
         meters_nodes: bool,
+        /// What `device_input_channels` answers.
+        device_inputs: Option<u32>,
     }
 
     /// The one name [`NoStore`] reads [`DOC`] at.
@@ -1413,6 +1424,9 @@ mod tests {
             *self.last_installed.lock().unwrap() = Some(slots);
             self.installed.fetch_add(1, Ordering::SeqCst);
         }
+        fn device_input_channels(&self) -> Option<u32> {
+            self.device_inputs
+        }
         fn diagnostics(&self) -> DiagnosticsReport {
             DiagnosticsReport::default()
         }
@@ -1434,6 +1448,7 @@ mod tests {
             installed: Default::default(),
             last_installed: Default::default(),
             meters_nodes: false,
+            device_inputs: None,
         })
         .0
     }
@@ -1537,6 +1552,7 @@ mod tests {
             installed: Default::default(),
             last_installed: Default::default(),
             meters_nodes: false,
+            device_inputs: None,
         }
     }
 
@@ -1549,6 +1565,7 @@ mod tests {
             installed: Default::default(),
             last_installed: Default::default(),
             meters_nodes: false,
+            device_inputs: None,
         })
     }
 
@@ -1569,6 +1586,7 @@ mod tests {
             installed: Default::default(),
             last_installed: Default::default(),
             meters_nodes: true,
+            device_inputs: None,
         });
         match dispatch(&state, &set_probes_line(MAX_PROBES + 1)) {
             Response::Error { message } => assert_eq!(message, "at most 512 probes"),
@@ -1679,6 +1697,7 @@ mod tests {
             installed: Default::default(),
             last_installed: Default::default(),
             meters_nodes: false,
+            device_inputs: None,
         });
         let channel = Channel::new(InProcess::new(state));
         match channel.open(name.to_string(), None) {
@@ -1784,6 +1803,31 @@ mod tests {
             Response::Error { message } => assert_eq!(message, UNSTREAMED_SUBSCRIBE),
             other => panic!("expected a channel error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_ping_carries_the_input_channels_the_host_s_device_offers() {
+        let state = state(false);
+        let status = get_engine_status(&Channel::new(InProcess::new(state.clone())), "test");
+        assert_eq!(status.output.device_input_channels, None, "no device");
+        assert_eq!(
+            dispatch(&state, &Request::Ping.to_ndjson()).to_ndjson(),
+            "{\"reply\":\"pong\"}\n",
+            "a host with no device answers the pong a server older than the count did"
+        );
+
+        let (state, _) = state_with(Host {
+            panic_on_publish: false,
+            hold: false,
+            offered: Default::default(),
+            probed: Default::default(),
+            installed: Default::default(),
+            last_installed: Default::default(),
+            meters_nodes: false,
+            device_inputs: Some(2),
+        });
+        let status = get_engine_status(&Channel::new(InProcess::new(state)), "test");
+        assert_eq!(status.output.device_input_channels, Some(2));
     }
 
     #[test]

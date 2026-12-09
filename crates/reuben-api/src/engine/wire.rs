@@ -559,6 +559,16 @@ impl SwapReport {
     }
 }
 
+/// What a [`Response::Pong`] says beside the liveness it proves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pong {
+    /// How many channels the host's audio input device offers: the width the host opens its input
+    /// stream at, so each hardware input below it carries audio. Absent from a host with no input
+    /// device, and from a server older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_input_channels: Option<u32>,
+}
+
 /// One engine-channel response (one per request, in order), serialized as
 /// a single JSON object tagged by `reply`. The tag rides *inside* the payload object
 /// (`{"reply": "swap_report", "ok": …}`), so an open's wire shape stays the flat
@@ -567,8 +577,10 @@ impl SwapReport {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum Response {
-    /// `Ping`'s answer: the channel itself is alive.
-    Pong,
+    /// `Ping`'s answer: the channel itself is alive, and what the host knows of its input device.
+    /// A newtype variant, so a [`Pong`] that knows nothing is the bare `{"reply": "pong"}` a server
+    /// older than its fields answered.
+    Pong(Pong),
     /// `Open`'s answer, success or rejection alike: the contract's [`SwapReport`]
     /// — `ok`, diagnostics, the **installed** document's content hash,
     /// and on success the diff summary. Also `Close`'s, with the empty content hash and no diff.
@@ -1462,7 +1474,7 @@ mod tests {
                 .expect("reply tag is a string")
                 .to_string()
         };
-        assert_eq!(tag(&Response::Pong), "pong");
+        assert_eq!(tag(&Response::Pong(Pong::default())), "pong");
         assert_eq!(tag(&Response::SwapReport(swap_report())), "swap_report");
         assert_eq!(
             tag(&Response::Document(DocumentSnapshot {
@@ -1511,6 +1523,22 @@ mod tests {
         assert_eq!(tag(&Response::Subscribed), "subscribed");
     }
 
+    /// A pong from a server older than the input count is a pong with the count unknown, and an
+    /// unknown count is left off the wire as such a server wrote it.
+    #[test]
+    fn a_pong_without_the_input_count_decodes_and_an_unknown_count_is_left_out() {
+        let old = Response::from_ndjson("{\"reply\":\"pong\"}\n").expect("the old shape decodes");
+        assert_eq!(old, Response::Pong(Pong::default()));
+        assert_eq!(old.to_ndjson(), "{\"reply\":\"pong\"}\n");
+        let counted = Response::Pong(Pong {
+            device_input_channels: Some(16),
+        });
+        assert_eq!(
+            counted.to_ndjson(),
+            "{\"reply\":\"pong\",\"device_input_channels\":16}\n"
+        );
+    }
+
     /// Same framing contract as [`assert_one_line_round_trip`], response side.
     fn assert_one_line_response_round_trip(resp: &Response) {
         let line = resp.to_ndjson();
@@ -1530,7 +1558,10 @@ mod tests {
     #[test]
     fn every_response_variant_round_trips_as_one_ndjson_line() {
         let responses = [
-            Response::Pong,
+            Response::Pong(Pong::default()),
+            Response::Pong(Pong {
+                device_input_channels: Some(2),
+            }),
             Response::SwapReport(swap_report()),
             Response::Document(DocumentSnapshot {
                 content_hash: "00c0ffee00c0ffee".to_string(),

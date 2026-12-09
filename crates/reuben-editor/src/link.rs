@@ -205,7 +205,7 @@ fn probe(
                 let was = state.swap(DOWN, Ordering::AcqRel);
                 (was != DOWN).then(|| Change::Down(e.to_string()))
             }
-            Ok(()) => {
+            Ok(_) => {
                 state.store(UP, Ordering::Release);
                 // Waits on the Coordinator, which a Swap holds while it builds: a read that fails
                 // is asked again at the next probe, and says nothing about whether the engine runs.

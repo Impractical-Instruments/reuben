@@ -135,6 +135,7 @@ fn status(reachable: bool) -> Answer<EngineStatus> {
                 format_version: 3,
             },
             guidance: None,
+            device_input_channels: None,
         },
         summary: if reachable {
             "up"

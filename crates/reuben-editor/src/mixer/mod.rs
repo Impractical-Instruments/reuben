@@ -28,7 +28,7 @@ use reuben_api::authoring::{
     SetMixerMainWidth, SetMixerRoute, UnwireMixerPorts, WireMixerPorts,
 };
 use reuben_api::engine::{
-    call_tool, CallOutcome, Channel, Event, ListWhat, ONLY_THE_OPEN_SURFACES,
+    call_tool, get_engine_status, CallOutcome, Channel, Event, ListWhat, ONLY_THE_OPEN_SURFACES,
 };
 use reuben_api::surface::SurfaceKind;
 use serde::de::DeserializeOwned;
@@ -75,6 +75,9 @@ pub struct MixerView {
     notice: Option<String>,
     /// The slots whose controls are open in a window of their own.
     windows: SlotWindows,
+    /// How many hardware inputs the engine's input device offers, as its status last said;
+    /// `None` when it has none or does not say.
+    inputs: Option<u32>,
 }
 
 impl MixerView {
@@ -133,6 +136,8 @@ impl MixerView {
         let library = || (channel.list(ListWhat::Instruments)).unwrap_or_default();
         let read = || ask(channel, names::DESCRIBE_MIXER, &DescribeMixer { source });
         self.settle(top, surface, library, read);
+        let status = get_engine_status(channel, env!("CARGO_PKG_VERSION"));
+        self.inputs = status.output.device_input_channels;
     }
 
     /// Open the window of slot `index` of the channel at `channel` of the mixer `session` views,
@@ -161,6 +166,18 @@ impl MixerView {
             None => Err("the engine is not running, so the panel cannot be read".to_string()),
         };
         (self.windows).open(channel, index, &patch, &entry.canonical, load);
+    }
+
+    /// The hardware input the source set up under "Sources" reads.
+    #[cfg(test)]
+    pub(crate) fn draft_input(&self) -> usize {
+        self.draft.input
+    }
+
+    /// Set the hardware input the source set up under "Sources" reads, as typing it would.
+    #[cfg(test)]
+    pub(crate) fn set_draft_input(&mut self, input: usize) {
+        self.draft.input = input;
     }
 
     /// The title of every slot window open, in the order they were opened.
@@ -306,6 +323,12 @@ impl MixerView {
             }
             _ => {}
         }
+    }
+
+    /// The engine restarted, perhaps on another input device: the mixer is to be
+    /// [`reload`](Self::reload)ed for the inputs it offers.
+    pub fn restarted(&mut self) {
+        self.stale = true;
     }
 
     /// Whether a change was [`hear`](Self::hear)d since the last call, which means the mixer is to

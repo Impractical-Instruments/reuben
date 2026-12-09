@@ -252,6 +252,8 @@ pub struct NativeHost {
     /// Counts the installs and the MIDI map writes made through the channel: what moves the MIDI
     /// routes.
     route_generation: Arc<AtomicU64>,
+    /// Read from the device once, at start: a ping reports it and must not wait on the device.
+    device_input_channels: Option<u32>,
 }
 
 /// What decides whether a client's open is held for the host's user rather than installed
@@ -317,6 +319,7 @@ impl NativeHost {
             extra_dirs: Mutex::new(Vec::new()),
             midi: None,
             route_generation: Arc::new(AtomicU64::new(0)),
+            device_input_channels: None,
         }
     }
 
@@ -331,6 +334,13 @@ impl NativeHost {
     /// Route `send_midi` through `router`, the one `play`'s MIDI devices share.
     pub fn with_midi_router(mut self, router: SharedRouter) -> Self {
         self.midi = Some(router);
+        self
+    }
+
+    /// Report `channels` as the input device's channel count in every pong. Without it the host
+    /// has no input device, and reports none.
+    pub fn with_device_input_channels(mut self, channels: Option<u32>) -> Self {
+        self.device_input_channels = channels;
         self
     }
 
@@ -607,6 +617,10 @@ impl EngineHost for NativeHost {
         }));
         let _ = control.push(batch);
         Ok(())
+    }
+
+    fn device_input_channels(&self) -> Option<u32> {
+        self.device_input_channels
     }
 
     fn midi_activity(&self, since: u64) -> Option<MidiActivity> {
@@ -1977,7 +1991,28 @@ mod tests {
     #[test]
     fn ping_is_answered_with_pong() {
         let (state, cb, _) = swap_fixture(BASE_DOC);
-        assert_eq!(dispatch(&state, &Request::Ping.to_ndjson()), Response::Pong);
+        assert_eq!(
+            dispatch(&state, &Request::Ping.to_ndjson()),
+            Response::Pong(Default::default()),
+            "a host with no input device reports no count"
+        );
+        cb.stop();
+    }
+
+    #[test]
+    fn the_engine_status_reports_the_input_device_s_channels() {
+        let staged = no_store();
+        let (coordinator, side, _warnings) =
+            reuben_api::engine::install_initial(BASE_DOC, staged.clone(), cfg())
+                .expect("initial install");
+        let (control_tx, control_rx) = ring_pair(Diagnostics::new());
+        let host =
+            NativeHost::new(Diagnostics::new(), control_tx).with_device_input_channels(Some(2));
+        let state = ChannelState::new(coordinator, Arc::new(host), served(staged));
+        let cb = FakeCallback::spawn(side, control_rx);
+        let channel = reuben_api::engine::Channel::new(reuben_api::engine::InProcess::new(state));
+        let status = reuben_api::engine::get_engine_status(&channel, "test").output;
+        assert_eq!(status.device_input_channels, Some(2));
         cb.stop();
     }
 

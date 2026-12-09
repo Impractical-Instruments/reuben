@@ -91,7 +91,7 @@ mod tests {
             reader.read_line(&mut first).expect("first");
             reader.read_line(&mut second).expect("second");
             (&stream)
-                .write_all(Response::Pong.to_ndjson().as_bytes())
+                .write_all(Response::Pong(Default::default()).to_ndjson().as_bytes())
                 .expect("answer");
             (first, second)
         });

@@ -59,6 +59,11 @@ pub struct EngineStatus {
     /// The "start `reuben play`" guidance — present only when the engine is unreachable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guidance: Option<String>,
+    /// How many hardware inputs the engine's audio input device offers: a mixer source can read
+    /// input 0 up to one below this. Absent when the engine has no input device, is unreachable,
+    /// or does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_input_channels: Option<u32>,
 }
 
 /// Output for `open_instrument`: the shared swap report (ok, errors, warnings, content_hash, and on success

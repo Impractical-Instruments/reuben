@@ -1456,7 +1456,7 @@ mod tests {
         /// yet.
         fn reachable() -> Self {
             Self {
-                ping: Some(Response::Pong),
+                ping: Some(Response::Pong(Default::default())),
                 serves_send: true,
                 ..Self::default()
             }
@@ -1850,8 +1850,8 @@ mod tests {
         // Every engine tool that returns a structured payload, in every shape it can return one.
         // `open_instrument` is the route that advertises SwapResult. Its branches are checked
         // separately because `flatten` + `skip_serializing_if` make them structurally different
-        // objects, and `engine_status` is checked both ways because `guidance` is its
-        // skip_serializing_if field.
+        // objects, and `engine_status` is checked with and without each of its
+        // skip_serializing_if fields, `guidance` and `device_input_channels`.
         assert_payload_conforms(
             names::OPEN_INSTRUMENT,
             "clean install",
@@ -1923,9 +1923,10 @@ mod tests {
             "queued",
             &engine::SendOutput { sent: 2 },
         );
-        for (case, guidance) in [
-            ("unreachable", Some(guidance::engine_unreachable())),
-            ("reachable", None),
+        for (case, guidance, device_input_channels) in [
+            ("unreachable", Some(guidance::engine_unreachable()), None),
+            ("reachable", None, None),
+            ("reachable, with an input device", None, Some(2)),
         ] {
             assert_payload_conforms(
                 names::GET_ENGINE_STATUS,
@@ -1940,6 +1941,7 @@ mod tests {
                         format_version: authoring::FORMAT_VERSION,
                     },
                     guidance,
+                    device_input_channels,
                 },
             );
         }

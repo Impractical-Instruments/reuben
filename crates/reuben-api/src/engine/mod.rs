@@ -105,7 +105,7 @@ pub use verbs::*;
 pub use wire::{
     read_ndjson_line, ChangedBy, ChannelLevel, Conflict, ControlArg, ControlMessage,
     DiagnosticsReport, DiffSummary, DocumentSnapshot, Event, HeldSwap, Library, LibraryEntry,
-    LibraryOrigin, ListWhat, MetersReport, MidiActivity, MidiSeen, PortLevel, ProbeLevels,
+    LibraryOrigin, ListWhat, MetersReport, MidiActivity, MidiSeen, Pong, PortLevel, ProbeLevels,
     RenderLoad, Request, Response, SendRefusal, SwapReport, DEFAULT_ENGINE_ADDR,
     LOAD_PEAK_FALL_SECS, LOAD_WINDOW_SECS, MAX_LINE_BYTES, MAX_PROBES, MAX_SEND_BATCH,
     METER_CEILING_DBFS, METER_FLOOR_DBFS, PEAK_FALL_DB_PER_SEC, RMS_WINDOW_SECS,

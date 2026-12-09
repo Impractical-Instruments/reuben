@@ -19,6 +19,7 @@ use crate::config::test_support::TempConfig;
 use crate::feedback::Feedback;
 use crate::midi_learn::{Origin, WINDOW};
 use crate::session::test_support::Scratch;
+use reuben_native::engine::{RunningEngine, StartError};
 use reuben_native::test_support::within;
 
 /// An instrument at `lib/ui.json` with one `f32` interface input, `gain`, at 0.5 in 0..1.
@@ -66,13 +67,35 @@ fn editor_with(
     config: &TempConfig,
     adjust: impl FnOnce(EngineConfig) -> EngineConfig,
 ) -> Editor {
+    editor_on(top, config, adjust, reuben_native::engine::start_headless)
+}
+
+/// [`editor`], its engine reporting an input device of `channels` channels.
+fn editor_with_device_inputs(top: &Path, config: &TempConfig, channels: Option<u32>) -> Editor {
+    editor_on(
+        top,
+        config,
+        |config| config,
+        move |config| {
+            reuben_native::test_support::start_headless_with_device_inputs(config, channels)
+        },
+    )
+}
+
+/// [`editor_with`], its engine started by `start`.
+fn editor_on(
+    top: &Path,
+    config: &TempConfig,
+    adjust: impl FnOnce(EngineConfig) -> EngineConfig,
+    start: impl FnOnce(EngineConfig) -> Result<RunningEngine, StartError>,
+) -> Editor {
     let engine = Engine::start_with(
         adjust(EngineConfig {
             engine_addr: None,
             osc_in: None,
             ..EngineConfig::new(Instrument::Path(top.to_path_buf()))
         }),
-        reuben_native::engine::start_headless,
+        start,
     );
     let session = Session::open(&top.display().to_string(), &|| engine.channel());
     let mut canvas = Canvas::empty();
@@ -4797,7 +4820,7 @@ fn a_strip_feeds_its_first_slot_from_a_hardware_input() {
     let lib = top.parent().expect("in the library").to_path_buf();
     std::fs::create_dir_all(lib.join("patches")).expect("create the patch directory");
     std::fs::write(lib.join("patches/alpha.json"), processor("alpha")).expect("write the patch");
-    let mut harness = harness(editor(&top, &config));
+    let mut harness = harness(editor_with_device_inputs(&top, &config, Some(2)));
 
     harness.get_by_label("Add slot to /c0").scroll_to_me();
     harness.run_steps(20);
@@ -4848,6 +4871,76 @@ fn a_strip_feeds_its_first_slot_from_a_hardware_input() {
         "a fed input offers no feed"
     );
     harness.state_mut().engine.shutdown();
+}
+
+/// The inputs a strip's feed menu offers when the engine's status reports `channels` input
+/// channels, or `None` when it offers no menu.
+fn feed_inputs(channels: Option<u32>) -> Option<Vec<String>> {
+    let name = format!("ui_mixer_feed_inputs_{channels:?}").replace(['(', ')'], "_");
+    let scratch = Scratch::new(&name);
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    let mut harness = harness(editor_with_device_inputs(&top, &config, channels));
+    harness.run_steps(4);
+    let menu = harness.query_by_label("Feed /c0 from input").is_some();
+    let offered = menu.then(|| {
+        harness.get_by_label("Feed /c0 from input").scroll_to_me();
+        harness.run_steps(20);
+        harness.get_by_label("Feed /c0 from input").click();
+        harness.run_steps(2);
+        (0..20)
+            .map(|n| format!("Feed /c0 from input {n}"))
+            .filter(|label| harness.query_by_label(label).is_some())
+            .collect()
+    });
+    harness.state_mut().engine.shutdown();
+    offered
+}
+
+#[test]
+fn a_strip_offers_exactly_the_inputs_the_engine_reports() {
+    assert_eq!(
+        feed_inputs(Some(2)),
+        Some(vec![
+            "Feed /c0 from input 0".to_string(),
+            "Feed /c0 from input 1".to_string(),
+        ])
+    );
+    let sixteen = feed_inputs(Some(16)).expect("a menu");
+    assert_eq!(sixteen.len(), 16);
+    assert_eq!(
+        sixteen.last().map(String::as_str),
+        Some("Feed /c0 from input 15")
+    );
+}
+
+#[test]
+fn a_strip_offers_no_feed_without_an_input_device() {
+    assert_eq!(feed_inputs(None), None, "no input device");
+    assert_eq!(feed_inputs(Some(0)), None, "a device with no inputs");
+}
+
+#[test]
+fn the_new_source_input_is_bounded_by_the_inputs_the_engine_reports() {
+    let input = |channels: Option<u32>| {
+        let name = format!("ui_mixer_source_input_{channels:?}").replace(['(', ')'], "_");
+        let scratch = Scratch::new(&name);
+        let config = TempConfig::new();
+        let top = mixer(&scratch, 1);
+        let mut harness = harness(editor_with_device_inputs(&top, &config, channels));
+        harness.state_mut().mixer.set_draft_input(9);
+        harness.run_steps(4);
+        assert!(harness.query_by_label("new source input channel").is_some());
+        let input = harness.state().mixer.draft_input();
+        harness.state_mut().engine.shutdown();
+        input
+    };
+    assert_eq!(
+        input(Some(2)),
+        1,
+        "clamped to the last input the device has"
+    );
+    assert_eq!(input(None), 9, "an unknown count leaves it unbounded");
 }
 
 #[test]

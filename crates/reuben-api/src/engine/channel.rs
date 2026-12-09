@@ -24,8 +24,8 @@ use std::time::Duration;
 use super::messages::{ENGINE_UNANSWERED, ENGINE_UNREACHABLE};
 use super::wire::{
     over_long_probe_set_refusal, Conflict, ControlArg, ControlMessage, DiagnosticsReport,
-    DocumentSnapshot, Event, HeldSwap, Library, ListWhat, MetersReport, MidiActivity, Request,
-    Response, SendRefusal, SwapReport, MAX_PROBES,
+    DocumentSnapshot, Event, HeldSwap, Library, ListWhat, MetersReport, MidiActivity, Pong,
+    Request, Response, SendRefusal, SwapReport, MAX_PROBES,
 };
 
 /// How long to wait for the one response line before giving up on a *wedged* server (connected but
@@ -245,11 +245,11 @@ impl Channel {
         self.transport.endpoint()
     }
 
-    /// Liveness: `Ok(())` iff the channel answered [`Response::Pong`]. The only probe on the
+    /// Liveness: `Ok` iff the channel answered [`Response::Pong`], with what it said. The only probe on the
     /// channel — every other verb acts and maps its own failure. An unanswered ping is
     /// [`Unreachable`](ChannelError::Unreachable): a ping applies nothing, and an engine that
     /// cannot answer it is not one to talk to.
-    pub fn ping(&self) -> Result<(), ChannelError> {
+    pub fn ping(&self) -> Result<Pong, ChannelError> {
         let answer = self
             .exchange_with(&Request::Ping, self.ping_read_timeout)
             .map_err(|e| match e {
@@ -257,7 +257,7 @@ impl Channel {
                 other => other,
             })?;
         match answer {
-            Response::Pong => Ok(()),
+            Response::Pong(pong) => Ok(pong),
             Response::Error { message } => Err(ChannelError::Channel(message)),
             other => Err(unexpected("ping", "pong", &other)),
         }

@@ -69,7 +69,8 @@ pub fn unsent(why: ChannelError) -> Refusal {
 /// `door_version` is the caller's own version string — the one identity the window cannot know,
 /// since it is the door that is running.
 pub fn get_engine_status(channel: &Channel, door_version: &str) -> Answer<EngineStatus> {
-    let reachable = channel.ping().is_ok();
+    let pong = channel.ping();
+    let reachable = pong.is_ok();
     let output = EngineStatus {
         reachable,
         endpoints: StatusEndpoints {
@@ -84,6 +85,7 @@ pub fn get_engine_status(channel: &Channel, door_version: &str) -> Answer<Engine
         } else {
             Some(ENGINE_UNREACHABLE.to_string())
         },
+        device_input_channels: pong.ok().and_then(|pong| pong.device_input_channels),
     };
     let summary = if reachable {
         format!("engine reachable on {}", output.endpoints.engine)
@@ -632,6 +634,57 @@ mod tests {
         assert_eq!(
             answer.output.sidecar.format_version,
             crate::authoring::FORMAT_VERSION
+        );
+    }
+
+    /// An engine that answers every exchange with one fixed line.
+    #[derive(Debug)]
+    struct Answers(&'static str);
+
+    impl Transport for Answers {
+        fn round_trip(&self, _line: &str, _read_timeout: Duration) -> io::Result<String> {
+            Ok(format!("{}\n", self.0))
+        }
+
+        fn endpoint(&self) -> &str {
+            "127.0.0.1:9124"
+        }
+    }
+
+    #[test]
+    fn engine_status_reports_the_input_channels_the_engine_s_device_offers() {
+        let channel = Channel::new(Answers(r#"{"reply":"pong","device_input_channels":2}"#));
+        let status = get_engine_status(&channel, "9.9.9").output;
+        assert!(status.reachable);
+        assert_eq!(status.device_input_channels, Some(2));
+    }
+
+    /// A server older than the count answers a bare pong: reachable, the count unknown.
+    #[test]
+    fn engine_status_from_a_server_that_reports_no_count_leaves_it_unknown() {
+        let channel = Channel::new(Answers(r#"{"reply":"pong"}"#));
+        let status = get_engine_status(&channel, "9.9.9").output;
+        assert!(status.reachable);
+        assert_eq!(status.device_input_channels, None);
+        let dead = get_engine_status(&dead(), "9.9.9").output;
+        assert_eq!(dead.device_input_channels, None);
+    }
+
+    /// A status serialized before the count existed still decodes, the count unknown.
+    #[test]
+    fn a_status_without_the_input_count_decodes() {
+        let old = serde_json::json!({
+            "reachable": true,
+            "endpoints": { "engine": "127.0.0.1:9124" },
+            "sidecar": { "version": "0.1.0", "format_version": 1 },
+        });
+        let status: EngineStatus = serde_json::from_value(old).expect("the old shape decodes");
+        assert!(status.reachable);
+        assert_eq!(status.device_input_channels, None);
+        let back = serde_json::to_value(&status).expect("encodes");
+        assert!(
+            back.get("device_input_channels").is_none(),
+            "an unknown count is left out: {back}"
         );
     }
 
