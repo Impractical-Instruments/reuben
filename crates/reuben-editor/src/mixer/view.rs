@@ -5,8 +5,9 @@ use std::path::Path;
 
 use eframe::egui;
 use reuben_api::authoring::{
-    source_feed_inputs, InputValue, InstrumentStructure, MixerChannel, MixerNonconformance,
-    MixerRouteTarget, MixerRouteTo, MixerView as Read, PortInfo, StructureNode,
+    source_feed_inputs, source_gain_pipe, trim_address, InputValue, InstrumentStructure,
+    MixerChannel, MixerNonconformance, MixerRouteTarget, MixerRouteTo, MixerView as Read, PortInfo,
+    StructureNode,
 };
 use reuben_api::engine::ProbeLevels;
 use reuben_api::surface::{slot_bind, ChannelLook};
@@ -672,13 +673,19 @@ fn feed(ui: &mut egui::Ui, at: Strip<'_>, inputs: u32, asks: &mut Vec<Ask>) {
     name(ui, &menu.response, &format!("Feed {address} from input"));
 }
 
-/// A name for a source feeding the channel at `address` that no interface input of `top` holds and
-/// whose `/<name>` no node does.
+/// A name for an audio source feeding the channel at `address` that neither it nor the gain input
+/// it adds is taken by an interface input of `top` or, as `/<name>`, by a node, and whose trim's
+/// address no node holds.
 fn source_name(address: &str, top: &InstrumentStructure) -> String {
     let stem = format!("{}_in", address.trim_start_matches('/').replace('/', "_"));
-    let taken = |name: &str| {
+    let held = |name: &str| {
         top.inputs.iter().any(|p| p.port.name == name)
             || (top.nodes.iter()).any(|n| n.address.strip_prefix('/') == Some(name))
+    };
+    let taken = |name: &str| {
+        held(name)
+            || held(&source_gain_pipe(name))
+            || (top.nodes.iter()).any(|n| n.address == trim_address(name))
     };
     std::iter::once(stem.clone())
         .chain((2..).map(|n| format!("{stem}_{n}")))
@@ -1025,6 +1032,31 @@ mod tests {
             "ports": {"inputs": inputs, "outputs": []}
         }))
         .expect("a channel node")
+    }
+
+    /// An instrument holding interface inputs `inputs` and nodes at `addresses`.
+    fn top(inputs: &[&str], addresses: &[&str]) -> InstrumentStructure {
+        let inputs: Vec<_> = (inputs.iter())
+            .map(|name| json!({"port": {"name": name, "kind": "signal"}}))
+            .collect();
+        let nodes: Vec<_> = (addresses.iter())
+            .map(|a| {
+                json!({"address": a, "type_name": "channel", "inputs": [],
+                            "ports": {"inputs": [], "outputs": []}})
+            })
+            .collect();
+        serde_json::from_value(json!({
+            "instrument": "desk", "hash": "", "nodes": nodes, "inputs": inputs, "outputs": [],
+            "resources": [], "report": {"ok": true, "errors": [], "warnings": []}
+        }))
+        .expect("an instrument")
+    }
+
+    #[test]
+    fn a_source_name_steps_past_one_whose_gain_or_trim_is_taken() {
+        assert_eq!(source_name("/c0", &top(&[], &[])), "c0_in");
+        assert_eq!(source_name("/c0", &top(&["c0_in_gain"], &[])), "c0_in_2");
+        assert_eq!(source_name("/c0", &top(&[], &["/trim_c0_in"])), "c0_in_2");
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! [`describe_boundary`](reuben_api::authoring::describe_boundary) reports them — either through a
 //! [`SurfaceDoc`] that curates them or straight from the inputs themselves. Nothing here draws.
 
-use reuben_api::authoring::{Boundary, PortInfo};
+use reuben_api::authoring::{source_gain_pipe, Boundary, PortInfo};
 use reuben_api::engine::ControlSendMessage;
 use serde_json::json;
 
@@ -194,12 +194,19 @@ impl Panel {
     pub fn generated(boundary: &Boundary) -> Self {
         let mut controls: Vec<Control> = Vec::new();
         let mut warnings = Vec::new();
+        // A mixer source's audio is set by its gain input, which takes the control in its place.
+        let gained = |name: &str| {
+            let gain = source_gain_pipe(name);
+            (boundary.inputs.iter()).any(|p| p.name == gain && takes_a_value(p))
+        };
         for port in &boundary.inputs {
             let name = &port.name;
             let kind = if port.channel.is_some() {
-                warnings.push(format!(
-                    "input `{name}` reads an audio input channel and has no control"
-                ));
+                if !gained(name) {
+                    warnings.push(format!(
+                        "input `{name}` reads an audio input channel and has no control"
+                    ));
+                }
                 continue;
             } else if takes_a_value(port) {
                 value_kind(port, Shape::Fader, port.min, port.max)
@@ -992,5 +999,26 @@ mod tests {
         assert_eq!(key_at(&keys, 7.5, 0.9), Some(72));
         assert_eq!(key_at(&keys, 8.0, 0.9), None);
         assert_eq!(key_at(&keys, -0.1, 0.9), None);
+    }
+
+    #[test]
+    fn an_audio_input_with_a_gain_input_is_set_by_that_gain_and_not_warned_about() {
+        let panel = Panel::generated(&boundary(vec![
+            PortInfo {
+                channel: Some(0),
+                ..port("mic", "signal")
+            },
+            ranged("mic_gain", "value", 1.0, 0.0, 4.0),
+            PortInfo {
+                channel: Some(1),
+                ..port("line", "signal")
+            },
+        ]));
+        let binds: Vec<&str> = panel.controls.iter().map(|c| c.bind.as_str()).collect();
+        assert_eq!(binds, ["mic_gain"]);
+        assert_eq!(
+            panel.warnings,
+            ["input `line` reads an audio input channel and has no control"]
+        );
     }
 }
