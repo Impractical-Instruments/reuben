@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=reuben editor
+Comment=Build and play reuben instruments
+Exec=reuben-editor
+Icon=reuben-editor
+Terminal=false
+Categories=AudioVideo;Audio;
+StartupWMClass=reuben-editor
