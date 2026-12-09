@@ -1,0 +1,50 @@
+{
+  "format_version": 4,
+  "instrument": "master-gain",
+  "doc": "Master gain: one smoothed level on one audio path, the stage the editor's master fader drives in front of an output pipe. Wire the signal into `audio` and take `audio` out; `level` is linear (0..2, about +6 dB at the top) and rests at 1, where the patch passes audio through unchanged, sample for sample.",
+  "interface": {
+    "inputs": {
+      "audio": {
+        "type": "f32_buffer"
+      },
+      "level": {
+        "type": "f32",
+        "default": 1.0,
+        "min": 0.0,
+        "max": 2.0
+      }
+    },
+    "outputs": {
+      "audio": {
+        "from": "/amp.out"
+      }
+    }
+  },
+  "nodes": [
+    {
+      "type": "m2s",
+      "address": "/level_cv",
+      "doc": "Smooths the `level` pipe into a zipper-free gain CV. It starts at the first level it reads, so a level that never moves is held exactly.",
+      "inputs": {
+        "in": {
+          "from": "/level"
+        },
+        "mode": "Smooth",
+        "time": 0.05
+      }
+    },
+    {
+      "type": "mul_f32_signal",
+      "address": "/amp",
+      "doc": "audio (a) * smoothed level (b).",
+      "inputs": {
+        "a": {
+          "from": "/audio"
+        },
+        "b": {
+          "from": "/level_cv"
+        }
+      }
+    }
+  ]
+}

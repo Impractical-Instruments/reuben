@@ -80,6 +80,23 @@ impl Undo {
         self.note = None;
     }
 
+    /// Make the newest step and the one under it one step, when both wrote the same file and the
+    /// newest started at `at`, the hash the one under it ended at: a single undo then puts back
+    /// what both changed. Returns whether they were joined.
+    pub fn join(&mut self, at: &str) -> bool {
+        let [.., under, newest] = self.undo.as_slice() else {
+            return false;
+        };
+        if newest.source != under.source || newest.before != at || under.after != at {
+            return false;
+        }
+        let newest = self.undo.pop().expect("matched above");
+        let under = self.undo.last_mut().expect("matched above");
+        under.after = newest.after;
+        crate::edit::follow_beside(&mut under.beside, &newest.beside);
+        true
+    }
+
     /// The step an undo or redo would take next.
     pub fn next(&self, direction: Direction) -> Option<&Step> {
         self.stack(direction).last()
@@ -147,6 +164,31 @@ mod tests {
             .iter()
             .map(|s| (s.source.as_str(), s.after.as_str()))
             .collect()
+    }
+
+    #[test]
+    fn two_steps_meeting_at_a_hash_join_into_one_from_the_first_before_to_the_last_after() {
+        let mut undo = Undo::default();
+        undo.record(step("a.json", "h0", "h1"));
+        undo.record(step("a.json", "h1", "h2"));
+        assert!(undo.join("h1"));
+        let joined = undo.next(Direction::Undo).expect("one step");
+        assert_eq!(
+            (joined.before.as_str(), joined.after.as_str()),
+            ("h0", "h2")
+        );
+        assert_eq!(entries(&undo, Direction::Undo), [("a.json", "h2")]);
+    }
+
+    #[test]
+    fn steps_that_do_not_meet_at_the_hash_named_are_left_apart() {
+        let mut undo = Undo::default();
+        undo.record(step("a.json", "h0", "h1"));
+        undo.record(step("a.json", "h1", "h2"));
+        assert!(!undo.join("h0"));
+        undo.record(step("b.json", "h2", "h3"));
+        assert!(!undo.join("h2"));
+        assert_eq!(undo.stack(Direction::Undo).len(), 3);
     }
 
     #[test]

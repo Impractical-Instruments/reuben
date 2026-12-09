@@ -124,6 +124,7 @@ fn editor_on(
         held: HeldSwaps::new(|| {}),
         learn: MidiLearn::new(|| {}),
         meters: MeterStrip::new(|| {}),
+        master: MasterFaders::default(),
         follow,
         latest,
         title: String::new(),
@@ -1144,6 +1145,7 @@ fn attached_with(
         held: HeldSwaps::new(|| {}),
         learn: MidiLearn::new(|| {}),
         meters: MeterStrip::new(|| {}),
+        master: MasterFaders::default(),
         follow,
         latest,
         title: String::new(),
@@ -1186,7 +1188,6 @@ fn step_until(harness: &mut Harness<'_, Editor>, what: &str, done: impl Fn(&Edit
 
 #[test]
 fn an_editor_attached_to_a_running_engine_plays_it_and_swaps_its_saves() {
-    use egui::accesskit::Role;
     use reuben_api::render::Arg;
     use reuben_native::engine::EngineConfig;
     use reuben_native::osc;
@@ -1227,7 +1228,7 @@ fn an_editor_attached_to_a_running_engine_plays_it_and_swaps_its_saves() {
         harness.get_by_label_contains("Engine: Attached, answering");
 
         // Moving the fader reaches the engine it is attached to.
-        harness.get_by_role(Role::Slider).focus();
+        control_slider(&harness).focus();
         harness.run_steps(1);
         harness.key_press(egui::Key::ArrowRight);
         harness.run_steps(2);
@@ -1370,7 +1371,6 @@ fn a_fader_moved_while_the_attached_engine_stalls_never_holds_the_window() {
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
 
-    use egui::accesskit::Role;
     use reuben_api::render::Arg;
     use reuben_native::engine::EngineConfig;
     use reuben_native::osc;
@@ -1398,7 +1398,7 @@ fn a_fader_moved_while_the_attached_engine_stalls_never_holds_the_window() {
 
         proxy.stalled.store(true, Ordering::Release);
         for press in 0..5 {
-            harness.get_by_role(Role::Slider).focus();
+            control_slider(&harness).focus();
             harness.run_steps(1);
             let started = Instant::now();
             harness.key_press(egui::Key::ArrowRight);
@@ -2053,7 +2053,6 @@ fn with_no_engine_the_open_dialog_says_so_rather_than_reading() {
 
 #[test]
 fn a_control_keeps_its_setting_across_an_edit_and_starts_over_when_reopened() {
-    use egui::accesskit::Role;
     use reuben_agent_tools::names;
     use reuben_api::authoring::SetInstrumentInterfaceInputMeta;
     use reuben_api::engine::call_tool;
@@ -2065,7 +2064,7 @@ fn a_control_keeps_its_setting_across_an_edit_and_starts_over_when_reopened() {
     within(crate::engine::test_support::HANG_SECS, move || {
         let mut harness = harness(editor(&top, &config));
         let source = top.display().to_string();
-        harness.get_by_role(Role::Slider).focus();
+        control_slider(&harness).focus();
         harness.run_steps(1);
         harness.key_press(egui::Key::ArrowRight);
         harness.run_steps(1);
@@ -2106,8 +2105,7 @@ fn a_control_keeps_its_setting_across_an_edit_and_starts_over_when_reopened() {
 
 /// Move `gain`'s fader up one step and return where it landed.
 fn nudge_gain(harness: &mut Harness<'_, Editor>) -> f64 {
-    use egui::accesskit::Role;
-    harness.get_by_role(Role::Slider).focus();
+    control_slider(harness).focus();
     harness.run_steps(1);
     harness.key_press(egui::Key::ArrowRight);
     harness.run_steps(1);
@@ -3235,7 +3233,6 @@ fn a_control_the_panel_skips_is_shown_in_edit_mode_and_can_be_removed() {
 fn in_edit_mode_nothing_is_sent() {
     use std::sync::atomic::Ordering;
 
-    use egui::accesskit::Role;
     use reuben_native::test_support::{start_headless, within};
 
     let scratch = Scratch::new("ui_surface_edit_mode_sends_nothing");
@@ -3254,8 +3251,8 @@ fn in_edit_mode_nothing_is_sent() {
         });
         edit_mode(&mut harness);
 
-        let slider = harness.get_by_role(Role::Slider).rect().center();
-        harness.get_by_role(Role::Slider).focus();
+        let slider = control_slider(&harness).rect().center();
+        control_slider(&harness).focus();
         harness.run_steps(1);
         harness.key_press(egui::Key::ArrowRight);
         harness.run_steps(1);
@@ -3270,7 +3267,7 @@ fn in_edit_mode_nothing_is_sent() {
 
         // The same gesture with edit mode off does send, so the count above means something.
         edit_mode_off(&mut harness);
-        harness.get_by_role(Role::Slider).focus();
+        control_slider(&harness).focus();
         harness.run_steps(1);
         harness.key_press(egui::Key::ArrowRight);
         harness.run_steps(1);
@@ -6931,5 +6928,265 @@ fn a_slot_windows_control_is_added_to_the_mixers_controls_once() {
     assert!(harness
         .query_by_label_contains("already has a control on the controls panel")
         .is_some());
+    harness.state_mut().engine.shutdown();
+}
+
+/// The one slider of the controls panel: every other is a master fader.
+fn control_slider<'h>(harness: &'h Harness<'_, Editor>) -> egui_kittest::Node<'h> {
+    harness.get_by(|node| {
+        node.role() == egui::accesskit::Role::Slider
+            && !node.label().is_some_and(|l| l.starts_with("Master"))
+    })
+}
+
+/// The repo's built-in library, which carries `patches/master-gain.json`.
+fn builtin_library() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../instruments")
+}
+
+/// [`editor`], its engine finding what is not beside an instrument in the built-in library.
+fn editor_with_library(top: &Path, config: &TempConfig) -> Editor {
+    editor_with(top, config, |config| EngineConfig {
+        builtin_root: Some(builtin_library()),
+        ..config
+    })
+}
+
+/// `lib/<name>.json`: an oscillator played on each of `outputs`, and an `f32` level on the control
+/// output `ctl`, with `nodes` added. Its resources name `patches/master-gain.json` when `nodes`
+/// does.
+fn amplified(
+    scratch: &Scratch,
+    name: &str,
+    outputs: &[(&str, &str)],
+    nodes: &[serde_json::Value],
+) -> PathBuf {
+    let lib = scratch.path("lib");
+    std::fs::create_dir_all(&lib).expect("create the library directory");
+    let top = lib.join(format!("{name}.json"));
+    let mut interface = serde_json::Map::new();
+    for (output, from) in outputs {
+        interface.insert(output.to_string(), json!({ "from": from }));
+    }
+    interface.insert("ctl".to_string(), json!({ "from": "/half.out" }));
+    let mut all = vec![
+        json!({"type": "oscillator", "address": "/osc"}),
+        json!({"type": "mul_f32_value", "address": "/half", "inputs": {"a": 0.5}}),
+    ];
+    all.extend(nodes.iter().cloned());
+    let mut text = json!({
+        "format_version": 4,
+        "instrument": name,
+        "interface": {"outputs": interface},
+        "nodes": all
+    });
+    if !nodes.is_empty() {
+        text["resources"] = json!({"master-gain": "patches/master-gain.json"});
+    }
+    let text = serde_json::to_string_pretty(&text).expect("the instrument encodes");
+    std::fs::write(&top, text).expect("write the instrument");
+    top
+}
+
+/// The open instrument's top-level document as the session last read it.
+fn read_top(harness: &Harness<'_, Editor>) -> reuben_api::authoring::InstrumentStructure {
+    let session = harness.state().session.as_ref().expect("a session");
+    (session.tree().top().read.clone()).expect("the document reads")
+}
+
+/// The wire-ref feeding the output pipe `name` of the open instrument.
+fn feeding_output(harness: &Harness<'_, Editor>, name: &str) -> String {
+    let top = read_top(harness);
+    let output = top
+        .outputs
+        .iter()
+        .find(|o| o.name == name)
+        .expect("the output");
+    crate::inspector::wire_source(&output.from)
+}
+
+/// The `level` the `master-gain` at `address` is set to, as a number.
+fn gain_level(harness: &Harness<'_, Editor>, address: &str) -> Option<f64> {
+    literal_at(harness, address, "level").and_then(|v| v.as_f64())
+}
+
+/// Drag the fader `label` from its middle up a quarter of its height, and let go.
+fn raise(harness: &mut Harness<'_, Editor>, label: &str) {
+    let fader = harness.get_by_label(label).rect();
+    let to = fader.center() - egui::vec2(0.0, fader.height() / 4.0);
+    drag(harness, fader.center(), to);
+}
+
+#[test]
+fn every_audio_output_shows_a_master_fader_and_a_control_output_none() {
+    let scratch = Scratch::new("ui_master_shown");
+    let config = TempConfig::new();
+    let outputs = [("out", "/osc.audio"), ("out2", "/osc.audio")];
+    let top = amplified(&scratch, "amp", &outputs, &[]);
+    let bytes = std::fs::read_to_string(&top).expect("the instrument");
+    let mut shown = harness(editor_with_library(&top, &config));
+    shown.run_steps(4);
+    for label in ["Master out", "Master out2", "Link master faders"] {
+        assert!(shown.query_by_label(label).is_some(), "{label}");
+    }
+    assert!(shown.query_by_label("Master ctl").is_none());
+    let session = shown.state().session.as_ref().expect("a session");
+    assert!(session.undo().next(session::Direction::Undo).is_none());
+    assert_eq!(
+        std::fs::read_to_string(&top).expect("the instrument"),
+        bytes,
+        "opening writes nothing"
+    );
+    shown.state_mut().engine.shutdown();
+
+    let quiet = amplified(&scratch, "quiet", &[], &[]);
+    let mut none = harness(editor_with_library(&quiet, &config));
+    none.run_steps(4);
+    assert!(none.query_by_label("Master ctl").is_none());
+    assert!(none.query_by_label("Link master faders").is_none());
+    none.state_mut().engine.shutdown();
+}
+
+#[test]
+fn the_first_master_fader_move_splices_a_master_gain_and_one_undo_takes_it_out() {
+    let scratch = Scratch::new("ui_master_splice");
+    let config = TempConfig::new();
+    let top = amplified(&scratch, "amp", &[("out", "/osc.audio")], &[]);
+    let mut harness = harness(editor_with_library(&top, &config));
+    harness.run_steps(4);
+    let before = top_hash(&harness);
+
+    raise(&mut harness, "Master out");
+    let session = harness.state().session.as_ref().expect("a session");
+    assert_eq!(session.feedback(), None);
+    assert_eq!(feeding_output(&harness, "out"), "/master_out.audio");
+    let master = read_top(&harness);
+    let node = (master.nodes.iter()).find(|n| n.address == "/master_out");
+    assert_eq!(node.map(|n| n.type_name.as_str()), Some("subpatch"));
+    let level = gain_level(&harness, "/master_out");
+    assert!(level.is_some_and(|l| l > 1.0), "{level:?}");
+    assert!(
+        (harness.state().master.sent.iter()).any(|a| a == "/master_out/level/in"),
+        "moves after the splice go live: {:?}",
+        harness.state().master.sent
+    );
+
+    assert_eq!(
+        read_top(&harness).resources.len(),
+        1,
+        "the patch is named once"
+    );
+
+    undo(&mut harness, "Undo");
+    assert_eq!(
+        top_hash(&harness),
+        before,
+        "one undo takes the whole hold back"
+    );
+    assert_eq!(feeding_output(&harness, "out"), "/osc.audio");
+    let session = harness.state().session.as_ref().expect("a session");
+    assert!(session.undo().next(session::Direction::Undo).is_none());
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn linked_master_faders_snap_to_the_one_moved() {
+    let scratch = Scratch::new("ui_master_link");
+    let config = TempConfig::new();
+    let outputs = [("out", "/osc.audio"), ("out2", "/osc.audio")];
+    let top = amplified(&scratch, "amp", &outputs, &[]);
+    let mut harness = harness(editor_with_library(&top, &config));
+    harness.run_steps(4);
+    raise(&mut harness, "Master out2");
+    let apart = gain_level(&harness, "/master_out2");
+    assert!(apart.is_some_and(|l| l > 1.0), "{apart:?}");
+    assert_eq!(feeding_output(&harness, "out"), "/osc.audio", "unlinked");
+
+    harness.get_by_label("Link master faders").click();
+    harness.run_steps(2);
+    let before = top_hash(&harness);
+    let fader = harness.get_by_label("Master out").rect();
+    let to = fader.center() + egui::vec2(0.0, fader.height() / 4.0);
+    drag(&mut harness, fader.center(), to);
+    let session = harness.state().session.as_ref().expect("a session");
+    assert_eq!(session.feedback(), None);
+    let (out, out2) = (
+        gain_level(&harness, "/master_out"),
+        gain_level(&harness, "/master_out2"),
+    );
+    assert!(out.is_some_and(|l| l < 1.0), "{out:?}");
+    assert_eq!(out, out2, "both snap to the value moved to");
+    assert_eq!(feeding_output(&harness, "out"), "/master_out.audio");
+
+    undo(&mut harness, "Undo");
+    assert_eq!(
+        top_hash(&harness),
+        before,
+        "one undo takes the linked hold back"
+    );
+    assert_eq!(feeding_output(&harness, "out"), "/osc.audio");
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_reopened_master_gain_binds_its_fader_without_a_second_splice() {
+    let scratch = Scratch::new("ui_master_rebind");
+    let config = TempConfig::new();
+    let gain = json!({
+        "type": "subpatch",
+        "address": "/master_out",
+        "patch": "master-gain",
+        "inputs": {"audio": {"from": "/osc.audio"}, "level": 0.5}
+    });
+    let top = amplified(&scratch, "amp", &[("out", "/master_out.audio")], &[gain]);
+    let mut harness = harness(editor_with_library(&top, &config));
+    harness.run_steps(4);
+    assert!(
+        harness.query_by_label("-6.0 dB").is_some(),
+        "the fader shows the level the document holds"
+    );
+
+    raise(&mut harness, "Master out");
+    let session = harness.state().session.as_ref().expect("a session");
+    assert_eq!(session.feedback(), None);
+    let read = read_top(&harness);
+    let subpatches = (read.nodes.iter()).filter(|n| n.type_name == "subpatch");
+    assert_eq!(subpatches.count(), 1, "{:?}", read.nodes);
+    assert_eq!(feeding_output(&harness, "out"), "/master_out.audio");
+    let level = gain_level(&harness, "/master_out");
+    assert!(level.is_some_and(|l| l > 0.5), "{level:?}");
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_mixers_master_fader_is_its_master_input_and_splices_nothing() {
+    let scratch = Scratch::new("ui_master_mixer");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    let mut harness = harness(editor_with_library(&top, &config));
+    harness.run_steps(4);
+    let nodes = read_top(&harness).nodes.len();
+    assert!(harness.query_by_label("Link master faders").is_none());
+
+    let fader = harness.get_by_label("Master gain").rect();
+    let to = fader.center() - egui::vec2(0.0, fader.height() / 4.0);
+    hold(&mut harness, fader.center(), to);
+    let before = top_hash(&harness);
+    assert!(
+        (harness.state().master.sent.iter()).any(|a| a == "/master/in"),
+        "{:?}",
+        harness.state().master.sent
+    );
+    harness.drop_at(to);
+    harness.run_steps(4);
+    let session = harness.state().session.as_ref().expect("a session");
+    assert_eq!(session.feedback(), None);
+    assert_ne!(top_hash(&harness), before, "letting go writes");
+    let read = read_top(&harness);
+    assert_eq!(read.nodes.len(), nodes, "nothing is spliced into a mixer");
+    let master = (read.inputs.iter()).find(|pipe| pipe.port.name == "master");
+    let value = master.and_then(|pipe| pipe.port.default.as_ref()?.as_f64());
+    assert!(value.is_some_and(|v| v > 1.0), "{value:?}");
+    assert!(harness.state().mixer.shown(), "still a mixer");
     harness.state_mut().engine.shutdown();
 }
