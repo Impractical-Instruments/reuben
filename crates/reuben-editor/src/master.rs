@@ -27,14 +27,11 @@ use crate::inspector::{pipe_field, wire_source, Control, Reach, Target};
 use crate::sends::{self, Live, Replies};
 use crate::session::Session;
 
-/// The stem of the patch file a master fader drives.
 const PATCH: &str = "master-gain";
 /// How a document names the patch: a sibling first, then each library root, the built-in one
 /// carrying it.
 const PATCH_SOURCE: &str = "patches/master-gain.json";
-/// The patch's interface input the fader sets.
 const LEVEL: &str = "level";
-/// The patch's interface pipe the output's audio passes through.
 const AUDIO: &str = "audio";
 /// `level`'s range and rest as the patch declares them, for a fader with no patch spliced yet to
 /// read them from.
@@ -44,7 +41,6 @@ const UNITY: f64 = 1.0;
 const MIN_HEIGHT: f32 = 60.0;
 const COLUMN_WIDTH: f32 = 44.0;
 
-/// What moving a fader sets.
 #[derive(Debug, Clone, PartialEq)]
 enum Drive {
     /// The input holding the gain: a spliced `master-gain`'s `level`, or a mixer's `master`.
@@ -56,7 +52,6 @@ enum Drive {
     Blocked(String),
 }
 
-/// One fader as the document reads.
 #[derive(Debug, Clone, PartialEq)]
 struct Fader {
     /// The output pipe it stands in front of, or the mixer's `master` input.
@@ -64,13 +59,11 @@ struct Fader {
     /// The name a screen reader and a test find it by.
     label: String,
     drive: Drive,
-    /// The gain the document holds.
     value: f64,
     range: (f64, f64),
 }
 
 impl Fader {
-    /// Whether a move can set it.
     fn movable(&self) -> bool {
         !matches!(self.drive, Drive::Blocked(_))
     }
@@ -83,11 +76,20 @@ fn faders(top: &InstrumentStructure, mixer: bool) -> Vec<Fader> {
         let master = (top.inputs.iter()).find(|pipe| pipe.port.name == MASTER_PIPE);
         return master.into_iter().filter_map(mixer_fader).collect();
     }
+    // The addresses earlier outputs' splices claim: two names that differ only in characters the
+    // address rule replaces would otherwise splice twice at one address, refusing the whole edit.
+    let mut claimed = Vec::new();
     (top.outputs.iter())
         .filter(|output| carries_audio(top, &output.from))
         .map(|output| match gain_node(top, &output.from) {
             Some(node) => bound(node, &output.name),
-            None => unspliced(top, &output.name, &output.from),
+            None => {
+                let fader = unspliced(top, &output.name, &output.from, &claimed);
+                if let Drive::Splice { address, .. } = &fader.drive {
+                    claimed.push(address.clone());
+                }
+                fader
+            }
         })
         .collect()
 }
@@ -133,7 +135,6 @@ fn gain_node<'a>(top: &'a InstrumentStructure, from: &WireSource) -> Option<&'a 
     (port == AUDIO && is_gain(top, node)).then_some(node)
 }
 
-/// Whether `node` is a subpatch playing the `master-gain` patch.
 fn is_gain(top: &InstrumentStructure, node: &StructureNode) -> bool {
     node.type_name == "subpatch"
         && (node.resources.iter()).any(|used| {
@@ -159,6 +160,14 @@ fn bound(node: &StructureNode, name: &str) -> Fader {
     let default = (port.and_then(|p| p.default.as_ref())).and_then(serde_json::Value::as_f64);
     let set = (node.inputs.iter()).find(|input| input.name == LEVEL);
     let (drive, value) = match set.map(|input| &input.value) {
+        // A child that did not load, or a file of that name that is not the patch, has no `level`.
+        _ if port.is_none() => (
+            Drive::Blocked(format!(
+                "{} offers no level input, so no fader sets it",
+                node.address
+            )),
+            UNITY,
+        ),
         Some(InputValue::Wire { from }) => (
             Drive::Blocked(format!(
                 "{}'s level is wired from {}, so no fader sets it",
@@ -182,11 +191,18 @@ fn bound(node: &StructureNode, name: &str) -> Fader {
     }
 }
 
-/// The fader on the output `name`, fed from `from`, that no `master-gain` feeds yet.
-fn unspliced(top: &InstrumentStructure, name: &str, from: &WireSource) -> Fader {
+/// The fader on the output `name`, fed from `from`, that no `master-gain` feeds yet. An address in
+/// `claimed` is taken by another output's splice.
+fn unspliced(
+    top: &InstrumentStructure,
+    name: &str,
+    from: &WireSource,
+    claimed: &[String],
+) -> Fader {
     let address = gain_address(name);
     let taken = (top.nodes.iter()).any(|node| node.address == address)
-        || (top.inputs.iter()).any(|pipe| format!("/{}", pipe.port.name) == address);
+        || (top.inputs.iter()).any(|pipe| format!("/{}", pipe.port.name) == address)
+        || claimed.contains(&address);
     let drive = match taken {
         true => Drive::Blocked(format!(
             "{address} is taken by something other than a master gain feeding `{name}`, so none \
@@ -218,7 +234,6 @@ fn gain_address(name: &str) -> String {
     format!("/master_{name}")
 }
 
-/// The `level` input of the `master-gain` at `address`.
 fn level(address: &str) -> Target {
     Target {
         address: address.to_string(),
@@ -321,7 +336,6 @@ pub enum Ask {
         steps: Vec<BatchStep>,
         expect: String,
     },
-    /// Send these to the engine, and write nothing.
     Live(Vec<ControlSendMessage>),
     /// Write `value` to every one of `targets` as one edit guarded by `expect`. `joins` is the hash
     /// the gesture's splice left, whose undo step the write joins.
@@ -333,10 +347,8 @@ pub enum Ask {
     },
 }
 
-/// The gesture under way, from the frame a fader is taken up to the frame it is let go of.
 #[derive(Debug, Clone, PartialEq)]
 struct Held {
-    /// The fader taken up, by name.
     by: String,
     /// The faders it moves, by name: the one taken up, or with link on every one that can move.
     names: Vec<String>,
@@ -350,7 +362,6 @@ struct Held {
     refused: bool,
 }
 
-/// What the faders keep between frames.
 #[derive(Debug, Default)]
 pub struct MasterFaders {
     link: bool,
@@ -488,7 +499,6 @@ impl MasterFaders {
         })
     }
 
-    /// The gesture's splice landed, leaving the document at `hash`.
     fn spliced(&mut self, hash: &str) {
         if let Some(held) = &mut self.held {
             held.hash = hash.to_string();
@@ -496,7 +506,6 @@ impl MasterFaders {
         }
     }
 
-    /// The gesture's splice did not land.
     fn refused(&mut self) {
         if let Some(held) = &mut self.held {
             held.refused = true;
@@ -552,9 +561,13 @@ pub fn show(
         let height = (ui.available_height() - reserved).max(MIN_HEIGHT);
         ui.horizontal_top(|ui| {
             for fader in &faders {
-                ui.vertical(|ui| {
-                    ui.set_width(COLUMN_WIDTH);
-                    asks.extend(column(ui, state, fader, &faders, top, height));
+                // Keyed by name, so a fader held mid-drag keeps its id when what is drawn before it
+                // changes.
+                ui.push_id(&fader.name, |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(COLUMN_WIDTH);
+                        asks.extend(column(ui, state, fader, &faders, top, height));
+                    });
                 });
             }
         });
@@ -609,7 +622,6 @@ fn column(
     state.frame(fader, faders, top, shown, holding, moved)
 }
 
-/// Give the widget `response` drew the accessible name `label`.
 fn name(ui: &egui::Ui, response: &egui::Response, label: &str) {
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_label(label);
@@ -856,6 +868,33 @@ mod tests {
             panic!("{faders:?}");
         };
         assert!(why.contains("/master_out"), "{why}");
+    }
+
+    #[test]
+    fn a_second_output_whose_splice_would_share_an_address_is_blocked() {
+        let mut top = top();
+        top.outputs = vec![
+            output("out-l", "/osc", "audio"),
+            output("out_l", "/osc", "audio"),
+        ];
+        let faders = faders(&top, false);
+        assert!(
+            matches!(&faders[0].drive, Drive::Splice { address, .. } if address == "/master_out_l"),
+            "{faders:?}"
+        );
+        let Drive::Blocked(why) = &faders[1].drive else {
+            panic!("{faders:?}");
+        };
+        assert!(why.contains("/master_out_l"), "{why}");
+    }
+
+    #[test]
+    fn a_master_gain_offering_no_level_is_blocked_not_bound() {
+        let mut top = spliced(Some(0.5));
+        let gain = (top.nodes.iter_mut()).find(|n| n.address == "/master_out");
+        gain.expect("the gain").ports.inputs.clear();
+        let faders = faders(&top, false);
+        assert!(matches!(faders[0].drive, Drive::Blocked(_)), "{faders:?}");
     }
 
     #[test]

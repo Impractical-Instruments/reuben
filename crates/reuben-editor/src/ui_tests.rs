@@ -7102,6 +7102,7 @@ fn linked_master_faders_snap_to_the_one_moved() {
 
     harness.get_by_label("Link master faders").click();
     harness.run_steps(2);
+    let before = top_hash(&harness);
     let fader = harness.get_by_label("Master out").rect();
     let to = fader.center() + egui::vec2(0.0, fader.height() / 4.0);
     drag(&mut harness, fader.center(), to);
@@ -7114,6 +7115,14 @@ fn linked_master_faders_snap_to_the_one_moved() {
     assert!(out.is_some_and(|l| l < 1.0), "{out:?}");
     assert_eq!(out, out2, "both snap to the value moved to");
     assert_eq!(feeding_output(&harness, "out"), "/master_out.audio");
+
+    undo(&mut harness, "Undo");
+    assert_eq!(
+        top_hash(&harness),
+        before,
+        "one undo takes the linked hold back"
+    );
+    assert_eq!(feeding_output(&harness, "out"), "/osc.audio");
     harness.state_mut().engine.shutdown();
 }
 
