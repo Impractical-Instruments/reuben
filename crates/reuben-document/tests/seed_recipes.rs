@@ -261,8 +261,8 @@ fn promoted_hat_voice_renders_bit_identical() {
 
 /// Every seed document loads and instantiates through the real engine load path — the single
 /// validation authority — from its own directory, the `FsResolver::for_instrument`
-/// base `reuben play` would use. `bare_audio` marks the two processors whose bare `audio`
-/// signal pipe legitimately warns unfed at top level.
+/// base `reuben play` would use. `bare_audio` marks the processors whose bare `audio` signal pipe
+/// legitimately warns unfed at top level.
 #[test]
 fn every_seed_validates_through_the_engine_load_path() {
     let seeds: &[(&str, &str, bool)] = &[
@@ -271,6 +271,7 @@ fn every_seed_validates_through_the_engine_load_path() {
         ("instruments/voices", "snare-voice.json", false),
         ("instruments/voices", "hat-voice.json", false),
         ("instruments/patches", "dj-strip.json", true),
+        ("instruments/patches", "master-gain.json", true),
         ("instruments/patches", "good-button.json", false),
     ];
     for &(dir, name, bare_audio) in seeds {
@@ -291,4 +292,49 @@ fn every_seed_validates_through_the_engine_load_path() {
         Plan::instantiate(loaded.graph, AudioConfig::new(48_000.0, BLOCK))
             .unwrap_or_else(|e| panic!("{name}: seed must instantiate, got {e:?}"));
     }
+}
+
+/// A host whose output plays an oscillator, through `patches/master-gain.json` at its default level
+/// when `gained`.
+fn gain_host(gained: bool) -> String {
+    let osc = serde_json::json!({
+        "type": "oscillator",
+        "address": "/osc",
+        "inputs": {"freq": 441.0}
+    });
+    let (nodes, from) = match gained {
+        false => (vec![osc], "/osc.audio"),
+        true => (
+            vec![
+                osc,
+                serde_json::json!({
+                    "type": "subpatch",
+                    "address": "/master_out",
+                    "patch": "master-gain",
+                    "inputs": {"audio": {"from": "/osc.audio"}}
+                }),
+            ],
+            "/master_out.audio",
+        ),
+    };
+    serde_json::json!({
+        "format_version": 4,
+        "instrument": "gain-host",
+        "resources": {"master-gain": "patches/master-gain.json"},
+        "interface": {"outputs": {"out": {"from": from}}},
+        "nodes": nodes
+    })
+    .to_string()
+}
+
+/// The editor's master fader splices `master-gain` in front of an output on its first move, so at
+/// rest the patch must leave what the output plays untouched, to the bit.
+#[test]
+fn master_gain_at_its_default_level_is_a_sample_exact_passthrough() {
+    let dir = Dir("instruments");
+    let (plain, _) = render(&gain_host(false), &dir, 40, |_| Vec::new());
+    let (gained, warnings) = render(&gain_host(true), &dir, 40, |_| Vec::new());
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_nonsilent(&plain, "the ungained host");
+    assert_bit_identical(&plain, &gained, "master-gain at its default level");
 }
