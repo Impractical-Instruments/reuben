@@ -658,9 +658,15 @@ pub fn read_mixer(
         .filter(|p| p.port.name != MASTER_PIPE && !gains.values().any(|g| *g == p.port.name))
         .map(|p| (p.port.name.clone(), Vec::new()))
         .collect();
-    let trim_of = |node: &str| {
-        let source = node.strip_prefix(TRIM_PREFIX)?;
-        gains.get_key_value(source).map(|(source, _)| *source)
+    let trim_of = |source: &Source| match source {
+        Source::Output {
+            node,
+            port: Some(port),
+        } if port == "out" => {
+            let source = node.strip_prefix(TRIM_PREFIX)?;
+            gains.get_key_value(source).map(|(source, _)| *source)
+        }
+        _ => None,
     };
     for channel in &channels {
         for (input, value) in &channel.inputs {
@@ -671,6 +677,12 @@ pub fn read_mixer(
                 node: channel.address.clone(),
                 input: input.clone(),
             };
+            if let Some(pipe) = trim_of(source) {
+                if let Some(to) = sources.get_mut(pipe) {
+                    to.push(consumer.render());
+                }
+                continue;
+            }
             match source {
                 Source::InterfaceInput(pipe) if gains.contains_key(pipe.as_str()) => {
                     found.push(Nonconformance::new(
@@ -684,15 +696,6 @@ pub fn read_mixer(
                 }
                 Source::InterfaceInput(pipe) if sources.contains_key(pipe) => {
                     (sources.get_mut(pipe).expect("checked")).push(consumer.render());
-                }
-                Source::Output {
-                    node,
-                    port: Some(port),
-                } if port == "out" && trim_of(node).is_some() => {
-                    let pipe = trim_of(node).expect("checked");
-                    if let Some(to) = sources.get_mut(pipe) {
-                        to.push(consumer.render());
-                    }
                 }
                 Source::Output {
                     node,

@@ -333,6 +333,11 @@ fn a_source_whose_gain_or_trim_name_is_taken_is_refused() {
     });
     assert!(refusal.contains("`keys_gain`"), "{refusal}");
 
+    let refusal = refused(&text, |d| {
+        plan_add_source(d, "keys_gain", "f32_buffer", Some(1), None)
+    });
+    assert!(refusal.starts_with("`keys_gain` is taken;"), "{refusal}");
+
     let refusal = refused(TWO, |d| plan_add_channel(d, "/trim_keys"));
     assert!(refusal.contains("`/trim_keys`"), "{refusal}");
 }
@@ -385,6 +390,8 @@ fn a_notes_source_feeds_the_first_input_of_its_kind() {
     });
     let level = model.sources.iter().find(|s| s.pipe == "level").unwrap();
     assert_eq!(level.to, ["/c1.amount"]);
+    assert_eq!(level.gain, None, "only audio gets a trim");
+    assert!(desk(&store).node("/trim_level").is_none());
 }
 
 #[test]

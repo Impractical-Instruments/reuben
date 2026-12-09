@@ -879,11 +879,19 @@ pub(crate) fn plan_add_source(
             ..Default::default()
         },
     )];
+    let held = |name: &str| {
+        (desk.read.inputs.iter()).any(|p| p.port.name == name)
+            || desk.node(&format!("/{name}")).is_some()
+    };
+    if held(name) {
+        return Err(Refusal::new(format!(
+            "`{name}` is taken; choose another name"
+        )));
+    }
     let from = if is_audio(&port) {
         let gain = source_gain_pipe(name);
         let trim = trim_address(name);
-        let piped = (desk.read.inputs.iter()).any(|p| p.port.name == gain);
-        if piped || desk.node(&format!("/{gain}")).is_some() {
+        if held(&gain) {
             return Err(Refusal::new(format!(
                 "`{gain}` is taken, and an audio source `{name}` adds an input of that name to \
                  set its gain; choose another name"
