@@ -25,10 +25,11 @@ use reuben_api::engine::{Channel, ControlSendMessage};
 use serde_json::Value;
 
 use self::interface::{Adding, PipeEdit};
+use self::model::Drafts;
 pub(crate) use self::model::{
-    fields, pipe_field, slot_field, slot_fields, Control, Field, Holds, Step,
+    fields, pipe_field, slot_field, slot_fields, wire_source, Control, Field, Holds, Reach, Step,
+    Target,
 };
-use self::model::{Drafts, Reach, Target};
 use self::resources::ResourceEdit;
 use crate::canvas::palette::Palette;
 use crate::edit::{self, Verb};

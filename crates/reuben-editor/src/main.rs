@@ -23,6 +23,7 @@ mod ink;
 mod inspector;
 mod latest;
 mod link;
+mod master;
 mod menu;
 mod meter_strip;
 mod midi_learn;
@@ -70,6 +71,7 @@ use crate::follow::Follow;
 use crate::held_swap::HeldSwaps;
 use crate::inspector::Inspector;
 use crate::link::Link;
+use crate::master::MasterFaders;
 use crate::meter_strip::MeterStrip;
 use crate::midi_learn::{MidiLearn, Origin, Outcome};
 use crate::midi_map::MidiMap;
@@ -195,6 +197,7 @@ fn main() -> eframe::Result {
                 held,
                 learn: MidiLearn::new(wake.clone()),
                 meters: MeterStrip::new(wake),
+                master: MasterFaders::default(),
                 follow,
                 latest,
                 title: String::new(),
@@ -337,6 +340,7 @@ struct Editor {
     held: HeldSwaps,
     learn: MidiLearn,
     meters: MeterStrip,
+    master: MasterFaders,
     follow: Follow,
     latest: Latest,
     /// The window title last sent, so one is sent only when it changes.
@@ -410,6 +414,7 @@ impl Editor {
         self.controls = Controls::open(Some(session.top()), &|| self.engine.channel());
         self.midi_map = MidiMap::open(Some(session.top()), &|| self.engine.channel());
         self.mixer = MixerView::load(session.top(), &|| self.engine.channel());
+        self.master = MasterFaders::default();
         self.learn.reset();
         self.files.opened(session.top());
         self.close_refused = None;
@@ -440,6 +445,7 @@ impl Editor {
         self.controls = Controls::open(None, &|| self.engine.channel());
         self.midi_map = MidiMap::open(None, &|| self.engine.channel());
         self.mixer = MixerView::default();
+        self.master = MasterFaders::default();
         self.learn.reset();
     }
 
@@ -1090,17 +1096,29 @@ impl eframe::App for Editor {
                 ui.ctx().request_repaint();
             }
         }
-        // Before the central panel, which takes whatever space is left. The meters ride the
-        // controls' right edge, or have the bottom edge to themselves when the controls panel never
-        // loaded.
+        // Before the central panel, which takes whatever space is left. The master faders and the
+        // meters ride the controls' right edge, or have the bottom edge to themselves when the
+        // controls panel never loaded.
         if !empty {
             let meters = &mut self.meters;
+            let master = &mut self.master;
+            let top = (self.session.as_ref()).and_then(|s| s.tree().top().read.as_ref().ok());
+            let mixer = self.mixer.shown();
+            let mut asked = Vec::new();
+            let mut beside = |ui: &mut egui::Ui| {
+                ui.horizontal_top(|ui| {
+                    asked = master::show(ui, master, top, mixer);
+                    ui.vertical(|ui| meter_strip::show(ui, meters));
+                });
+            };
             let tags = midi_tags(self.midi_map.model());
             let learning = learning(&self.learn);
-            if !self.controls.show(ui, &self.engine, &tags, learning, |ui| {
-                meter_strip::show(ui, meters)
-            }) {
-                egui::Panel::bottom("meters").show(ui, |ui| meter_strip::show(ui, meters));
+            if !(self.controls).show(ui, &self.engine, &tags, learning, &mut beside) {
+                egui::Panel::bottom("meters").show(ui, beside);
+            }
+            if let Some(session) = &mut self.session {
+                let (channel, live) = (|| self.engine.channel(), || self.engine.live());
+                master::apply(&mut self.master, asked, session, &channel, &live);
             }
             self.surface_edit(ui.ctx(), true);
             if let Some(ask) = self.controls.take_midi_ask() {

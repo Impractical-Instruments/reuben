@@ -211,7 +211,7 @@ pub fn write_chain_to(
 
 /// Fold the files one verb of a chain wrote beside its own into `beside`, the files the chain has
 /// written so far: a file written again keeps the state it had before the chain.
-fn follow_beside(beside: &mut Vec<WrittenBeside>, wrote: &[WrittenBeside]) {
+pub(crate) fn follow_beside(beside: &mut Vec<WrittenBeside>, wrote: &[WrittenBeside]) {
     for written in wrote {
         match beside.iter_mut().find(|b| b.source == written.source) {
             Some(held) => held.after.clone_from(&written.after),

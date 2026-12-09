@@ -40,6 +40,7 @@ pub use result::{
     Operators, PortInfo, Position, Report, ResourceEntry, SlotInputs, StructureNode, SurfaceView,
     TreeDocument, WireVerdict, WireVerdicts, WrittenBeside,
 };
+pub use reuben_document::mixer::MASTER_PIPE;
 pub use surface_verbs::*;
 pub use verbs::*;
 
