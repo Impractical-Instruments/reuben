@@ -202,13 +202,25 @@ jobs:
 
       # `surfaces/` beside `instruments/` is where the editor looks for an instrument's
       # authored control panel.
+      #
+      # Linux also gets the desktop entry, its icon and the script that installs them: the dock
+      # takes the icon from a desktop entry named for the window's app id, not from the window.
       - name: Package reuben-editor
         shell: bash
-        run: >-
-          .github/scripts/package-release.sh
-          "reuben-editor-$VERSION-${{ matrix.target }}" "${{ matrix.ext }}"
-          "target/release/reuben-editor$EXE" LICENSE notices/reuben-editor/THIRD-PARTY-NOTICES.txt
-          release-readme/README.md font-licences instruments surfaces
+        run: |
+          extra=()
+          if [ "$RUNNER_OS" = Linux ]; then
+            mkdir linux-desktop
+            cp crates/reuben-editor/packaging/linux/reuben-editor.desktop \
+              crates/reuben-editor/packaging/linux/install-desktop.sh linux-desktop/
+            cp crates/reuben-editor/assets/logo/icon-256.png linux-desktop/reuben-editor.png
+            extra=(linux-desktop/reuben-editor.desktop linux-desktop/reuben-editor.png
+              linux-desktop/install-desktop.sh)
+          fi
+          .github/scripts/package-release.sh \
+            "reuben-editor-$VERSION-${{ matrix.target }}" "${{ matrix.ext }}" \
+            "target/release/reuben-editor$EXE" LICENSE notices/reuben-editor/THIRD-PARTY-NOTICES.txt \
+            release-readme/README.md font-licences instruments surfaces "${extra[@]}"
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
