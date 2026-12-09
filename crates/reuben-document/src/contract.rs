@@ -132,7 +132,6 @@ impl Diag {
         let (node, port) = match w {
             LoadWarning::MissingResource { node, .. }
             | LoadWarning::Nested { node, .. }
-            | LoadWarning::NoPatchRef { node }
             | LoadWarning::DeprecatedControlBlock { node }
             | LoadWarning::RenamedAddress { to: node, .. } => (Some(node.clone()), None),
             LoadWarning::UnwiredPipe { node, name } => (Some(node.clone()), Some(name.clone())),

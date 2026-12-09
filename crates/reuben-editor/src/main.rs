@@ -283,6 +283,9 @@ fn view(canvas: &mut Canvas, inspector: &mut Inspector, session: &Session) {
         *inspector = Inspector::default();
     }
     canvas.reload(&viewed.source, &viewed.read);
+    let top = session.tree().top().source.clone();
+    let trail = session.trail().iter().map(|crumb| crumb.source.clone());
+    canvas.nested_in(std::iter::once(top).chain(trail).collect());
     canvas.tap(session);
 }
 

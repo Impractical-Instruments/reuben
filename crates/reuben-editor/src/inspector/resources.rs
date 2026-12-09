@@ -8,7 +8,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
 use std::sync::OnceLock;
 
 use eframe::egui;
@@ -22,7 +21,7 @@ use reuben_api::engine::{Channel, ListWhat};
 
 use super::view::Ask;
 use super::{Edit, Inspector, SlotEdit};
-use crate::chooser;
+use crate::chooser::{self, Offered};
 use crate::edit::Verb;
 use crate::names::lexical;
 use crate::theme;
@@ -166,40 +165,16 @@ struct Choosing {
     offered: Offered,
 }
 
-/// The names a chooser offers: being listed off the UI thread, or listed, or why not.
-#[derive(Debug)]
-enum Offered {
-    Listing(Receiver<Result<Vec<String>, String>>),
-    Listed(Result<Vec<String>, String>),
-}
-
 impl Choosing {
-    /// Open a chooser for `want`, its names asked of the server through `channel` on a thread of
-    /// their own; `ctx` is repainted when they arrive.
+    /// Open a chooser for `want`, its names asked of the server through `channel`; `ctx` is
+    /// repainted when they arrive.
     fn ask(want: Want, channel: Option<Channel>, ctx: egui::Context) -> Self {
-        let what = want.kind().listed();
-        let (done, listing) = mpsc::channel();
-        std::thread::spawn(move || {
-            let listed = match channel {
-                Some(channel) => channel.list(what).map_err(|e| e.to_string()),
-                None => Err("no engine is running to list them".to_string()),
-            };
-            if done.send(listed).is_ok() {
-                ctx.request_repaint();
-            }
-        });
-        Self {
-            want,
-            offered: Offered::Listing(listing),
-        }
+        let offered = Offered::ask(want.kind().listed(), channel, ctx);
+        Self { want, offered }
     }
 
     fn heard(&mut self) {
-        if let Offered::Listing(listing) = &self.offered {
-            if let Ok(listed) = listing.try_recv() {
-                self.offered = Offered::Listed(listed);
-            }
-        }
+        self.offered.heard();
     }
 }
 
@@ -276,6 +251,20 @@ pub(crate) fn new_entry(
     picked: &Path,
 ) -> Result<(String, String), String> {
     Ok((free_id(top, picked), relative_source(dir, picked)?))
+}
+
+/// The id a node of `top`, the document at `dir`, reads `picked` through: the id of the entry that
+/// already names that file, else a new one, returned with the source to declare it under.
+pub(crate) fn entry_for(
+    top: &InstrumentStructure,
+    dir: &Path,
+    picked: &Path,
+) -> Result<(String, Option<String>), String> {
+    let picked_at = lexical(picked);
+    match (top.resources.iter()).find(|entry| lexical(Path::new(&entry.canonical)) == picked_at) {
+        Some(entry) => Ok((entry.id.clone(), None)),
+        None => new_entry(top, dir, picked).map(|(id, source)| (id, Some(source))),
+    }
 }
 
 /// The file's name without its extension, as an id `top` does not have: `testvox`, else
@@ -751,6 +740,20 @@ mod tests {
         );
         draft.added();
         assert_eq!(draft.id, "");
+    }
+
+    #[test]
+    fn a_file_the_table_already_names_is_read_through_its_entry() {
+        let top = top();
+        let dir = Path::new("/l");
+        assert_eq!(
+            entry_for(&top, dir, Path::new("/l/samples/../samples/testvox.wav")),
+            Ok(("testvox".into(), None))
+        );
+        assert_eq!(
+            entry_for(&top, dir, Path::new("/l/patches/space.json")),
+            Ok(("space".into(), Some("patches/space.json".into())))
+        );
     }
 
     #[test]

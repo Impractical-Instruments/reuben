@@ -2,11 +2,47 @@
 //! shown as a path relative to a directory. Only a name the server listed can be picked.
 
 use std::path::Path;
+use std::sync::mpsc::{self, Receiver};
 
 use eframe::egui;
+use reuben_api::engine::{Channel, ListWhat};
 
 use crate::inspector::relative_source;
 use crate::theme;
+
+/// The names the server offers of one kind: being listed off the UI thread, or listed, or why not.
+#[derive(Debug)]
+pub enum Offered {
+    Listing(Receiver<Result<Vec<String>, String>>),
+    Listed(Result<Vec<String>, String>),
+}
+
+impl Offered {
+    /// Ask the server through `channel` for the names of `what` it offers, on a thread of their
+    /// own; `ctx` is repainted when they arrive.
+    pub fn ask(what: ListWhat, channel: Option<Channel>, ctx: egui::Context) -> Self {
+        let (done, listing) = mpsc::channel();
+        std::thread::spawn(move || {
+            let listed = match channel {
+                Some(channel) => channel.list(what).map_err(|e| e.to_string()),
+                None => Err("no engine is running to list them".to_string()),
+            };
+            if done.send(listed).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+        Offered::Listing(listing)
+    }
+
+    /// Take in the names, once they have arrived.
+    pub fn heard(&mut self) {
+        if let Offered::Listing(listing) = self {
+            if let Ok(listed) = listing.try_recv() {
+                *self = Offered::Listed(listed);
+            }
+        }
+    }
+}
 
 /// How tall the list may grow before it scrolls, in points: about ten names.
 const LIST_HEIGHT: f32 = 200.0;

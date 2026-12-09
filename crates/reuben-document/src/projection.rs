@@ -815,9 +815,6 @@ struct LoadFacts {
     /// and only the source they share is common to them. Keying by node marks the first and calls
     /// the rest resolved.
     dark_sources: BTreeMap<(String, String), String>,
-    /// Node address → `(slot, why)`, for darkness with **no id to blame at all** — today only a
-    /// `subpatch` carrying no `patch` reference.
-    dark_nodes: BTreeMap<String, (String, String)>,
     /// Canonical source → why, for every fetch that failed inside a nested child, at any depth.
     /// A `bind` hands the child one of *this* document's sources, and the loader reports that
     /// fetch from inside the child it binds, so this is where a binding's darkness is found.
@@ -899,19 +896,11 @@ impl<'a> Projector<'a> {
         }
     }
 
-    /// The dark marker for one node: the first resource slot whose reference did not resolve, or
-    /// the loader's own node-level darkness.
+    /// The dark marker for one node: the first resource slot whose reference did not resolve.
     fn dark_slot(&self, node: &NodeDoc) -> Option<String> {
-        for (slot, id) in uses(node) {
-            if self.dark_reason(&node.address, slot, id).is_some() {
-                return Some(slot.to_string());
-            }
-        }
-        // No reference to hang it on — a `subpatch` carrying no `patch` at all.
-        self.facts()
-            .dark_nodes
-            .get(&node.address)
-            .map(|(slot, _)| slot.clone())
+        uses(node)
+            .find(|(slot, id)| self.dark_reason(slot, id).is_some())
+            .map(|(slot, _)| slot.to_string())
     }
 
     /// Why one node's reference through `slot` is dark, if it is — **the** single answer the index,
@@ -927,7 +916,7 @@ impl<'a> Projector<'a> {
     /// zoom it points at a node the agent is not looking at, and may not have asked for. The
     /// node-neutral sentence is the more accurate one to put on a per-node line. It is also the
     /// only branch that is document-level truth, so it is the one that survives `loadable: false`.
-    fn dark_reason(&self, node: &str, slot: &str, id: &str) -> Option<String> {
+    fn dark_reason(&self, slot: &str, id: &str) -> Option<String> {
         let facts = self.facts();
         let Some(source) = self.doc.resources.get(id) else {
             return Some(format!("{id:?} is not in the resources table"));
@@ -942,14 +931,9 @@ impl<'a> Projector<'a> {
             return Some(why.clone());
         }
         if slot == "bind" {
-            if let Some(why) = facts.nested_failures.get(&canon) {
-                return Some(why.clone());
-            }
+            return facts.nested_failures.get(&canon).cloned();
         }
-        match facts.dark_nodes.get(node) {
-            Some((s, why)) if s == slot => Some(why.clone()),
-            _ => None,
-        }
+        None
     }
 
     /// The **node index** — every node, one line each.
@@ -1024,7 +1008,7 @@ impl<'a> Projector<'a> {
             .filter_map(|(slot, r)| r.as_ref().map(|id| (slot, id)))
             .map(|(slot, id)| {
                 let source = self.doc.resources.get(id).cloned();
-                let dark = self.dark_reason(&n.address, slot, id);
+                let dark = self.dark_reason(slot, id);
                 ResourceRef {
                     slot: slot.to_string(),
                     id: id.clone(),
@@ -1072,7 +1056,7 @@ impl<'a> Projector<'a> {
         let n = &self.doc.nodes[i];
         let resources = self.refs_of(n);
         let slots: Vec<SlotZoom> = (n.slots.iter().enumerate())
-            .map(|(index, slot)| self.slot_of(n, index, slot))
+            .map(|(index, slot)| self.slot_of(index, slot))
             .collect();
         // At most one nesting reference per node in practice (a Voicer's `voice`, a subpatch's
         // `patch`); the first is the one whose face this node presents.
@@ -1091,17 +1075,7 @@ impl<'a> Projector<'a> {
                 // document behind it still did not describe.
                 Some((r, Err(_))) if r.dark.is_some() => (None, None),
                 Some((_, Err(why))) => (None, Some(format!("no boundary: {}", message(&why)))),
-                // No reference at all — and the loader may still have called the node dark for it (a
-                // `subpatch` carrying no `patch`). There is no `res:` line to hang that on, so without
-                // a note the index says `dark:patch` and the zoom the agent goes to next shows a clean
-                // node.
-                None => (
-                    None,
-                    self.facts()
-                        .dark_nodes
-                        .get(&n.address)
-                        .map(|(_, why)| message(why)),
-                ),
+                None => (None, None),
             }
         };
         NodeZoom {
@@ -1139,7 +1113,7 @@ impl<'a> Projector<'a> {
             },
             resources,
             bind: (n.bind.iter())
-                .map(|(child, id)| self.binding_of(&n.address, child, id))
+                .map(|(child, id)| self.binding_of(child, id))
                 .collect(),
             slots,
             boundary,
@@ -1147,16 +1121,16 @@ impl<'a> Projector<'a> {
         }
     }
 
-    fn binding_of(&self, node: &str, child: &str, id: &str) -> Binding {
+    fn binding_of(&self, child: &str, id: &str) -> Binding {
         Binding {
             child: child.to_string(),
             id: id.to_string(),
             source: self.doc.resources.get(id).cloned(),
-            dark: self.dark_reason(node, "bind", id),
+            dark: self.dark_reason("bind", id),
         }
     }
 
-    fn slot_of(&self, n: &NodeDoc, index: usize, slot: &SlotDoc) -> SlotZoom {
+    fn slot_of(&self, index: usize, slot: &SlotDoc) -> SlotZoom {
         SlotZoom {
             index,
             patch: ResourceRef {
@@ -1164,11 +1138,11 @@ impl<'a> Projector<'a> {
                 id: slot.patch.clone(),
                 node: None,
                 source: self.doc.resources.get(&slot.patch).cloned(),
-                dark: self.dark_reason(&n.address, "patch", &slot.patch),
+                dark: self.dark_reason("patch", &slot.patch),
             },
             inputs: slot.inputs.iter().map(|(k, v)| input_edge(k, v)).collect(),
             bind: (slot.bind.iter())
-                .map(|(child, id)| self.binding_of(&n.address, child, id))
+                .map(|(child, id)| self.binding_of(child, id))
                 .collect(),
         }
     }
@@ -1260,7 +1234,7 @@ impl<'a> Projector<'a> {
                         slot: slot.to_string(),
                         node: n.address.clone(),
                     });
-                    if let Some(why) = self.dark_reason(&n.address, slot, id) {
+                    if let Some(why) = self.dark_reason(slot, id) {
                         dark.entry(id).or_insert(why);
                     }
                 } else {
@@ -1431,12 +1405,6 @@ fn collect_dark(w: &LoadWarning, facts: &mut LoadFacts) {
                 .dark_refs
                 .entry((slot.to_string(), id.clone()))
                 .or_insert_with(|| w.to_string());
-        }
-        LoadWarning::NoPatchRef { node } => {
-            facts
-                .dark_nodes
-                .entry(node.clone())
-                .or_insert_with(|| ("patch".to_string(), w.to_string()));
         }
         LoadWarning::Nested { warning, .. } => {
             collect_nested_failures(warning, facts);
@@ -2277,20 +2245,21 @@ mod tests {
         assert!(lines[3].starts_with("note: "), "GOT:\n{zoom}");
     }
 
-    /// A `subpatch` with no `patch` reference is dark with no id to blame it on — there is no
-    /// `res:` line to carry the reason, so without a note the index says `dark:patch` and the zoom
-    /// the agent goes to next shows a clean node.
+    /// A node whose resource slot is unset references nothing, so nothing of it is dark: a
+    /// `subpatch` with no `patch` reads like a `voicer` with no `voice`.
     #[test]
-    fn a_node_the_loader_called_dark_explains_itself_in_the_zoom() {
+    fn a_node_with_no_resource_set_is_not_dark() {
         const NO_REF: &str = r#"{
             "format_version": 3,
             "instrument": "no-ref",
-            "nodes": [ {"type": "subpatch", "address": "/sub"} ]
+            "nodes": [ {"type": "subpatch", "address": "/sub"}, {"type": "voicer", "address": "/v"} ]
         }"#;
         let p = projector(NO_REF);
-        assert!(p.index().render().contains("/sub subpatch dark:patch"));
-        let zoom = p.zoom(&Selection::names(["/sub"])).render();
-        assert!(zoom.contains("note:"), "{zoom}");
+        let index = p.index().render();
+        assert!(index.contains("/sub subpatch"), "{index}");
+        assert!(!index.contains("dark:"), "{index}");
+        let zoom = p.zoom(&Selection::names(["/sub", "/v"])).render();
+        assert!(!zoom.contains("note:"), "{zoom}");
     }
 
     /// The load caveat is not an answer, so it must not count as one. Prepending it before the
