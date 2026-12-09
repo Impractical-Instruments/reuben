@@ -63,40 +63,45 @@ pub enum Gesture {
     },
 }
 
+/// A verb waiting for the `expect` it is guarded by.
+type Guarded = Box<dyn FnOnce(Option<String>) -> Verb>;
+
 impl Gesture {
     /// Make this edit through [`edit::write`]: one verb call, guarded by the hash the session holds
-    /// for the document.
+    /// for the document. An edit that cannot be put as a verb is refused, through the session's
+    /// feedback, with nothing sent.
     pub fn apply(
         &self,
         session: &mut Session,
         channel: &dyn Fn() -> Option<Channel>,
     ) -> Result<EditResult, Refusal> {
         let source = session.viewed().source.clone();
-        if let Gesture::AddSubpatch { address, patch } = self {
-            return match subpatch_entry(session, patch) {
-                Ok((id, declare)) => edit::write(session, channel, &source, |expect| {
-                    add_subpatch(source.clone(), address.clone(), id, declare, expect)
-                }),
-                Err(message) => {
-                    let refused = Err(Refusal { message });
-                    *session.feedback_mut() = Feedback::of(&source, None, &refused);
-                    refused
-                }
-            };
+        match self.verb(session) {
+            Ok(verb) => edit::write(session, channel, &source, verb),
+            Err(message) => {
+                let refused = Err(Refusal { message });
+                *session.feedback_mut() = Feedback::of(&source, None, &refused);
+                refused
+            }
         }
-        edit::write(session, channel, &source, |expect| {
-            let source = source.clone();
-            match self.clone() {
-                Gesture::Move(positions) => Verb::of(
+    }
+
+    /// This edit's verb on the document `session` views, given the `expect` to pass.
+    fn verb(&self, session: &Session) -> Result<Guarded, String> {
+        let source = session.viewed().source.clone();
+        Ok(match self.clone() {
+            Gesture::Move(positions) => Box::new(move |expect| {
+                Verb::of(
                     names::SET_INSTRUMENT_LAYOUT,
                     &SetInstrumentLayout {
                         source,
                         positions,
                         expect,
                     },
-                ),
-                Gesture::AddSubpatch { .. } => unreachable!("written above"),
-                Gesture::Add { address, type_name } => Verb::of(
+                )
+            }),
+            Gesture::Add { address, type_name } => Box::new(move |expect| {
+                Verb::of(
                     names::ADD_INSTRUMENT_NODE,
                     &AddInstrumentNode {
                         source,
@@ -105,16 +110,24 @@ impl Gesture {
                         expect,
                         ..Default::default()
                     },
-                ),
-                Gesture::Remove { address } => Verb::of(
+                )
+            }),
+            Gesture::AddSubpatch { address, patch } => {
+                let (id, declare) = subpatch_entry(session, &patch)?;
+                Box::new(move |expect| add_subpatch(source, address, id, declare, expect))
+            }
+            Gesture::Remove { address } => Box::new(move |expect| {
+                Verb::of(
                     names::REMOVE_INSTRUMENT_NODE,
                     &RemoveInstrumentNode {
                         source,
                         address,
                         expect,
                     },
-                ),
-                Gesture::Rename { from, to } => Verb::of(
+                )
+            }),
+            Gesture::Rename { from, to } => Box::new(move |expect| {
+                Verb::of(
                     names::RENAME_INSTRUMENT_NODE,
                     &RenameInstrumentNode {
                         source,
@@ -122,12 +135,14 @@ impl Gesture {
                         to,
                         expect,
                     },
-                ),
-                Gesture::Wire {
-                    address,
-                    input,
-                    from,
-                } => Verb::of(
+                )
+            }),
+            Gesture::Wire {
+                address,
+                input,
+                from,
+            } => Box::new(move |expect| {
+                Verb::of(
                     names::WIRE_INSTRUMENT_INPUT,
                     &WireInstrumentInput {
                         source,
@@ -136,8 +151,10 @@ impl Gesture {
                         from,
                         expect,
                     },
-                ),
-                Gesture::Unwire { address, input } => Verb::of(
+                )
+            }),
+            Gesture::Unwire { address, input } => Box::new(move |expect| {
+                Verb::of(
                     names::UNWIRE_INSTRUMENT_INPUT,
                     &UnwireInstrumentInput {
                         source,
@@ -145,8 +162,10 @@ impl Gesture {
                         input,
                         expect,
                     },
-                ),
-                Gesture::Feed { name, from } => Verb::of(
+                )
+            }),
+            Gesture::Feed { name, from } => Box::new(move |expect| {
+                Verb::of(
                     names::WIRE_INSTRUMENT_INTERFACE_OUTPUT,
                     &WireInstrumentInterfaceOutput {
                         source,
@@ -154,24 +173,28 @@ impl Gesture {
                         from,
                         expect,
                     },
-                ),
-                Gesture::RemoveInput { name } => Verb::of(
+                )
+            }),
+            Gesture::RemoveInput { name } => Box::new(move |expect| {
+                Verb::of(
                     names::REMOVE_INSTRUMENT_INTERFACE_INPUT,
                     &RemoveInstrumentInterfacePipe {
                         source,
                         name,
                         expect,
                     },
-                ),
-                Gesture::RemoveOutput { name } => Verb::of(
+                )
+            }),
+            Gesture::RemoveOutput { name } => Box::new(move |expect| {
+                Verb::of(
                     names::REMOVE_INSTRUMENT_INTERFACE_OUTPUT,
                     &RemoveInstrumentInterfacePipe {
                         source,
                         name,
                         expect,
                     },
-                ),
-            }
+                )
+            }),
         })
     }
 }

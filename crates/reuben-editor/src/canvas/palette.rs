@@ -132,13 +132,9 @@ impl Palette {
         }
         let operators = self.matching(except);
         let instruments = excluded.map_or_else(Vec::new, |e| self.matching_instruments(e));
-        let first = (operators
-            .first()
-            .map(|name| Pick::Operator(name.to_string())))
-        .or_else(|| (instruments.first()).map(|name| Pick::Instrument(name.to_string())));
         if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            if let Some(first) = first {
-                return self.picked(ui, first);
+            if let Some(entered) = self.entered(&operators, &instruments) {
+                return self.picked(ui, entered);
             }
         }
         let mut picked = None;
@@ -186,6 +182,22 @@ impl Palette {
                 }
             });
         picked.and_then(|pick| self.picked(ui, pick))
+    }
+
+    /// What Enter picks of the `operators` and `instruments` the filter matches: the one named
+    /// exactly as typed, an Operator before an instrument, else the first match, Operators first.
+    fn entered(&self, operators: &[&str], instruments: &[&str]) -> Option<Pick> {
+        let typed = self.filter.trim().to_lowercase();
+        let operator = |name: &&str| Pick::Operator(name.to_string());
+        let instrument = |name: &&str| Pick::Instrument(name.to_string());
+        (operators.iter().find(|name| **name == typed).map(operator))
+            .or_else(|| {
+                (instruments.iter())
+                    .find(|name| shown(name).to_lowercase() == typed)
+                    .map(instrument)
+            })
+            .or_else(|| operators.first().map(operator))
+            .or_else(|| instruments.first().map(instrument))
     }
 
     fn picked(&mut self, ui: &egui::Ui, pick: Pick) -> Option<Pick> {
@@ -242,6 +254,36 @@ mod tests {
         assert_eq!(
             palette.matching_instruments(&excluded),
             ["/l/patches/space.json", "/l/voices/kick-voice.json"]
+        );
+    }
+
+    #[test]
+    fn enter_takes_an_exact_name_first_operators_before_instruments() {
+        let mut palette = Palette::new();
+        let listed = ["/l/osc.json", "/l/patches/sample.json", "/l/x/oscar.json"];
+        let listed = listed.map(str::to_string).to_vec();
+        palette.instruments = Some((Offered::Listed(Ok(listed)), 0));
+        let entered = |palette: &Palette| {
+            let instruments = palette.matching_instruments(&[]);
+            palette.entered(&palette.matching(""), &instruments)
+        };
+        // An instrument named exactly as typed wins over an Operator the text is only part of.
+        palette.filter = " OSC".into();
+        assert!(palette.matching("").contains(&"oscillator"));
+        assert_eq!(
+            entered(&palette),
+            Some(Pick::Instrument("/l/osc.json".into()))
+        );
+        // An Operator named exactly as typed wins over everything.
+        palette.filter = "sample".into();
+        assert_eq!(entered(&palette), Some(Pick::Operator("sample".into())));
+        // With no exact name, the first match, Operators first.
+        palette.filter = "oscil".into();
+        assert_eq!(entered(&palette), Some(Pick::Operator("oscillator".into())));
+        palette.filter = "osca".into();
+        assert_eq!(
+            entered(&palette),
+            Some(Pick::Instrument("/l/x/oscar.json".into()))
         );
     }
 
