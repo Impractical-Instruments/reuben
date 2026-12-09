@@ -32,7 +32,7 @@ x86-64 builds need AVX2 and FMA (Intel Haswell / AMD Excavator or newer).
     xdg-desktop-portal-gtk
   ```
   The CLI needs only `libasound2t64`.
-  For the editor's icon in the dock and file manager, run `./install-desktop.sh` from the
+  For the editor's icon in the dock and app grid, run `./install-desktop.sh` from the
   extracted folder; it installs a desktop entry and icon under `~/.local/share`, pointing at the
   `reuben-editor` beside it, so run it again if you move the folder.
 - **Windows** — Windows 10/11 64-bit with an OpenGL 2.1+ driver. The editor is unsigned: at the
