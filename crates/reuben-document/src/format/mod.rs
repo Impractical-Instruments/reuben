@@ -1180,11 +1180,6 @@ pub enum LoadWarning {
         /// The internal reference it pointed at (`"/inner.freq"`).
         target: String,
     },
-    /// A `subpatch` node carries no `patch` reference at all — an authoring
-    /// mistake, not an availability failure, but the node still dissolves dark so the
-    /// instrument stays playable. Warned rather than silent: pre-inline this shape
-    /// failed loud, and silence through the nest would hide the typo.
-    NoPatchRef { node: String },
     /// A nested child's **bare signal input pipe** (no declared default) is left unfed by the
     /// hosting node — neither a wire nor a literal lands on the boundary name — so the pipe
     /// renders **silence**. Warned, never fatal: silence is honest, but a nest
@@ -1258,10 +1253,6 @@ impl fmt::Display for LoadWarning {
             LoadWarning::DarkInterfaceEntry { name, target } => write!(
                 f,
                 "interface entry {name:?} dropped: its target {target:?} is dark (unavailable nested patch)"
-            ),
-            LoadWarning::NoPatchRef { node } => write!(
-                f,
-                "node {node:?}: subpatch has no `patch` reference — nothing inlined (plays silence)"
             ),
             LoadWarning::UnwiredPipe { node, name } => write!(
                 f,
@@ -2765,13 +2756,7 @@ impl InstrumentDoc {
                 continue;
             }
             let Some(id) = &n.patch else {
-                // No `patch` key at all: an authoring mistake, not an availability failure —
-                // but the node still dissolves dark (keeps the instrument playable).
-                // Warn loudly: pre-inline this shape was a fatal UnknownPort, and pure silence
-                // would hide the typo.
-                warnings.push(LoadWarning::NoPatchRef {
-                    node: n.address.clone(),
-                });
+                // No patch picked yet: a no-op like a `voicer` with no `voice`, so no warning.
                 dark.insert(n.address.clone());
                 continue;
             };
@@ -7279,11 +7264,9 @@ mod tests {
     }
 
     #[test]
-    fn subpatch_without_patch_key_warns_and_dissolves_dark() {
-        // The author wrote a subpatch node but forgot the `patch` key entirely: an authoring
-        // mistake, not an availability failure. Pre-inline (P3) this failed loud; dissolving
-        // silently would turn the typo invisible — so it degrades dark like a missing child,
-        // but with a NoPatchRef warning naming the node.
+    fn subpatch_without_patch_key_dissolves_dark_without_a_warning() {
+        // A `subpatch` added before its patch is picked, like a `voicer` with no `voice`: an
+        // ordinary no-op, so it loads quietly and plays silence.
         let json = r#"{"instrument":"p","nodes":[
             {"type":"subpatch","address":"/sub"},
             {"type":"output","address":"/out","inputs":{"audio":{"from":"/sub.audio"}}}],
@@ -7291,10 +7274,7 @@ mod tests {
         let loaded = load_instrument(json, &reg(), &PatchResolver(VOICE_IFACE)).expect("non-fatal");
         assert!(loaded.graph.find("/sub").is_none());
         assert!(loaded.graph.connections.is_empty(), "dark wire dropped");
-        assert!(matches!(
-            loaded.warnings.as_slice(),
-            [LoadWarning::NoPatchRef { node }] if node == "/sub"
-        ));
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
     }
 
     #[test]

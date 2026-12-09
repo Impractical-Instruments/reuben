@@ -15,8 +15,8 @@
 //! draws a wire, and only the inputs whose type takes it are marked; dropping on one wires it.
 //! An output pipe's input is one of them: dropping on it feeds the pipe from the wire's output in
 //! place of what fed it. Delete removes the selected node or interface pipe or unwires the
-//! selected wire, F2 renames the selected node, and right-click offers the same, or the operator
-//! palette on empty canvas.
+//! selected wire, F2 renames the selected node, and right-click offers the same, or the add-node
+//! palette on empty canvas: an Operator, or an instrument the server offers to play in a `subpatch`.
 //!
 //! A node box with a Signal output carries a level meter, a bar per output, read from the engine
 //! through the probe set [`Canvas::probe_paths`] names.
@@ -31,7 +31,7 @@ mod place;
 mod view;
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Pos2, Rect, Sense, Vec2};
 use reuben_agent_tools::names;
@@ -46,9 +46,10 @@ pub use self::graph::Item;
 pub(crate) use self::graph::PortKind;
 use self::graph::{Graph, PortRef, Problem};
 use self::meters::Tap;
-use self::palette::Palette;
+use self::palette::{Palette, Pick};
 #[cfg(test)]
 pub(crate) use self::view::last_card_path;
+use crate::names::lexical;
 use crate::session::Session;
 use crate::theme;
 
@@ -153,6 +154,8 @@ pub struct Canvas {
     menu: Option<Target>,
     renaming: Option<Renaming>,
     palette: Palette,
+    /// The documents the drawn one is nested in, as the session's tree spells them.
+    above: Vec<String>,
     /// Why the last gesture did not change the document, until the next one does.
     notice: Option<String>,
     /// The node whose voice or patch was asked to be opened, until the caller takes it.
@@ -184,6 +187,7 @@ impl Canvas {
             menu: None,
             renaming: None,
             palette: Palette::new(),
+            above: Vec::new(),
             notice: None,
             entered: None,
             picked: false,
@@ -222,6 +226,20 @@ impl Canvas {
             self.drag = Some(Drag::Dropped);
         }
         self.menu = None;
+    }
+
+    /// Name the documents the drawn one is nested in. Neither they nor the drawn one is offered to
+    /// add as a `subpatch`: each already holds the drawn one, so it would hold itself.
+    pub fn nested_in(&mut self, above: Vec<String>) {
+        self.above = above;
+    }
+
+    /// The documents a `subpatch` added to the drawn one could not play, as the palette compares
+    /// them.
+    fn unnestable(&self) -> Vec<PathBuf> {
+        (self.instrument.iter().chain(&self.above))
+            .map(|source| lexical(Path::new(source)))
+            .collect()
     }
 
     /// Resolve what each drawn box meters, `session` viewing the document drawn: where the trail
@@ -575,7 +593,9 @@ impl Canvas {
             return;
         }
         match gesture {
-            Gesture::Add { address, .. } => self.pick(Item::Node(address.clone())),
+            Gesture::Add { address, .. } | Gesture::AddSubpatch { address, .. } => {
+                self.pick(Item::Node(address.clone()))
+            }
             Gesture::Rename { from, to } => {
                 for item in self.selection.iter_mut().chain(&mut self.also) {
                     if item == &Item::Node(from.clone()) {
@@ -593,7 +613,8 @@ impl Canvas {
     /// `rejected` is what the last edit of the drawn document was turned away with, shown on the
     /// boxes and ports it names beside what the load report says. `levels` is the engine's latest
     /// reading of the probed nodes, drawn on the boxes that meter them. `channel` reaches the
-    /// server, which says which inputs take a wire being drawn. A `read_only` canvas makes no
+    /// server, which says which inputs take a wire being drawn and lists the instruments the
+    /// add-node palette offers. A `read_only` canvas makes no
     /// edit: boxes are picked and opened, and a drag only pans.
     pub fn show(
         &mut self,
@@ -639,9 +660,10 @@ impl Canvas {
                 );
                 return;
             }
+            let unnestable = self.unnestable();
             ui.menu_button("Add node", |ui| {
-                if let Some(type_name) = self.palette.ui(ui) {
-                    gestures.extend(self.add(&type_name));
+                if let Some(pick) = self.palette.ui(ui, channel, &unnestable) {
+                    gestures.extend(self.add(pick));
                 }
             });
             ui.weak(
@@ -709,7 +731,7 @@ impl Canvas {
             }
         }
         response.context_menu(|ui| {
-            if let Some(edit) = self.menu_ui(ui, read_only) {
+            if let Some(edit) = self.menu_ui(ui, channel, read_only) {
                 gestures.push(edit);
             }
         });
@@ -784,16 +806,29 @@ impl Canvas {
         }
     }
 
-    /// The edit adding a node of `type_name` at a free address.
-    fn add(&self, type_name: &str) -> Option<Gesture> {
-        Some(Gesture::Add {
-            address: gesture::free_address(&self.doc()?.graph, type_name),
-            type_name: type_name.to_string(),
+    /// The edit adding a node of what was picked, at a free address.
+    fn add(&self, pick: Pick) -> Option<Gesture> {
+        let graph = &self.doc()?.graph;
+        Some(match pick {
+            Pick::Operator(type_name) => Gesture::Add {
+                address: gesture::free_address(graph, &type_name),
+                type_name,
+            },
+            Pick::Instrument(patch) => Gesture::AddSubpatch {
+                address: gesture::subpatch_address(graph, &patch),
+                patch,
+            },
         })
     }
 
     /// The context menu's contents; a `read_only` one offers only to open what a node references.
-    fn menu_ui(&mut self, ui: &mut egui::Ui, read_only: bool) -> Option<Gesture> {
+    /// `channel` reaches the server, which lists the instruments the palette offers.
+    fn menu_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        channel: &dyn Fn() -> Option<Channel>,
+        read_only: bool,
+    ) -> Option<Gesture> {
         if read_only && !matches!(self.menu, Some(Target::Box(Item::Node(_)))) {
             ui.close();
             return None;
@@ -846,8 +881,8 @@ impl Canvas {
                 None
             }
             Some(Target::Nothing) => {
-                let type_name = self.palette.ui(ui)?;
-                self.add(&type_name)
+                let pick = self.palette.ui(ui, channel, &self.unnestable())?;
+                self.add(pick)
             }
             // The wire feeding an output pipe: a pipe always has a feed, so there is none to take
             // away, only another to drop on it.
@@ -1722,7 +1757,7 @@ mod tests {
     fn a_node_is_added_at_a_free_address_and_selected_once_it_lands() {
         let seed = Seed::new();
         let mut canvas = seed.canvas();
-        let add = canvas.add("oscillator").unwrap();
+        let add = canvas.add(Pick::Operator("oscillator".into())).unwrap();
         assert_eq!(
             add,
             Gesture::Add {

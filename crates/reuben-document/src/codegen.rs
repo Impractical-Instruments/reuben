@@ -161,7 +161,6 @@ fn unresolved(w: &LoadWarning) -> bool {
     match w {
         LoadWarning::MissingResource { .. }
         | LoadWarning::ResolveFailed { .. }
-        | LoadWarning::NoPatchRef { .. }
         | LoadWarning::DarkInterfaceEntry { .. } => true,
         LoadWarning::Nested { warning, .. } => unresolved(warning),
         _ => false,

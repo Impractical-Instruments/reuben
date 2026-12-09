@@ -1,16 +1,20 @@
 //! What a finished gesture on the canvas asks of the document, and the one authoring verb each is.
 
+use std::path::Path;
+
 use reuben_agent_tools::names;
 use reuben_api::authoring::{
-    AddInstrumentNode, EditResult, LayoutPosition, LayoutTarget, OutputTarget, Refusal,
-    RemoveInstrumentInterfacePipe, RemoveInstrumentNode, RenameInstrumentNode, SetInstrumentLayout,
-    UnwireInstrumentInput, WireInstrumentInput, WireInstrumentInterfaceOutput, WireSource,
-    WireTarget,
+    AddInstrumentNode, AddInstrumentResource, BatchStep, EditInstrumentBatch, EditResult,
+    LayoutPosition, LayoutTarget, OutputTarget, Refusal, RemoveInstrumentInterfacePipe,
+    RemoveInstrumentNode, RenameInstrumentNode, SetInstrumentLayout, UnwireInstrumentInput,
+    WireInstrumentInput, WireInstrumentInterfaceOutput, WireSource, WireTarget,
 };
 use reuben_api::engine::Channel;
 
 use super::graph::{Graph, Item, PortRef};
 use crate::edit::{self, Verb};
+use crate::feedback::Feedback;
+use crate::inspector::entry_for;
 use crate::session::Session;
 
 /// One edit of the document the session views.
@@ -21,6 +25,13 @@ pub enum Gesture {
     Add {
         address: String,
         type_name: String,
+    },
+    /// A `subpatch` node at `address` playing the instrument the server names `patch`, through
+    /// the resources entry that names it, or one declared in the same write, so one undo takes
+    /// both out.
+    AddSubpatch {
+        address: String,
+        patch: String,
     },
     Remove {
         address: String,
@@ -61,6 +72,18 @@ impl Gesture {
         channel: &dyn Fn() -> Option<Channel>,
     ) -> Result<EditResult, Refusal> {
         let source = session.viewed().source.clone();
+        if let Gesture::AddSubpatch { address, patch } = self {
+            return match subpatch_entry(session, patch) {
+                Ok((id, declare)) => edit::write(session, channel, &source, |expect| {
+                    add_subpatch(source.clone(), address.clone(), id, declare, expect)
+                }),
+                Err(message) => {
+                    let refused = Err(Refusal { message });
+                    *session.feedback_mut() = Feedback::of(&source, None, &refused);
+                    refused
+                }
+            };
+        }
         edit::write(session, channel, &source, |expect| {
             let source = source.clone();
             match self.clone() {
@@ -72,6 +95,7 @@ impl Gesture {
                         expect,
                     },
                 ),
+                Gesture::AddSubpatch { .. } => unreachable!("written above"),
                 Gesture::Add { address, type_name } => Verb::of(
                     names::ADD_INSTRUMENT_NODE,
                     &AddInstrumentNode {
@@ -150,6 +174,58 @@ impl Gesture {
             }
         })
     }
+}
+
+/// The id the viewed document's new `subpatch` node reads the instrument `patch` through, and the
+/// source to declare that id under when no entry of its table names the file yet.
+fn subpatch_entry(session: &Session, patch: &str) -> Result<(String, Option<String>), String> {
+    let viewed = session.viewed();
+    let top = (viewed.read.as_ref()).map_err(|why| format!("The document does not read: {why}"))?;
+    let dir = (Path::new(&viewed.source).parent())
+        .ok_or_else(|| "The document has no directory to name a file from.".to_string())?;
+    entry_for(top, dir, Path::new(patch))
+}
+
+/// The verb adding a `subpatch` node at `address` reading the resource `id`: with `declare`, the
+/// entry naming that source is added in the same batch.
+fn add_subpatch(
+    source: String,
+    address: String,
+    id: String,
+    declare: Option<String>,
+    expect: Option<String>,
+) -> Verb {
+    let node = AddInstrumentNode {
+        source: source.clone(),
+        address,
+        type_name: "subpatch".to_string(),
+        patch: Some(id.clone()),
+        expect: None,
+        ..Default::default()
+    };
+    let Some(resource_source) = declare else {
+        return Verb::of(
+            names::ADD_INSTRUMENT_NODE,
+            &AddInstrumentNode { expect, ..node },
+        );
+    };
+    let steps = vec![
+        BatchStep::AddInstrumentResource(AddInstrumentResource {
+            source: source.clone(),
+            id,
+            resource_source,
+            expect: None,
+        }),
+        BatchStep::AddInstrumentNode(node),
+    ];
+    Verb::of(
+        names::EDIT_INSTRUMENT_BATCH,
+        &EditInstrumentBatch {
+            source,
+            steps,
+            expect,
+        },
+    )
 }
 
 /// What `set_instrument_layout` calls the box standing for `item`.
@@ -255,6 +331,19 @@ pub fn free_address(graph: &Graph, type_name: &str) -> String {
         .map(|n| format!("{base}{n}"))
         .find(|address| !taken(address))
         .expect("an unbounded range has a free number")
+}
+
+/// An address for a new `subpatch` node playing the instrument `patch` that no node or input pipe
+/// of `graph` has: the file's stem, each character an address segment is better without made `_`,
+/// numbered as [`free_address`] numbers.
+pub fn subpatch_address(graph: &Graph, patch: &str) -> String {
+    let stem: String = (Path::new(patch).file_stem())
+        .map(|stem| stem.to_string_lossy())
+        .unwrap_or_default()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    free_address(graph, if stem.is_empty() { "subpatch" } else { &stem })
 }
 
 /// What the user typed as a node's new address, as an address: trimmed, with the leading `/` an

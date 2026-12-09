@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui;
+use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use reuben_api::authoring::{
@@ -19,6 +20,7 @@ use crate::config::test_support::TempConfig;
 use crate::feedback::Feedback;
 use crate::midi_learn::{Origin, WINDOW};
 use crate::session::test_support::Scratch;
+use crate::session::Listing;
 use reuben_native::engine::{RunningEngine, StartError};
 use reuben_native::test_support::within;
 
@@ -4215,6 +4217,249 @@ fn palette_adds_a_channel_node() {
         "{:?}",
         read.nodes
     );
+    harness.state_mut().engine.shutdown();
+}
+
+/// The document the editor views, as the server last read it.
+fn viewed_read(harness: &Harness<'_, Editor>) -> reuben_api::authoring::InstrumentStructure {
+    let session = harness.state().session.as_ref().expect("a session");
+    (session.viewed().read.clone()).expect("the viewed document reads")
+}
+
+#[test]
+fn the_add_node_menu_adds_a_voicer_a_sample_and_a_subpatch_with_no_resource() {
+    let scratch = Scratch::new("ui_palette_resource_nodes");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+
+    for type_name in ["voicer", "sample", "subpatch"] {
+        filter_add_node(&mut harness, type_name);
+        harness
+            .get_by_role_and_label(Role::Button, type_name)
+            .click();
+        harness.run_steps(4);
+
+        let session = harness.state().session.as_ref().expect("a session");
+        assert_eq!(session.feedback(), None, "{type_name}");
+        assert_eq!(session.status(), &Status::Current, "{type_name}");
+        let read = viewed_read(&harness);
+        let address = format!("/{type_name}");
+        let node = (read.nodes.iter())
+            .find(|n| n.address == address)
+            .unwrap_or_else(|| panic!("{address} is added: {:?}", read.nodes));
+        assert_eq!(node.type_name, type_name);
+        assert!(node.resources.is_empty(), "{:?}", node.resources);
+        // It loads, a no-op until its resource is set: nothing to warn about.
+        assert!(read.report.ok, "{:?}", read.report);
+        assert!(read.report.warnings.is_empty(), "{:?}", read.report);
+    }
+    // The node just added is picked, and its slot is offered unset, to be set in the inspector.
+    harness.get_by_label("patch");
+    shows(&harness, &["none"]);
+    harness.state_mut().engine.shutdown();
+}
+
+/// An editor on `name`, a scratch copy of the whole instrument library.
+fn on_library(scratch: &Scratch, config: &TempConfig, name: &str) -> Harness<'static, Editor> {
+    let top = scratch.library().join(name);
+    harness(editor(&top, config))
+}
+
+/// Open the add-node menu and type `typed` into its filter, once the server has listed the
+/// instruments it offers.
+fn filter_add_node(harness: &mut Harness<'_, Editor>, typed: &str) {
+    harness.get_by_label("Add node").click();
+    harness.run_steps(2);
+    wait_for(harness, "listed the instruments", |h| {
+        h.query_by_label("Listing what the server offers…")
+            .is_none()
+    });
+    // What was typed when the menu was last closed unpicked is still there.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run_steps(1);
+    harness
+        .get_by(|node| node.placeholder() == Some("Filter operators and instruments"))
+        .type_text(typed);
+    harness.run_steps(2);
+}
+
+/// Pick the instrument shown as `stem` from the add-node menu, found by typing `stem`.
+fn add_instrument(harness: &mut Harness<'_, Editor>, stem: &str) {
+    filter_add_node(harness, stem);
+    harness.get_by_role_and_label(Role::Button, stem).click();
+    harness.run_steps(4);
+}
+
+#[test]
+fn a_library_instrument_picked_in_the_add_node_menu_is_one_undoable_subpatch() {
+    let scratch = Scratch::new("ui_palette_library_subpatch");
+    let config = TempConfig::new();
+    let mut harness = on_library(&scratch, &config, "default.json");
+    let before = viewed_read(&harness);
+
+    add_instrument(&mut harness, "space");
+    let session = harness.state().session.as_ref().expect("a session");
+    assert_eq!(session.feedback(), None);
+    let read = viewed_read(&harness);
+    let node = (read.nodes.iter())
+        .find(|n| n.address == "/space")
+        .unwrap_or_else(|| panic!("/space is added: {:?}", read.nodes));
+    assert_eq!(node.type_name, "subpatch");
+    let [slot] = node.resources.as_slice() else {
+        panic!("{:?}", node.resources)
+    };
+    assert_eq!((slot.slot.as_str(), slot.id.as_str()), ("patch", "space"));
+    let entry = (read.resources.iter())
+        .find(|r| r.id == "space")
+        .expect("the entry is declared");
+    assert_eq!(entry.source, "patches/space.json");
+    // The patch's interface is the node's ports, drawn on its box.
+    assert!(!node.ports.inputs.is_empty() && !node.ports.outputs.is_empty());
+    assert!(read.report.ok, "{:?}", read.report);
+    assert!(harness.state().canvas.draws(&Item::Node("/space".into())));
+
+    open_menu(&mut harness, "Edit");
+    harness.get_by_label_contains("Undo").click();
+    harness.run_steps(4);
+    let undone = viewed_read(&harness);
+    assert_eq!(undone.hash, before.hash);
+    assert!(undone.nodes.iter().all(|n| n.address != "/space"));
+    assert!(undone.resources.iter().all(|r| r.id != "space"));
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn picking_an_instrument_twice_reads_it_through_one_resource_entry() {
+    let scratch = Scratch::new("ui_palette_library_twice");
+    let config = TempConfig::new();
+    let mut harness = on_library(&scratch, &config, "default.json");
+
+    add_instrument(&mut harness, "space");
+    add_instrument(&mut harness, "space");
+    let read = viewed_read(&harness);
+    let reads = |address: &str| {
+        let node = (read.nodes.iter()).find(|n| n.address == address);
+        node.unwrap_or_else(|| panic!("{address} is added: {:?}", read.nodes))
+            .resources
+            .iter()
+            .map(|r| r.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(reads("/space"), ["space"]);
+    assert_eq!(reads("/space2"), ["space"]);
+    let naming: Vec<_> = (read.resources.iter())
+        .filter(|r| r.source == "patches/space.json")
+        .collect();
+    assert_eq!(naming.len(), 1, "{:?}", read.resources);
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn an_instrument_already_in_the_table_is_read_through_its_entry() {
+    let scratch = Scratch::new("ui_palette_library_reuse");
+    let config = TempConfig::new();
+    let mut harness = on_library(&scratch, &config, "granular-cloud.json");
+    let before = viewed_read(&harness).resources;
+    let held = (before.iter())
+        .find(|r| r.source == "patches/space.json")
+        .expect("granular-cloud reads space")
+        .id
+        .clone();
+
+    add_instrument(&mut harness, "space");
+    let read = viewed_read(&harness);
+    assert_eq!(read.resources, before, "no entry is declared");
+    // `/space` is the address of the instrument's `space` input pipe.
+    let node = (read.nodes.iter())
+        .find(|n| n.address == "/space2")
+        .unwrap_or_else(|| panic!("/space2 is added: {:?}", read.nodes));
+    assert_eq!(node.resources[0].id, held);
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn the_add_node_menu_offers_no_document_the_viewed_one_is_nested_in() {
+    let scratch = Scratch::new("ui_palette_library_self");
+    let config = TempConfig::new();
+    let mut harness = on_library(&scratch, &config, "default.json");
+
+    filter_add_node(&mut harness, "default");
+    harness.get_by_role_and_label(Role::Button, "default-voice");
+    assert!(harness
+        .query_by_role_and_label(Role::Button, "default")
+        .is_none());
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+
+    // Inside the voice, neither the voice nor the instrument playing it.
+    let editor = harness.state_mut();
+    let session = editor.session.as_mut().expect("a session");
+    session
+        .enter("/voicer")
+        .expect("/voicer voices default-voice");
+    view(&mut editor.canvas, &mut editor.inspector, session);
+    // The row saying who plays the voice moves the menu's button when the listing lands.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let Editor {
+            engine, session, ..
+        } = harness.state_mut();
+        let session = session.as_mut().expect("a session");
+        if matches!(
+            session.users(&|| engine.channel()),
+            Some(Listing::Listed(_))
+        ) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never listed");
+        harness.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    harness.run_steps(2);
+    filter_add_node(&mut harness, "default");
+    harness.get_by_label("No instrument matches");
+    assert!(harness
+        .query_by_role_and_label(Role::Button, "default")
+        .is_none());
+    assert!(harness
+        .query_by_role_and_label(Role::Button, "default-voice")
+        .is_none());
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn an_instrument_that_would_nest_the_document_in_itself_is_refused_in_the_strip() {
+    let scratch = Scratch::new("ui_palette_library_cycle");
+    let config = TempConfig::new();
+    let lib = scratch.library();
+    std::fs::write(
+        lib.join("wrapper.json"),
+        json!({
+            "format_version": 3,
+            "instrument": "wrapper",
+            "resources": {"inner": "default.json"},
+            "nodes": [{"type": "subpatch", "address": "/inner", "patch": "inner"}]
+        })
+        .to_string(),
+    )
+    .expect("write the wrapper");
+    let mut harness = harness(editor(&lib.join("default.json"), &config));
+    let before = viewed_read(&harness);
+
+    add_instrument(&mut harness, "wrapper");
+    let session = harness.state().session.as_ref().expect("a session");
+    assert!(
+        matches!(session.feedback(), Some(Feedback::Rejected { .. })),
+        "{:?}",
+        session.feedback()
+    );
+    assert_eq!(
+        viewed_read(&harness).hash,
+        before.hash,
+        "nothing is written"
+    );
+    harness.get_by_label("Dismiss");
     harness.state_mut().engine.shutdown();
 }
 
