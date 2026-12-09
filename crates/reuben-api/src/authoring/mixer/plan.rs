@@ -22,8 +22,9 @@ use reuben_document::format::NormalizedDoc;
 use reuben_document::introspect::PortInfo;
 use reuben_document::mixer::{
     channel_main, is_audio, is_kept_address, main_pipe, master_address, read_mixer, route_input,
-    route_sum_address, source_port, strip_route_inputs, sum_address, MixerModel, Nonconformance,
-    RouteTarget, MASTER_GAIN, MASTER_PIPE, ROUTE_SUM_PREFIX, STRIP_AUDIO, SUM,
+    route_sum_address, source_gain_pipe, source_port, strip_route_inputs, sum_address,
+    trim_address, MixerModel, Nonconformance, RouteTarget, MASTER_GAIN, MASTER_PIPE,
+    ROUTE_SUM_PREFIX, SOURCE_TRIM, STRIP_AUDIO, SUM, TRIM_PREFIX,
 };
 use reuben_document::resources::ResourceResolver;
 use reuben_document::structure::{self, Input, Node, Source, Structure};
@@ -272,6 +273,11 @@ impl Desk {
                 Ok(self.leaves(node, |n| self.is_route_sum(n)))
             }
             Some((node, "post_l" | "post_r")) if self.channel(node).is_ok() => Ok(vec![fed]),
+            // A source's trim is named by its source, which is what the mixer shows.
+            Some((node, "out")) => match node.strip_prefix(TRIM_PREFIX) {
+                Some(source) => Err(format!("/{source}")),
+                None => Err(fed),
+            },
             _ => Err(fed),
         }
     }
@@ -501,6 +507,18 @@ fn set_width(address: &str, width: usize) -> BatchStep {
     })
 }
 
+/// An `f32` gain input `name`, default 1 in 0..4 as `mix16`'s gains are.
+fn gain_input(name: &str) -> BatchStep {
+    BatchStep::AddInstrumentInterfaceInput(AddInstrumentInterfaceInput {
+        name: name.into(),
+        type_name: "f32".into(),
+        value: Some(json!(1.0)),
+        min: Some(0.0),
+        max: Some(4.0),
+        ..Default::default()
+    })
+}
+
 /// Main channel `k`'s master gain and output, its summing root aside.
 fn main_steps(k: usize) -> [BatchStep; 2] {
     let master = master_address(k);
@@ -524,16 +542,7 @@ fn main_steps(k: usize) -> [BatchStep; 2] {
 /// A new mixer: `master`, and [`NEW_WIDTH`] main channels, each an empty tree under its master
 /// gain. It renders silence.
 pub(crate) fn plan_new_mixer() -> Vec<BatchStep> {
-    let mut steps = vec![BatchStep::AddInstrumentInterfaceInput(
-        AddInstrumentInterfaceInput {
-            name: MASTER_PIPE.into(),
-            type_name: "f32".into(),
-            value: Some(json!(1.0)),
-            min: Some(0.0),
-            max: Some(4.0),
-            ..Default::default()
-        },
-    )];
+    let mut steps = vec![gain_input(MASTER_PIPE)];
     for k in 0..NEW_WIDTH {
         steps.push(add_node(&sum_address(k, 0), SUM, &BTreeMap::new()));
         steps.extend(main_steps(k));
@@ -545,8 +554,8 @@ pub(crate) fn plan_new_mixer() -> Vec<BatchStep> {
 pub(crate) fn plan_add_channel(desk: &Desk, address: &str) -> Result<Vec<BatchStep>, Refusal> {
     if is_kept_address(address) {
         return Err(Refusal::new(format!(
-            "`{address}` is a name the mixer keeps for its summing and master gains; choose \
-             another"
+            "`{address}` is a name the mixer keeps for its summing, master gains and source \
+             trims; choose another"
         )));
     }
     let mut trees = desk.trees();
@@ -852,7 +861,8 @@ pub(crate) fn plan_set_width(desk: &Desk, width: usize) -> Result<Vec<BatchStep>
 
 /// A new source: an interface input `name` of type `type_name`, bound to audio input `channel`
 /// when given, and routed into channel `to` when given — its first audio unit for audio, else its
-/// first input of the source's kind.
+/// first input of the source's kind. Audio goes through a trim, set by a new `f32` input
+/// `<name>_gain`.
 pub(crate) fn plan_add_source(
     desk: &Desk,
     name: &str,
@@ -860,6 +870,7 @@ pub(crate) fn plan_add_source(
     channel: Option<usize>,
     to: Option<&str>,
 ) -> Result<Vec<BatchStep>, Refusal> {
+    let port: PortInfo = source_port(name, type_name, channel);
     let mut steps = vec![BatchStep::AddInstrumentInterfaceInput(
         AddInstrumentInterfaceInput {
             name: name.into(),
@@ -868,12 +879,36 @@ pub(crate) fn plan_add_source(
             ..Default::default()
         },
     )];
+    let from = if is_audio(&port) {
+        let gain = source_gain_pipe(name);
+        let trim = trim_address(name);
+        let piped = (desk.read.inputs.iter()).any(|p| p.port.name == gain);
+        if piped || desk.node(&format!("/{gain}")).is_some() {
+            return Err(Refusal::new(format!(
+                "`{gain}` is taken, and an audio source `{name}` adds an input of that name to \
+                 set its gain; choose another name"
+            )));
+        }
+        if desk.node(&trim).is_some() {
+            return Err(Refusal::new(format!(
+                "`{trim}` is taken, and an audio source `{name}` adds a node of that address to \
+                 apply its gain; choose another name"
+            )));
+        }
+        let wires = BTreeMap::from([
+            ("a".to_string(), format!("/{name}")),
+            ("b".to_string(), format!("/{gain}")),
+        ]);
+        steps.push(gain_input(&gain));
+        steps.push(add_node(&trim, SOURCE_TRIM, &wires));
+        format!("{trim}.out")
+    } else {
+        format!("/{name}")
+    };
     let Some(to) = to else {
         return Ok(steps);
     };
     let into = desk.channel(to)?;
-    let port: PortInfo = source_port(name, type_name, channel);
-    let from = format!("/{name}");
     let inputs: Vec<&str> = if is_audio(&port) {
         let (l, r) = strip_route_inputs(&into.ports.inputs)
             .ok_or_else(|| Refusal::new(format!("`{to}` has no audio input")))?;
@@ -903,7 +938,8 @@ pub(crate) fn plan_add_source(
     Ok(steps)
 }
 
-/// The source `name` removed, and every wire it fed with it.
+/// The source `name` removed, and every wire it fed with it; its trim and gain input too, when it
+/// has them.
 pub(crate) fn plan_remove_source(desk: &Desk, name: &str) -> Result<Vec<BatchStep>, Refusal> {
     let source = (desk.model.sources.iter())
         .find(|s| s.pipe == name)
@@ -912,12 +948,18 @@ pub(crate) fn plan_remove_source(desk: &Desk, name: &str) -> Result<Vec<BatchSte
         .filter_map(|fed| fed.rsplit_once('.'))
         .map(|(node, input)| unwire(node, input))
         .collect();
-    steps.push(BatchStep::RemoveInstrumentInterfaceInput(
-        RemoveInstrumentInterfacePipe {
+    let remove_input = |name: &str| {
+        BatchStep::RemoveInstrumentInterfaceInput(RemoveInstrumentInterfacePipe {
             name: name.into(),
             ..Default::default()
-        },
-    ));
+        })
+    };
+    // The trim goes before the inputs it reads, so removing them finds no wire to cascade.
+    if let Some(gain) = &source.gain {
+        steps.push(remove_node(&trim_address(name)));
+        steps.push(remove_input(gain));
+    }
+    steps.push(remove_input(name));
     Ok(steps)
 }
 

@@ -174,7 +174,8 @@ fn a_removed_channel_leaves_the_tree_packed() {
         model.sources,
         [SourceModel {
             pipe: "mic".into(),
-            to: Vec::new()
+            to: Vec::new(),
+            gain: None,
         }]
     );
 }
@@ -272,8 +273,27 @@ fn a_source_is_added_into_a_channel_and_removed() {
     });
     let keys = model.sources.iter().find(|s| s.pipe == "keys").unwrap();
     assert_eq!(keys.to, ["/b.in_l", "/b.in_r"]);
+    assert_eq!(keys.gain.as_deref(), Some("keys_gain"));
+    let read = desk(&store);
+    for input in ["in_l", "in_r"] {
+        assert_eq!(read.wired("/b", input).as_deref(), Some("/trim_keys.out"));
+    }
+    assert_eq!(read.wired("/trim_keys", "a").as_deref(), Some("/keys"));
+    assert_eq!(read.wired("/trim_keys", "b").as_deref(), Some("/keys_gain"));
+    let gain = (read.read.inputs.iter())
+        .find(|p| p.port.name == "keys_gain")
+        .expect("the gain input");
+    assert_eq!(gain.port.kind, "value");
+    assert_eq!(
+        (gain.port.default.clone(), gain.port.min, gain.port.max),
+        (Some(json!(1.0)), Some(0.0), Some(4.0))
+    );
+
     let model = planned(&store, |d| plan_remove_source(d, "keys"));
     assert!(model.sources.iter().all(|s| s.pipe != "keys"));
+    let read = desk(&store);
+    assert!(read.node("/trim_keys").is_none());
+    assert!((read.read.inputs.iter()).all(|p| p.port.name != "keys_gain"));
     assert_eq!(
         channel(&model, "/b").routes,
         [RouteModel {
@@ -281,6 +301,80 @@ fn a_source_is_added_into_a_channel_and_removed() {
             to: RouteTarget::Main
         }]
     );
+}
+
+#[test]
+fn an_audio_source_feeding_nothing_still_gets_its_trim() {
+    let store = store(TWO);
+    let model = planned(&store, |d| {
+        plan_add_source(d, "keys", "f32_buffer", Some(1), None)
+    });
+    let keys = model.sources.iter().find(|s| s.pipe == "keys").unwrap();
+    assert!(keys.to.is_empty());
+    assert_eq!(keys.gain.as_deref(), Some("keys_gain"));
+}
+
+#[test]
+fn a_source_with_no_trim_is_removed_as_before() {
+    let model = planned(&store(TWO), |d| plan_remove_source(d, "mic"));
+    assert!(model.sources.is_empty());
+    assert_eq!(route(&model, "/a", "main"), RouteTarget::Main);
+}
+
+#[test]
+fn a_source_whose_gain_or_trim_name_is_taken_is_refused() {
+    let store = store(TWO);
+    planned(&store, |d| {
+        plan_add_source(d, "keys_gain", "f32", None, None)
+    });
+    let text = store.resolve_text(DOC).unwrap();
+    let refusal = refused(&text, |d| {
+        plan_add_source(d, "keys", "f32_buffer", Some(1), None)
+    });
+    assert!(refusal.contains("`keys_gain`"), "{refusal}");
+
+    let refusal = refused(TWO, |d| plan_add_channel(d, "/trim_keys"));
+    assert!(refusal.contains("`/trim_keys`"), "{refusal}");
+}
+
+#[test]
+fn a_channel_fed_by_a_trimmed_source_refuses_a_route_naming_the_source() {
+    let store = store(TWO);
+    planned(&store, |d| {
+        plan_add_source(d, "keys", "f32_buffer", Some(1), Some("/b"))
+    });
+    let text = store.resolve_text(DOC).unwrap();
+    let refusal = refused(&text, |d| {
+        plan_set_route(d, "/a", "main", &MixerRouteTo::Channel("/b".into()))
+    });
+    assert!(refusal.contains("fed by /keys;"), "{refusal}");
+}
+
+#[test]
+fn a_trimmed_sources_wire_into_a_channel_is_unwired_and_its_trim_stays() {
+    let store = store(TWO);
+    planned(&store, |d| {
+        plan_add_source(d, "keys", "f32_buffer", Some(1), Some("/b"))
+    });
+    planned(&store, |d| plan_unwire_ports(d, "/b.in_l"));
+    let model = planned(&store, |d| plan_wire_ports(d, "/a.post_r", "/b.in_r"));
+    let keys = model.sources.iter().find(|s| s.pipe == "keys").unwrap();
+    assert!(keys.to.is_empty(), "{keys:?}");
+    assert!(desk(&store).node("/trim_keys").is_some());
+    let model = planned(&store, |d| plan_remove_source(d, "keys"));
+    assert!(model.sources.iter().all(|s| s.pipe != "keys"));
+}
+
+#[test]
+fn removing_the_channel_a_trimmed_source_feeds_keeps_the_source_and_its_trim() {
+    let store = store(TWO);
+    planned(&store, |d| {
+        plan_add_source(d, "keys", "f32_buffer", Some(1), Some("/b"))
+    });
+    let model = planned(&store, |d| plan_remove_channel(d, "/b"));
+    let keys = model.sources.iter().find(|s| s.pipe == "keys").unwrap();
+    assert!(keys.to.is_empty());
+    assert_eq!(keys.gain.as_deref(), Some("keys_gain"));
 }
 
 #[test]

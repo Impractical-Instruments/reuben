@@ -611,6 +611,10 @@ pub struct MixerSource {
     pub pipe: String,
     /// Each channel input it feeds, as `<node>.<input>`.
     pub to: Vec<String>,
+    /// The `f32` interface input setting its level before any channel takes it; absent for a
+    /// source with none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gain: Option<String>,
 }
 
 /// One reason an instrument does not read as a mixer.

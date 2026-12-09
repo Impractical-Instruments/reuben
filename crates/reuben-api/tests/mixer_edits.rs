@@ -1951,3 +1951,48 @@ fn a_restore_whose_beside_doc_is_gone_or_broken_is_a_miss_that_writes_nothing() 
         "the doc put back, the undo lands: {undone}"
     );
 }
+
+/// The peak main 0 plays over the last of 64 blocks with every frame of hardware input 0 at
+/// `level`.
+fn peak_from_input(s: &mut Served, level: f32) -> f32 {
+    let mut last = Vec::new();
+    for _ in 0..64 {
+        let input = vec![level; BLOCK * s.slot.input_channels().max(1)];
+        last = vec![AudioSample::default(); BLOCK * s.slot.channels().max(1)];
+        s.slot.fill_duplex(&input, &mut last);
+    }
+    (last.iter().step_by(s.slot.channels().max(1))).fold(0.0f32, |m, x| m.max(x.abs()))
+}
+
+#[test]
+fn an_audio_sources_gain_scales_what_reaches_its_channel() {
+    let dir = Dir::new("source_gain");
+    let mut s = Served::mixer(&dir);
+    s.edit(&dir, "add_mixer_channel", json!({"address": "/a"}));
+    s.edit(
+        &dir,
+        "add_mixer_source",
+        json!({"name": "mic", "type": "f32_buffer", "channel": 0, "to": "/a"}),
+    );
+    let view = s.mixer_view(&dir);
+    assert_eq!(
+        view["sources"],
+        json!([{"pipe": "mic", "to": ["/a.in_l", "/a.in_r"], "gain": "mic_gain"}])
+    );
+    let unity = peak_from_input(&mut s, 0.5);
+    assert!(unity > 0.05, "the source plays: peak {unity}");
+    s.slot.queue_osc("/mic_gain/in", &[Arg::F32(0.25)]);
+    let trimmed = peak_from_input(&mut s, 0.5);
+    assert!(
+        (trimmed / unity - 0.25).abs() < 0.01,
+        "a gain of 0.25 scales {unity} to {trimmed}"
+    );
+
+    s.edit(&dir, "remove_mixer_source", json!({"name": "mic"}));
+    let doc: Value = serde_json::from_str(&dir.read()).unwrap();
+    assert_eq!(doc["interface"]["inputs"].get("mic_gain"), None, "{doc}");
+    assert!(
+        (doc["nodes"].as_array().unwrap().iter()).all(|n| n["address"] != "/trim_mic"),
+        "{doc}"
+    );
+}

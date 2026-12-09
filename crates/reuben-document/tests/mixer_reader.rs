@@ -5,7 +5,7 @@ mod common;
 
 use common::Dir;
 use reuben_core::Registry;
-use reuben_document::mixer::{read_mixer, MixerModel, Nonconformance, RouteTarget};
+use reuben_document::mixer::{read_mixer, MixerModel, Nonconformance, RouteTarget, SourceModel};
 use reuben_document::NormalizedDoc;
 use serde_json::{json, Value};
 
@@ -378,4 +378,109 @@ fn a_channel_named_as_a_kept_node_is_nonconformant() {
             "type": "channel", "address": address, "config": { "channels": 2.0 } }));
         only_at(&doc, address);
     }
+}
+
+/// `two-channels` with its source `mic` reaching `/a` through a trim set by `mic_gain`.
+fn trimmed() -> Value {
+    let mut doc = fixture("two-channels");
+    doc["interface"]["inputs"]["mic_gain"] =
+        json!({ "type": "f32", "default": 1.0, "min": 0.0, "max": 4.0 });
+    doc["nodes"][0]["inputs"] =
+        json!({ "in_l": { "from": "/trim_mic.out" }, "in_r": { "from": "/trim_mic.out" } });
+    (doc["nodes"].as_array_mut().unwrap()).push(json!({
+        "type": "mul_f32_signal", "address": "/trim_mic",
+        "inputs": { "a": { "from": "/mic" }, "b": { "from": "/mic_gain" } } }));
+    doc
+}
+
+#[test]
+fn a_trimmed_source_reads_as_one_source_with_its_gain() {
+    let model = conforming(&trimmed());
+    assert_eq!(
+        model.sources,
+        [SourceModel {
+            pipe: "mic".to_string(),
+            to: vec!["/a.in_l".to_string(), "/a.in_r".to_string()],
+            gain: Some("mic_gain".to_string()),
+        }]
+    );
+}
+
+#[test]
+fn a_source_with_no_trim_still_reads_with_no_gain() {
+    let model = conforming(&fixture("two-channels"));
+    assert_eq!(model.sources[0].gain, None);
+}
+
+#[test]
+fn a_trimmed_source_feeding_nothing_conforms() {
+    let mut doc = trimmed();
+    doc["nodes"][0]["inputs"] = json!({});
+    let model = conforming(&doc);
+    assert!(model.sources[0].to.is_empty(), "{model:?}");
+    assert_eq!(model.sources[0].gain.as_deref(), Some("mic_gain"));
+}
+
+#[test]
+fn a_trimmed_source_wired_straight_to_a_channel_is_nonconformant() {
+    let mut doc = trimmed();
+    doc["nodes"][1]["inputs"] = json!({ "in_l": { "from": "/mic" } });
+    only_at(&doc, "/b.in_l");
+}
+
+#[test]
+fn a_source_gain_feeding_a_channel_is_nonconformant() {
+    let mut doc = trimmed();
+    doc["nodes"][1]["inputs"] = json!({ "gain": { "from": "/mic_gain" } });
+    only_at(&doc, "/b.gain");
+}
+
+#[test]
+fn a_trim_fed_otherwise_is_nonconformant() {
+    let mut doc = trimmed();
+    doc["nodes"][6]["inputs"]["b"] = json!({ "from": "/master" });
+    only_at(&doc, "/trim_mic.b");
+
+    let mut doc = trimmed();
+    doc["nodes"][6]["inputs"]["b"] = json!(0.5);
+    only_at(&doc, "/trim_mic.b");
+}
+
+#[test]
+fn a_trim_of_no_source_or_of_the_wrong_type_is_nonconformant() {
+    let mut doc = trimmed();
+    doc["nodes"][6]["address"] = json!("/trim_nope");
+    for input in ["in_l", "in_r"] {
+        doc["nodes"][0]["inputs"][input] = json!({ "from": "/trim_nope.out" });
+    }
+    let reasons = reasons(&doc);
+    assert!(reasons.iter().any(|r| r.at == "/trim_nope"), "{reasons:?}");
+
+    let mut doc = fixture("seed");
+    (doc["nodes"].as_array_mut().unwrap()).push(json!({ "type": "mix16", "address": "/trim_x" }));
+    only_at(&doc, "/trim_x");
+}
+
+#[test]
+fn a_trim_whose_gain_is_missing_or_not_f32_is_nonconformant() {
+    let mut doc = trimmed();
+    doc["interface"]["inputs"]["mic_gain"] = json!({ "type": "f32_buffer" });
+    only_at(&doc, "mic_gain");
+
+    let mut doc = trimmed();
+    doc["interface"]["inputs"]
+        .as_object_mut()
+        .unwrap()
+        .remove("mic_gain");
+    doc["nodes"][6]["inputs"]["b"] = json!(0.5);
+    let at: Vec<String> = reasons(&doc).into_iter().map(|r| r.at).collect();
+    assert_eq!(at, ["mic_gain", "/trim_mic.b"]);
+}
+
+#[test]
+fn a_channel_named_as_a_trim_is_nonconformant() {
+    let mut doc = fixture("seed");
+    (doc["nodes"].as_array_mut().unwrap()).push(json!({
+        "type": "channel", "address": "/trim_x", "config": { "channels": 2.0 } }));
+    only_at(&doc, "/trim_x");
 }

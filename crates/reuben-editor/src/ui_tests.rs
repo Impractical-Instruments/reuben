@@ -4853,6 +4853,7 @@ fn a_strip_feeds_its_first_slot_from_a_hardware_input() {
         [MixerSource {
             pipe: "c0_in".to_string(),
             to: vec!["/c0.in".to_string()],
+            gain: Some("c0_in_gain".to_string()),
         }],
         "slot 0's audio input is fed from the new source"
     );
@@ -4995,6 +4996,7 @@ fn a_source_is_added_into_a_channel_and_removed_from_the_mixer() {
         [MixerSource {
             pipe: "mic".to_string(),
             to: vec!["/c1.in_l".to_string(), "/c1.in_r".to_string()],
+            gain: Some("mic_gain".to_string()),
         }]
     );
     let structure = session.tree().top().read.as_ref().expect("reads");

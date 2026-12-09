@@ -618,7 +618,8 @@ the channel `order`, each channel's `label` and `colour`, and whether `advanced`
 Unlike the other surface docs, it changes how the instrument may be edited: while it exists, every
 edit of the instrument must leave its top level a mixer (`channel` nodes, `mix16` summing nodes and
 `mul_f32_signal` master gains feeding `main_0 … main_{N-1}`, an `f32` `master` input, and source
-inputs wired to channels), and an edit that would not is refused with every reason. Read the
+inputs wired to channels, an audio source through its `mul_f32_signal` trim), and an edit that
+would not is refused with every reason. Read the
 instrument as a mixer with `describe_mixer`; read and write the surface itself with
 `describe_instrument_mixer_surface` and `set_instrument_mixer_surface`, which commit with no Swap.
 A mixer's screen surface doc and MIDI map may also bind an input of a channel slot's processor by
@@ -761,13 +762,16 @@ Each mixer edit is one verb, written as one batch: one write, one Swap, one stat
 - `set_mixer_main_width` sets the number of main channels, 1 to 16. Every channel spreads across the
   new width, and whatever a channel fed from an output past it goes with that output.
 - `add_mixer_source` adds a source input (audio bound to an input `channel`, notes, or any other
-  input type) and feeds it into channel `to`. `remove_mixer_source` removes one.
+  input type) and feeds it into channel `to`. An audio source also gets an `f32` input
+  `<name>_gain`, default 1 from 0 to 4, setting its level before the channel takes it.
+  `remove_mixer_source` removes one, with its gain.
 
 The summing is hidden: per main channel `k`, `mix16` nodes `/sum<k>_0`, `/sum<k>_1`, … chained
 through their `in16` past 16 channels, under a `mul_f32_signal` `/master<k>` that `master` scales;
 and per channel input more than one channel's audio is routed into, a route sum chained the same
-way, `/sum_<channel>_<input>_0`, `_1`, … (`/sum_bus_in_l_0` into `/bus`'s `in_l`). The mixer verbs
-keep it laid out, so a mixer is never edited by those names.
+way, `/sum_<channel>_<input>_0`, `_1`, … (`/sum_bus_in_l_0` into `/bus`'s `in_l`). An audio
+source reaches its channels through a `mul_f32_signal` trim `/trim_<name>` that `<name>_gain`
+scales. The mixer verbs keep it laid out, so a mixer is never edited by those names.
 
 To work on a mixer as an ordinary graph, `copy_instrument_to_editable` copies it to any directory
 instruments can be created in. Its screen and MIDI surfaces come along; its mixer surface does

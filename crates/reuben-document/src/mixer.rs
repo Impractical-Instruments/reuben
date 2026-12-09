@@ -7,14 +7,19 @@
 //!   are;
 //! - interface outputs `main_0 … main_{N-1}`, `main_k` bound to channel `k` and fed by
 //!   `/master<k>.out`;
-//! - an `f32` interface input `master`, and any other interface inputs, its sources, each wired to
-//!   channel inputs or to nothing;
+//! - an `f32` interface input `master`, an `f32` interface input `<source>_gain` per trimmed
+//!   source, and any other interface inputs, its sources, each wired to channel inputs (through its
+//!   trim when it has one) or to nothing;
 //! - per main channel `k`, a `mul_f32_signal` master gain `/master<k>`, its `a` fed by
 //!   `/sum<k>_0.out` and its `b` by `master` (`mul_f32_signal` is the plain product of two signals,
 //!   and an `f32` pipe feeds a signal input directly);
 //! - per main channel `k`, a tree of `mix16` summing nodes `/sum<k>_<j>` rooted at `/sum<k>_0`:
 //!   each `in*` is unset or wired from a channel's `main<k+1>` or from another `/sum<k>_<j>.out`,
 //!   no channel is summed twice, and every gain is left at its default.
+//! - per trimmed source, a `mul_f32_signal` trim `/trim_<source>`, its `a` fed by the source and
+//!   its `b` by `<source>_gain`. Such a source feeds nothing but its trim, and the trim's `out`
+//!   feeds only channel inputs: what the source reads as feeding. A source with no trim feeds
+//!   channel inputs straight.
 //!
 //! - per channel audio input that more than one channel's audio is routed into, a route sum: a
 //!   tree of `mix16` nodes `/sum_<target>_<input>_<j>` (`<target>` the channel's address without
@@ -31,6 +36,7 @@
 //! 1 in 0..4 as `mix16`'s gains are, and per main channel an empty `/sum<k>_0` feeding
 //! `/master<k>`, which renders silence. Adding a channel only adds it and wires its `main*` into
 //! the trees, and a tree grows past 16 leaves by wiring a new `/sum<k>_<j>` into a free `in*`.
+//! Adding an audio source adds its trim and its `<source>_gain`, default 1 in 0..4 as `master` is.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,6 +53,8 @@ use reuben_core::Registry;
 pub const MASTER_PIPE: &str = "master";
 /// The Operator type of a master gain node.
 pub const MASTER_GAIN: &str = "mul_f32_signal";
+/// The Operator type of a source's trim.
+pub const SOURCE_TRIM: &str = "mul_f32_signal";
 /// The Operator type of a summing node.
 pub const SUM: &str = "mix16";
 /// The route of a channel's strip audio: its `main*` and `post_*` outputs together. A face name
@@ -68,6 +76,19 @@ pub fn sum_address(k: usize, j: usize) -> String {
     format!("/sum{k}_{j}")
 }
 
+/// What every source trim's address starts with.
+pub const TRIM_PREFIX: &str = "/trim_";
+
+/// The trim of source `source`: the node between it and every channel input it feeds.
+pub fn trim_address(source: &str) -> String {
+    format!("{TRIM_PREFIX}{source}")
+}
+
+/// The interface input that sets source `source`'s trim.
+pub fn source_gain_pipe(source: &str) -> String {
+    format!("{source}_gain")
+}
+
 /// What every route sum's address starts with. The `_` keeps it apart from a main channel's
 /// summing node, `/sum<k>_<j>`.
 pub const ROUTE_SUM_PREFIX: &str = "/sum_";
@@ -81,10 +102,12 @@ pub fn route_sum_address(target: &str, input: &str, j: usize) -> String {
     )
 }
 
-/// Whether `address` is one the mixer keeps for its own nodes: a summing node, a master gain or a
-/// route sum. No channel may take one.
+/// Whether `address` is one the mixer keeps for its own nodes: a summing node, a master gain, a
+/// route sum or a source trim. No channel may take one.
 pub fn is_kept_address(address: &str) -> bool {
-    hidden(address).is_some() || address.starts_with(ROUTE_SUM_PREFIX)
+    hidden(address).is_some()
+        || address.starts_with(ROUTE_SUM_PREFIX)
+        || address.starts_with(TRIM_PREFIX)
 }
 
 /// The output of a channel that main channel `k`'s tree sums.
@@ -178,8 +201,10 @@ pub enum RouteTarget {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SourceModel {
     pub pipe: String,
-    /// Each channel input it feeds, as `<node>.<input>`.
+    /// Each channel input it feeds, as `<node>.<input>`, through its trim when it has one.
     pub to: Vec<String>,
+    /// The interface input setting its trim; `None` for a source with no trim.
+    pub gain: Option<String>,
 }
 
 /// One reason a graph is not a mixer: where (a node address, `<node>.<input>`, or a pipe name), and
@@ -307,15 +332,31 @@ pub fn read_mixer(
     let mut channels: Vec<&structure::Node> = Vec::new();
     let mut hiddens: BTreeMap<Hidden, &structure::Node> = BTreeMap::new();
     let mut route_sums: Vec<&structure::Node> = Vec::new();
+    let mut trims: Vec<(&str, &structure::Node)> = Vec::new();
     for node in &read.nodes {
         if node.type_name == CHANNEL {
             if is_kept_address(&node.address) {
                 found.push(Nonconformance::new(
                     &node.address,
-                    "a channel can't take a name the mixer keeps for its summing and master gains",
+                    "a channel can't take a name the mixer keeps for its summing, master gains \
+                     and source trims",
                 ));
             }
             channels.push(node);
+            continue;
+        }
+        if let Some(source) = node.address.strip_prefix(TRIM_PREFIX) {
+            if node.type_name == SOURCE_TRIM {
+                trims.push((source, node));
+            } else {
+                found.push(Nonconformance::new(
+                    &node.address,
+                    format!(
+                        "is named as a source's trim but is a `{}`, not a `{SOURCE_TRIM}`",
+                        node.type_name
+                    ),
+                ));
+            }
             continue;
         }
         if node.address.starts_with(ROUTE_SUM_PREFIX) {
@@ -363,8 +404,9 @@ pub fn read_mixer(
             None => found.push(Nonconformance::new(
                 &node.address,
                 format!(
-                    "a mixer holds only channels, its `{SUM}` summing nodes and its \
-                     `{MASTER_GAIN}` master gains, and this is a `{}`",
+                    "a mixer holds only channels, its `{SUM}` summing nodes, its \
+                     `{MASTER_GAIN}` master gains and its sources' `{SOURCE_TRIM}` trims, and \
+                     this is a `{}`",
                     node.type_name
                 ),
             )),
@@ -413,6 +455,57 @@ pub fn read_mixer(
             format!("is a {} input, not an f32 one", pipe.port.kind),
         )),
         Some(_) => {}
+    }
+
+    // Each trimmed source, with its gain input: an input named for one is no source.
+    let pipe = |name: &str| read.inputs.iter().find(|p| p.port.name == name);
+    let mut gains: BTreeMap<&str, String> = BTreeMap::new();
+    for (source, node) in &trims {
+        let gain = source_gain_pipe(source);
+        if *source == MASTER_PIPE || pipe(source).is_none() {
+            found.push(Nonconformance::new(
+                &node.address,
+                format!(
+                    "is named as the trim of source `{source}`, and the mixer has no such source"
+                ),
+            ));
+            continue;
+        }
+        match pipe(&gain) {
+            None => found.push(Nonconformance::new(
+                &gain,
+                format!("source `{source}`'s gain input is missing"),
+            )),
+            Some(p) if p.port.kind != "value" => found.push(Nonconformance::new(
+                &gain,
+                format!("is a {} input, not an f32 one", p.port.kind),
+            )),
+            Some(_) => {}
+        }
+        for (input, wanted) in [("a", source.to_string()), ("b", gain.clone())] {
+            let fed = (node.inputs.iter()).find_map(|(name, v)| (name == input).then_some(v));
+            if !matches!(fed, Some(Input::Wire(Source::InterfaceInput(p))) if *p == wanted) {
+                found.push(Nonconformance::new(
+                    format!("{}.{input}", node.address),
+                    format!("is fed by /{wanted} in a mixer"),
+                ));
+            }
+        }
+        for (input, _) in (node.inputs.iter()).filter(|(name, _)| name != "a" && name != "b") {
+            found.push(Nonconformance::new(
+                format!("{}.{input}", node.address),
+                "a source's trim holds nothing but its two wires",
+            ));
+        }
+        gains.insert(source, gain);
+    }
+    for (source, node) in &trims {
+        if gains.values().any(|gain| gain == source) {
+            found.push(Nonconformance::new(
+                &node.address,
+                format!("is named as the trim of `{source}`, which is another source's gain"),
+            ));
+        }
     }
 
     let channel_desc = registry
@@ -562,9 +655,13 @@ pub fn read_mixer(
     // Every wire into a channel: from a source, another channel, or the route sum into it.
     let mut consumers: BTreeMap<(String, String), Vec<Consumer>> = BTreeMap::new();
     let mut sources: BTreeMap<String, Vec<String>> = (read.inputs.iter())
-        .filter(|p| p.port.name != MASTER_PIPE)
+        .filter(|p| p.port.name != MASTER_PIPE && !gains.values().any(|g| *g == p.port.name))
         .map(|p| (p.port.name.clone(), Vec::new()))
         .collect();
+    let trim_of = |node: &str| {
+        let source = node.strip_prefix(TRIM_PREFIX)?;
+        gains.get_key_value(source).map(|(source, _)| *source)
+    };
     for channel in &channels {
         for (input, value) in &channel.inputs {
             let Input::Wire(source) = value else {
@@ -575,8 +672,27 @@ pub fn read_mixer(
                 input: input.clone(),
             };
             match source {
+                Source::InterfaceInput(pipe) if gains.contains_key(pipe.as_str()) => {
+                    found.push(Nonconformance::new(
+                        consumer.render(),
+                        format!(
+                            "is fed by /{pipe} straight; a source with a trim reaches channels \
+                             only through {}.out",
+                            trim_address(pipe)
+                        ),
+                    ));
+                }
                 Source::InterfaceInput(pipe) if sources.contains_key(pipe) => {
                     (sources.get_mut(pipe).expect("checked")).push(consumer.render());
+                }
+                Source::Output {
+                    node,
+                    port: Some(port),
+                } if port == "out" && trim_of(node).is_some() => {
+                    let pipe = trim_of(node).expect("checked");
+                    if let Some(to) = sources.get_mut(pipe) {
+                        to.push(consumer.render());
+                    }
                 }
                 Source::Output {
                     node,
@@ -653,7 +769,11 @@ pub fn read_mixer(
         width,
         channels,
         sources: (sources.into_iter())
-            .map(|(pipe, to)| SourceModel { pipe, to })
+            .map(|(pipe, to)| SourceModel {
+                gain: gains.get(pipe.as_str()).cloned(),
+                pipe,
+                to,
+            })
             .collect(),
     })
 }

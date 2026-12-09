@@ -230,7 +230,8 @@ pub const SET_INSTRUMENT_SURFACE_COLS: &str =
 pub const DESCRIBE_MIXER: &str =
     "Read an instrument that has a mixer surface as a mixer: its main width, its channels in the \
      surface's order with their labels, colours, slots and where each output goes (`main`, a \
-     channel, nowhere, or custom), and its source inputs. While it has a mixer surface every edit \
+     channel, nowhere, or custom), and its source inputs, each with the `gain` input setting its \
+     level when it has one. While it has a mixer surface every edit \
      of the instrument must leave it a mixer, and is refused otherwise; when it no longer reads as \
      one, `nonconformance` lists why, and every edit is refused until that is fixed.";
 
@@ -272,9 +273,11 @@ pub const SET_MIXER_MAIN_WIDTH: &str =
 
 pub const ADD_MIXER_SOURCE: &str =
     "Add a source input (audio, notes or any other interface input type) to a mixer, fed into \
-     channel `to` when given.";
+     channel `to` when given. Audio also gets an `f32` input `<name>_gain` (default 1, 0 to 4) \
+     setting its level before the channel takes it.";
 
-pub const REMOVE_MIXER_SOURCE: &str = "Remove a mixer's source input and every wire it fed.";
+pub const REMOVE_MIXER_SOURCE: &str =
+    "Remove a mixer's source input, its `gain` input when it has one, and every wire it fed.";
 
 pub const COPY_INSTRUMENT_TO_EDITABLE: &str =
     "Copy an instrument to `to` in any directory instruments can be created in, with its screen \

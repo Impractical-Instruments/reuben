@@ -41,6 +41,9 @@ pub use reuben_document::mixer::BREAKS_THE_MIXER;
 /// its reasons.
 pub use reuben_document::mixer::NOT_A_MIXER;
 
+/// The interface input that sets an audio source's level, and the node that applies it.
+pub use reuben_document::mixer::{source_gain_pipe, trim_address};
+
 /// Whether `message` refuses a mixer edit of an instrument that does not read as a mixer.
 pub fn is_not_a_mixer(message: &str) -> bool {
     message.contains(NOT_A_MIXER)
@@ -146,6 +149,7 @@ pub fn describe_mixer(
                 .map(|s| MixerSource {
                     pipe: s.pipe,
                     to: s.to,
+                    gain: s.gain,
                 })
                 .collect();
             format!(
