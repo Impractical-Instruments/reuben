@@ -201,7 +201,7 @@ fn running(
         read_timeout,
     );
     match channel.ping() {
-        Ok(()) => Ok(Reached {
+        Ok(_) => Ok(Reached {
             channel,
             running_at: Some(addr.to_string()),
             temporary: None,

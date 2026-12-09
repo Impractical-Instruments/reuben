@@ -253,7 +253,7 @@ fn reach(addr: String, token: Option<Token>, own: Option<SocketAddr>) -> Result<
         }
     }
     match Channel::new(transport.clone()).ping() {
-        Ok(()) => Ok(Reached { addr, transport }),
+        Ok(_) => Ok(Reached { addr, transport }),
         Err(ChannelError::Channel(message)) => Err(format!(
             "The engine on {addr} refused this editor: {message}"
         )),

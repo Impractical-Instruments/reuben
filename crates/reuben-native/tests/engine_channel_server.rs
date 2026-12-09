@@ -245,7 +245,10 @@ fn serves_the_read_verbs_over_loopback_ndjson_in_order() {
     let mut reader = BufReader::new(client);
 
     send(&mut writer, &Request::Ping);
-    assert_eq!(read_response(&mut reader), Response::Pong);
+    assert_eq!(
+        read_response(&mut reader),
+        Response::Pong(Default::default())
+    );
 
     send(&mut writer, &Request::GetDocument);
     match read_response(&mut reader) {
@@ -361,7 +364,10 @@ fn responses_come_back_one_per_request_in_pipelined_order() {
         read_response(&mut reader),
         Response::Diagnostics(_)
     ));
-    assert_eq!(read_response(&mut reader), Response::Pong);
+    assert_eq!(
+        read_response(&mut reader),
+        Response::Pong(Default::default())
+    );
     assert!(matches!(read_response(&mut reader), Response::Document(_)));
 
     server.shutdown();
@@ -635,7 +641,10 @@ fn send_over_the_wire_reaches_the_engines_queue_osc() {
     // Control and structure share the channel without interfering: the connection is still good
     // for a structure verb right after.
     send(&mut writer, &Request::Ping);
-    assert_eq!(read_response(&mut reader), Response::Pong);
+    assert_eq!(
+        read_response(&mut reader),
+        Response::Pong(Default::default())
+    );
 
     server.shutdown();
     cb.stop();
@@ -802,11 +811,17 @@ fn a_swap_line_is_unreadable_and_the_connection_keeps_serving() {
     }
 
     send(&mut writer, &Request::Ping);
-    assert_eq!(read_response(&mut reader), Response::Pong);
+    assert_eq!(
+        read_response(&mut reader),
+        Response::Pong(Default::default())
+    );
     let fresh = TcpStream::connect(server.local_addr()).expect("connect again");
     let mut fresh_writer = fresh.try_clone().unwrap();
     send(&mut fresh_writer, &Request::Ping);
-    assert_eq!(read_response(&mut BufReader::new(fresh)), Response::Pong);
+    assert_eq!(
+        read_response(&mut BufReader::new(fresh)),
+        Response::Pong(Default::default())
+    );
 
     send(&mut writer, &Request::GetDocument);
     match read_response(&mut reader) {
@@ -858,10 +873,13 @@ fn a_loopback_client_needs_no_token_on_a_server_that_has_one() {
     let (state, cb, _) = wired(BASE_DOC);
     let server = ChannelServer::bind_with_token("0.0.0.0:0", state, Some(token("good")))
         .expect("bind with a token");
-    assert_eq!(ping_with(on_loopback(&server), None), Response::Pong);
+    assert_eq!(
+        ping_with(on_loopback(&server), None),
+        Response::Pong(Default::default())
+    );
     assert_eq!(
         ping_with(on_loopback(&server), Some(token("good"))),
-        Response::Pong
+        Response::Pong(Default::default())
     );
     server.shutdown();
     cb.stop();
@@ -880,7 +898,7 @@ fn a_wrong_token_is_refused_even_from_loopback() {
     );
     assert_eq!(
         ping_with(on_loopback(&server), Some(token("good"))),
-        Response::Pong
+        Response::Pong(Default::default())
     );
     server.shutdown();
     cb.stop();
@@ -895,7 +913,10 @@ fn a_credential_after_the_first_line_is_unreadable() {
     let mut writer = client.try_clone().expect("clone");
     let mut reader = BufReader::new(client);
     send(&mut writer, &Request::Ping);
-    assert_eq!(read_response(&mut reader), Response::Pong);
+    assert_eq!(
+        read_response(&mut reader),
+        Response::Pong(Default::default())
+    );
     writer
         .write_all(credential_line(&token("good")).as_bytes())
         .expect("write the credential");
@@ -915,7 +936,7 @@ fn a_server_without_a_token_ignores_a_credential() {
     let server = ChannelServer::bind("127.0.0.1:0", state).expect("bind");
     assert_eq!(
         ping_with(server.local_addr(), Some(token("any"))),
-        Response::Pong
+        Response::Pong(Default::default())
     );
     server.shutdown();
     cb.stop();

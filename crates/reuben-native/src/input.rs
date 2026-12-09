@@ -103,34 +103,15 @@ pub(crate) fn open_input(
     diagnostics: Arc<Diagnostics>,
 ) -> Result<(Stream, InputStage, Arc<Bank>), AudioError> {
     let device = select_input_device(host, profile.input.device.as_deref())?;
-    let default_config = device
-        .default_input_config()
-        .map_err(AudioError::InputConfig)?;
-    let supported = if default_config.sample_format() == SampleFormat::F32 {
-        default_config
-    } else {
-        // The *default* isn't f32, but the device may still support it — consult the
-        // supported configs before declaring the hardware unsupported (the output side's
-        // `negotiate_rate` precedent).
-        let configs: Vec<_> = device
-            .supported_input_configs()
-            .map_err(AudioError::InputSupportedConfigs)?
-            .collect();
-        let negotiated = find_f32_input_config(
-            default_config.channels(),
-            default_config.sample_rate().0,
-            &configs,
-        )
-        .ok_or_else(|| AudioError::UnsupportedInputFormat(default_config.sample_format()))?;
+    let (supported, negotiated_from) = input_stream_config(&device)?;
+    if let Some(default_format) = negotiated_from {
         println!(
-            "input device default format is {:?}; using a supported f32 config instead \
-             ({} Hz, {} channel(s))",
-            default_config.sample_format(),
-            negotiated.sample_rate().0,
-            negotiated.channels()
+            "input device default format is {default_format:?}; using a supported f32 config \
+             instead ({} Hz, {} channel(s))",
+            supported.sample_rate().0,
+            supported.channels()
         );
-        negotiated
-    };
+    }
     if supported.channels() == 0 {
         // A 0-channel config would make the RT callback's per-frame iteration
         // (`chunks_exact(0)`) panic — refuse at open, where failing is allowed.
@@ -170,6 +151,45 @@ pub(crate) fn open_input(
         diagnostics,
     );
     Ok((stream, stage, meters))
+}
+
+/// The config [`open_input`] opens `device`'s stream at: its default when that is already f32,
+/// otherwise an f32 one negotiated from `supported_input_configs`, returned beside the default's
+/// format it replaced.
+fn input_stream_config(
+    device: &cpal::Device,
+) -> Result<(cpal::SupportedStreamConfig, Option<SampleFormat>), AudioError> {
+    let default_config = device
+        .default_input_config()
+        .map_err(AudioError::InputConfig)?;
+    if default_config.sample_format() == SampleFormat::F32 {
+        return Ok((default_config, None));
+    }
+    // The *default* isn't f32, but the device may still support it — consult the supported
+    // configs before declaring the hardware unsupported (the output side's `negotiate_rate`
+    // precedent).
+    let configs: Vec<_> = device
+        .supported_input_configs()
+        .map_err(AudioError::InputSupportedConfigs)?
+        .collect();
+    let negotiated = find_f32_input_config(
+        default_config.channels(),
+        default_config.sample_rate().0,
+        &configs,
+    )
+    .ok_or_else(|| AudioError::UnsupportedInputFormat(default_config.sample_format()))?;
+    Ok((negotiated, Some(default_config.sample_format())))
+}
+
+/// How many channels the input device `profile` selects offers: the width [`open_input`] opens
+/// its stream at, so a device channel at or past it never reaches the engine. `None` when there
+/// is no such device or no config `open_input` could open it with.
+///
+/// Asks the device, so it runs off the render thread, once.
+pub(crate) fn device_input_channels(host: &cpal::Host, profile: &DeviceProfile) -> Option<u32> {
+    let device = select_input_device(host, profile.input.device.as_deref()).ok()?;
+    let (config, _) = input_stream_config(&device).ok()?;
+    Some(u32::from(config.channels()))
 }
 
 /// Pure selection logic for [`open_input`]'s non-f32-default path (no device I/O, so it has

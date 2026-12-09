@@ -147,9 +147,27 @@ pub fn start_headless_holding_outbound(
             config: headless_config(),
             pace: Pace::RealTime,
             outbound: Some(&mut held),
+            device_input_channels: None,
         },
     )?;
     Ok((engine, held))
+}
+
+/// [`start_headless`], reporting an input device of `channels` channels in its engine status
+/// though it opens none: the stand-in for an engine on a device, for a client that reads the count.
+pub fn start_headless_with_device_inputs(
+    config: EngineConfig,
+    channels: Option<u32>,
+) -> Result<RunningEngine, StartError> {
+    start_with(
+        config,
+        Render::Headless {
+            config: headless_config(),
+            pace: Pace::RealTime,
+            outbound: None,
+            device_input_channels: channels,
+        },
+    )
 }
 
 /// How long a whole engine teardown may take. Its own polls add up to well under this (the engine-channel

@@ -32,9 +32,6 @@ const METER_WIDTH: f32 = 5.0;
 const WIDEST: usize = 16;
 /// The route `describe_mixer` names a channel's strip audio by, the one route that can go to main.
 const STRIP_AUDIO: &str = "main";
-/// The hardware input channels a strip's feed menu offers; the mixer's own source control takes
-/// any.
-const FEED_INPUTS: usize = 8;
 
 /// Draw the mixer of the instrument `session` views, its strips reading their values from the
 /// session's read of it, and return what was asked of it. `levels` is the engine's latest reading
@@ -189,6 +186,7 @@ fn main_section(
 
 /// Each source of the mixer, where it feeds and a button removing it, then one set up and added.
 fn sources(ui: &mut egui::Ui, mixer: &mut MixerView, read: &Read, asks: &mut Vec<Ask>) {
+    let inputs = mixer.inputs;
     ui.horizontal_wrapped(|ui| {
         crate::theme::section(ui, "Sources");
         for source in &read.sources {
@@ -224,7 +222,13 @@ fn sources(ui: &mut egui::Ui, mixer: &mut MixerView, read: &Read, asks: &mut Vec
         name(ui, &combo.response, "new source type");
         let audio = draft.type_name == AUDIO;
         if audio {
-            let input = ui.add(egui::DragValue::new(&mut draft.input).prefix("input "));
+            let field = egui::DragValue::new(&mut draft.input).prefix("input ");
+            // An unknown count bounds nothing: the mixer may be meant for another device.
+            let field = match inputs.filter(|&n| n > 0) {
+                Some(n) => field.range(0..=n as usize - 1),
+                None => field,
+            };
+            let input = ui.add(field);
             name(ui, &input, "new source input channel");
         }
         let shown = match &draft.to {
@@ -364,8 +368,9 @@ fn strip(
         }
     });
     slots(ui, mixer, at, session, asks);
-    if unfed_audio(at.node) {
-        feed(ui, at, asks);
+    let inputs = mixer.inputs.filter(|&n| n > 0);
+    if let Some(inputs) = inputs.filter(|_| unfed_audio(at.node)) {
+        feed(ui, at, inputs, asks);
     }
     let face = fields(at.node);
     let face = |name: &str| face.iter().find(|f| f.target.name == name).cloned();
@@ -645,11 +650,12 @@ fn unfed_audio(node: &StructureNode) -> bool {
         .is_some_and(|(left, right)| !fed(left) && !right.is_some_and(fed))
 }
 
-/// A menu adding a source that reads a hardware input and feeds this strip's channel.
-fn feed(ui: &mut egui::Ui, at: Strip<'_>, asks: &mut Vec<Ask>) {
+/// A menu adding a source that reads one of the device's `inputs` hardware inputs and feeds this
+/// strip's channel.
+fn feed(ui: &mut egui::Ui, at: Strip<'_>, inputs: u32, asks: &mut Vec<Ask>) {
     let address = &at.channel.address;
     let menu = ui.menu_button("feed from input…", |ui| {
-        for input in 0..FEED_INPUTS {
+        for input in 0..inputs as usize {
             let pick = ui.button(format!("input {input}"));
             name(ui, &pick, &format!("Feed {address} from input {input}"));
             if pick.clicked() {

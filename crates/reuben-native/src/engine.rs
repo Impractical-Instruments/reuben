@@ -380,7 +380,7 @@ pub fn start(config: EngineConfig) -> Result<RunningEngine, StartError> {
 /// [`HEADLESS_SAMPLE_RATE`] and [`HEADLESS_BLOCK_SIZE`] and discards the output. Everything else —
 /// the instrument load, the OSC sockets, the MIDI inputs, the engine-channel server, the teardown —
 /// is [`start`]'s. The profile's audio settings and `block_size` are ignored, and no audio input
-/// device opens: bound input pipes read silence.
+/// device opens: bound input pipes read silence, and the engine reports no input device.
 pub fn start_headless(config: EngineConfig) -> Result<RunningEngine, StartError> {
     start_with(
         config,
@@ -388,6 +388,7 @@ pub fn start_headless(config: EngineConfig) -> Result<RunningEngine, StartError>
             config: headless_config(),
             pace: Pace::RealTime,
             outbound: None,
+            device_input_channels: None,
         },
     )
 }
@@ -575,6 +576,9 @@ pub(crate) enum Render<'a> {
         /// When `Some`, receives a clone of the render callback's outbound sender — a test's
         /// stand-in for a device callback that outlives its stream's drop.
         outbound: Option<&'a mut Option<Sender<Message>>>,
+        /// The input device channel count the engine reports, though it opens no device: a test's
+        /// stand-in for one. `None` reports no input device.
+        device_input_channels: Option<u32>,
     },
 }
 
@@ -650,15 +654,16 @@ pub(crate) fn start_with(
     let store = Arc::new(DocumentHistory::new(staged.clone()));
     let build =
         |cfg: AudioConfig| reuben_api::engine::install_initial(&instrument_json, staged, cfg);
-    let (output, diagnostics, meters, coordinator, render_config, warnings, audio_config): (
-        _,
-        _,
-        _,
-        _,
-        Arc<dyn RenderConfigPublisher>,
-        _,
-        _,
-    ) = match render {
+    let (
+        output,
+        diagnostics,
+        meters,
+        coordinator,
+        render_config,
+        warnings,
+        audio_config,
+        device_input_channels,
+    ): (_, _, _, _, Arc<dyn RenderConfigPublisher>, _, _, _) = match render {
         Render::Device => {
             let mut negotiated = None;
             let live = audio::start(
@@ -685,12 +690,14 @@ pub(crate) fn start_with(
                 live.render_config,
                 live.warnings,
                 audio_config,
+                live.device_input_channels,
             )
         }
         Render::Headless {
             config: cfg,
             pace,
             outbound,
+            device_input_channels,
         } => {
             let (coordinator, side, warnings) = build(cfg).map_err(StartError::Instrument)?;
             if let Some(slot) = outbound {
@@ -714,6 +721,7 @@ pub(crate) fn start_with(
                 Arc::new(HeadlessRenderConfig),
                 warnings,
                 cfg,
+                device_input_channels,
             )
         }
     };
@@ -725,6 +733,7 @@ pub(crate) fn start_with(
     let host = Arc::new(
         NativeHost::new(Arc::clone(&diagnostics), send_control)
             .with_meters(meters)
+            .with_device_input_channels(device_input_channels)
             .with_render_config(render_config)
             .with_swap_hold(swap_hold)
             .with_library_root(library_root)

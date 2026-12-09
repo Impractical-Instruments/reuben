@@ -127,12 +127,15 @@ pub fn name_of(path: &Path) -> String {
 
 /// Bring `engine` up to what it has installed, and clear the session's undo history after a restart
 /// (a change of device profile), since the new server holds none of its states. A Swap that changes
-/// the input width is no restart: the engine reopens its input stream itself. Called every frame.
-pub fn follow(session: &mut Session, engine: &mut Engine) {
+/// the input width is no restart: the engine reopens its input stream itself. Called every frame;
+/// answers whether the engine restarted.
+pub fn follow(session: &mut Session, engine: &mut Engine) -> bool {
     engine.follow_installed();
-    if engine.take_restarted() {
+    let restarted = engine.take_restarted();
+    if restarted {
         session.forget_undo(RESTARTED);
     }
+    restarted
 }
 
 /// Have `channel`'s server write a new, valid instrument document at `source`, named `name`.

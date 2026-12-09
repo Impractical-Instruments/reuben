@@ -428,7 +428,7 @@ mod tests {
             std::io::BufRead::read_line(&mut reader, &mut first).expect("first");
             std::io::BufRead::read_line(&mut reader, &mut second).expect("second");
             (&stream)
-                .write_all(Response::Pong.to_ndjson().as_bytes())
+                .write_all(Response::Pong(Default::default()).to_ndjson().as_bytes())
                 .expect("answer");
             (first, second)
         });
@@ -440,7 +440,7 @@ mod tests {
             .expect("answered");
         assert_eq!(
             Response::from_ndjson(&reply).expect("a reply"),
-            Response::Pong
+            Response::Pong(Default::default())
         );
         let (first, second) = server.join().expect("server");
         assert_eq!(first, credential_line(&token));

@@ -461,7 +461,7 @@ mod tests {
             }
             let messages = match serde_json::from_str(line) {
                 Ok(Request::Send { messages }) => messages,
-                Ok(Request::Ping) => return Ok(Response::Pong.to_ndjson()),
+                Ok(Request::Ping) => return Ok(Response::Pong(Default::default()).to_ndjson()),
                 _ => panic!("not a send: {line}"),
             };
             let m = &messages[0];
