@@ -1539,6 +1539,25 @@ mod tests {
         );
     }
 
+    /// A client older than the input count, whose `Response` had a unit `Pong`, still decodes the
+    /// pong a server that reports the count sends: an internally tagged unit variant ignores the
+    /// keys beside its tag, so long as nothing denies unknown fields.
+    #[test]
+    fn a_client_older_than_the_input_count_decodes_a_counted_pong() {
+        #[derive(Debug, PartialEq, Deserialize)]
+        #[serde(tag = "reply", rename_all = "snake_case")]
+        enum OldResponse {
+            Pong,
+            Sent,
+        }
+        let counted = Response::Pong(Pong {
+            device_input_channels: Some(16),
+        })
+        .to_ndjson();
+        let old: OldResponse = serde_json::from_str(&counted).expect("an old client decodes it");
+        assert_eq!(old, OldResponse::Pong);
+    }
+
     /// Same framing contract as [`assert_one_line_round_trip`], response side.
     fn assert_one_line_response_round_trip(resp: &Response) {
         let line = resp.to_ndjson();

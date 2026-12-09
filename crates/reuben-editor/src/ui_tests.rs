@@ -4921,6 +4921,29 @@ fn a_strip_offers_no_feed_without_an_input_device() {
 }
 
 #[test]
+fn a_restart_on_another_input_device_offers_its_inputs() {
+    let scratch = Scratch::new("ui_mixer_restart_inputs");
+    let config = TempConfig::new();
+    let top = mixer(&scratch, 1);
+    let mut harness = harness(editor_with_device_inputs(&top, &config, Some(2)));
+    harness.run_steps(4);
+    assert!(harness.query_by_label("Feed /c0 from input").is_some());
+
+    harness
+        .state_mut()
+        .engine
+        .restart_with(reuben_native::profile::DeviceProfile::default(), |config| {
+            reuben_native::test_support::start_headless_with_device_inputs(config, None)
+        });
+    harness.run_steps(4);
+    assert!(
+        harness.query_by_label("Feed /c0 from input").is_none(),
+        "the restarted engine reports no input device"
+    );
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
 fn the_new_source_input_is_bounded_by_the_inputs_the_engine_reports() {
     let input = |channels: Option<u32>| {
         let name = format!("ui_mixer_source_input_{channels:?}").replace(['(', ')'], "_");

@@ -61,7 +61,8 @@ pub struct EngineStatus {
     pub guidance: Option<String>,
     /// How many hardware inputs the engine's audio input device offers: a mixer source can read
     /// input 0 up to one below this. Absent when the engine has no input device, is unreachable,
-    /// or does not say.
+    /// or does not say. It counts device channels, which are the instrument's inputs one for one
+    /// only under the device profile's default input map.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_input_channels: Option<u32>,
 }

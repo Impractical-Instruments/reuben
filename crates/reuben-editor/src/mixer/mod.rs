@@ -136,8 +136,11 @@ impl MixerView {
         let library = || (channel.list(ListWhat::Instruments)).unwrap_or_default();
         let read = || ask(channel, names::DESCRIBE_MIXER, &DescribeMixer { source });
         self.settle(top, surface, library, read);
-        let status = get_engine_status(channel, env!("CARGO_PKG_VERSION"));
-        self.inputs = status.output.device_input_channels;
+        // Only a mixer's strips and sources offer inputs.
+        if self.model.is_some() {
+            let status = get_engine_status(channel, env!("CARGO_PKG_VERSION"));
+            self.inputs = status.output.device_input_channels;
+        }
     }
 
     /// Open the window of slot `index` of the channel at `channel` of the mixer `session` views,
