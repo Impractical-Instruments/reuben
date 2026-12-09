@@ -19,8 +19,9 @@ icons=$data/icons/hicolor/256x256/apps
 mkdir -p "$apps" "$icons"
 
 # `Exec=` takes a double-quoted path, and `\`, `"`, `$` and backtick inside it are escaped with a
-# backslash, which the file format itself escapes again: two layers.
-quoted=$(printf '%s' "$bin" | sed -e 's/[\\"$`]/\\&/g' -e 's/\\/\\\\/g')
+# backslash, which the file format itself escapes again: two layers. A literal `%` is `%%`, or it
+# reads as a field code.
+quoted=$(printf '%s' "$bin" | sed -e 's/%/%%/g' -e 's/[\\"$`]/\\&/g' -e 's/\\/\\\\/g')
 {
     while IFS= read -r line || [ -n "$line" ]; do
         case $line in
