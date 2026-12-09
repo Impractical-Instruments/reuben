@@ -2,7 +2,7 @@
 
 Deterministic CI performance trend: callgrind **instruction counts (Ir)** for rendering **1 s of audio** (375 × 128-frame blocks @ 48 kHz), recorded on every direct push to `dev`. Instruction counts don't jitter — every visible move is a real code change (or a toolchain bump).
 
-**327 commits** · 2026-07-12 → 2026-12-09 · 29303 data points · last: `7f654785` (2026-12-09T15:30:26-05:00)
+**328 commits** · 2026-07-12 → 2026-12-09 · 29409 data points · last: `2952aced` (2026-12-09T15:30:12-05:00)
 
 *Companion trend: the **main** series lives on the [`bench-history`](https://github.com/Impractical-Instruments/reuben/tree/bench-history) branch.*
 
@@ -48,7 +48,7 @@ Cost paid **once per Swap**, on the caller's thread — which in the browser is 
 | `deep_n8192` | 280.8M | ±0.0% | +1.7% | 2026-07-30 |
 | `nest_n2048` | 48.8M | ±0.0% | **-13.4%** | 2026-07-30 |
 | `nest_n4096` | 100.0M | ±0.0% | **-12.9%** | 2026-07-30 |
-| `nest_n8192` | 202.0M | ±0.0% | **-12.3%** | 2026-07-30 |
+| `nest_n8192` | 202.1M | ±0.0% | **-12.2%** | 2026-07-30 |
 | `wide_n2048` | 59.1M | ±0.0% | **+7.5%** | 2026-07-30 |
 | `wide_n4096` | 120.6M | ±0.0% | **+3.8%** | 2026-07-30 |
 | `wide_n8192` | 242.1M | ±0.0% | **+3.3%** | 2026-07-30 |
@@ -85,7 +85,7 @@ Cost paid **once per Swap**, on the caller's thread — which in the browser is 
 | `construct/deep_n8192` | 280.8M | ±0.0% | +1.7% | 2026-07-30 |
 | `construct/nest_n2048` | 48.8M | ±0.0% | **-13.4%** | 2026-07-30 |
 | `construct/nest_n4096` | 100.0M | ±0.0% | **-12.9%** | 2026-07-30 |
-| `construct/nest_n8192` | 202.0M | ±0.0% | **-12.3%** | 2026-07-30 |
+| `construct/nest_n8192` | 202.1M | ±0.0% | **-12.2%** | 2026-07-30 |
 | `construct/wide_n2048` | 59.1M | ±0.0% | **+7.5%** | 2026-07-30 |
 | `construct/wide_n4096` | 120.6M | ±0.0% | **+3.8%** | 2026-07-30 |
 | `construct/wide_n8192` | 242.1M | ±0.0% | **+3.3%** | 2026-07-30 |
@@ -198,20 +198,20 @@ The deterministic tier of the eval harness: each task's **reference solution** (
 
 | Task | Metric | Latest | vs prev | vs first | since |
 |---|---|---:|---:|---:|---|
-| `from_scratch` | grounding tokens | 49,303 | +0.2% | **+923.3%** | 2026-07-22 |
-| `from_scratch` | fixed grounding | 48,930 | +0.2% | **+926.4%** | 2026-07-22 |
-| `intent_fan_out` | grounding tokens | 49,521 | +0.2% | **+160.2%** | 2026-07-28 |
-| `intent_fan_out` | fixed grounding | 48,930 | +0.2% | **+160.6%** | 2026-07-28 |
-| `intent_word` | grounding tokens | 49,138 | +0.2% | **+160.1%** | 2026-07-28 |
-| `intent_word` | fixed grounding | 48,930 | +0.2% | **+160.6%** | 2026-07-28 |
+| `from_scratch` | grounding tokens | 49,303 | ±0.0% | **+923.3%** | 2026-07-22 |
+| `from_scratch` | fixed grounding | 48,930 | ±0.0% | **+926.4%** | 2026-07-22 |
+| `intent_fan_out` | grounding tokens | 49,521 | ±0.0% | **+160.2%** | 2026-07-28 |
+| `intent_fan_out` | fixed grounding | 48,930 | ±0.0% | **+160.6%** | 2026-07-28 |
+| `intent_word` | grounding tokens | 49,138 | ±0.0% | **+160.1%** | 2026-07-28 |
+| `intent_word` | fixed grounding | 48,930 | ±0.0% | **+160.6%** | 2026-07-28 |
 | `nudge` | grounding tokens | 19,324 | ±0.0% | **+207.6%** | 2026-07-22 |
 | `nudge` | fixed grounding | 17,808 | ±0.0% | **+273.6%** | 2026-07-22 |
-| `repair` | grounding tokens | 49,285 | +0.2% | **+922.1%** | 2026-07-22 |
-| `repair` | fixed grounding | 48,930 | +0.2% | **+926.4%** | 2026-07-22 |
-| `repair_and_note` | grounding tokens | 49,356 | +0.2% | **+130.3%** | 2026-11-19 |
-| `repair_and_note` | fixed grounding | 48,930 | +0.2% | **+131.5%** | 2026-11-19 |
-| `tweak` | grounding tokens | 49,087 | +0.2% | **+926.9%** | 2026-07-22 |
-| `tweak` | fixed grounding | 48,930 | +0.2% | **+926.4%** | 2026-07-22 |
+| `repair` | grounding tokens | 49,285 | ±0.0% | **+922.1%** | 2026-07-22 |
+| `repair` | fixed grounding | 48,930 | ±0.0% | **+926.4%** | 2026-07-22 |
+| `repair_and_note` | grounding tokens | 49,356 | ±0.0% | **+130.3%** | 2026-11-19 |
+| `repair_and_note` | fixed grounding | 48,930 | ±0.0% | **+131.5%** | 2026-11-19 |
+| `tweak` | grounding tokens | 49,087 | ±0.0% | **+926.9%** | 2026-07-22 |
+| `tweak` | fixed grounding | 48,930 | ±0.0% | **+926.4%** | 2026-07-22 |
 
 - **Fixed grounding** is what every turn of every task pays before the model does anything: the server `instructions` plus every tool schema. It creeps when a tool description or the authoring guide grows, and nothing else watches it.
 - A **reference-solution rewrite** landed at `4032dfd`, `8f63a21`. Every series steps there at once because the ideal call sequence itself changed; read that discontinuity as a re-baseline, not as the surface moving.
