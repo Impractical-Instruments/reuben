@@ -765,22 +765,22 @@ mod tests {
     }
 
     #[test]
-    fn a_quiet_box_throws_off_fewer_smaller_bolts_and_a_clipping_one_the_largest_three() {
+    fn a_quiet_box_throws_off_fewer_smaller_bolts_and_a_full_scale_one_the_largest_three() {
         let quiet = bolts(PortKind::Signal, &at_level(-40.0), 1.0);
         let loud = bolts(PortKind::Signal, &at_level(-6.0), 1.0);
-        let mut clipping = at_level(-6.0);
-        clipping[0][0].level.peak_dbfs = 0.0;
-        let clipping = bolts(PortKind::Signal, &clipping, 1.0);
-        assert_eq!([quiet.len(), loud.len(), clipping.len()], [1, 3, 3]);
+        let mut full = at_level(-6.0);
+        full[0][0].level.rms_dbfs = 0.0;
+        let full = bolts(PortKind::Signal, &full, 1.0);
+        assert_eq!([quiet.len(), loud.len(), full.len()], [1, 3, 3]);
         // The lone quiet bolt and the middle of a fan both point straight up.
         let quiet_scale = meters::bolts(meters::drive(&[meters::Slot {
             output: "out",
             level: Some(&at_level(-40.0)[0][0]),
         }]))
         .scale;
-        let ratio = extent(&clipping[1]) / extent(&quiet[0]);
+        let ratio = extent(&full[1]) / extent(&quiet[0]);
         assert!((ratio - 1.0 / quiet_scale).abs() < 1e-3, "{ratio}");
-        assert!(extent(&loud[1]) < extent(&clipping[1]));
+        assert!(extent(&loud[1]) < extent(&full[1]));
     }
 
     #[test]

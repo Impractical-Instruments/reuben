@@ -34,7 +34,7 @@ use crate::{ink, theme};
 /// The bottom of the drawn scale. The engine reports down to its own floor, far below anything a
 /// bar this size can show apart from silence.
 pub const SCALE_FLOOR_DBFS: f32 = -60.0;
-/// A peak at or above full scale lights the clip lamp, and throws off a node's largest bolts.
+/// A peak at or above full scale lights the output strip's clip lamp.
 pub const CLIP_DBFS: f32 = 0.0;
 /// How long the peak marker stays at a peak before it follows the level down.
 const HOLD: Duration = Duration::from_millis(1500);

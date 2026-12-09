@@ -8,7 +8,7 @@ use reuben_api::authoring::WireSource;
 use reuben_api::engine::{PortLevel, ProbeLevels, MAX_PROBES};
 
 use super::graph::{Graph, Item, Port, PortKind};
-use crate::meter_strip::{self, fraction, CLIP_DBFS, SCALE_FLOOR_DBFS};
+use crate::meter_strip::{self, SCALE_FLOOR_DBFS};
 use crate::session::{Session, Tree, CHANNEL};
 use crate::theme;
 
@@ -170,6 +170,26 @@ pub fn slots<'a>(outputs: &'a [Port], levels: &'a [PortLevel]) -> Vec<Slot<'a>> 
         .collect()
 }
 
+/// The level at the top of a box bar's scale. Above full scale, since a signal inside the graph is
+/// f32 and carries on past it; the room shows how far over a hot signal runs.
+pub const BOX_TOP_DBFS: f32 = 12.0;
+
+/// Full scale, the line between a box bar's cool fill and its hot fill, and the top of the RMS
+/// range the bolts follow.
+const FULL_SCALE_DBFS: f32 = 0.0;
+
+/// How far up a box bar `dbfs` reaches, `0.0` at [`SCALE_FLOOR_DBFS`] to `1.0` at [`BOX_TOP_DBFS`].
+pub fn box_fraction(dbfs: f32) -> f32 {
+    ((dbfs - SCALE_FLOOR_DBFS) / (BOX_TOP_DBFS - SCALE_FLOOR_DBFS)).clamp(0.0, 1.0)
+}
+
+/// A level's fill on a box bar, as the fractions of the bar it reaches: the cool fill up to full
+/// scale, and the hot fill from there to the level. The hot span is empty at or under full scale.
+pub fn fill_split(dbfs: f32) -> (f32, f32) {
+    let cool = box_fraction(dbfs.min(FULL_SCALE_DBFS));
+    (cool, box_fraction(dbfs).max(cool))
+}
+
 /// The RMS level a box's bolts start above: under it the box reads as silent.
 pub const SOUNDING_DBFS: f32 = -48.0;
 
@@ -181,25 +201,24 @@ pub const MAX_BOLTS: usize = 3;
 pub const LEAST_BOLT: f32 = 0.6;
 
 /// How fast a box's drive falls back once its level drops, in drive per second: a full fan dies
-/// away in a second, and a clip's three largest bolts hold for a third of one, about the meter
-/// strip's own peak hold, so a short hit neither flickers nor vanishes before it is seen.
+/// away in a second, and a short loud hit's three largest bolts hold for a third of one, about the
+/// meter strip's own peak hold, so it neither flickers nor vanishes before it is seen.
 pub const RELEASE_PER_SEC: f32 = 1.0;
 
-/// How loud a box reads to its bolts: `0.0` silent, up to `1.0` on a clip.
+/// How loud a box reads to its bolts: `0.0` silent, up to `1.0` at full-scale RMS.
 #[derive(Debug, Clone, Copy, Default, PartialEq, PartialOrd)]
 pub struct Drive(pub f32);
 
-/// How loud the loudest of `slots` is, from `0.0` at or under [`SOUNDING_DBFS`] RMS to `1.0` when
-/// its peak reaches [`CLIP_DBFS`]: its RMS, on a straight line in dB between the two, so a clip,
-/// which the peak catches however short it is, is the only way to `1.0`. A box with no Signal
-/// output, or none read yet, is at `0.0`.
+/// How loud the loudest of `slots` is, from `0.0` at or under [`SOUNDING_DBFS`] RMS to `1.0` at
+/// full-scale RMS: its RMS on a straight line in dB between the two. The peak does not count, so a
+/// full-scale oscillator, which peaks at exactly full scale, is not a full fan. A box with no
+/// Signal output, or none read yet, is at `0.0`.
 pub fn drive(slots: &[Slot]) -> Drive {
     let loudest = (slots.iter())
         .filter_map(|slot| slot.level)
-        .map(|port| match port.level.peak_dbfs >= CLIP_DBFS {
-            true => 1.0,
-            false => ((port.level.rms_dbfs - SOUNDING_DBFS) / (CLIP_DBFS - SOUNDING_DBFS))
-                .clamp(0.0, 1.0),
+        .map(|port| {
+            ((port.level.rms_dbfs - SOUNDING_DBFS) / (FULL_SCALE_DBFS - SOUNDING_DBFS))
+                .clamp(0.0, 1.0)
         })
         .fold(0.0, f32::max);
     Drive(loudest)
@@ -256,27 +275,43 @@ pub fn place(rect: Rect, ports: usize, pad: f32, height: f32) -> Rect {
 }
 
 /// Paint one upright bar per slot across `rect`, on screen: the track outlined in ink, and over it
-/// the RMS level filled over the peak level faded, on the meter strip's scale.
+/// the RMS level filled over the peak level faded, on the box scale. The part of a fill above full
+/// scale is the theme's hot colour, with a tick across the bar at full scale.
 pub fn paint(painter: &Painter, rect: Rect, slots: &[Slot], visuals: &Visuals) {
     let tick = Stroke::new(1.0, visuals.strong_text_color());
     let scheme = theme::scheme(visuals);
-    let (meter, ink) = (scheme.meter, Stroke::new(1.0, scheme.strong));
+    let (meter, hot, ink) = (scheme.meter, scheme.warn, Stroke::new(1.0, scheme.strong));
+    let full_scale = Stroke::new(1.0, scheme.strong.gamma_multiply(0.5));
+    let at = |column: Rect, fraction: f32| column.bottom() - column.height() * fraction;
     for (column, slot) in columns(rect, slots.len()).zip(slots) {
         painter.rect_filled(column, 0.0, visuals.extreme_bg_color);
         painter.rect_stroke(column, 0.0, ink, StrokeKind::Outside);
         let Some(port) = slot.level else {
             continue;
         };
-        let up_to = |dbfs: f32| {
-            let mut filled = column;
-            filled.set_top(column.bottom() - column.height() * fraction(dbfs));
-            filled
+        let fill = |dbfs: f32, fade: f32| {
+            let (cool, over) = fill_split(dbfs);
+            let mut cooled = column;
+            cooled.set_top(at(column, cool));
+            painter.rect_filled(cooled, 0.0, meter.gamma_multiply(fade));
+            let mut heated = column;
+            heated.set_top(at(column, over));
+            heated.set_bottom(at(column, cool));
+            painter.rect_filled(heated, 0.0, hot.gamma_multiply(fade));
         };
-        painter.rect_filled(up_to(port.level.peak_dbfs), 0.0, meter.gamma_multiply(0.4));
-        painter.rect_filled(up_to(port.level.rms_dbfs), 0.0, meter);
+        fill(port.level.peak_dbfs, 0.4);
+        fill(port.level.rms_dbfs, 1.0);
+        painter.hline(
+            column.x_range(),
+            at(column, box_fraction(FULL_SCALE_DBFS)),
+            full_scale,
+        );
         if port.level.peak_dbfs > SCALE_FLOOR_DBFS {
-            let y = column.bottom() - column.height() * fraction(port.level.peak_dbfs);
-            painter.hline(column.x_range(), y, tick);
+            painter.hline(
+                column.x_range(),
+                at(column, box_fraction(port.level.peak_dbfs)),
+                tick,
+            );
         }
     }
 }
@@ -307,7 +342,7 @@ pub fn describe(ctx: &egui::Context, rect: Rect, address: &str, slots: &[Slot], 
                 None => node.set_value("no level"),
             }
             node.set_min_numeric_value(f64::from(SCALE_FLOOR_DBFS));
-            node.set_max_numeric_value(0.0);
+            node.set_max_numeric_value(f64::from(BOX_TOP_DBFS));
             node.set_bounds(accesskit::Rect {
                 x0: column.left().into(),
                 y0: column.top().into(),
@@ -385,20 +420,42 @@ mod tests {
     }
 
     #[test]
-    fn a_peak_at_full_scale_is_a_clip_however_quiet_the_rms() {
-        let clip = at(-40.0, CLIP_DBFS);
-        assert_eq!(drive(&[slot(&clip)]), Drive(1.0));
-        let over = at(-40.0, 3.0);
-        assert_eq!(drive(&[slot(&over)]), Drive(1.0));
-        let under = at(-1.0, -0.5);
-        assert!(
-            drive(&[slot(&under)]) < Drive(1.0),
-            "only a clip reaches the top"
-        );
+    fn the_peak_does_not_drive_the_bolts() {
+        let oscillator = at(-3.0, 0.0);
+        let quiet_peak = at(-3.0, -40.0);
+        assert_eq!(drive(&[slot(&oscillator)]), drive(&[slot(&quiet_peak)]));
+        let over = at(-40.0, 6.0);
+        assert_eq!(drive(&[slot(&over)]), drive(&[slot(&at(-40.0, -40.0))]));
+        assert!(drive(&[slot(&oscillator)]) < Drive(1.0));
+        let full = at(0.0, 0.0);
+        assert_eq!(drive(&[slot(&full)]), Drive(1.0));
     }
 
     #[test]
-    fn quieter_is_fewer_and_smaller_bolts_up_to_three_at_the_largest_on_a_clip() {
+    fn the_box_scale_has_headroom_above_full_scale() {
+        assert_eq!(box_fraction(SCALE_FLOOR_DBFS), 0.0);
+        assert_eq!(box_fraction(BOX_TOP_DBFS), 1.0);
+        assert_eq!(box_fraction(BOX_TOP_DBFS + 20.0), 1.0, "clamped at the top");
+        let (zero, six, one) = (box_fraction(0.0), box_fraction(6.0), box_fraction(1.0));
+        assert!(zero > 0.0 && zero < one && one < six && six < 1.0);
+    }
+
+    #[test]
+    fn the_hot_fill_starts_at_full_scale() {
+        let (cool, over) = fill_split(-20.0);
+        assert_eq!(cool, over, "no hot fill under full scale");
+        let (cool, over) = fill_split(0.0);
+        assert_eq!((cool, over), (box_fraction(0.0), box_fraction(0.0)));
+        let (cool6, over6) = fill_split(6.0);
+        let (cool1, over1) = fill_split(1.0);
+        assert_eq!(cool6, box_fraction(0.0));
+        assert_eq!(cool1, cool6, "the split point does not move");
+        assert_eq!(over6, box_fraction(6.0));
+        assert!(over6 - cool6 > over1 - cool1 && over1 > cool1);
+    }
+
+    #[test]
+    fn quieter_is_fewer_and_smaller_bolts_up_to_three_at_the_largest_at_full_scale_rms() {
         let just_sounding = level(SOUNDING_DBFS + 1.0);
         assert_eq!(bolts(drive(&[slot(&just_sounding)])).count, 1);
         let shown: Vec<Bolts> = [-40.0, -30.0, -20.0, -10.0, -1.0]
@@ -412,15 +469,18 @@ mod tests {
             shown.iter().map(|b| b.count).collect::<Vec<_>>(),
             [1, 2, 2, 3, 3]
         );
-        let clip = at(-12.0, CLIP_DBFS);
+        let full = at(0.0, 0.0);
         assert_eq!(
-            bolts(drive(&[slot(&clip)])),
+            bolts(drive(&[slot(&full)])),
             Bolts {
                 count: MAX_BOLTS,
                 scale: 1.0
             }
         );
-        assert!(shown[4].scale < 1.0, "the largest bolts are a clip's");
+        assert!(
+            shown[4].scale < 1.0,
+            "the largest bolts are full-scale RMS's"
+        );
     }
 
     #[test]
@@ -429,7 +489,7 @@ mod tests {
         assert_eq!(release.follow(Drive(1.0), 10.0), Drive(1.0), "up at once");
         let held = release.follow(Drive(0.0), 10.25);
         assert!((held.0 - 0.75).abs() < 1e-6, "{held:?}");
-        assert_eq!(bolts(held).count, MAX_BOLTS, "a clip holds a moment");
+        assert_eq!(bolts(held).count, MAX_BOLTS, "a loud hit holds a moment");
         let follow = |release: &mut Release, target, now| release.follow(Drive(target), now).0;
         assert_eq!(
             follow(&mut release, 0.5, 10.25),

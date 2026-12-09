@@ -1080,13 +1080,17 @@ mod tests {
                 port: output.clone(),
                 level: reuben_api::engine::ChannelLevel {
                     peak_dbfs,
-                    rms_dbfs: peak_dbfs.min(-6.0),
+                    rms_dbfs: peak_dbfs,
                 },
             });
             read
         };
         let (drives, falling) = canvas.bolt_drives(&at(0.0), 1.0);
-        assert_eq!((drives[i].0, falling), (1.0, false), "a clip, at once");
+        assert_eq!(
+            (drives[i].0, falling),
+            (1.0, false),
+            "full-scale RMS, at once"
+        );
         let (drives, falling) = canvas.bolt_drives(&[], 1.5);
         assert!(falling, "still falling back");
         assert!((drives[i].0 - 0.5).abs() < 1e-6, "{:?}", drives[i]);
