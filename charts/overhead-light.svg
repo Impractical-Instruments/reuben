@@ -2,34 +2,36 @@
 <rect width="880" height="340" rx="6" fill="#fcfcfb"/>
 <text x="64" y="24" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="14" font-weight="600" fill="#0b0b0b">Per-node engine overhead</text>
 <text x="64" y="41" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" fill="#52514e">callgrind instructions of a case that is ~pure engine stepping cost, gated like any operator. Axis zoomed.</text>
-<line x1="64" y1="302.2" x2="730" y2="302.2" stroke="#e1e0d9" stroke-width="1"/>
-<text x="56" y="305.7" text-anchor="end" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">400</text>
-<line x1="64" y1="221.5" x2="730" y2="221.5" stroke="#e1e0d9" stroke-width="1"/>
-<text x="56" y="225.0" text-anchor="end" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">500</text>
-<line x1="64" y1="140.8" x2="730" y2="140.8" stroke="#e1e0d9" stroke-width="1"/>
-<text x="56" y="144.3" text-anchor="end" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">600</text>
-<line x1="64" y1="60.1" x2="730" y2="60.1" stroke="#e1e0d9" stroke-width="1"/>
-<text x="56" y="63.6" text-anchor="end" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">700</text>
+<line x1="64" y1="276.9" x2="730" y2="276.9" stroke="#e1e0d9" stroke-width="1"/>
+<text x="56" y="280.4" text-anchor="end" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">300</text>
+<line x1="64" y1="223.9" x2="730" y2="223.9" stroke="#e1e0d9" stroke-width="1"/>
+<text x="56" y="227.4" text-anchor="end" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">400</text>
+<line x1="64" y1="170.8" x2="730" y2="170.8" stroke="#e1e0d9" stroke-width="1"/>
+<text x="56" y="174.3" text-anchor="end" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">500</text>
+<line x1="64" y1="117.7" x2="730" y2="117.7" stroke="#e1e0d9" stroke-width="1"/>
+<text x="56" y="121.2" text-anchor="end" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">600</text>
+<line x1="64" y1="64.6" x2="730" y2="64.6" stroke="#e1e0d9" stroke-width="1"/>
+<text x="56" y="68.1" text-anchor="end" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">700</text>
 <text x="56" y="46" text-anchor="end" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="10" fill="#898781">Ir (k)</text>
 <line x1="64" y1="306" x2="730" y2="306" stroke="#c3c2b7" stroke-width="1"/>
 <text x="64.0" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">06-28</text>
-<text x="134.5" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">07-01</text>
-<text x="236.4" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">07-04</text>
-<text x="400.9" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">07-08</text>
-<text x="502.8" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">07-11</text>
-<text x="667.3" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">11-18</text>
-<text x="706.5" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">11-29</text>
-<path d="M322.6,82.7 L330.4,84.8 L338.2,75.6 L346.1,75.6 L353.9,73.3 L361.7,73.3 L369.6,73.3 L377.4,73.3 L385.2,73.3 L393.1,73.3 L400.9,73.3 L408.8,73.3 L416.6,73.3 L424.4,73.3 L432.3,73.3 L440.1,73.3 L447.9,73.2 L455.8,80.5 L463.6,76.9 L471.4,76.9 L479.3,80.3 L487.1,107.9 L494.9,108.0 L502.8,109.0 L510.6,165.1 L518.4,165.1 L526.3,165.1 L534.1,165.1 L542.0,165.1 L549.8,165.1 L557.6,165.1 L565.5,165.1 L573.3,165.1 L581.1,165.1 L589.0,165.1 L596.8,165.1 L604.6,165.1 L612.5,165.1 L620.3,165.1 L628.1,165.1 L636.0,165.1 L643.8,165.1 L651.6,169.9 L659.5,169.9 L667.3,194.3 L675.2,194.3 L683.0,257.9 L690.8,252.3 L698.7,249.5 L706.5,235.7 L714.3,235.7 L722.2,235.7 L730.0,235.7" fill="none" stroke="#2a78d6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="730.0" cy="235.7" r="6" fill="#fcfcfb"/>
-<circle cx="730.0" cy="235.7" r="4" fill="#2a78d6"/>
-<path d="M64.0,153.4 L71.8,153.4 L79.7,153.4 L87.5,153.4 L95.3,153.4 L103.2,156.8 L111.0,149.6 L118.8,122.8 L126.7,128.2 L134.5,124.2 L142.4,127.9 L150.2,127.8 L158.0,127.9 L165.9,127.7 L173.7,127.7 L181.5,127.7 L189.4,127.7 L197.2,127.7 L205.0,127.7 L212.9,127.7 L220.7,127.7 L228.5,127.4 L236.4,127.4 L244.2,127.4 L252.0,127.4 L259.9,127.4 L267.7,129.2 L275.6,122.8 L283.4,122.8 L291.2,122.8 L299.1,122.8 L306.9,122.8 L314.7,119.8 L322.6,123.4 L330.4,122.9 L338.2,105.8 L346.1,105.8 L353.9,111.8 L361.7,111.8 L369.6,111.9 L377.4,111.9 L385.2,111.9 L393.1,111.9 L400.9,111.9 L408.8,111.9 L416.6,111.9 L424.4,111.9 L432.3,111.9 L440.1,111.9 L447.9,111.9 L455.8,118.8 L463.6,115.2 L471.4,115.2 L479.3,121.3 L487.1,143.9 L494.9,144.2 L502.8,147.3 L510.6,209.5 L518.4,209.5 L526.3,209.5 L534.1,209.5 L542.0,209.5 L549.8,209.5 L557.6,209.5 L565.5,209.5 L573.3,209.5 L581.1,209.5 L589.0,209.5 L596.8,209.5 L604.6,209.5 L612.5,209.5 L620.3,209.5 L628.1,209.5 L636.0,209.5 L643.8,209.5 L651.6,205.6 L659.5,205.6 L667.3,228.8 L675.2,228.8 L683.0,288.8 L690.8,283.2 L698.7,282.8 L706.5,258.6 L714.3,258.6 L722.2,258.6 L730.0,258.6" fill="none" stroke="#1baf7a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="730.0" cy="258.6" r="6" fill="#fcfcfb"/>
-<circle cx="730.0" cy="258.6" r="4" fill="#1baf7a"/>
-<circle cx="745.0" cy="232.2" r="3.5" fill="#2a78d6"/>
-<text x="753.0" y="235.7" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" fill="#0b0b0b">overhead</text>
-<text x="753.0" y="247.7" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="10" style="font-variant-numeric: tabular-nums" fill="#52514e">482k</text>
-<line x1="736.0" y1="258.6" x2="740.0" y2="263.7" stroke="#c3c2b7" stroke-width="1"/>
-<circle cx="745.0" cy="260.2" r="3.5" fill="#1baf7a"/>
-<text x="753.0" y="263.7" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" fill="#0b0b0b">proxy (abs_f32_value)</text>
-<text x="753.0" y="275.7" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="10" style="font-variant-numeric: tabular-nums" fill="#52514e">454k</text>
+<text x="133.7" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">07-01</text>
+<text x="234.4" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">07-04</text>
+<text x="397.0" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">07-08</text>
+<text x="497.7" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">07-11</text>
+<text x="660.3" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">11-18</text>
+<text x="699.0" y="322" text-anchor="middle" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" style="font-variant-numeric: tabular-nums" fill="#898781">11-29</text>
+<path d="M319.6,79.4 L327.3,80.8 L335.0,74.8 L342.8,74.8 L350.5,73.3 L358.3,73.3 L366.0,73.3 L373.8,73.3 L381.5,73.3 L389.3,73.3 L397.0,73.3 L404.7,73.3 L412.5,73.3 L420.2,73.3 L428.0,73.3 L435.7,73.3 L443.5,73.2 L451.2,78.0 L459.0,75.7 L466.7,75.7 L474.4,77.9 L482.2,96.1 L489.9,96.1 L497.7,96.7 L505.4,133.7 L513.2,133.7 L520.9,133.7 L528.7,133.7 L536.4,133.7 L544.1,133.7 L551.9,133.7 L559.6,133.7 L567.4,133.7 L575.1,133.7 L582.9,133.7 L590.6,133.7 L598.3,133.7 L606.1,133.7 L613.8,133.7 L621.6,133.7 L629.3,133.7 L637.1,133.7 L644.8,136.8 L652.6,136.8 L660.3,152.9 L668.0,152.9 L675.8,194.7 L683.5,191.0 L691.3,189.2 L699.0,180.1 L706.8,180.1 L714.5,180.1 L722.3,180.1 L730.0,284.4" fill="none" stroke="#2a78d6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="730.0" cy="284.4" r="6" fill="#fcfcfb"/>
+<circle cx="730.0" cy="284.4" r="4" fill="#2a78d6"/>
+<path d="M64.0,126.0 L71.7,126.0 L79.5,126.0 L87.2,126.0 L95.0,126.0 L102.7,128.2 L110.5,123.5 L118.2,105.8 L126.0,109.4 L133.7,106.7 L141.4,109.2 L149.2,109.1 L156.9,109.2 L164.7,109.1 L172.4,109.1 L180.2,109.1 L187.9,109.1 L195.7,109.1 L203.4,109.1 L211.1,109.1 L218.9,109.1 L226.6,108.9 L234.4,108.9 L242.1,108.9 L249.9,108.9 L257.6,108.9 L265.3,110.0 L273.1,105.8 L280.8,105.8 L288.6,105.8 L296.3,105.8 L304.1,105.8 L311.8,103.8 L319.6,106.2 L327.3,105.9 L335.0,94.6 L342.8,94.6 L350.5,98.6 L358.3,98.6 L366.0,98.7 L373.8,98.7 L381.5,98.7 L389.3,98.7 L397.0,98.7 L404.7,98.7 L412.5,98.7 L420.2,98.7 L428.0,98.7 L435.7,98.7 L443.5,98.7 L451.2,103.2 L459.0,100.8 L466.7,100.8 L474.4,104.8 L482.2,119.7 L489.9,119.9 L497.7,122.0 L505.4,162.9 L513.2,162.9 L520.9,162.9 L528.7,162.9 L536.4,162.9 L544.1,162.9 L551.9,162.9 L559.6,162.9 L567.4,162.9 L575.1,162.9 L582.9,162.9 L590.6,162.9 L598.3,162.9 L606.1,162.9 L613.8,162.9 L621.6,162.9 L629.3,162.9 L637.1,162.9 L644.8,160.3 L652.6,160.3 L660.3,175.6 L668.0,175.6 L675.8,215.0 L683.5,211.3 L691.3,211.1 L699.0,195.2 L706.8,195.2 L714.5,195.2 L722.3,195.2 L730.0,288.8" fill="none" stroke="#1baf7a" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="730.0" cy="288.8" r="6" fill="#fcfcfb"/>
+<circle cx="730.0" cy="288.8" r="4" fill="#1baf7a"/>
+<circle cx="745.0" cy="278.5" r="3.5" fill="#2a78d6"/>
+<text x="753.0" y="282.0" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" fill="#0b0b0b">overhead</text>
+<text x="753.0" y="294.0" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="10" style="font-variant-numeric: tabular-nums" fill="#52514e">286k</text>
+<line x1="736.0" y1="288.8" x2="740.0" y2="310.0" stroke="#c3c2b7" stroke-width="1"/>
+<circle cx="745.0" cy="306.5" r="3.5" fill="#1baf7a"/>
+<text x="753.0" y="310.0" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="11" fill="#0b0b0b">proxy (abs_f32_value)</text>
+<text x="753.0" y="322.0" font-family='system-ui, -apple-system, "Segoe UI", sans-serif' font-size="10" style="font-variant-numeric: tabular-nums" fill="#52514e">278k</text>
 </svg>
