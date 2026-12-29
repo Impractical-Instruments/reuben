@@ -646,7 +646,7 @@ scaling_gate() {
     both "| _(${harvested:-0} construct records, no size pair among them — growth not checked)_ |  |  |  |"
     both ""
     if [ "$construct_ran" -eq 0 ]; then
-      printf '::warning title=Scaling gate inert::the construct layer did not complete — the growth factor was not checked this run\n'
+      printf '::warning title=Scaling gate inert::the construct run at HEAD did not pass — the growth factor was not checked this run\n'
       return 0
     fi
     overall_fail=1
