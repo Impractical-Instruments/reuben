@@ -9,7 +9,7 @@ use reuben_api::authoring::{
     RemoveInstrumentNode, RenameInstrumentNode, SetInstrumentLayout, UnwireInstrumentInput,
     WireInstrumentInput, WireInstrumentInterfaceOutput, WireSource, WireTarget,
 };
-use reuben_api::engine::{is_engine_unanswered, Channel};
+use reuben_api::engine::Channel;
 
 use super::graph::{Graph, Item, PortRef};
 use crate::edit::{self, Verb};
@@ -85,24 +85,13 @@ impl Gesture {
         channel: &dyn Fn() -> Option<Channel>,
     ) -> Result<EditResult, Refusal> {
         let source = session.viewed().source.clone();
-        let expect = session.viewed().hash().map(str::to_string);
-        match self.verb(session) {
-            Ok(verb) => {
-                let result = edit::write(session, channel, &source, verb);
-                match (self, &result) {
-                    // One the engine never answered may have been made.
-                    (Gesture::Pinned { edit, .. }, Err(why))
-                        if !is_engine_unanswered(&why.message) =>
-                    {
-                        match edit.verb(session) {
-                            // Guarded by the hash the gesture was made on, not the one read since.
-                            Ok(verb) => edit::write_to(session, channel, &source, expect, verb),
-                            Err(_) => result,
-                        }
-                    }
-                    _ => result,
-                }
-            }
+        let alone = match self {
+            Gesture::Pinned { edit, .. } => Some(edit.verb(session)).transpose(),
+            _ => Ok(None),
+        };
+        match self.verb(session).and_then(|verb| Ok((verb, alone?))) {
+            Ok((verb, None)) => edit::write(session, channel, &source, verb),
+            Ok((verb, Some(alone))) => edit::write_or(session, channel, &source, verb, alone),
             Err(message) => {
                 let refused = Err(Refusal { message });
                 *session.feedback_mut() = Feedback::of(&source, None, &refused);
@@ -762,16 +751,25 @@ mod tests {
         });
     }
 
-    /// `edit`, and `/voicer` fixed in the same write.
-    fn with_voicer_fixed(edit: &Gesture) -> Gesture {
+    fn with_fixed(address: &str, edit: &Gesture) -> Gesture {
         Gesture::Pinned {
             positions: vec![LayoutPosition {
-                target: LayoutTarget::Node("/voicer".into()),
+                target: LayoutTarget::Node(address.into()),
                 x: 1.0,
                 y: 2.0,
             }],
             edit: Box::new(edit.clone()),
         }
+    }
+
+    /// `edit`, and `/voicer` fixed in the same write.
+    fn with_voicer_fixed(edit: &Gesture) -> Gesture {
+        with_fixed("/voicer", edit)
+    }
+
+    /// `edit`, and a box the document does not have fixed in the same write, which is refused.
+    fn with_a_missing_box_fixed(edit: &Gesture) -> Gesture {
+        with_fixed("/gone", edit)
     }
 
     fn rename_to_a_taken_address() -> Gesture {
@@ -809,54 +807,133 @@ mod tests {
         within(HANG_SECS, || {
             let mut rig = Rig::open("gesture_pins_refused", "default.json");
             let channel = rig.channel_source();
-            let pinned = Gesture::Pinned {
-                positions: vec![LayoutPosition {
-                    target: LayoutTarget::Node("/gone".into()),
-                    x: 1.0,
-                    y: 2.0,
-                }],
-                edit: Box::new(Gesture::Rename {
-                    from: "/voicer".into(),
-                    to: "/lead".into(),
-                }),
-            };
+            let pinned = with_a_missing_box_fixed(&Gesture::Rename {
+                from: "/voicer".into(),
+                to: "/lead".into(),
+            });
             let result = pinned.apply(&mut rig.session, &channel).expect("it ran");
             assert!(result.written, "{:?}", result.report);
             assert_eq!(rig.session.feedback(), None);
         });
     }
 
-    /// An engine that takes every request and answers none, counting the edits sent.
-    #[derive(Debug, Clone, Default)]
-    struct Silent(Arc<AtomicUsize>);
+    /// How the answer to an edit goes missing.
+    #[derive(Debug, Clone, Copy)]
+    enum Loss {
+        Closed,
+        Late,
+        Garbled,
+    }
 
-    impl Transport for Silent {
+    /// An engine that makes every edit called for, and whose answer is then lost.
+    #[derive(Debug)]
+    struct Losing {
+        engine: Channel,
+        how: Loss,
+        edits: Arc<AtomicUsize>,
+    }
+
+    impl Transport for Losing {
         fn round_trip(&self, line: &str, _: Duration) -> std::io::Result<String> {
-            if let Ok(Request::Call { tool, .. }) = Request::from_ndjson(line) {
+            if let Ok(Request::Call { tool, args }) = Request::from_ndjson(line) {
                 if [names::EDIT_INSTRUMENT_BATCH, names::RENAME_INSTRUMENT_NODE]
                     .contains(&tool.as_str())
                 {
-                    self.0.fetch_add(1, Ordering::SeqCst);
+                    self.edits.fetch_add(1, Ordering::SeqCst);
+                    self.engine.call(&tool, args).expect("the engine answers");
                 }
             }
-            Err(unanswered(std::io::ErrorKind::TimedOut.into()))
+            match self.how {
+                Loss::Closed => Err(std::io::ErrorKind::UnexpectedEof.into()),
+                Loss::Late => Err(unanswered(std::io::ErrorKind::TimedOut.into())),
+                Loss::Garbled => Ok("{\"reply\":\"cal".to_string()),
+            }
         }
 
         fn endpoint(&self) -> &str {
-            "silent"
+            "losing"
         }
     }
 
     #[test]
-    fn an_edit_with_pins_the_engine_never_answered_is_not_sent_again() {
+    fn an_edit_with_pins_whose_answer_is_lost_is_sent_once_and_says_so() {
         within(HANG_SECS, || {
-            let mut rig = Rig::open("gesture_pinned_unanswered", "default.json");
-            let silent = Silent::default();
-            let channel = || Some(Channel::new(silent.clone()));
-            let pinned = with_voicer_fixed(&rename_to_a_taken_address());
-            let refusal = pinned.apply(&mut rig.session, &channel).unwrap_err();
-            assert!(is_engine_unanswered(&refusal.message), "{refusal}");
-            assert_eq!(silent.0.load(Ordering::SeqCst), 1);
+            for how in [Loss::Closed, Loss::Late, Loss::Garbled] {
+                let mut rig = Rig::open(&format!("gesture_pinned_{how:?}"), "default.json");
+                let source = rig.top_source();
+                let engine = rig.channel_source();
+                let edits = Arc::new(AtomicUsize::new(0));
+                let losing = || {
+                    Some(Channel::new(Losing {
+                        engine: engine().expect("it runs"),
+                        how,
+                        edits: edits.clone(),
+                    }))
+                };
+                // The window's own words for a call that failed this way.
+                let args = serde_json::json!({});
+                let lost = call_tool(names::EDIT_INSTRUMENT_BATCH, &args, &losing().unwrap())
+                    .expect_err("the answer is lost");
+                edits.store(0, Ordering::SeqCst);
+
+                let pinned = with_voicer_fixed(&Gesture::Rename {
+                    from: "/voicer".into(),
+                    to: "/lead".into(),
+                });
+                let refusal = pinned.apply(&mut rig.session, &losing).unwrap_err();
+                assert_eq!(edits.load(Ordering::SeqCst), 1, "{how:?}");
+                assert_eq!(refusal, lost, "{how:?}");
+                let feedback = rig.session.feedback().expect("it is held");
+                assert_eq!(
+                    feedback.headline(),
+                    format!(
+                        "Your edit to default.json could not be made: {}",
+                        lost.message
+                    )
+                );
+                let text = std::fs::read_to_string(source).unwrap();
+                assert!(text.contains("\"/lead\""), "the engine made it: {how:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn an_edit_made_again_without_its_pins_never_lands_on_another_clients_write() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("gesture_pins_refused_conflict", "default.json");
+            let source = rig.top_source();
+            let engine = rig.channel_source();
+            // The channel is asked for afresh for every request, so the second is after the
+            // refusal of the first try.
+            let asked = AtomicUsize::new(0);
+            let channel = || {
+                if asked.fetch_add(1, Ordering::SeqCst) == 1 {
+                    let theirs = SetInstrumentName {
+                        source: source.clone(),
+                        name: "theirs".into(),
+                        expect: None,
+                    };
+                    let store = FsResolver::for_document(&source);
+                    let edit = set_instrument_name(&theirs, &store).unwrap().output;
+                    assert!(edit.written, "{:?}", edit.report);
+                }
+                engine()
+            };
+            let result = with_a_missing_box_fixed(&Gesture::Rename {
+                from: "/voicer".into(),
+                to: "/lead".into(),
+            })
+            .apply(&mut rig.session, &channel)
+            .expect("it ran");
+            assert!(!result.written, "{:?}", result.report);
+            let feedback = rig.session.feedback();
+            assert!(
+                matches!(feedback, Some(Feedback::Conflict { .. })),
+                "{feedback:?}"
+            );
+            let text = std::fs::read_to_string(&source).unwrap();
+            assert!(text.contains("\"theirs\"") && text.contains("\"/voicer\""));
+            assert!(!text.contains("\"/lead\""));
         });
     }
 
