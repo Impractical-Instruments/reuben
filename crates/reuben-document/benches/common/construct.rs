@@ -13,13 +13,10 @@
 //! They are emitted at `format_version` 2, the version the frozen fixtures already prove loadable
 //! across the engine revisions the gate compares.
 
-use std::collections::BTreeMap;
-use std::path::Path;
-
 use reuben_core::{AudioConfig, Graph, Plan, Registry};
-use reuben_document::load_instrument;
+use reuben_document::{load_instrument, MemoryResolver};
 
-use super::{BLOCK_SIZE, SAMPLE_RATE};
+use super::{fixture_resolver, fixtures_dir, BLOCK_SIZE, SAMPLE_RATE};
 
 /// The one nested child [`nest_doc`] reuses: a gain cell behind an `in`/`amt` boundary, the
 /// smallest thing that still mints interface pipes and so exercises splice + pipe dissolution.
@@ -33,34 +30,12 @@ const CELL_DOC: &str = "{\"format_version\":2,\"instrument\":\"cell\",\
      \"nodes\":[{\"type\":\"mul_f32_signal\",\"address\":\"/g\",\
        \"inputs\":{\"a\":{\"from\":\"/in\"},\"b\":{\"from\":\"/amt\"}}}]}";
 
-/// Serves [`CELL_DOC`] and nothing else. No sample ever resolves — the generated shapes reference
-/// none — so the measurement stays parse + build + instantiate with no IO in it.
-struct Generated;
-impl reuben_document::resources::ResourceResolver for Generated {
-    fn has_mixer_surface(&self, _source: &str) -> bool {
-        false
-    }
-
-    fn resolve(
-        &self,
-        source: &str,
-    ) -> Result<reuben_core::resources::SampleBuffer, reuben_document::resources::ResolveError>
-    {
-        Err(reuben_document::resources::ResolveError::NotFound(
-            source.to_string(),
-        ))
-    }
-    fn resolve_text(
-        &self,
-        source: &str,
-    ) -> Result<String, reuben_document::resources::ResolveError> {
-        if source == CELL_SOURCE {
-            return Ok(CELL_DOC.to_string());
-        }
-        Err(reuben_document::resources::ResolveError::NotFound(
-            source.to_string(),
-        ))
-    }
+/// Serves [`CELL_DOC`] and nothing else, for every generated shape. Setup only: build it outside
+/// the measured region. No sample is registered — the shapes reference none.
+pub fn cell_resolver() -> MemoryResolver {
+    let mut resolver = MemoryResolver::new();
+    resolver.insert_text(CELL_SOURCE, CELL_DOC);
+    resolver
 }
 
 /// Wrap generated node JSON in the document envelope, tapping `/out` as the master output.
@@ -181,21 +156,22 @@ pub fn nest_doc(cells: usize) -> String {
 
 /// The measured region: parse + build + instantiate, exactly the engine work
 /// `Coordinator::install_initial` does around its manifest bookkeeping. `expect_nodes` is the
-/// graph the caller's shape is supposed to have produced. Returns the Plan's arena buffer count —
-/// a size-proportional witness of the built Plan, for the caller to `black_box`.
+/// graph the caller's shape is supposed to have produced; `resolver` is [`cell_resolver`]'s.
+/// Returns the Plan's arena buffer count — a size-proportional witness of the built Plan, for the
+/// caller to `black_box`.
 ///
 /// Both assertions are load-bearing, because the *shape* of this workload is not something either
 /// gate can check. A resource that fails to resolve is deliberately non-fatal — a `patch` the
 /// resolver stops serving degrades to a warning and a graph with the nested nodes missing — so if
-/// [`Generated`] ever stopped matching, `nest` would quietly collapse from 1024 interface pipes to
-/// none. It would still build, still scale linearly (a degenerate graph is linear), and still read
-/// as a large *improvement* against the baseline: green on both gates, while the only case that
-/// exercises pipe dissolution had stopped exercising it. The same argument `perf-gate.sh` makes for
-/// swapping `instruments/` with `src/` — a workload that mis-loads into something cheap is worse
-/// than one that fails — applies here, and `benches/` is never swapped, so it is made explicit
-/// instead.
-pub fn construct(json: &str, expect_nodes: usize) -> usize {
-    let loaded = load_instrument(json, &Registry::builtin(), &Generated).expect("doc loads");
+/// [`cell_resolver`] ever stopped matching, `nest` would quietly collapse from 1024 interface pipes
+/// to none. It would still build, still scale linearly (a degenerate graph is linear), and still
+/// read as a large *improvement* against the baseline: green on both gates, while the only case
+/// that exercises pipe dissolution had stopped exercising it. The same argument `perf-gate.sh`
+/// makes for swapping `instruments/` with `src/` — a workload that mis-loads into something cheap
+/// is worse than one that fails — applies here, and `benches/` is never swapped, so it is made
+/// explicit instead.
+pub fn construct(json: &str, resolver: &MemoryResolver, expect_nodes: usize) -> usize {
+    let loaded = load_instrument(json, &Registry::builtin(), resolver).expect("doc loads");
     assert!(
         loaded.warnings.is_empty(),
         "the workload degraded instead of loading: {:?}",
@@ -217,65 +193,19 @@ pub fn construct(json: &str, expect_nodes: usize) -> usize {
 /// workload, so a library edit cannot move the case.
 pub const CODEGEN_INSTRUMENT: &str = "acid-techno.json";
 
-/// Every document under `benches/fixtures/`, read before the measured region so loading one does
-/// no IO: keyed by its path there, and resolved the way `FsResolver` resolves it — a nested
-/// document's own references beside it.
-pub struct Fixtures(BTreeMap<String, String>);
-
-impl Fixtures {
-    pub fn read() -> Fixtures {
-        fn walk(root: &Path, dir: &Path, into: &mut BTreeMap<String, String>) {
-            for entry in std::fs::read_dir(dir).expect("read the fixtures") {
-                let path = entry.expect("a fixture entry").path();
-                if path.is_dir() {
-                    walk(root, &path, into);
-                } else if path.extension().is_some_and(|e| e == "json") {
-                    let key = path.strip_prefix(root).expect("under the root");
-                    let key: Vec<_> = key.iter().map(|p| p.to_string_lossy()).collect();
-                    let text = std::fs::read_to_string(&path).expect("read a document");
-                    into.insert(key.join("/"), text);
-                }
-            }
-        }
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/fixtures");
-        let mut texts = BTreeMap::new();
-        walk(&root, &root, &mut texts);
-        Fixtures(texts)
-    }
-
-    pub fn document(&self, key: &str) -> &str {
-        &self.0[key]
-    }
+/// [`CODEGEN_INSTRUMENT`] and every document it nests, read before the measured region so loading
+/// it does no IO.
+pub struct CodegenFixture {
+    json: String,
+    resolver: MemoryResolver,
 }
 
-impl reuben_document::resources::ResourceResolver for Fixtures {
-    fn has_mixer_surface(&self, _source: &str) -> bool {
-        false
-    }
-
-    fn resolve(
-        &self,
-        source: &str,
-    ) -> Result<reuben_core::resources::SampleBuffer, reuben_document::resources::ResolveError>
-    {
-        Err(reuben_document::resources::ResolveError::NotFound(
-            source.to_string(),
-        ))
-    }
-    fn resolve_text(
-        &self,
-        source: &str,
-    ) -> Result<String, reuben_document::resources::ResolveError> {
-        self.0
-            .get(source)
-            .cloned()
-            .ok_or_else(|| reuben_document::resources::ResolveError::NotFound(source.to_string()))
-    }
-    fn canonical(&self, source: &str, referrer: Option<&str>) -> String {
-        match referrer.and_then(|r| r.rsplit_once('/')) {
-            Some((dir, _)) => format!("{dir}/{source}"),
-            None => source.to_string(),
-        }
+impl CodegenFixture {
+    pub fn read() -> CodegenFixture {
+        let json = std::fs::read_to_string(fixtures_dir().join(CODEGEN_INSTRUMENT))
+            .expect("read the codegen fixture");
+        let resolver = fixture_resolver(&json);
+        CodegenFixture { json, resolver }
     }
 }
 
@@ -290,10 +220,11 @@ pub fn generated_build() -> fn() -> Graph {
 
 /// The document half of the codegen comparison: what an embedder pays at boot to load
 /// [`CODEGEN_INSTRUMENT`] — the registry, the parse, the build with every nested document, and
-/// Instantiate. Returns the Plan's arena buffer count, which the generated half must match.
-pub fn construct_document(fixtures: &Fixtures) -> usize {
-    let json = fixtures.document(CODEGEN_INSTRUMENT);
-    let loaded = load_instrument(json, &Registry::builtin(), fixtures).expect("doc loads");
+/// Instantiate. `hat-voice` loads twice, being spelled two ways (see [`fixture_resolver`]).
+/// Returns the Plan's arena buffer count, which the generated half must match.
+pub fn construct_document(fixture: &CodegenFixture) -> usize {
+    let loaded =
+        load_instrument(&fixture.json, &Registry::builtin(), &fixture.resolver).expect("doc loads");
     assert!(
         loaded.warnings.is_empty(),
         "the workload degraded instead of loading: {:?}",

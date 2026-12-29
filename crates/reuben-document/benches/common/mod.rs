@@ -14,11 +14,13 @@
 
 pub mod construct;
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
 use reuben_core::resources::SampleBuffer;
 use reuben_core::vocab::pitch::{Note, Pitch};
 use reuben_core::{AudioConfig, Message, Plan, Registry, Renderer, SerialExecutor};
-use reuben_document::load_instrument;
-use reuben_document::resources::{ResolveError, ResourceResolver};
+use reuben_document::{load_instrument, MemoryResolver};
 
 /// Real shipped sample rate.
 pub const SAMPLE_RATE: f32 = 48_000.0;
@@ -133,80 +135,91 @@ pub struct BenchState {
     out: Vec<f32>,
 }
 
-/// Resolves a fixture's resources from `benches/fixtures/`, so voices *bind* and the bench
-/// renders the real hosted-voice workload — not the degraded empty-voicer path `load()` gives.
-/// `resolve_text` reads a voice patch's JSON; `resolve` decodes a WAV (mirrors
-/// `reuben-native`'s `FsResolver`, using the `hound` dev-dependency) so `sampler-arp`'s sample player
-/// reads real data instead of idling on an empty buffer. Setup-only IO — the timed `render` reads
-/// none of it — and the decoded bytes are fixed, so gungraun instruction counts stay byte-stable.
-struct FixturesDir;
-impl ResourceResolver for FixturesDir {
-    fn has_mixer_surface(&self, _source: &str) -> bool {
-        false
-    }
+/// Everything the fixture document `json` references, nested documents included, read from
+/// `benches/fixtures/` into the engine's own [`MemoryResolver`] — so voices *bind* and the bench
+/// renders the real hosted-voice workload, not the degraded empty-voicer path an unresolved one
+/// gives. Setup only: a load through the result does no IO.
+///
+/// The harness fills the engine's resolver and never implements `ResourceResolver` itself, because
+/// the perf gate builds this file against the baseline's `src/`: an `impl` here stops compiling
+/// there whenever the trait gains a required method, and the gate then has nothing to compare.
+///
+/// `MemoryResolver` keys on a reference exactly as its document spells it, whichever document that
+/// is, so each file is registered under its spelling. Two documents spelling different files the
+/// same way cannot both be served, and panic here. One file spelled two ways is two documents to
+/// the loader, which loads it twice where `FsResolver` would load it once.
+pub fn fixture_resolver(json: &str) -> MemoryResolver {
+    let mut resolver = MemoryResolver::new();
+    register_references(&fixtures_dir(), json, &mut resolver, &mut BTreeMap::new());
+    resolver
+}
 
-    fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
-        let path = format!("{}/benches/fixtures/{source}", env!("CARGO_MANIFEST_DIR"));
-        let mut reader = hound::WavReader::open(&path)
-            .map_err(|e| ResolveError::NotFound(format!("{path}: {e}")))?;
-        let spec = reader.spec();
-        let channels = spec.channels as usize;
-        if channels == 0 {
-            return Err(ResolveError::Decode("zero channels".to_string()));
-        }
-        let mut planar: Vec<Vec<f32>> = vec![Vec::new(); channels];
-        match spec.sample_format {
-            hound::SampleFormat::Float => {
-                for (i, s) in reader.samples::<f32>().enumerate() {
-                    planar[i % channels].push(s.map_err(|e| ResolveError::Decode(e.to_string()))?);
-                }
-            }
-            hound::SampleFormat::Int => {
-                let scale = (1i64 << (spec.bits_per_sample - 1)) as f32;
-                for (i, s) in reader.samples::<i32>().enumerate() {
-                    let v = s.map_err(|e| ResolveError::Decode(e.to_string()))?;
-                    planar[i % channels].push(v as f32 / scale);
-                }
-            }
-        }
-        Ok(SampleBuffer::new(planar, spec.sample_rate as f32))
-    }
+/// Where the frozen fixtures live.
+pub fn fixtures_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/fixtures")
+}
 
-    fn resolve_text(&self, source: &str) -> Result<String, ResolveError> {
-        let path = format!("{}/benches/fixtures/{source}", env!("CARGO_MANIFEST_DIR"));
-        std::fs::read_to_string(&path).map_err(|e| ResolveError::NotFound(format!("{path}: {e}")))
+/// Register what `json`, a document in `dir`, references. `seen` maps each spelling registered so
+/// far to the file it named, which also ends the walk on a reference cycle.
+fn register_references(
+    dir: &Path,
+    json: &str,
+    resolver: &mut MemoryResolver,
+    seen: &mut BTreeMap<String, PathBuf>,
+) {
+    let doc: serde_json::Value = serde_json::from_str(json).expect("a fixture is JSON");
+    let Some(resources) = doc.get("resources") else {
+        return;
+    };
+    for source in resources.as_object().expect("a resources table").values() {
+        let source = source.as_str().expect("a resource names its source");
+        let path = dir
+            .join(source)
+            .canonicalize()
+            .unwrap_or_else(|e| panic!("fixture resource {source:?} in {}: {e}", dir.display()));
+        if let Some(earlier) = seen.insert(source.to_string(), path.clone()) {
+            assert_eq!(earlier, path, "{source:?} names two different fixtures");
+            continue;
+        }
+        if path.extension().is_some_and(|e| e == "wav") {
+            resolver.insert_sample(source, read_wav(&path));
+        } else {
+            let text = std::fs::read_to_string(&path).expect("read a fixture document");
+            let parent = path.parent().expect("a file has a directory");
+            register_references(parent, &text, resolver, seen);
+            resolver.insert_text(source, text);
+        }
     }
+}
 
-    /// Per-document rebase, like `reuben-native`'s `FsResolver`: identity keys stay
-    /// fixture-root-relative, and a nested patch's own references (e.g. a voice's
-    /// `../samples/blip.wav`) resolve next to *it*, lexically normalized.
-    fn canonical(&self, source: &str, referrer: Option<&str>) -> String {
-        let mut out: Vec<&str> = referrer
-            .map(|r| {
-                let mut parts: Vec<&str> = r.split('/').collect();
-                parts.pop(); // drop the referrer's file name, keep its directory
-                parts
-            })
-            .unwrap_or_default();
-        for part in source.split('/') {
-            match part {
-                "" | "." => {}
-                ".." => {
-                    out.pop();
-                }
-                p => out.push(p),
+/// Decode a WAV the way `reuben-native`'s `FsResolver` does, so the sample player reads real data.
+fn read_wav(path: &Path) -> SampleBuffer {
+    let mut reader = hound::WavReader::open(path).expect("open a fixture sample");
+    let spec = reader.spec();
+    let channels = spec.channels as usize;
+    let mut planar: Vec<Vec<f32>> = vec![Vec::new(); channels];
+    match spec.sample_format {
+        hound::SampleFormat::Float => {
+            for (i, s) in reader.samples::<f32>().enumerate() {
+                planar[i % channels].push(s.expect("decode a fixture sample"));
             }
         }
-        out.join("/")
+        hound::SampleFormat::Int => {
+            let scale = (1i64 << (spec.bits_per_sample - 1)) as f32;
+            for (i, s) in reader.samples::<i32>().enumerate() {
+                planar[i % channels].push(s.expect("decode a fixture sample") as f32 / scale);
+            }
+        }
     }
+    SampleBuffer::new(planar, spec.sample_rate as f32)
 }
 
 /// Load `name`, instantiate its plan, prime the renderer, and precompute the
 /// message schedule. Setup only — never call this inside a measured region.
 pub fn build_state(name: &str) -> BenchState {
     let fx = fixture(name);
-    let loaded =
-        load_instrument(fx.json, &Registry::builtin(), &FixturesDir).expect("fixture loads");
+    let resolver = fixture_resolver(fx.json);
+    let loaded = load_instrument(fx.json, &Registry::builtin(), &resolver).expect("fixture loads");
     // A resource that fails to resolve degrades to silence + a warning rather than failing the
     // load, so a warning here would mean the bench silently
     // rendered the degraded empty-voicer workload instead of the real one. Treat it as fatal.
