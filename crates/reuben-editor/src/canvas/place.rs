@@ -273,23 +273,28 @@ pub fn free_spot(size: Vec2, view: Rect, taken: &[Rect]) -> Pos2 {
         xs.extend([r.left() - ROW_GAP - size.x, r.right() + ROW_GAP]);
         ys.extend([r.top() - ROW_GAP - size.y, r.bottom() + ROW_GAP]);
     }
-    let mut spots: Vec<(bool, f32, Pos2)> = (xs.iter())
-        .flat_map(|&x| ys.iter().map(move |&y| Pos2::new(x, y)))
-        .map(|at| {
-            let outside = !view.contains_rect(Rect::from_min_size(at, size));
-            (outside, at.distance_sq(centred), at)
-        })
-        .collect();
-    spots.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    let free = |at: Pos2| {
-        let spot = Rect::from_min_size(at, size).expand(CLEAR);
-        !taken.iter().any(|&r| overlap(spot, r))
-    };
-    (spots.into_iter())
-        .map(|(_, _, at)| at)
-        .find(|&at| free(at))
-        // Left of every box is always free, so this is never reached for finite boxes.
-        .unwrap_or(centred)
+    let mut best: Option<(bool, f32, Pos2)> = None;
+    for &x in &xs {
+        let spot = |y: f32| Rect::from_min_size(Pos2::new(x, y), size);
+        // Only these can block a spot in this column, whatever its height.
+        let column = spot(centred.y).expand(CLEAR);
+        let beside: Vec<Rect> = (taken.iter().copied())
+            .filter(|r| column.left() < r.right() && r.left() < column.right())
+            .collect();
+        for &y in &ys {
+            let at = Pos2::new(x, y);
+            let outside = !view.contains_rect(spot(y));
+            let distance = at.distance_sq(centred);
+            // Compared before the boxes are, which costs far more. The first of equals is kept.
+            let nearer =
+                best.is_none_or(|(o, d, _)| outside.cmp(&o).then(distance.total_cmp(&d)).is_lt());
+            if nearer && !beside.iter().any(|&r| overlap(spot(y).expand(CLEAR), r)) {
+                best = Some((outside, distance, at));
+            }
+        }
+    }
+    // Left of every box is always free, so there is always a best for finite boxes.
+    best.map_or(centred, |(_, _, at)| at)
 }
 
 /// Whether two rectangles share any area. Touching edges do not count.

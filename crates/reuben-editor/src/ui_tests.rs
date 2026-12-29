@@ -4448,6 +4448,55 @@ fn a_node_added_by_right_click_has_its_corner_at_the_click_however_the_view_is_s
 }
 
 #[test]
+fn a_node_added_from_the_button_is_centred_on_screen_however_the_view_is_set() {
+    let scratch = Scratch::new("ui_add_in_view");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    let button = harness.get_by_label("Add node").rect();
+
+    // Zoomed out, then panned until every box is off to the left, so nothing holds the centre.
+    harness.hover_at(button.left_top() + egui::vec2(260.0, 320.0));
+    harness.event(egui::Event::Zoom(0.6));
+    harness.run_steps(2);
+    let state = harness.state_mut();
+    state.canvas.pan_by(egui::vec2(-2000.0, 350.0));
+    harness.run_steps(1);
+
+    filter_add_node(&mut harness, "oscillator");
+    harness
+        .get_by_role_and_label(Role::Button, "oscillator")
+        .click();
+    harness.run_steps(4);
+
+    let drawn = harness.state().canvas.drawn();
+    let new = (drawn.iter())
+        .find(|(item, _)| item == &Item::Node("/oscillator".into()))
+        .unwrap_or_else(|| panic!("/oscillator is added: {drawn:?}"))
+        .1;
+    // The first card painted: the new one, when it is the only one on screen.
+    let path = crate::canvas::last_card_path(&harness.ctx).expect("a card is painted");
+    let card = egui::Rect::from_points(&path);
+    // The canvas clips what it paints to its own area, so the card's title carries that area.
+    let area = (harness.output().shapes.iter())
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text)
+                if text.galley.text().contains("/oscillator") && card.contains(text.pos) =>
+            {
+                Some(clipped.clip_rect)
+            }
+            _ => None,
+        })
+        .expect("the new box is on screen");
+    assert!(card.width() < 0.7 * new.width(), "zoomed out: {card:?}");
+    assert!(area.contains_rect(card), "{card:?} in {area:?}");
+    // Its edge is inked by hand, a point or two off the box's.
+    let off = card.center() - area.center();
+    assert!(off.length() < 4.0, "{card:?} in {area:?}");
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
 fn picking_an_instrument_twice_reads_it_through_one_resource_entry() {
     let scratch = Scratch::new("ui_palette_library_twice");
     let config = TempConfig::new();
