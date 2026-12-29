@@ -146,7 +146,8 @@ pub struct BenchState {
 ///
 /// `MemoryResolver` keys on a reference exactly as its document spells it, whichever document that
 /// is, so each file is registered under its spelling. Two documents spelling different files the
-/// same way cannot both be served, and panic here.
+/// same way cannot both be served, and panic here. One file spelled two ways is two documents to
+/// the loader, which loads it twice where `FsResolver` would load it once.
 pub fn fixture_resolver(json: &str) -> MemoryResolver {
     let mut resolver = MemoryResolver::new();
     register_references(&fixtures_dir(), json, &mut resolver, &mut BTreeMap::new());

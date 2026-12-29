@@ -220,7 +220,8 @@ pub fn generated_build() -> fn() -> Graph {
 
 /// The document half of the codegen comparison: what an embedder pays at boot to load
 /// [`CODEGEN_INSTRUMENT`] — the registry, the parse, the build with every nested document, and
-/// Instantiate. Returns the Plan's arena buffer count, which the generated half must match.
+/// Instantiate. `hat-voice` loads twice, being spelled two ways (see [`fixture_resolver`]).
+/// Returns the Plan's arena buffer count, which the generated half must match.
 pub fn construct_document(fixture: &CodegenFixture) -> usize {
     let loaded =
         load_instrument(&fixture.json, &Registry::builtin(), &fixture.resolver).expect("doc loads");
