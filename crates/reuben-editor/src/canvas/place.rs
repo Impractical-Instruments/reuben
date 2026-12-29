@@ -21,7 +21,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use eframe::egui::{Pos2, Rect};
+use eframe::egui::{Pos2, Rect, Vec2};
 
 use super::geometry::{bounds, input_pos, size};
 use super::graph::{Graph, Item, PortRef};
@@ -258,8 +258,41 @@ impl Flow {
     }
 }
 
+/// Where the top-left corner of a new box of `size` goes to be at the centre of `view`, or as near
+/// it as leaves [`ROW_GAP`] clear of every box in `taken`. A spot wholly inside `view` is taken
+/// before a nearer one that is not.
+pub fn free_spot(size: Vec2, view: Rect, taken: &[Rect]) -> Pos2 {
+    // Less than the gap a spot is chosen with, so rounding never makes a spot fail its own test.
+    const CLEAR: f32 = ROW_GAP - 1.0;
+    let centred = view.center() - size / 2.0;
+    // The nearest free spot is the centred one, or touches the gap around a box on one axis or
+    // both.
+    let mut xs = vec![centred.x];
+    let mut ys = vec![centred.y];
+    for r in taken {
+        xs.extend([r.left() - ROW_GAP - size.x, r.right() + ROW_GAP]);
+        ys.extend([r.top() - ROW_GAP - size.y, r.bottom() + ROW_GAP]);
+    }
+    let mut spots: Vec<(bool, f32, Pos2)> = (xs.iter())
+        .flat_map(|&x| ys.iter().map(move |&y| Pos2::new(x, y)))
+        .map(|at| {
+            let outside = !view.contains_rect(Rect::from_min_size(at, size));
+            (outside, at.distance_sq(centred), at)
+        })
+        .collect();
+    spots.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let free = |at: Pos2| {
+        let spot = Rect::from_min_size(at, size).expand(CLEAR);
+        !taken.iter().any(|&r| overlap(spot, r))
+    };
+    (spots.into_iter())
+        .map(|(_, _, at)| at)
+        .find(|&at| free(at))
+        // Left of every box is always free, so this is never reached for finite boxes.
+        .unwrap_or(centred)
+}
+
 /// Whether two rectangles share any area. Touching edges do not count.
-#[cfg(test)]
 pub fn overlap(a: Rect, b: Rect) -> bool {
     a.left() < b.right() && b.left() < a.right() && a.top() < b.bottom() && b.top() < a.bottom()
 }
@@ -281,6 +314,27 @@ pub fn overlaps(rects: &[Rect]) -> Vec<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    const VIEW: Rect = Rect::from_min_max(Pos2::new(-100.0, 50.0), Pos2::new(700.0, 650.0));
+
+    #[test]
+    fn a_new_box_goes_at_the_centre_of_the_view_when_it_is_free() {
+        let size = Vec2::new(100.0, 60.0);
+        let far = Rect::from_min_size(Pos2::new(-90.0, 60.0), size);
+        assert_eq!(free_spot(size, VIEW, &[far]), VIEW.center() - size / 2.0);
+    }
+
+    #[test]
+    fn new_boxes_fill_the_view_before_leaving_it_and_never_overlap() {
+        let size = Vec2::new(100.0, 60.0);
+        let mut taken = Vec::new();
+        for _ in 0..60 {
+            taken.push(Rect::from_min_size(free_spot(size, VIEW, &taken), size));
+        }
+        assert_eq!(overlaps(&taken), []);
+        let first_out = taken.iter().position(|&r| !VIEW.contains_rect(r));
+        assert!(first_out.is_some_and(|n| n >= 20), "{first_out:?}");
+    }
 
     use super::super::graph::tests::{small, structure};
     use super::super::graph::Item;

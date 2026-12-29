@@ -3,7 +3,8 @@
 //! Everything drawn comes from the server's structured read of the document, handed to
 //! [`Canvas::reload`] whenever the session reads it. A box the document stores a position for is
 //! drawn there; every other box is placed by [`place`](place::place)'s rule, until a gesture moves
-//! a box or changes the wiring: that edit stores where every box is drawn, so none jumps.
+//! a box, adds a node or changes the wiring: that edit stores where every box is drawn, so none
+//! jumps.
 //!
 //! Dragging empty canvas pans. Scrolling pans too, and zooms about the pointer when it is a pinch
 //! or has the zoom modifier held. A click selects the box or wire under it, or nothing; with shift
@@ -18,6 +19,8 @@
 //! place of what fed it. Delete removes the selected node or interface pipe or unwires the
 //! selected wire, F2 renames the selected node, and right-click offers the same, or the add-node
 //! palette on empty canvas: an Operator, or an instrument the server offers to play in a `subpatch`.
+//! A node added there goes where the click was; one added from the button above the canvas goes at
+//! the centre of the view, or the nearest spot free of other boxes.
 //!
 //! A node box with a Signal output carries a level meter, a bar per output, read from the engine
 //! through the probe set [`Canvas::probe_paths`] names.
@@ -37,7 +40,8 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Pos2, Rect, Sense, Vec2};
 use reuben_agent_tools::names;
 use reuben_api::authoring::{
-    Diag, EditResult, InstrumentStructure, LayoutPosition, Refusal, WireCompatibility, WireVerdicts,
+    describe_operators, Boundary, DescribeBoundary, DescribeOperators, Diag, EditResult,
+    InstrumentStructure, LayoutPosition, PortInfo, Refusal, WireCompatibility, WireVerdicts,
 };
 use reuben_api::engine::{call_tool, Channel, PortLevel, ProbeLevels};
 
@@ -45,7 +49,7 @@ use self::camera::Camera;
 pub use self::gesture::{typed_address, Gesture};
 pub use self::graph::Item;
 pub(crate) use self::graph::PortKind;
-use self::graph::{Graph, PortRef, Problem};
+use self::graph::{Graph, NodeBox, Port, PortRef, Problem};
 use self::meters::Tap;
 use self::palette::{Palette, Pick};
 #[cfg(test)]
@@ -153,6 +157,8 @@ pub struct Canvas {
     drag: Option<Drag>,
     /// What the open context menu was opened on.
     menu: Option<Target>,
+    /// Where the open context menu was opened, in canvas units.
+    menu_at: Pos2,
     renaming: Option<Renaming>,
     palette: Palette,
     /// The documents the drawn one is nested in, as the session's tree spells them.
@@ -186,6 +192,7 @@ impl Canvas {
             wire: None,
             drag: None,
             menu: None,
+            menu_at: Pos2::ZERO,
             renaming: None,
             palette: Palette::new(),
             above: Vec::new(),
@@ -264,6 +271,16 @@ impl Canvas {
     pub(crate) fn draws(&self, item: &Item) -> bool {
         self.doc()
             .is_some_and(|doc| doc.graph.index_of(item).is_some())
+    }
+
+    /// Where each box of the drawn document is, in canvas units, by what it stands for.
+    #[cfg(test)]
+    pub(crate) fn drawn(&self) -> Vec<(Item, Rect)> {
+        self.doc().map_or_else(Vec::new, |doc| {
+            (doc.graph.boxes.iter().map(|b| b.item.clone()))
+                .zip(doc.rects.iter().copied())
+                .collect()
+        })
     }
 
     /// Move the view by `delta` points, as a scroll does.
@@ -584,6 +601,7 @@ impl Canvas {
             _ => {}
         }
         self.menu = Some(target);
+        self.menu_at = point;
     }
 
     /// Take in how `gesture` went: the selection follows a node added or renamed. An edit that did
@@ -593,7 +611,11 @@ impl Canvas {
         if !matches!(result, Ok(edit) if edit.written) {
             return;
         }
-        match gesture {
+        let edit = match gesture {
+            Gesture::Pinned { edit, .. } => edit,
+            _ => gesture,
+        };
+        match edit {
             Gesture::Add { address, .. } | Gesture::AddSubpatch { address, .. } => {
                 self.pick(Item::Node(address.clone()))
             }
@@ -652,6 +674,7 @@ impl Canvas {
             ui.colored_label(ui.visuals().warn_fg_color, notice);
         }
         let mut gestures = Vec::new();
+        let mut picked = None;
         // Wrapped, so a narrow window or a wide face cannot push the canvas under the inspector.
         ui.horizontal_wrapped(|ui| {
             if read_only {
@@ -663,9 +686,7 @@ impl Canvas {
             }
             let unnestable = self.unnestable();
             ui.menu_button("Add node", |ui| {
-                if let Some(pick) = self.palette.ui(ui, channel, &unnestable) {
-                    gestures.extend(self.add(pick));
-                }
+                picked = self.palette.ui(ui, channel, &unnestable);
             });
             ui.weak(
                 "Drag from an output to wire it · Delete removes the selection · F2 renames · \
@@ -682,6 +703,10 @@ impl Canvas {
             unreachable!("a loaded document has a view")
         };
         let to_canvas = |p: Pos2| camera.to_canvas(area.min, p);
+        if let Some(pick) = picked {
+            let view = Rect::from_min_max(to_canvas(area.min), to_canvas(area.max));
+            gestures.extend(self.add_in_view(pick, view, channel));
+        }
         let pointer = response.hover_pos();
         let shift = ui.input(|i| i.modifiers.shift);
 
@@ -800,7 +825,8 @@ impl Canvas {
 
     /// `gesture`, first fixing every box the document stores no position for where it is drawn,
     /// when it changes how the boxes are wired: the placement rule would lay them all out again
-    /// around the new wiring, and boxes the gesture never touched would jump.
+    /// around the new wiring, and boxes the gesture never touched would jump. An add is fixed by
+    /// [`add_at`](Self::add_at), which knows where its node goes.
     fn pinned(&self, gesture: Gesture) -> Gesture {
         let rewires = match gesture {
             Gesture::Wire { .. }
@@ -839,19 +865,40 @@ impl Canvas {
         }
     }
 
-    /// The edit adding a node of what was picked, at a free address.
-    fn add(&self, pick: Pick) -> Option<Gesture> {
-        let graph = &self.doc()?.graph;
-        Some(match pick {
-            Pick::Operator(type_name) => Gesture::Add {
-                address: gesture::free_address(graph, &type_name),
-                type_name,
-            },
-            Pick::Instrument(patch) => Gesture::AddSubpatch {
-                address: gesture::subpatch_address(graph, &patch),
-                patch,
-            },
+    /// The edit adding a node of what was picked, at a free address, with its top-left corner at
+    /// `at`, in canvas units. It also fixes every box the document stores no position for where it
+    /// is drawn, or the placement rule would lay them out again below the new node.
+    fn add_at(&self, pick: Pick, at: Pos2) -> Option<Gesture> {
+        let doc = self.doc()?;
+        let address = new_address(&doc.graph, &pick);
+        let mut positions = moved(doc, &[], Vec2::ZERO);
+        positions.push(LayoutPosition {
+            target: gesture::layout_target(&Item::Node(address.clone())),
+            x: at.x,
+            y: at.y,
+        });
+        let edit = match pick {
+            Pick::Operator(type_name) => Gesture::Add { address, type_name },
+            Pick::Instrument(patch) => Gesture::AddSubpatch { address, patch },
+        };
+        Some(Gesture::Pinned {
+            positions,
+            edit: Box::new(edit),
         })
+    }
+
+    /// [`add_at`](Self::add_at) the centre of `view`, the part of the canvas on screen in canvas
+    /// units, or the nearest spot to it that covers no box. `channel` reaches the server, which
+    /// says what ports an instrument picked would have, and so how big its box is.
+    fn add_in_view(
+        &self,
+        pick: Pick,
+        view: Rect,
+        channel: &dyn Fn() -> Option<Channel>,
+    ) -> Option<Gesture> {
+        let doc = self.doc()?;
+        let size = geometry::size(&new_box(&doc.graph, &pick, channel));
+        self.add_at(pick, place::free_spot(size, view, &doc.rects))
     }
 
     /// The context menu's contents; a `read_only` one offers only to open what a node references.
@@ -915,7 +962,7 @@ impl Canvas {
             }
             Some(Target::Nothing) => {
                 let pick = self.palette.ui(ui, channel, &self.unnestable())?;
-                self.add(pick)
+                self.add_at(pick, self.menu_at)
             }
             // The wire feeding an output pipe: a pipe always has a feed, so there is none to take
             // away, only another to drop on it.
@@ -1058,6 +1105,65 @@ impl Canvas {
             .collect();
         (drives, falling)
     }
+}
+
+/// A free address for a node of what was picked.
+fn new_address(graph: &Graph, pick: &Pick) -> String {
+    match pick {
+        Pick::Operator(type_name) => gesture::free_address(graph, type_name),
+        Pick::Instrument(patch) => gesture::subpatch_address(graph, patch),
+    }
+}
+
+/// The box a node of what was picked will be drawn as. One whose ports cannot be read has none
+/// here: it is still added, and only its size is short.
+fn new_box(graph: &Graph, pick: &Pick, channel: &dyn Fn() -> Option<Channel>) -> NodeBox {
+    let address = new_address(graph, pick);
+    let (type_name, nested, ports) = match pick {
+        Pick::Operator(type_name) => (type_name.as_str(), None, operator_ports(type_name)),
+        Pick::Instrument(patch) => {
+            let ports = channel().and_then(|channel| patch_ports(patch, &channel));
+            ("subpatch", Some(patch.clone()), ports)
+        }
+    };
+    let (inputs, outputs) = ports.unwrap_or_default();
+    let mut new = NodeBox::node(address, type_name, nested, (&inputs, &outputs));
+    if type_name == "channel" {
+        // The loader makes a channel's ports from its slots, so its descriptor lists none.
+        let signals = |names: [&str; 4]| {
+            names
+                .map(|name| Port {
+                    name: name.to_string(),
+                    kind: PortKind::Signal,
+                })
+                .to_vec()
+        };
+        new.inputs = signals(["in_l", "in_r", "gain", "pan"]);
+        new.outputs = signals(["post_l", "post_r", "main1", "main2"]);
+    }
+    new
+}
+
+/// The inputs and outputs of the Operator `type_name`.
+fn operator_ports(type_name: &str) -> Option<(Vec<PortInfo>, Vec<PortInfo>)> {
+    let args = DescribeOperators {
+        name: Some(type_name.to_string()),
+        ..Default::default()
+    };
+    let operator = (describe_operators(&args).ok()?.output.operators?)
+        .into_iter()
+        .next()?;
+    Some((operator.inputs, operator.outputs))
+}
+
+/// The inputs and outputs a `subpatch` playing the instrument the server names `patch` has.
+fn patch_ports(patch: &str, channel: &Channel) -> Option<(Vec<PortInfo>, Vec<PortInfo>)> {
+    let args = DescribeBoundary {
+        source: patch.to_string(),
+    };
+    let answer = call_tool(names::DESCRIBE_BOUNDARY, &args, channel).ok()?;
+    let boundary: Boundary = serde_json::from_value(answer.output).ok()?;
+    Some((boundary.inputs, boundary.outputs))
 }
 
 /// The edit removing `item`.
@@ -1792,9 +1898,14 @@ mod tests {
     fn a_node_is_added_at_a_free_address_and_selected_once_it_lands() {
         let seed = Seed::new();
         let mut canvas = seed.canvas();
-        let add = canvas.add(Pick::Operator("oscillator".into())).unwrap();
+        let add = canvas
+            .add_at(Pick::Operator("oscillator".into()), Pos2::ZERO)
+            .unwrap();
+        let Gesture::Pinned { edit, .. } = &add else {
+            panic!("{add:?}")
+        };
         assert_eq!(
-            add,
+            **edit,
             Gesture::Add {
                 address: "/oscillator".into(),
                 type_name: "oscillator".into(),
@@ -2083,5 +2194,100 @@ mod tests {
             canvas.click(middle_of(canvas, &osc), 1.0, false);
             canvas.delete()
         });
+    }
+
+    #[test]
+    fn a_right_click_add_puts_the_node_at_the_click_and_moves_no_box() {
+        moves_nothing("add_at_click_moves_nothing", |canvas| {
+            // Off every box, and between them and where the rule would put the new node.
+            let at = Pos2::new(-321.5, 77.25);
+            canvas.open_menu(at, 0.5);
+            assert_eq!(canvas.menu, Some(Target::Nothing));
+            let add = canvas.add_at(Pick::Operator("oscillator".into()), canvas.menu_at)?;
+            let Gesture::Pinned { positions, .. } = &add else {
+                panic!("{add:?}")
+            };
+            let new = positions.last().expect("the new node's position");
+            assert_eq!(new.target, LayoutTarget::Node("/oscillator".into()));
+            assert_eq!((new.x, new.y), (at.x, at.y));
+            Some(add)
+        });
+    }
+
+    #[test]
+    fn button_adds_land_in_view_over_no_box_and_move_none() {
+        let seed = Seed::new();
+        let mut rig = seed.served("add_in_view_repeated");
+        let channel = rig.channel_source();
+        let mut canvas = seed.canvas();
+        // Around the boxes already there, so the centre is taken from the start.
+        let view = Rect::from_center_size(
+            geometry::bounds(doc(&canvas).rects.iter().copied())
+                .expect("boxes")
+                .center(),
+            Vec2::new(1600.0, 1200.0),
+        );
+        // The first add stores every position, so the rest are made with all of them stored.
+        for _ in 0..5 {
+            let was = canvas.drawn();
+            let add = canvas
+                .add_in_view(Pick::Operator("oscillator".into()), view, &channel)
+                .expect("an edit");
+            let edit = add.apply(&mut rig.session, &channel).unwrap();
+            assert!(edit.written, "{:?}", edit.report);
+            seed.reload(&mut canvas);
+            let now = canvas.drawn();
+            assert_eq!(now.len(), was.len() + 1);
+            for (item, rect) in &was {
+                assert!(now.contains(&(item.clone(), *rect)), "{item:?} moved");
+            }
+            let new = now.iter().find(|b| !was.contains(b)).expect("a new box");
+            assert!(view.contains_rect(new.1), "{new:?}");
+            assert_eq!(overlaps(&doc(&canvas).rects), []);
+        }
+    }
+
+    #[test]
+    fn the_box_a_new_subpatch_is_sized_by_is_the_one_drawn() {
+        let seed = Seed::new();
+        let patch = seed.path.with_file_name("other.json");
+        std::fs::copy(&seed.path, &patch).unwrap();
+        let mut rig = seed.served("new_subpatch_box_is_drawn");
+        let channel = rig.channel_source();
+        let mut canvas = seed.canvas();
+        let pick = Pick::Instrument(patch.display().to_string());
+        let expected = new_box(&doc(&canvas).graph, &pick, &channel);
+        assert!(!expected.outputs.is_empty(), "{expected:?}");
+        let add = canvas.add_at(pick, Pos2::ZERO).expect("an edit");
+        let edit = add.apply(&mut rig.session, &channel).unwrap();
+        assert!(edit.written, "{:?}", edit.report);
+        seed.reload(&mut canvas);
+        let graph = &doc(&canvas).graph;
+        let drawn = &graph.boxes[graph.index_of(&expected.item).expect("it is added")];
+        assert_eq!(geometry::size(drawn), geometry::size(&expected));
+    }
+
+    #[test]
+    fn the_box_a_new_operator_is_sized_by_is_the_one_drawn() {
+        let seed = Seed::new();
+        let mut rig = seed.served("new_box_is_drawn");
+        let channel = rig.channel_source();
+        let mut canvas = seed.canvas();
+        let every = describe_operators(&DescribeOperators::default()).unwrap();
+        for type_name in (every.output.operators.unwrap().into_iter()).map(|op| op.type_name) {
+            let pick = Pick::Operator(type_name.clone());
+            let expected = new_box(&doc(&canvas).graph, &pick, &channel);
+            let add = canvas.add_at(pick, Pos2::ZERO).expect("an edit");
+            let edit = add.apply(&mut rig.session, &channel).unwrap();
+            assert!(edit.written, "{:?}", edit.report);
+            seed.reload(&mut canvas);
+            let graph = &doc(&canvas).graph;
+            let drawn = &graph.boxes[graph.index_of(&expected.item).expect("it is added")];
+            assert_eq!(
+                geometry::size(drawn),
+                geometry::size(&expected),
+                "{type_name}"
+            );
+        }
     }
 }
