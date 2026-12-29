@@ -156,19 +156,20 @@ pub fn nest_doc(cells: usize) -> String {
 
 /// The measured region: parse + build + instantiate, exactly the engine work
 /// `Coordinator::install_initial` does around its manifest bookkeeping. `expect_nodes` is the
-/// graph the caller's shape is supposed to have produced; `resolver` is [`cell_resolver`]'s. Returns the Plan's arena buffer count —
-/// a size-proportional witness of the built Plan, for the caller to `black_box`.
+/// graph the caller's shape is supposed to have produced; `resolver` is [`cell_resolver`]'s.
+/// Returns the Plan's arena buffer count — a size-proportional witness of the built Plan, for the
+/// caller to `black_box`.
 ///
 /// Both assertions are load-bearing, because the *shape* of this workload is not something either
 /// gate can check. A resource that fails to resolve is deliberately non-fatal — a `patch` the
 /// resolver stops serving degrades to a warning and a graph with the nested nodes missing — so if
-/// [`cell_resolver`] ever stopped matching, `nest` would quietly collapse from 1024 interface pipes to
-/// none. It would still build, still scale linearly (a degenerate graph is linear), and still read
-/// as a large *improvement* against the baseline: green on both gates, while the only case that
-/// exercises pipe dissolution had stopped exercising it. The same argument `perf-gate.sh` makes for
-/// swapping `instruments/` with `src/` — a workload that mis-loads into something cheap is worse
-/// than one that fails — applies here, and `benches/` is never swapped, so it is made explicit
-/// instead.
+/// [`cell_resolver`] ever stopped matching, `nest` would quietly collapse from 1024 interface pipes
+/// to none. It would still build, still scale linearly (a degenerate graph is linear), and still
+/// read as a large *improvement* against the baseline: green on both gates, while the only case
+/// that exercises pipe dissolution had stopped exercising it. The same argument `perf-gate.sh`
+/// makes for swapping `instruments/` with `src/` — a workload that mis-loads into something cheap
+/// is worse than one that fails — applies here, and `benches/` is never swapped, so it is made
+/// explicit instead.
 pub fn construct(json: &str, resolver: &MemoryResolver, expect_nodes: usize) -> usize {
     let loaded = load_instrument(json, &Registry::builtin(), resolver).expect("doc loads");
     assert!(
