@@ -518,9 +518,15 @@ fn number(
                 slider = slider.integer();
             }
             let slid = ui.add(slider);
-            slid | theme::field(ui, |ui| {
+            let mut typed = theme::field(ui, |ui| {
                 ui.add(typed(value, &suffix, integer).range(min..=max))
-            })
+            });
+            // The slider is there to drag, so the box shows it is for typing. A `DragValue` shows a
+            // resize cursor, which still suits a drag under way.
+            if !typed.dragged() {
+                typed = typed.on_hover_cursor(egui::CursorIcon::Text);
+            }
+            slid | typed
         }
         Widget::Drag { min, max } => {
             let speed = drag_speed(*value, integer);
@@ -650,5 +656,70 @@ mod tests {
             [(false, "unbound".into())]
         );
         assert_eq!(said(None), [(false, "everywhere".into())]);
+    }
+
+    /// A number at 0.5 over `min..=max`, and the rectangle of the box it is typed into.
+    fn number_box(
+        min: Option<f64>,
+        max: Option<f64>,
+    ) -> (egui_kittest::Harness<'static, f64>, egui::Rect) {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+
+        let mut harness = egui_kittest::Harness::new_ui_state(
+            move |ui, value: &mut f64| {
+                ui.horizontal(|ui| number(ui, value, min, max, false, "", false));
+            },
+            0.5,
+        );
+        harness.run_steps(2);
+        let rect = harness.get_by_role(Role::SpinButton).rect();
+        let slider = harness.query_by_role(Role::Slider).is_some();
+        assert_eq!(slider, min.is_some() && max.is_some());
+        (harness, rect)
+    }
+
+    fn cursor(harness: &egui_kittest::Harness<'_, f64>) -> egui::CursorIcon {
+        harness.output().platform_output.cursor_icon
+    }
+
+    #[test]
+    fn a_number_box_beside_a_slider_shows_the_text_cursor() {
+        let (mut harness, rect) = number_box(Some(0.0), Some(1.0));
+        harness.hover_at(rect.center());
+        harness.run_steps(2);
+        assert_eq!(cursor(&harness), egui::CursorIcon::Text);
+    }
+
+    #[test]
+    fn a_slider_beside_a_number_box_keeps_the_default_cursor() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+
+        let (mut harness, _) = number_box(Some(0.0), Some(1.0));
+        let slider = harness.get_by_role(Role::Slider).rect();
+        harness.hover_at(slider.center());
+        harness.run_steps(2);
+        assert_eq!(cursor(&harness), egui::CursorIcon::Default);
+    }
+
+    #[test]
+    fn dragging_a_number_box_beside_a_slider_sets_it_under_a_resize_cursor() {
+        let (mut harness, rect) = number_box(Some(0.0), Some(1.0));
+        harness.drag_at(rect.center());
+        harness.run_steps(1);
+        // Far enough to count as a drag, and still over the box.
+        harness.hover_at(rect.center() + egui::vec2(rect.width() / 2.0 - 2.0, 0.0));
+        harness.run_steps(1);
+        assert_eq!(cursor(&harness), egui::CursorIcon::ResizeHorizontal);
+        assert!(*harness.state() > 0.5, "{}", harness.state());
+    }
+
+    #[test]
+    fn a_number_box_without_a_slider_shows_the_resize_cursor() {
+        let (mut harness, rect) = number_box(None, None);
+        harness.hover_at(rect.center());
+        harness.run_steps(2);
+        assert_eq!(cursor(&harness), egui::CursorIcon::ResizeHorizontal);
     }
 }
