@@ -692,6 +692,18 @@ mod tests {
     }
 
     #[test]
+    fn a_slider_beside_a_number_box_keeps_the_default_cursor() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+
+        let (mut harness, _) = number_box(Some(0.0), Some(1.0));
+        let slider = harness.get_by_role(Role::Slider).rect();
+        harness.hover_at(slider.center());
+        harness.run_steps(2);
+        assert_eq!(cursor(&harness), egui::CursorIcon::Default);
+    }
+
+    #[test]
     fn dragging_a_number_box_beside_a_slider_sets_it_under_a_resize_cursor() {
         let (mut harness, rect) = number_box(Some(0.0), Some(1.0));
         harness.drag_at(rect.center());
