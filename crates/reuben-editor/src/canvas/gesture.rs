@@ -9,7 +9,7 @@ use reuben_api::authoring::{
     RemoveInstrumentNode, RenameInstrumentNode, SetInstrumentLayout, UnwireInstrumentInput,
     WireInstrumentInput, WireInstrumentInterfaceOutput, WireSource, WireTarget,
 };
-use reuben_api::engine::Channel;
+use reuben_api::engine::{is_engine_unanswered, Channel};
 
 use super::graph::{Graph, Item, PortRef};
 use crate::edit::{self, Verb};
@@ -76,14 +76,34 @@ impl Gesture {
     /// Make this edit through [`edit::write`]: one verb call, guarded by the hash the session holds
     /// for the document. An edit that cannot be put as a verb is refused, through the session's
     /// feedback, with nothing sent.
+    ///
+    /// A [`Pinned`](Gesture::Pinned) edit the server refuses is made again without its positions,
+    /// so the refusal is the edit's own and not that of a step in a batch the user never saw, and
+    /// a position the server will not take never stops the edit.
     pub fn apply(
         &self,
         session: &mut Session,
         channel: &dyn Fn() -> Option<Channel>,
     ) -> Result<EditResult, Refusal> {
         let source = session.viewed().source.clone();
+        let expect = session.viewed().hash().map(str::to_string);
         match self.verb(session) {
-            Ok(verb) => edit::write(session, channel, &source, verb),
+            Ok(verb) => {
+                let result = edit::write(session, channel, &source, verb);
+                match (self, &result) {
+                    // One the engine never answered may have been made.
+                    (Gesture::Pinned { edit, .. }, Err(why))
+                        if !is_engine_unanswered(&why.message) =>
+                    {
+                        match edit.verb(session) {
+                            // Guarded by the hash the gesture was made on, not the one read since.
+                            Ok(verb) => edit::write_to(session, channel, &source, expect, verb),
+                            Err(_) => result,
+                        }
+                    }
+                    _ => result,
+                }
+            }
             Err(message) => {
                 let refused = Err(Refusal { message });
                 *session.feedback_mut() = Feedback::of(&source, None, &refused);
@@ -428,8 +448,13 @@ pub fn typed_address(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
     use reuben_api::authoring::{set_instrument_name, SetInstrumentName, ValidateInstrument};
-    use reuben_api::engine::call_tool;
+    use reuben_api::engine::wire::Request;
+    use reuben_api::engine::{call_tool, unanswered, Transport};
     use reuben_api::FsResolver;
     use reuben_native::test_support::within;
 
@@ -745,6 +770,104 @@ mod tests {
                 said.push(rig.session.feedback().cloned());
             }
             assert_eq!(said[0], said[1]);
+        });
+    }
+
+    /// `edit`, and `/voicer` fixed in the same write.
+    fn with_voicer_fixed(edit: &Gesture) -> Gesture {
+        Gesture::Pinned {
+            positions: vec![LayoutPosition {
+                target: LayoutTarget::Node("/voicer".into()),
+                x: 1.0,
+                y: 2.0,
+            }],
+            edit: Box::new(edit.clone()),
+        }
+    }
+
+    fn rename_to_a_taken_address() -> Gesture {
+        Gesture::Rename {
+            from: "/voicer".into(),
+            to: "/out".into(),
+        }
+    }
+
+    #[test]
+    fn a_refused_edit_made_with_pins_says_what_the_edit_alone_would() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("gesture_pinned_refused", "default.json");
+            let channel = rig.channel_source();
+            let before = rig.session.tree().clone();
+            let rename = rename_to_a_taken_address();
+            let missing = Gesture::Remove {
+                address: "/gone".into(),
+            };
+            for edit in [rename, missing] {
+                let mut said = Vec::new();
+                for gesture in [edit.clone(), with_voicer_fixed(&edit)] {
+                    let refusal = gesture.apply(&mut rig.session, &channel).unwrap_err();
+                    let feedback = rig.session.feedback().expect("it is held");
+                    said.push((refusal, feedback.headline()));
+                }
+                assert_eq!(said[0], said[1]);
+            }
+            assert_eq!(rig.session.tree(), &before);
+        });
+    }
+
+    #[test]
+    fn an_edit_lands_without_the_pins_the_server_refuses() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("gesture_pins_refused", "default.json");
+            let channel = rig.channel_source();
+            let pinned = Gesture::Pinned {
+                positions: vec![LayoutPosition {
+                    target: LayoutTarget::Node("/gone".into()),
+                    x: 1.0,
+                    y: 2.0,
+                }],
+                edit: Box::new(Gesture::Rename {
+                    from: "/voicer".into(),
+                    to: "/lead".into(),
+                }),
+            };
+            let result = pinned.apply(&mut rig.session, &channel).expect("it ran");
+            assert!(result.written, "{:?}", result.report);
+            assert_eq!(rig.session.feedback(), None);
+        });
+    }
+
+    /// An engine that takes every request and answers none, counting the edits sent.
+    #[derive(Debug, Clone, Default)]
+    struct Silent(Arc<AtomicUsize>);
+
+    impl Transport for Silent {
+        fn round_trip(&self, line: &str, _: Duration) -> std::io::Result<String> {
+            if let Ok(Request::Call { tool, .. }) = Request::from_ndjson(line) {
+                if [names::EDIT_INSTRUMENT_BATCH, names::RENAME_INSTRUMENT_NODE]
+                    .contains(&tool.as_str())
+                {
+                    self.0.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            Err(unanswered(std::io::ErrorKind::TimedOut.into()))
+        }
+
+        fn endpoint(&self) -> &str {
+            "silent"
+        }
+    }
+
+    #[test]
+    fn an_edit_with_pins_the_engine_never_answered_is_not_sent_again() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("gesture_pinned_unanswered", "default.json");
+            let silent = Silent::default();
+            let channel = || Some(Channel::new(silent.clone()));
+            let pinned = with_voicer_fixed(&rename_to_a_taken_address());
+            let refusal = pinned.apply(&mut rig.session, &channel).unwrap_err();
+            assert!(is_engine_unanswered(&refusal.message), "{refusal}");
+            assert_eq!(silent.0.load(Ordering::SeqCst), 1);
         });
     }
 
