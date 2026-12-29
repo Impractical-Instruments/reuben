@@ -8,7 +8,7 @@ use std::path::Path;
 
 use reuben_agent_tools::names;
 use reuben_api::authoring::{EditResult, Refusal, WrittenBeside};
-use reuben_api::engine::{call_tool, CallOutcome, Channel};
+use reuben_api::engine::{CallOutcome, Channel, ChannelError, ENGINE_UNREACHABLE};
 use serde::Serialize;
 
 use crate::feedback::Feedback;
@@ -66,6 +66,58 @@ pub fn write(
     write_to(session, channel, source, expect, verb)
 }
 
+/// [`write`](fn@write), and when the server refuses `verb`, `alone` made in its place, guarded by
+/// the same hash: for a `verb` that does more than the user asked, where `alone` is what they did.
+///
+/// Only a refusal is followed by `alone`. When the answer is lost, `verb` may have been made.
+pub fn write_or(
+    session: &mut Session,
+    channel: &dyn Fn() -> Option<Channel>,
+    source: &str,
+    verb: impl FnOnce(Option<String>) -> Verb,
+    alone: impl FnOnce(Option<String>) -> Verb,
+) -> Result<EditResult, Refusal> {
+    let Some(document) = session.tree().document(source) else {
+        return not_a_file(session, source);
+    };
+    let expect = document.hash().map(str::to_string);
+    let mut source = source.to_string();
+    let mut result = call_following(session, channel, &mut source, verb(expect.clone()));
+    if let Err(Unmade::Refused(_)) = result {
+        result = call_following(session, channel, &mut source, alone(expect.clone()));
+    }
+    finish(session, channel, source, expect, result)
+}
+
+/// Why a call made no edit the editor knows of.
+enum Unmade {
+    /// The server refused the verb, and wrote nothing.
+    Refused(Refusal),
+    /// No answer that can be read came back, so the verb may have been run.
+    Lost(Refusal),
+}
+
+impl From<Unmade> for Refusal {
+    fn from(unmade: Unmade) -> Refusal {
+        match unmade {
+            Unmade::Refused(refusal) | Unmade::Lost(refusal) => refusal,
+        }
+    }
+}
+
+/// `verb`'s output from the server. A lost answer reads as
+/// [`call_tool`](reuben_api::engine::call_tool) words it.
+fn output_of(channel: &Channel, verb: Verb) -> Result<serde_json::Value, Unmade> {
+    let message = match channel.call(verb.tool, verb.args) {
+        Ok(CallOutcome::Called { output, .. }) => return Ok(output),
+        Ok(CallOutcome::Refused(message)) => return Err(Unmade::Refused(Refusal { message })),
+        Err(ChannelError::Unreachable(_)) => ENGINE_UNREACHABLE.to_string(),
+        Err(ChannelError::NoAnswer(message)) => message,
+        Err(why) => format!("`{}` could not be run: {why}", verb.tool),
+    };
+    Err(Unmade::Lost(Refusal { message }))
+}
+
 /// Call `verb` on the running engine's server and read its answer as an edit, recording no undo
 /// step and leaving the session as it is.
 pub fn call(channel: &dyn Fn() -> Option<Channel>, verb: Verb) -> Result<EditResult, Refusal> {
@@ -78,13 +130,22 @@ pub(crate) fn call_moving(
     channel: &dyn Fn() -> Option<Channel>,
     verb: Verb,
 ) -> Result<(EditResult, Vec<(String, String)>), Refusal> {
+    call_made(channel, verb).map_err(Refusal::from)
+}
+
+/// [`call_moving`], telling a refusal from a lost answer.
+fn call_made(
+    channel: &dyn Fn() -> Option<Channel>,
+    verb: Verb,
+) -> Result<(EditResult, Vec<(String, String)>), Unmade> {
     let Some(channel) = channel() else {
-        return Err(Refusal {
+        return Err(Unmade::Lost(Refusal {
             message: NO_ENGINE.to_string(),
-        });
+        }));
     };
-    let answer = call_tool(verb.tool, &verb.args, &channel)?;
-    let moved = (answer.output.get("moved").and_then(|m| m.as_array()))
+    let tool = verb.tool;
+    let output = output_of(&channel, verb)?;
+    let moved = (output.get("moved").and_then(|m| m.as_array()))
         .into_iter()
         .flatten()
         .filter_map(|pair| {
@@ -92,8 +153,10 @@ pub(crate) fn call_moving(
             Some((field("from")?, field("to")?))
         })
         .collect();
-    let edit = serde_json::from_value(answer.output).map_err(|e| Refusal {
-        message: format!("`{}` answered something other than an edit: {e}", verb.tool),
+    let edit = serde_json::from_value(output).map_err(|e| {
+        Unmade::Lost(Refusal {
+            message: format!("`{tool}` answered something other than an edit: {e}"),
+        })
     })?;
     Ok((edit, moved))
 }
@@ -105,8 +168,8 @@ fn call_following(
     channel: &dyn Fn() -> Option<Channel>,
     source: &mut String,
     verb: Verb,
-) -> Result<EditResult, Refusal> {
-    let (edit, moved) = call_moving(channel, verb)?;
+) -> Result<EditResult, Unmade> {
+    let (edit, moved) = call_made(channel, verb)?;
     session.follow(&moved);
     if let Some((_, to)) = moved.iter().find(|(from, _)| from == source) {
         *source = to.clone();
@@ -138,6 +201,19 @@ pub fn write_to(
 ) -> Result<EditResult, Refusal> {
     let mut source = source.to_string();
     let result = call_following(session, channel, &mut source, verb(expect.clone()));
+    finish(session, channel, source, expect, result)
+}
+
+/// Take in how an edit of `source` guarded by `expect` went: the session's feedback, its undo step
+/// when it was written, and the tree read again.
+fn finish(
+    session: &mut Session,
+    channel: &dyn Fn() -> Option<Channel>,
+    source: String,
+    expect: Option<String>,
+    result: Result<EditResult, Unmade>,
+) -> Result<EditResult, Refusal> {
+    let result = result.map_err(Refusal::from);
     #[cfg(test)]
     if matches!(&result, Ok(edit) if edit.written) {
         test_support::wrote();
@@ -184,7 +260,8 @@ pub fn write_chain_to(
     });
     let mut source = source.to_string();
     for verb in verbs {
-        result = call_following(session, channel, &mut source, verb(guard.clone()));
+        result = call_following(session, channel, &mut source, verb(guard.clone()))
+            .map_err(Refusal::from);
         *session.feedback_mut() = Feedback::of(&source, guard.as_deref(), &result);
         match &result {
             Ok(edit) if edit.written => {
@@ -443,6 +520,7 @@ mod tests {
         RemoveInstrumentInterfacePipe, SetInstrumentDescription, SetInstrumentInput,
         SetInstrumentName, SetInstrumentSurfaceControl, SurfaceView, WireInstrumentInput,
     };
+    use reuben_api::engine::call_tool;
     use reuben_api::surface::{MidiKind, MidiSource, NumberPattern, SurfaceControl, SurfaceKind};
     use reuben_api::FsResolver;
     use reuben_native::test_support::within;

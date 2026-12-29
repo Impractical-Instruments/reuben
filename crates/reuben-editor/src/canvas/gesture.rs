@@ -61,6 +61,11 @@ pub enum Gesture {
     RemoveOutput {
         name: String,
     },
+    /// `edit`, and boxes fixed at `positions` in the same write, so one undo takes both back.
+    Pinned {
+        positions: Vec<LayoutPosition>,
+        edit: Box<Gesture>,
+    },
 }
 
 /// A verb waiting for the `expect` it is guarded by.
@@ -70,14 +75,23 @@ impl Gesture {
     /// Make this edit through [`edit::write`]: one verb call, guarded by the hash the session holds
     /// for the document. An edit that cannot be put as a verb is refused, through the session's
     /// feedback, with nothing sent.
+    ///
+    /// A [`Pinned`](Gesture::Pinned) edit the server refuses is made again without its positions,
+    /// so the refusal is the edit's own and not that of a step in a batch the user never saw, and
+    /// a position the server will not take never stops the edit.
     pub fn apply(
         &self,
         session: &mut Session,
         channel: &dyn Fn() -> Option<Channel>,
     ) -> Result<EditResult, Refusal> {
         let source = session.viewed().source.clone();
-        match self.verb(session) {
-            Ok(verb) => edit::write(session, channel, &source, verb),
+        let alone = match self {
+            Gesture::Pinned { edit, .. } => Some(edit.verb(session)).transpose(),
+            _ => Ok(None),
+        };
+        match self.verb(session).and_then(|verb| Ok((verb, alone?))) {
+            Ok((verb, None)) => edit::write(session, channel, &source, verb),
+            Ok((verb, Some(alone))) => edit::write_or(session, channel, &source, verb, alone),
             Err(message) => {
                 let refused = Err(Refusal { message });
                 *session.feedback_mut() = Feedback::of(&source, None, &refused);
@@ -195,8 +209,38 @@ impl Gesture {
                     },
                 )
             }),
+            Gesture::Pinned { positions, edit } => {
+                let edit = batch_step(edit.verb(session)?(None))?;
+                Box::new(move |expect| {
+                    // The positions first, while every box they name is still there.
+                    let layout = BatchStep::SetInstrumentLayout(SetInstrumentLayout {
+                        source: source.clone(),
+                        positions,
+                        expect: None,
+                    });
+                    Verb::of(
+                        names::EDIT_INSTRUMENT_BATCH,
+                        &EditInstrumentBatch {
+                            source,
+                            steps: vec![layout, edit],
+                            expect,
+                        },
+                    )
+                })
+            }
         })
     }
+}
+
+/// `verb` as a step of a batch, which names the `source` and `expect` once for every step.
+fn batch_step(verb: Verb) -> Result<BatchStep, String> {
+    let mut step = verb.args;
+    if let Some(args) = step.as_object_mut() {
+        args.remove("source");
+        args.remove("expect");
+        args.insert("verb".to_string(), verb.tool.into());
+    }
+    serde_json::from_value(step).map_err(|e| format!("`{}` is no step of a batch: {e}", verb.tool))
 }
 
 /// The id the viewed document's new `subpatch` node reads the instrument `patch` through, and the
@@ -382,8 +426,13 @@ pub fn typed_address(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
     use reuben_api::authoring::{set_instrument_name, SetInstrumentName, ValidateInstrument};
-    use reuben_api::engine::call_tool;
+    use reuben_api::engine::wire::Request;
+    use reuben_api::engine::{call_tool, unanswered, Transport};
     use reuben_api::FsResolver;
     use reuben_native::test_support::within;
 
@@ -669,6 +718,222 @@ mod tests {
                 },
             );
             assert_eq!(rig.session.feedback(), None);
+        });
+    }
+
+    #[test]
+    fn a_rejected_edit_made_with_pins_is_pinned_where_the_edit_alone_would_be() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("gesture_pinned_rejected", "default.json");
+            let channel = rig.channel_source();
+            // A note pipe into an audio input: the wire's types do not match.
+            let wire = Gesture::Wire {
+                address: "/out".into(),
+                input: "audio".into(),
+                from: "/notes".into(),
+            };
+            let pinned = Gesture::Pinned {
+                positions: vec![LayoutPosition {
+                    target: LayoutTarget::Node("/out".into()),
+                    x: 1.0,
+                    y: 2.0,
+                }],
+                edit: Box::new(wire.clone()),
+            };
+            let mut said = Vec::new();
+            for gesture in [wire, pinned] {
+                let result = gesture.apply(&mut rig.session, &channel).expect("it ran");
+                assert!(!result.written);
+                assert!(!result.report.errors.is_empty());
+                said.push(rig.session.feedback().cloned());
+            }
+            assert_eq!(said[0], said[1]);
+        });
+    }
+
+    fn with_fixed(address: &str, edit: &Gesture) -> Gesture {
+        Gesture::Pinned {
+            positions: vec![LayoutPosition {
+                target: LayoutTarget::Node(address.into()),
+                x: 1.0,
+                y: 2.0,
+            }],
+            edit: Box::new(edit.clone()),
+        }
+    }
+
+    /// `edit`, and `/voicer` fixed in the same write.
+    fn with_voicer_fixed(edit: &Gesture) -> Gesture {
+        with_fixed("/voicer", edit)
+    }
+
+    /// `edit`, and a box the document does not have fixed in the same write, which is refused.
+    fn with_a_missing_box_fixed(edit: &Gesture) -> Gesture {
+        with_fixed("/gone", edit)
+    }
+
+    fn rename_to_a_taken_address() -> Gesture {
+        Gesture::Rename {
+            from: "/voicer".into(),
+            to: "/out".into(),
+        }
+    }
+
+    #[test]
+    fn a_refused_edit_made_with_pins_says_what_the_edit_alone_would() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("gesture_pinned_refused", "default.json");
+            let channel = rig.channel_source();
+            let before = rig.session.tree().clone();
+            let rename = rename_to_a_taken_address();
+            let missing = Gesture::Remove {
+                address: "/gone".into(),
+            };
+            for edit in [rename, missing] {
+                let mut said = Vec::new();
+                for gesture in [edit.clone(), with_voicer_fixed(&edit)] {
+                    let refusal = gesture.apply(&mut rig.session, &channel).unwrap_err();
+                    let feedback = rig.session.feedback().expect("it is held");
+                    said.push((refusal, feedback.headline()));
+                }
+                assert_eq!(said[0], said[1]);
+            }
+            assert_eq!(rig.session.tree(), &before);
+        });
+    }
+
+    #[test]
+    fn an_edit_lands_without_the_pins_the_server_refuses() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("gesture_pins_refused", "default.json");
+            let channel = rig.channel_source();
+            let pinned = with_a_missing_box_fixed(&Gesture::Rename {
+                from: "/voicer".into(),
+                to: "/lead".into(),
+            });
+            let result = pinned.apply(&mut rig.session, &channel).expect("it ran");
+            assert!(result.written, "{:?}", result.report);
+            assert_eq!(rig.session.feedback(), None);
+        });
+    }
+
+    /// How the answer to an edit goes missing.
+    #[derive(Debug, Clone, Copy)]
+    enum Loss {
+        Closed,
+        Late,
+        Garbled,
+    }
+
+    /// An engine that makes every edit called for, and whose answer is then lost.
+    #[derive(Debug)]
+    struct Losing {
+        engine: Channel,
+        how: Loss,
+        edits: Arc<AtomicUsize>,
+    }
+
+    impl Transport for Losing {
+        fn round_trip(&self, line: &str, _: Duration) -> std::io::Result<String> {
+            if let Ok(Request::Call { tool, args }) = Request::from_ndjson(line) {
+                if [names::EDIT_INSTRUMENT_BATCH, names::RENAME_INSTRUMENT_NODE]
+                    .contains(&tool.as_str())
+                {
+                    self.edits.fetch_add(1, Ordering::SeqCst);
+                    self.engine.call(&tool, args).expect("the engine answers");
+                }
+            }
+            match self.how {
+                Loss::Closed => Err(std::io::ErrorKind::UnexpectedEof.into()),
+                Loss::Late => Err(unanswered(std::io::ErrorKind::TimedOut.into())),
+                Loss::Garbled => Ok("{\"reply\":\"cal".to_string()),
+            }
+        }
+
+        fn endpoint(&self) -> &str {
+            "losing"
+        }
+    }
+
+    #[test]
+    fn an_edit_with_pins_whose_answer_is_lost_is_sent_once_and_says_so() {
+        within(HANG_SECS, || {
+            for how in [Loss::Closed, Loss::Late, Loss::Garbled] {
+                let mut rig = Rig::open(&format!("gesture_pinned_{how:?}"), "default.json");
+                let source = rig.top_source();
+                let engine = rig.channel_source();
+                let edits = Arc::new(AtomicUsize::new(0));
+                let losing = || {
+                    Some(Channel::new(Losing {
+                        engine: engine().expect("it runs"),
+                        how,
+                        edits: edits.clone(),
+                    }))
+                };
+                // The window's own words for a call that failed this way.
+                let args = serde_json::json!({});
+                let lost = call_tool(names::EDIT_INSTRUMENT_BATCH, &args, &losing().unwrap())
+                    .expect_err("the answer is lost");
+                edits.store(0, Ordering::SeqCst);
+
+                let pinned = with_voicer_fixed(&Gesture::Rename {
+                    from: "/voicer".into(),
+                    to: "/lead".into(),
+                });
+                let refusal = pinned.apply(&mut rig.session, &losing).unwrap_err();
+                assert_eq!(edits.load(Ordering::SeqCst), 1, "{how:?}");
+                assert_eq!(refusal, lost, "{how:?}");
+                let feedback = rig.session.feedback().expect("it is held");
+                assert_eq!(
+                    feedback.headline(),
+                    format!(
+                        "Your edit to default.json could not be made: {}",
+                        lost.message
+                    )
+                );
+                let text = std::fs::read_to_string(source).unwrap();
+                assert!(text.contains("\"/lead\""), "the engine made it: {how:?}");
+            }
+        });
+    }
+
+    #[test]
+    fn an_edit_made_again_without_its_pins_never_lands_on_another_clients_write() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("gesture_pins_refused_conflict", "default.json");
+            let source = rig.top_source();
+            let engine = rig.channel_source();
+            // The channel is asked for afresh for every request, so the second is after the
+            // refusal of the first try.
+            let asked = AtomicUsize::new(0);
+            let channel = || {
+                if asked.fetch_add(1, Ordering::SeqCst) == 1 {
+                    let theirs = SetInstrumentName {
+                        source: source.clone(),
+                        name: "theirs".into(),
+                        expect: None,
+                    };
+                    let store = FsResolver::for_document(&source);
+                    let edit = set_instrument_name(&theirs, &store).unwrap().output;
+                    assert!(edit.written, "{:?}", edit.report);
+                }
+                engine()
+            };
+            let result = with_a_missing_box_fixed(&Gesture::Rename {
+                from: "/voicer".into(),
+                to: "/lead".into(),
+            })
+            .apply(&mut rig.session, &channel)
+            .expect("it ran");
+            assert!(!result.written, "{:?}", result.report);
+            let feedback = rig.session.feedback();
+            assert!(
+                matches!(feedback, Some(Feedback::Conflict { .. })),
+                "{feedback:?}"
+            );
+            let text = std::fs::read_to_string(&source).unwrap();
+            assert!(text.contains("\"theirs\"") && text.contains("\"/voicer\""));
+            assert!(!text.contains("\"/lead\""));
         });
     }
 

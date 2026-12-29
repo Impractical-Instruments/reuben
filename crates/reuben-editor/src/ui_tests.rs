@@ -1656,6 +1656,59 @@ fn metered(scratch: &Scratch) -> PathBuf {
     top
 }
 
+#[test]
+fn deleting_a_box_on_the_canvas_fixes_the_rest_where_they_are_drawn() {
+    let scratch = Scratch::new("ui_delete_moves_nothing");
+    let config = TempConfig::new();
+    let top = metered(&scratch);
+    let mut harness = harness(editor(&top, &config));
+
+    let osc = harness.get_by_label("/osc level").rect().center();
+    harness.drag_at(osc);
+    harness.run_steps(1);
+    harness.drop_at(osc);
+    harness.run_steps(2);
+    harness.key_press(egui::Key::Delete);
+    harness.run_steps(4);
+
+    let session = harness.state().session.as_ref().expect("a session");
+    let doc = session.viewed().read.as_ref().expect("it reads");
+    let left: Vec<(&str, bool)> = (doc.nodes.iter())
+        .map(|n| (n.address.as_str(), n.layout.is_some()))
+        .collect();
+    assert_eq!(left, [("/out", true), ("/echo", true)]);
+    assert!(doc.inputs.iter().all(|pipe| pipe.layout.is_some()));
+    assert!(doc.outputs.iter().all(|pipe| pipe.layout.is_some()));
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn renaming_a_node_to_a_taken_address_is_refused_as_one_edit() {
+    let scratch = Scratch::new("ui_rename_taken");
+    let config = TempConfig::new();
+    let top = metered(&scratch);
+    let mut harness = harness(editor(&top, &config));
+
+    let osc = harness.get_by_label("/osc level").rect().center();
+    harness.drag_at(osc);
+    harness.run_steps(1);
+    harness.drop_at(osc);
+    harness.run_steps(2);
+    harness.key_press(egui::Key::F2);
+    harness.run_steps(2);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run_steps(1);
+    harness.event(egui::Event::Text("/out".to_string()));
+    harness.run_steps(1);
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(4);
+
+    harness.get_by_label(
+        "Your edit to metered.json could not be made: a node already exists at address `/out`",
+    );
+    harness.state_mut().engine.shutdown();
+}
+
 /// The editor showing `shown`, with an embedded headless engine started on `played`.
 fn playing(shown: &Path, played: PathBuf, config: &TempConfig) -> Harness<'static, Editor> {
     let mut editor = editor(shown, config);
