@@ -2,7 +2,8 @@
 //!
 //! Everything drawn comes from the server's structured read of the document, handed to
 //! [`Canvas::reload`] whenever the session reads it. A box the document stores a position for is
-//! drawn there; every other box is placed by [`place`](place::place)'s rule.
+//! drawn there; every other box is placed by [`place`](place::place)'s rule, until a gesture moves
+//! a box or changes the wiring: that edit stores where every box is drawn, so none jumps.
 //!
 //! Dragging empty canvas pans. Scrolling pans too, and zooms about the pointer when it is a pinch
 //! or has the zoom modifier held. A click selects the box or wire under it, or nothing; with shift
@@ -792,7 +793,39 @@ impl Canvas {
             response.on_hover_text_at_pointer(said.join("\n"));
         }
         gestures.extend(self.rename_ui(ui, area));
-        gestures
+        (gestures.into_iter())
+            .map(|gesture| self.pinned(gesture))
+            .collect()
+    }
+
+    /// `gesture`, first fixing every box the document stores no position for where it is drawn,
+    /// when it changes how the boxes are wired: the placement rule would lay them all out again
+    /// around the new wiring, and boxes the gesture never touched would jump.
+    fn pinned(&self, gesture: Gesture) -> Gesture {
+        let rewires = match gesture {
+            Gesture::Wire { .. }
+            | Gesture::Unwire { .. }
+            | Gesture::Feed { .. }
+            | Gesture::Remove { .. }
+            | Gesture::RemoveInput { .. }
+            | Gesture::RemoveOutput { .. } => true,
+            Gesture::Move(_)
+            | Gesture::Add { .. }
+            | Gesture::AddSubpatch { .. }
+            | Gesture::Rename { .. }
+            | Gesture::Pinned { .. } => false,
+        };
+        let positions = match self.doc() {
+            Some(doc) if rewires => moved(doc, &[], Vec2::ZERO),
+            _ => Vec::new(),
+        };
+        if positions.is_empty() {
+            return gesture;
+        }
+        Gesture::Pinned {
+            positions,
+            edit: Box::new(gesture),
+        }
     }
 
     fn at_box(&self, point: Pos2) -> bool {
@@ -1075,7 +1108,9 @@ mod tests {
     use super::place::{overlaps, place};
     use super::*;
     use crate::config::test_support::TempConfig;
+    use crate::edit::{restore, Restored};
     use crate::session::test_support::{Rig, Scratch};
+    use crate::session::Direction;
 
     /// Read the instrument file at `instrument` from disk, as the server's tree read answers it.
     fn read(instrument: &Path) -> Result<InstrumentStructure, String> {
@@ -1980,5 +2015,73 @@ mod tests {
         seed.reload(&mut canvas);
         assert_eq!(canvas.wire, None);
         assert_eq!(canvas.delete(), None);
+    }
+
+    /// Make `gesture` as the editor does, and check that every box still drawn is where it was,
+    /// and that one undo puts the document back as it was.
+    fn moves_nothing(test: &str, gesture: impl FnOnce(&mut Canvas) -> Option<Gesture>) {
+        let seed = Seed::new();
+        let mut rig = seed.served(test);
+        let mut canvas = seed.canvas();
+        let was: Vec<(Item, Rect)> = (doc(&canvas).graph.boxes.iter())
+            .map(|b| b.item.clone())
+            .zip(doc(&canvas).rects.iter().copied())
+            .collect();
+        let hash = rig.session.viewed().hash().map(str::to_string);
+
+        let gesture = gesture(&mut canvas).expect("an edit");
+        let gesture = canvas.pinned(gesture);
+        let channel = rig.channel_source();
+        let edit = gesture.apply(&mut rig.session, &channel).unwrap();
+        assert!(edit.written, "{:?}", edit.report);
+        seed.reload(&mut canvas);
+        for (item, rect) in was {
+            if let Some(i) = doc(&canvas).graph.index_of(&item) {
+                assert_eq!(doc(&canvas).rects[i].min, rect.min, "{item:?}");
+            }
+        }
+
+        let undone = restore(&mut rig.session, &channel, Direction::Undo);
+        assert!(matches!(undone, Restored::Landed), "{undone:?}");
+        assert_eq!(rig.session.viewed().hash().map(str::to_string), hash);
+    }
+
+    #[test]
+    fn unwiring_moves_no_box() {
+        moves_nothing("unwire_moves_nothing", |canvas| {
+            let filter = Item::Node("/filter".into());
+            canvas.click(on_wire(canvas, &filter), 1.0, false);
+            canvas.delete()
+        });
+    }
+
+    #[test]
+    fn wiring_moves_no_box() {
+        moves_nothing("wire_moves_nothing", |_| {
+            Some(Gesture::Wire {
+                address: "/osc".into(),
+                input: "freq".into(),
+                from: "/clock.phase".into(),
+            })
+        });
+    }
+
+    #[test]
+    fn feeding_an_output_pipe_moves_no_box() {
+        moves_nothing("feed_moves_nothing", |_| {
+            Some(Gesture::Feed {
+                name: "main".into(),
+                from: "/osc.audio".into(),
+            })
+        });
+    }
+
+    #[test]
+    fn removing_a_box_moves_no_other() {
+        moves_nothing("remove_moves_nothing", |canvas| {
+            let osc = Item::Node("/osc".into());
+            canvas.click(middle_of(canvas, &osc), 1.0, false);
+            canvas.delete()
+        });
     }
 }

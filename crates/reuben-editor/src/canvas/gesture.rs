@@ -61,6 +61,11 @@ pub enum Gesture {
     RemoveOutput {
         name: String,
     },
+    /// `edit`, and boxes fixed at `positions` in the same write, so one undo takes both back.
+    Pinned {
+        positions: Vec<LayoutPosition>,
+        edit: Box<Gesture>,
+    },
 }
 
 /// A verb waiting for the `expect` it is guarded by.
@@ -195,8 +200,38 @@ impl Gesture {
                     },
                 )
             }),
+            Gesture::Pinned { positions, edit } => {
+                let edit = batch_step(edit.verb(session)?(None))?;
+                Box::new(move |expect| {
+                    // The positions first, while every box they name is still there.
+                    let layout = BatchStep::SetInstrumentLayout(SetInstrumentLayout {
+                        source: source.clone(),
+                        positions,
+                        expect: None,
+                    });
+                    Verb::of(
+                        names::EDIT_INSTRUMENT_BATCH,
+                        &EditInstrumentBatch {
+                            source,
+                            steps: vec![layout, edit],
+                            expect,
+                        },
+                    )
+                })
+            }
         })
     }
+}
+
+/// `verb` as a step of a batch, which names the `source` and `expect` once for every step.
+fn batch_step(verb: Verb) -> Result<BatchStep, String> {
+    let mut step = verb.args;
+    if let Some(args) = step.as_object_mut() {
+        args.remove("source");
+        args.remove("expect");
+        args.insert("verb".to_string(), verb.tool.into());
+    }
+    serde_json::from_value(step).map_err(|e| format!("`{}` is no step of a batch: {e}", verb.tool))
 }
 
 /// The id the viewed document's new `subpatch` node reads the instrument `patch` through, and the
@@ -669,6 +704,36 @@ mod tests {
                 },
             );
             assert_eq!(rig.session.feedback(), None);
+        });
+    }
+
+    #[test]
+    fn a_rejected_edit_made_with_pins_is_pinned_where_the_edit_alone_would_be() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("gesture_pinned_rejected", "default.json");
+            let channel = rig.channel_source();
+            // A note pipe into an audio input: the wire's types do not match.
+            let wire = Gesture::Wire {
+                address: "/out".into(),
+                input: "audio".into(),
+                from: "/notes".into(),
+            };
+            let pinned = Gesture::Pinned {
+                positions: vec![LayoutPosition {
+                    target: LayoutTarget::Node("/out".into()),
+                    x: 1.0,
+                    y: 2.0,
+                }],
+                edit: Box::new(wire.clone()),
+            };
+            let mut said = Vec::new();
+            for gesture in [wire, pinned] {
+                let result = gesture.apply(&mut rig.session, &channel).expect("it ran");
+                assert!(!result.written);
+                assert!(!result.report.errors.is_empty());
+                said.push(rig.session.feedback().cloned());
+            }
+            assert_eq!(said[0], said[1]);
         });
     }
 
