@@ -14,7 +14,9 @@
 # All layers' baselines are saved on one swap to the baseline ref, then all are compared on one swap
 # back (each swap is a rebuild). If a layer's harness postdates the baseline
 # (e.g. the PR that introduces micro_iai — the baseline `src/` has no `bench_support`), that
-# layer's baseline build fails and it is skipped with a note, while the other still gates.
+# layer's baseline build fails and its comparison is skipped with a note, while the other still gates.
+# A skipped layer still runs once at HEAD: the history point and the construct growth factor need no
+# baseline, so a missing one must not cost them.
 #
 # Within the micro layer we also skip PER OPERATOR: an operator the PR added or renamed isn't in the
 # baseline registry, so benching it against the baseline `src/` would panic and abort the whole layer.
@@ -224,7 +226,7 @@ restore_head_on_exit() {
 # the whole gate — the alternative is a run that "compares" HEAD against itself and reports 0% for every
 # case, a green gate measuring nothing. A PR that adds a crate to the closure hits that by
 # construction, because the baseline has no such directory, so it is screened here first and only
-# the affected layer is skipped, with a note, instead of the whole gate failing.
+# the comparison is skipped, with a note, instead of the whole gate failing.
 missing_at() {
   local ref="$1" p
   for p in "${SRC[@]}"; do
@@ -385,15 +387,17 @@ overall_fail=0
 # belong here — the construct scaling gate is a separate check over the construct layer's output,
 # not a fourth layer, and counting it here reported "4/3 layer(s) skipped".
 skipped=0
-scaling_inert=0
+# Whether the construct layer's HEAD run passed, so its records must hold what the scaling gate reads.
+construct_ran=0
 hard_broken=0
-# Identical-engine mode only: a layer whose HEAD run failed. Nothing was compared, so it gets its own
-# result line rather than the regression one.
+# A layer that ran at HEAD with nothing to compare against, and failed. It gets its own result line
+# rather than the regression one.
 head_unrun=0
 
 # Per-layer outcome of the baseline pass, read by the compare pass: `ok` (a saved `base` to compare
-# against), `skip` (no comparable baseline — non-blocking), or `broken` (fails the gate). The note
-# for a skip or a break is held until the compare pass so it lands under that layer's heading.
+# against), `skip` (no comparable baseline — HEAD is run but not compared, non-blocking), or `broken`
+# (fails the gate). The note for a skip or a break is held until the compare pass so it lands under
+# that layer's heading.
 declare -A BASE_STATE=()
 declare -A BASE_NOTE=()
 
@@ -469,7 +473,7 @@ baseline_one() {
     skipped=$((skipped + 1))
     BASE_STATE[$bench]=skip
     printf '::warning title=Perf layer skipped::%s HEAD bench harness does not compile against the baseline — no comparison for this layer\n' "$bench"
-    BASE_NOTE[$bench]="⚠️ \`$bench\`: the HEAD bench harness does not compile against the baseline src — its harness postdates the baseline (workload API or bench bridge moved). Layer skipped, non-blocking."
+    BASE_NOTE[$bench]="⚠️ \`$bench\`: the HEAD bench harness does not compile against the baseline src — its harness postdates the baseline (workload API or bench bridge moved). Comparison skipped, non-blocking; HEAD is still run, to be recorded."
     return 0
   fi
   rm -f "$probelog"
@@ -485,35 +489,43 @@ baseline_one() {
 
 # PR run for one layer, over HEAD's tree. Against the saved `base` callgrind enforces the hard limit
 # and exits non-zero if any case breaches it; that exit code is this layer's verdict. When the
-# engine is identical to the baseline there is no `base`: the run only records HEAD's Ir (history,
-# scaling gate), and its exit code says whether HEAD's harness ran at all. We `tee` the run so
-# harvest_history can read HEAD's absolute Ir per case; PIPESTATUS[0] keeps the bench's own exit code
-# (tee always exits 0).
+# engine is identical to the baseline, or the layer was skipped, there is no `base`: the run only
+# records HEAD's Ir (history, scaling gate), and its exit code says whether HEAD's harness ran at
+# all. We `tee` the run so harvest_history can read HEAD's absolute Ir per case; PIPESTATUS[0] keeps
+# the bench's own exit code (tee always exits 0).
 compare_one() {
   local bench="$1"
   note "### \`$bench\`"
   note ""
+  local uncompared=""
+  [ "$IDENTICAL" -eq 1 ] && uncompared="engine identical to baseline"
   case "${BASE_STATE[$bench]:-}" in
     skip | broken)
       note "${BASE_NOTE[$bench]}"
       note ""
-      return 0
+      [ "${BASE_STATE[$bench]}" = broken ] && return 0
+      uncompared="no comparable baseline"
+      # The list keeps two compared runs alike; with one run it would only drop the new operators.
+      local -x REUBEN_MICRO_BENCH_SKIP=""
       ;;
   esac
 
   local layer="${bench%_iai}"
   local args=(--save-summary=json)
-  [ "$IDENTICAL" -eq 0 ] && args+=(--baseline=base --callgrind-limits="ir=${FAIL_PCT}%")
+  [ -z "$uncompared" ] && args+=(--baseline=base --callgrind-limits="ir=${FAIL_PCT}%")
   local complog
   complog="$(mktemp)"
   run_bench "$bench" "${args[@]}" 2>&1 | tee "$complog"
   local gate_rc=${PIPESTATUS[0]}
   harvest_history "$bench" "$complog"
   rm -f "$complog"
+  [ "$bench" = construct_iai ] && [ "$gate_rc" -eq 0 ] && construct_ran=1
 
-  if [ "$IDENTICAL" -eq 1 ]; then
-    SUM_ROWS+=("| ${layer} | _(engine identical to baseline — recorded, not compared)_ |  |  |")
-    if [ "$gate_rc" -ne 0 ]; then
+  if [ -n "$uncompared" ]; then
+    if [ "$gate_rc" -eq 0 ]; then
+      SUM_ROWS+=("| ${layer} | _(${uncompared} — recorded, not compared)_ |  |  |")
+    else
+      SUM_ROWS+=("| ${layer} | _(${uncompared} — did not run at HEAD)_ |  | ❌ |")
       printf '::error title=Perf bench failed::%s did not run at HEAD\n' "$bench"
       note "_\`$bench\`: ❌ the bench did not run at HEAD._"
       note ""
@@ -575,13 +587,13 @@ if [ "$IDENTICAL" -eq 0 ]; then
   absent="$(missing_at "$BASE_SHA")"
   if [ -n "$absent" ]; then
     # The baseline checkout writes nothing for a path the ref lacks, and swap_tree would stop the
-    # whole gate. A PR that adds a crate to the closure hits that by construction, so every layer
-    # is skipped with a note instead.
+    # whole gate. A PR that adds a crate to the closure hits that by construction, so every layer's
+    # comparison is skipped with a note instead.
     for b in "${BENCHES[@]}"; do
       skipped=$((skipped + 1))
       BASE_STATE[$b]=skip
-      printf '::warning title=Perf layer skipped::%s baseline has no %s — no comparable snapshot, so this layer is not measured\n' "$b" "$absent"
-      BASE_NOTE[$b]="⚠️ \`$b\`: the baseline ref carries no \`$absent\` (a crate this PR adds), so no baseline snapshot can be built. Layer skipped, non-blocking — **not** compared and reported green."
+      printf '::warning title=Perf layer skipped::%s baseline has no %s — no comparable snapshot, so this layer is not compared\n' "$b" "$absent"
+      BASE_NOTE[$b]="⚠️ \`$b\`: the baseline ref carries no \`$absent\` (a crate this PR adds), so no baseline snapshot can be built. Comparison skipped, non-blocking; HEAD is still run, to be recorded."
     done
   else
     swap_tree "$BASE_SHA"
@@ -603,10 +615,10 @@ for b in "${BENCHES[@]}"; do compare_one "$b"; done
 # will happily hold a quadratic build steady forever.
 scaling_gate() {
   local rows harvested
-  # How many construct records reached $RECORD at all. This separates "the layer never ran" (a
-  # skip — honest, and already reported as partial coverage) from "the layer ran and produced
-  # records that formed no pair" (a parse hole or a renamed case id — a gate checking nothing
-  # while reporting green, which is the masking bug this file exists to keep closed).
+  # How many construct records reached $RECORD at all, for the message when no pair forms. If the
+  # layer's HEAD run passed, no pair means a parse hole or a renamed case id — a gate checking nothing
+  # while reporting green, which is the masking bug this file exists to keep closed. If the run failed
+  # or its baseline broke, the gate already fails for that, and this is no second failure.
   harvested="$(grep -c '"layer":"construct"' "$RECORD" 2>/dev/null || true)"
   rows="$(awk '
     { gsub(/[[:cntrl:]]\[[0-9;]*m/, "") }
@@ -631,17 +643,14 @@ scaling_gate() {
   both "| Shape | Nodes | Growth | Status |"
   both "|---|---:|---:|:---:|"
   if [ -z "$rows" ]; then
-    if [ "${harvested:-0}" -eq 0 ]; then
-      both "| _(the construct layer recorded nothing — skipped; growth not checked)_ |  |  |  |"
-      both ""
-      scaling_inert=1
-      printf '::warning title=Scaling gate inert::the construct layer recorded no Ir — the growth factor was not checked this run\n'
+    both "| _(${harvested:-0} construct records, no size pair among them — growth not checked)_ |  |  |  |"
+    both ""
+    if [ "$construct_ran" -eq 0 ]; then
+      printf '::warning title=Scaling gate inert::the construct run at HEAD did not pass — the growth factor was not checked this run\n'
       return 0
     fi
-    both "| _(${harvested} construct records, but no size pair among them)_ |  |  |  |"
-    both ""
     overall_fail=1
-    printf '::error title=Scaling gate checked nothing::%s construct Ir records harvested but no (n, 2n) pair formed — the case ids no longer pair, so the growth factor is unchecked\n' "$harvested"
+    printf '::error title=Scaling gate checked nothing::the construct layer ran, but its %s harvested Ir records form no (n, 2n) pair — its output or case ids no longer parse, so the growth factor is unchecked\n' "${harvested:-0}"
     return 0
   fi
   local shape n r status icon
@@ -687,22 +696,21 @@ if [ "$hard_broken" -ne 0 ]; then
 fi
 
 if [ "$head_unrun" -ne 0 ]; then
-  both "**Result: ❌ a bench did not run at HEAD — nothing was compared. Not a pass.**"
+  if [ "$IDENTICAL" -eq 1 ] || [ "$skipped" -eq "${#BENCHES[@]}" ]; then
+    both "**Result: ❌ a bench did not run at HEAD — nothing was compared. Not a pass.**"
+  else
+    both "**Result: ❌ a bench did not run at HEAD. Not a pass.**"
+  fi
+  [ "$overall_fail" -ne 0 ] && both "**Other checks failed too — see the errors above.**"
   exit 1
 fi
 
 if [ "$overall_fail" -ne 0 ]; then
-  both "**Result: ❌ regression over ${FAIL_PCT}%, or construct scaling over ${FAIL_GROWTH}x per doubling.**"
+  both "**Result: ❌ regression over ${FAIL_PCT}%, or construct scaling over ${FAIL_GROWTH}x per doubling or unchecked.**"
   exit 1
 fi
-gaps=""
-[ "$skipped" -ne 0 ] && gaps="${skipped}/${#BENCHES[@]} layer(s) skipped"
-if [ "$scaling_inert" -ne 0 ]; then
-  [ -n "$gaps" ] && gaps="${gaps}, "
-  gaps="${gaps}construct scaling not checked"
-fi
-if [ -n "$gaps" ]; then
-  both "**Result: ✅ within ${FAIL_PCT}% — but ${gaps} (partial coverage).**"
+if [ "$skipped" -ne 0 ]; then
+  both "**Result: ✅ within ${FAIL_PCT}% — but ${skipped}/${#BENCHES[@]} layer(s) skipped (partial coverage).**"
   exit 0
 fi
 if [ "$IDENTICAL" -eq 1 ]; then

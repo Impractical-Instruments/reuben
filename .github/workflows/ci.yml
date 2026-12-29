@@ -726,8 +726,8 @@ jobs:
         run: ./.github/scripts/perf-gate.sh "${{ steps.base.outputs.sha }}"
 
       # Hand the harvested per-case Ir record (layer 1) to the persist job. `always()` so a
-      # commit that redded the gate is still recorded — its Ir is valid history. `ignore` when the
-      # harness didn't compile against its baseline (no comparison ran): an honest gap, not a failure.
+      # commit that redded the gate is still recorded — its Ir is valid history. `ignore` when an
+      # earlier step failed, so the gate never ran and wrote no record.
       - name: Upload bench-history record
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
