@@ -10,8 +10,8 @@
 mod common;
 
 use common::construct::{
-    construct, construct_document, construct_generated, deep_doc, generated_build, nest_doc,
-    wide_doc, Fixtures,
+    cell_resolver, construct, construct_document, construct_generated, deep_doc, generated_build,
+    nest_doc, wide_doc, CodegenFixture,
 };
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use std::hint::black_box;
@@ -24,13 +24,14 @@ const DEEP_STAGES: &[usize] = &[126, 254, 510, 1022, 2046, 4094, 8190];
 const NEST_CELLS: &[usize] = &[32, 64, 128, 256, 512, 1024, 2048];
 
 fn construct_bench(c: &mut Criterion) {
+    let resolver = cell_resolver();
     let mut group = c.benchmark_group("construct");
     for &leaves in WIDE_LEAVES {
         let json = wide_doc(leaves);
         let nodes = 2 * leaves;
         group.throughput(Throughput::Elements(nodes as u64));
         group.bench_with_input(BenchmarkId::new("wide", nodes), &json, |b, json| {
-            b.iter(|| black_box(construct(json, nodes)))
+            b.iter(|| black_box(construct(json, &resolver, nodes)))
         });
     }
     for &stages in DEEP_STAGES {
@@ -38,7 +39,7 @@ fn construct_bench(c: &mut Criterion) {
         let nodes = stages + 2;
         group.throughput(Throughput::Elements(nodes as u64));
         group.bench_with_input(BenchmarkId::new("deep", nodes), &json, |b, json| {
-            b.iter(|| black_box(construct(json, nodes)))
+            b.iter(|| black_box(construct(json, &resolver, nodes)))
         });
     }
     for &cells in NEST_CELLS {
@@ -46,7 +47,7 @@ fn construct_bench(c: &mut Criterion) {
         let nodes = 4 * cells + 1;
         group.throughput(Throughput::Elements(nodes as u64));
         group.bench_with_input(BenchmarkId::new("nest", nodes), &json, |b, json| {
-            b.iter(|| black_box(construct(json, nodes)))
+            b.iter(|| black_box(construct(json, &resolver, nodes)))
         });
     }
     group.finish();
@@ -55,12 +56,12 @@ fn construct_bench(c: &mut Criterion) {
 /// One frozen fixture instrument loaded from its document against built by the code generated from it:
 /// the startup the codegen saves. Absolute times, not a sweep — the two read against each other.
 fn codegen_bench(c: &mut Criterion) {
-    let fixtures = Fixtures::read();
+    let fixture = CodegenFixture::read();
     let build = generated_build();
-    let buffers = construct_document(&fixtures);
+    let buffers = construct_document(&fixture);
     let mut group = c.benchmark_group("construct_codegen");
     group.bench_function("acid_techno_document", |b| {
-        b.iter(|| black_box(construct_document(&fixtures)))
+        b.iter(|| black_box(construct_document(&fixture)))
     });
     group.bench_function("acid_techno_generated", |b| {
         b.iter(|| black_box(construct_generated(build, buffers)))

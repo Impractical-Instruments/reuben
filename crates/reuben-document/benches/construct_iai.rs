@@ -28,25 +28,30 @@
 mod common;
 
 use common::construct::{
-    construct, construct_document, construct_generated, deep_doc, generated_build, nest_doc,
-    wide_doc, Fixtures,
+    cell_resolver, construct, construct_document, construct_generated, deep_doc, generated_build,
+    nest_doc, wide_doc, CodegenFixture,
 };
 use gungraun::{library_benchmark, library_benchmark_group, main};
+use reuben_document::MemoryResolver;
 use std::hint::black_box;
 
-/// Each setup returns the document *and* the graph size it is supposed to build, so the measured
-/// region can assert it got what the case name claims — see [`construct`] for why a workload that
+/// What one `build` case loads: the document, the resolver serving its nested child, and the graph
+/// size it is supposed to build.
+type Shape = (String, MemoryResolver, usize);
+
+/// Each setup states the graph size its document is supposed to build, so the measured region can
+/// assert it got what the case name claims — see [`construct`] for why a workload that
 /// quietly builds something smaller passes both gates.
-fn wide(leaves: usize) -> (String, usize) {
-    (wide_doc(leaves), 2 * leaves)
+fn wide(leaves: usize) -> Shape {
+    (wide_doc(leaves), cell_resolver(), 2 * leaves)
 }
 
-fn deep(stages: usize) -> (String, usize) {
-    (deep_doc(stages), stages + 2)
+fn deep(stages: usize) -> Shape {
+    (deep_doc(stages), cell_resolver(), stages + 2)
 }
 
-fn nest(cells: usize) -> (String, usize) {
-    (nest_doc(cells), 4 * cells + 1)
+fn nest(cells: usize) -> Shape {
+    (nest_doc(cells), cell_resolver(), 4 * cells + 1)
 }
 
 #[library_benchmark]
@@ -59,8 +64,8 @@ fn nest(cells: usize) -> (String, usize) {
 #[bench::nest_n2048(args = (512,), setup = nest)]
 #[bench::nest_n4096(args = (1024,), setup = nest)]
 #[bench::nest_n8192(args = (2048,), setup = nest)]
-fn build((doc, nodes): (String, usize)) -> usize {
-    black_box(construct(&doc, nodes))
+fn build((doc, resolver, nodes): Shape) -> usize {
+    black_box(construct(&doc, &resolver, nodes))
 }
 
 // The startup an embedder saves by generating its graph at build time instead of loading the
@@ -68,9 +73,9 @@ fn build((doc, nodes): (String, usize)) -> usize {
 // generated from it in `generated`. Neither id carries a node count, so the growth gate, which
 // pairs `<shape>_n<nodes>` ids, leaves both alone.
 #[library_benchmark]
-#[bench::acid_techno_document(setup = Fixtures::read)]
-fn document(fixtures: Fixtures) -> usize {
-    black_box(construct_document(&fixtures))
+#[bench::acid_techno_document(setup = CodegenFixture::read)]
+fn document(fixture: CodegenFixture) -> usize {
+    black_box(construct_document(&fixture))
 }
 
 #[library_benchmark]
@@ -81,7 +86,10 @@ fn generated((build, buffers): (fn() -> reuben_core::Graph, usize)) -> usize {
 
 /// The generated build, and the buffer count its document plans to — measured outside the region.
 fn expected() -> (fn() -> reuben_core::Graph, usize) {
-    (generated_build(), construct_document(&Fixtures::read()))
+    (
+        generated_build(),
+        construct_document(&CodegenFixture::read()),
+    )
 }
 
 library_benchmark_group!(name = construct_group; benchmarks = build, document, generated);
