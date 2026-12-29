@@ -77,7 +77,13 @@ case "$*" in
     ;;
   *)
     rc="${PERF_GATE_TEST_RC_HEAD:-$rc}"
-    [ -n "$PERF_GATE_TEST_HEAD_SAYS" ] && echo "$PERF_GATE_TEST_HEAD_SAYS"
+    if [ -n "${PERF_GATE_TEST_HEAD_SAYS+set}" ]; then
+      echo "$PERF_GATE_TEST_HEAD_SAYS"
+    else
+      # The gate fails a construct run that records nothing, so by default that layer reports a
+      # linear pair.
+      case "$*" in *construct_iai*) echo "$PERF_GATE_TEST_LINEAR" ;; esac
+    fi
     ;;
 esac
 case "$*" in
@@ -144,7 +150,8 @@ class PerfGateWorkingTree(unittest.TestCase):
 
         # The stub fails every baseline call, so each layer's baseline run fails, its compile probe
         # fails, and the gate takes the "harness postdates the baseline" skip — a full
-        # swap-and-restore cycle with nothing built. Only the runs over HEAD's tree pass. The log also says whether the gate got past its preflight at all.
+        # swap-and-restore cycle with nothing built. Only the runs over HEAD's tree pass. The log also
+        # says whether the gate got past its preflight at all.
         bin_dir = root / "bin"
         bin_dir.mkdir()
         self.cargo_log = root / "cargo.log"
@@ -157,6 +164,7 @@ class PerfGateWorkingTree(unittest.TestCase):
         self.env["PERF_GATE_TEST_LOG"] = str(self.cargo_log)
         for knob in _STUB_KNOBS:
             self.env.pop(knob, None)
+        self.env["PERF_GATE_TEST_LINEAR"] = _construct_log(n2048=1000, n4096=2000)
         self.env["PERF_GATE_TEST_RC_HEAD"] = "0"
 
     def tearDown(self) -> None:
@@ -445,6 +453,9 @@ class PerfGateWorkingTree(unittest.TestCase):
         self.assertIn("| wide | 2048 → 4096 | 2.000 | ✅ |", proc.stdout)
         self.assertNotIn("Scaling gate inert", proc.stdout)
         self.assertIn("3/3 layer(s) skipped (partial coverage)", proc.stdout)
+        self.assertIn(
+            "| construct | _(no comparable baseline — recorded, not compared)_ |", proc.stdout
+        )
 
     def test_superlinear_construct_fails_the_gate_though_its_layer_was_skipped(self) -> None:
         self.env["PERF_GATE_TEST_HEAD_SAYS"] = _construct_log(n2048=1000, n4096=4000)
@@ -457,6 +468,7 @@ class PerfGateWorkingTree(unittest.TestCase):
         proc = self._run_gate()
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertEqual(proc.stdout.count("title=Perf bench failed::"), 3)
+        self.assertNotIn("recorded, not compared", proc.stdout)
         self.assertIn("did not run at HEAD — nothing was compared. Not a pass.", proc.stdout)
         self.assertNotIn("regression over", proc.stdout)
         self._assert_exactly_head()
@@ -475,6 +487,35 @@ class PerfGateWorkingTree(unittest.TestCase):
         self.assertIn("a bench did not run at HEAD. Not a pass.", proc.stdout)
         self.assertNotIn("nothing was compared", proc.stdout)
         self.assertNotIn("regression over", proc.stdout)
+        self.assertNotIn("Other checks failed too", proc.stdout)
+
+    def test_a_partial_construct_run_is_one_failure_not_two(self) -> None:
+        """A run that dies after its first case records no size pair. That is the same failure, not a
+        second one from the scaling gate."""
+        self.env["PERF_GATE_TEST_HEAD_SAYS"] = _construct_log(n2048=1000)
+        self.env["PERF_GATE_TEST_FAIL_HEAD_OF"] = "construct_iai"
+        proc = self._run_gate()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertNotIn("Scaling gate checked nothing", proc.stdout)
+        self.assertNotIn("Other checks failed too", proc.stdout)
+
+    def test_a_head_failure_beside_a_superlinear_construct_reports_both(self) -> None:
+        self.env["PERF_GATE_TEST_HEAD_SAYS"] = _construct_log(n2048=1000, n4096=4000)
+        self.env["PERF_GATE_TEST_FAIL_HEAD_OF"] = "macro_iai"
+        proc = self._run_gate()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("did not run at HEAD", proc.stdout)
+        self.assertIn("Other checks failed too", proc.stdout)
+
+    def test_a_construct_run_that_records_nothing_fails_the_gate(self) -> None:
+        """The run passed, so an empty harvest means its output no longer parses."""
+        self.env["PERF_GATE_TEST_HEAD_SAYS"] = "unrecognised output"
+        for save_rc in ("0", "1"):
+            with self.subTest(save_rc=save_rc):
+                self.env["PERF_GATE_TEST_RC_SAVE"] = save_rc
+                proc = self._run_gate()
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn("title=Scaling gate checked nothing::", proc.stdout)
 
     def test_baseline_that_compiles_and_then_fails_at_runtime_fails_the_gate(self) -> None:
         self.env["PERF_GATE_TEST_RC_SAVE"] = "1"
@@ -485,7 +526,7 @@ class PerfGateWorkingTree(unittest.TestCase):
         self.assertEqual(proc.stdout.count("title=Baseline bench broken::"), 3)
         self.assertNotIn("Perf layer skipped", proc.stdout)
         self.assertIn("could not run a comparison. Not a pass.", proc.stdout)
-        self.assertEqual(self._compare_calls(), [])
+        self.assertEqual(len(self._cargo_calls()), 6, "a broken layer ran at HEAD")
         self._assert_exactly_head()
 
     def test_unsatisfied_required_features_fails_the_gate_rather_than_skipping(self) -> None:
@@ -652,6 +693,7 @@ class PerfGateNewOperatorSkip(unittest.TestCase):
         self.env["PERF_GATE_TEST_LOG"] = str(root / "cargo.log")
         for knob in _STUB_KNOBS:
             self.env.pop(knob, None)
+        self.env["PERF_GATE_TEST_LINEAR"] = _construct_log(n2048=1000, n4096=2000)
         self.env["PERF_GATE_TEST_SKIP_LOG"] = str(self.skip_log)
         self.env["PERF_GATE_TEST_RC"] = "0"
 
@@ -764,6 +806,19 @@ class PerfGateNewOperatorSkip(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertEqual(self.skip_log.read_text().splitlines(), ["delay"] * 6 + [""] * 3)
+
+    def test_a_skipped_layer_leaves_the_skip_list_of_a_compared_one(self) -> None:
+        self.env["PERF_GATE_TEST_FAIL_SAVE_OF"] = "macro_iai"
+        self.env["PERF_GATE_TEST_RC_PROBE"] = "1"
+        proc = self._run(
+            {_KINDS_FILE: _kinds_file("gain"), _BENCH_SUPPORT: _workloads("gain")},
+            {_KINDS_FILE: _kinds_file("delay", "gain")},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        # Three baseline runs and macro's compile probe, then macro, micro and construct at HEAD.
+        self.assertEqual(
+            self.skip_log.read_text().splitlines(), ["delay"] * 4 + ["", "delay", "delay"]
+        )
 
     # -- the head census guard ----------------------------------------------------------------------
 
