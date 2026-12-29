@@ -61,7 +61,8 @@ pub enum Gesture {
     RemoveOutput {
         name: String,
     },
-    /// `edit`, and boxes fixed at `positions` in the same write, so one undo takes both back.
+    /// `edit`, and boxes fixed at `positions` in the same write, so one undo takes both back. An
+    /// `edit` that adds a node may have its position among them.
     Pinned {
         positions: Vec<LayoutPosition>,
         edit: Box<Gesture>,
@@ -210,19 +211,22 @@ impl Gesture {
                 )
             }),
             Gesture::Pinned { positions, edit } => {
-                let edit = batch_step(edit.verb(session)?(None))?;
+                let adds = matches!(*edit, Gesture::Add { .. } | Gesture::AddSubpatch { .. });
+                let mut steps = batch_steps(edit.verb(session)?(None))?;
                 Box::new(move |expect| {
-                    // The positions first, while every box they name is still there.
                     let layout = BatchStep::SetInstrumentLayout(SetInstrumentLayout {
                         source: source.clone(),
                         positions,
                         expect: None,
                     });
+                    // While every box the positions name is there: after an add, which makes one,
+                    // and before anything else, which may remove one.
+                    steps.insert(if adds { steps.len() } else { 0 }, layout);
                     Verb::of(
                         names::EDIT_INSTRUMENT_BATCH,
                         &EditInstrumentBatch {
                             source,
-                            steps: vec![layout, edit],
+                            steps,
                             expect,
                         },
                     )
@@ -232,15 +236,22 @@ impl Gesture {
     }
 }
 
-/// `verb` as a step of a batch, which names the `source` and `expect` once for every step.
-fn batch_step(verb: Verb) -> Result<BatchStep, String> {
+/// `verb` as steps of a batch, which names the `source` and `expect` once for every step: its own
+/// steps when it is a batch, which is no step of another.
+fn batch_steps(verb: Verb) -> Result<Vec<BatchStep>, String> {
+    if verb.tool == names::EDIT_INSTRUMENT_BATCH {
+        return serde_json::from_value::<EditInstrumentBatch>(verb.args)
+            .map(|batch| batch.steps)
+            .map_err(|e| format!("`{}` holds no steps: {e}", verb.tool));
+    }
     let mut step = verb.args;
     if let Some(args) = step.as_object_mut() {
         args.remove("source");
         args.remove("expect");
         args.insert("verb".to_string(), verb.tool.into());
     }
-    serde_json::from_value(step).map_err(|e| format!("`{}` is no step of a batch: {e}", verb.tool))
+    (serde_json::from_value(step).map(|step| vec![step]))
+        .map_err(|e| format!("`{}` is no step of a batch: {e}", verb.tool))
 }
 
 /// The id the viewed document's new `subpatch` node reads the instrument `patch` through, and the

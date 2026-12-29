@@ -281,34 +281,51 @@ fn pos(p: Position) -> Pos2 {
 }
 
 fn node_box(doc: &InstrumentStructure, node: &StructureNode) -> NodeBox {
-    let ports = |infos: &[PortInfo]| {
-        infos
-            .iter()
-            // A constant is set, never wired: it belongs to the inspector, not the box.
-            .filter(|p| !p.constant)
-            .map(|p| Port {
-                name: p.name.clone(),
-                kind: PortKind::of(p),
-            })
-            .collect()
-    };
     let nested = crate::session::nested(doc, node).map(str::to_string);
-    let subtitle = match nested
-        .as_deref()
-        .and_then(|source| Path::new(source).file_stem())
-    {
-        Some(stem) => format!("{} › {}", node.type_name, stem.to_string_lossy()),
-        None => node.type_name.clone(),
-    };
+    let ports = (node.ports.inputs.as_slice(), node.ports.outputs.as_slice());
     NodeBox {
-        item: Item::Node(node.address.clone()),
-        title: node.address.clone(),
-        subtitle,
-        inputs: ports(&node.ports.inputs),
-        outputs: ports(&node.ports.outputs),
         stored: node.layout.map(pos),
-        problems: Vec::new(),
-        nested,
+        ..NodeBox::node(node.address.clone(), &node.type_name, nested, ports)
+    }
+}
+
+impl NodeBox {
+    /// The box of a node of type `type_name` at `address`, playing the document `nested` when it
+    /// references one, with the inputs and outputs `ports`. It has no stored position.
+    pub fn node(
+        address: String,
+        type_name: &str,
+        nested: Option<String>,
+        (inputs, outputs): (&[PortInfo], &[PortInfo]),
+    ) -> Self {
+        let ports = |infos: &[PortInfo]| {
+            infos
+                .iter()
+                // A constant is set, never wired: it belongs to the inspector, not the box.
+                .filter(|p| !p.constant)
+                .map(|p| Port {
+                    name: p.name.clone(),
+                    kind: PortKind::of(p),
+                })
+                .collect()
+        };
+        let subtitle = match nested
+            .as_deref()
+            .and_then(|source| Path::new(source).file_stem())
+        {
+            Some(stem) => format!("{type_name} › {}", stem.to_string_lossy()),
+            None => type_name.to_string(),
+        };
+        Self {
+            item: Item::Node(address.clone()),
+            title: address,
+            subtitle,
+            inputs: ports(inputs),
+            outputs: ports(outputs),
+            stored: None,
+            problems: Vec::new(),
+            nested,
+        }
     }
 }
 

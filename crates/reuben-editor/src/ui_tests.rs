@@ -4382,6 +4382,147 @@ fn a_library_instrument_picked_in_the_add_node_menu_is_one_undoable_subpatch() {
     harness.state_mut().engine.shutdown();
 }
 
+/// Assert that every box in `was` is drawn where it was.
+fn assert_unmoved(harness: &Harness<'_, Editor>, was: &[(Item, egui::Rect)]) {
+    let now = harness.state().canvas.drawn();
+    for (item, rect) in was {
+        let at = now.iter().find(|(i, _)| i == item).map(|(_, r)| r.min);
+        assert_eq!(at, Some(rect.min), "{item:?}");
+    }
+}
+
+#[test]
+fn instruments_added_from_the_button_cover_no_box_and_one_undo_takes_each_back() {
+    let scratch = Scratch::new("ui_palette_subpatch_placed");
+    let config = TempConfig::new();
+    let mut harness = on_library(&scratch, &config, "default.json");
+
+    // The first declares the resource its node reads; the second reads the same one.
+    for address in ["/space", "/space2"] {
+        let (before, was) = (viewed_read(&harness).hash, harness.state().canvas.drawn());
+        add_instrument(&mut harness, "space");
+        assert_unmoved(&harness, &was);
+        let now = harness.state().canvas.drawn();
+        let new = (now.iter())
+            .find(|(item, _)| item == &Item::Node(address.into()))
+            .unwrap_or_else(|| panic!("{address} is drawn: {now:?}"))
+            .1;
+        for (item, rect) in &was {
+            assert!(
+                !new.intersects(*rect),
+                "{address} at {new:?} covers {item:?}"
+            );
+        }
+        undo(&mut harness, "Undo");
+        assert_eq!(viewed_read(&harness).hash, before, "{address}");
+        assert_unmoved(&harness, &was);
+        add_instrument(&mut harness, "space");
+    }
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_node_added_by_right_click_has_its_corner_at_the_click_however_the_view_is_set() {
+    let scratch = Scratch::new("ui_add_at_click");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    let canvas = harness.get_by_label("Add node").rect();
+    let at = canvas.left_top() + egui::vec2(260.0, 320.0);
+
+    // Zoomed out about the click, then panned, with every box pushed off to the left of it.
+    harness.hover_at(at);
+    harness.event(egui::Event::Zoom(0.6));
+    harness.run_steps(2);
+    let state = harness.state_mut();
+    state.canvas.pan_by(egui::vec2(-2000.0, 35.0));
+    harness.run_steps(1);
+    let was = harness.state().canvas.drawn();
+
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(1);
+    }
+    harness.run_steps(2);
+    harness
+        .get_by(|node| node.placeholder() == Some("Filter operators and instruments"))
+        .type_text("oscillator");
+    harness.run_steps(2);
+    harness
+        .get_by_role_and_label(Role::Button, "oscillator")
+        .click();
+    harness.run_steps(4);
+
+    let new = Item::Node("/oscillator".into());
+    assert!(harness.state().canvas.draws(&new));
+    assert_unmoved(&harness, &was);
+    let mut picks = |offset: f32| {
+        let p = at + egui::Vec2::splat(offset);
+        harness.drag_at(p);
+        harness.run_steps(1);
+        harness.drop_at(p);
+        harness.run_steps(2);
+        harness.state().canvas.selection().cloned()
+    };
+    assert_eq!(picks(-2.0), None, "just outside the corner");
+    assert_eq!(picks(2.0), Some(new), "just inside the corner");
+    harness.state_mut().engine.shutdown();
+}
+
+#[test]
+fn a_node_added_from_the_button_is_centred_on_screen_however_the_view_is_set() {
+    let scratch = Scratch::new("ui_add_in_view");
+    let config = TempConfig::new();
+    let top = instrument(&scratch);
+    let mut harness = harness(editor(&top, &config));
+    let button = harness.get_by_label("Add node").rect();
+
+    // Zoomed out, then panned until every box is off to the left, so nothing holds the centre.
+    harness.hover_at(button.left_top() + egui::vec2(260.0, 320.0));
+    harness.event(egui::Event::Zoom(0.6));
+    harness.run_steps(2);
+    let state = harness.state_mut();
+    state.canvas.pan_by(egui::vec2(-2000.0, 350.0));
+    harness.run_steps(1);
+
+    filter_add_node(&mut harness, "oscillator");
+    harness
+        .get_by_role_and_label(Role::Button, "oscillator")
+        .click();
+    harness.run_steps(4);
+
+    let drawn = harness.state().canvas.drawn();
+    let new = (drawn.iter())
+        .find(|(item, _)| item == &Item::Node("/oscillator".into()))
+        .unwrap_or_else(|| panic!("/oscillator is added: {drawn:?}"))
+        .1;
+    // The first card painted: the new one, when it is the only one on screen.
+    let path = crate::canvas::last_card_path(&harness.ctx).expect("a card is painted");
+    let card = egui::Rect::from_points(&path);
+    // The canvas clips what it paints to its own area, so the card's title carries that area.
+    let area = (harness.output().shapes.iter())
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text)
+                if text.galley.text().contains("/oscillator") && card.contains(text.pos) =>
+            {
+                Some(clipped.clip_rect)
+            }
+            _ => None,
+        })
+        .expect("the new box is on screen");
+    assert!(card.width() < 0.7 * new.width(), "zoomed out: {card:?}");
+    assert!(area.contains_rect(card), "{card:?} in {area:?}");
+    // Its edge is inked by hand, a point or two off the box's.
+    let off = card.center() - area.center();
+    assert!(off.length() < 4.0, "{card:?} in {area:?}");
+    harness.state_mut().engine.shutdown();
+}
+
 #[test]
 fn picking_an_instrument_twice_reads_it_through_one_resource_entry() {
     let scratch = Scratch::new("ui_palette_library_twice");
