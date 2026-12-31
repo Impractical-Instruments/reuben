@@ -48,7 +48,7 @@ mod transport;
 
 use alloc::vec::Vec;
 
-pub use parse::{ParseError, MAX_BYTES, MAX_TEMPO_CHANGES};
+pub use parse::{ParseError, MAX_BYTES, MAX_NOTES, MAX_TEMPO_CHANGES};
 pub use transport::Transport;
 
 /// The largest f32 below `1.0`, the ceiling on a [`phase`]: a ratio just under 1 would otherwise
@@ -171,6 +171,13 @@ impl MidiFile {
     /// Where the file ends: the end of its longest track.
     pub fn end(&self) -> Position {
         Position::at(self.end, self.division).unwrap_or_default()
+    }
+
+    /// Whether playing it over and over is worth doing: it lasts at least 10 ms. Below that a
+    /// loop is no music, and one of a few microseconds would pass every tempo in it many times a
+    /// frame.
+    pub fn can_loop(&self) -> bool {
+        self.duration >= 10_000 * u128::from(self.division)
     }
 
     /// Length in seconds.

@@ -69,8 +69,8 @@ impl Transport {
     /// Write the phase of each frame from the next one on into `phases`, up to the frame before the
     /// beat changes, and return how many that is: at least one, unless `phases` is empty. Every
     /// frame written is in the beat [`position`](Self::position) gave before the call. At the end
-    /// of the file the playhead goes back to the start when `looping`, and otherwise stops on the
-    /// end.
+    /// of the file the playhead goes back to the start when `looping` a file that
+    /// [can loop](MidiFile::can_loop), and otherwise stops on the end.
     pub fn fill(&mut self, file: &MidiFile, looping: bool, phases: &mut [f32]) -> usize {
         if self.stopped || self.den == 0 {
             phases.fill(self.position().phase);
@@ -136,8 +136,8 @@ impl Transport {
             let over = (beat - end_beat) as u64 * self.den + num - end_num;
             if self.tempo + 1 < file.tempos.len() {
                 self.enter(file, self.tempo + 1, tick, over);
-            } else if looping {
-                // A file shorter than a frame is passed over whole times in one.
+            } else if looping && file.can_loop() {
+                // At a frame rate under 100 a file can be passed over whole times in a frame.
                 let pass = file.duration * u128::from(self.rate);
                 let over = u64::try_from(u128::from(over) % pass).unwrap_or(0);
                 self.enter(file, 0, 0, over);

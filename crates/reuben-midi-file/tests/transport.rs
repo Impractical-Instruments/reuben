@@ -152,14 +152,25 @@ fn looping_carries_the_leftover_time_and_does_not_drift() {
     }
 }
 
-/// Tempos of a microsecond a beat, and a file far shorter than a frame.
+/// Tempos of a microsecond a beat: a frame passes many, and one a second passes the whole file.
 #[test]
-fn more_than_a_file_in_one_frame_neither_hangs_nor_panics() {
-    let tempos: Vec<(u32, u32)> = (0..1000).map(|t| (t, 1 + t % 2)).collect();
-    let song = song(1, &tempos, 1000);
+fn a_frame_longer_than_many_tempos_passes_them_all() {
+    let tempos: Vec<(u32, u32)> = (0..20_000).map(|t| (t, 1 + t % 2)).collect();
+    let song = song(1, &tempos, 20_000);
+    assert!(song.can_loop());
+    let got = run(&song, 48_000.0, false, 2000, 16);
+    // Frame 48 is at 1000 us: 333 pairs of beats at 3 us, and the 1 us one after them.
+    assert_eq!(got[48], at(667, 1));
+    assert_eq!(got[1999], song.end());
     run(&song, 1.0, true, 1000, 16);
-    let got = run(&song, 48_000.0, false, 1000, 16);
-    assert_eq!(got[999], song.end());
+}
+
+#[test]
+fn a_file_too_short_to_loop_stops() {
+    let short = song(96, &[(0, 9_999)], 96);
+    assert!(!short.can_loop());
+    assert_eq!(run(&short, 48_000.0, true, 1000, 64)[999], short.end());
+    assert!(song(96, &[(0, 10_000)], 96).can_loop());
 }
 
 #[test]

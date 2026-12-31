@@ -40,7 +40,7 @@
 //!
 //! **Full.** [`HELD_CAP`] notes can sound at once. Firing one more first releases the one with the
 //! least left to play, and at most [`HELD_CAP`] fire on one frame; each note cut short or passed
-//! over is counted (`midi_notes_dropped` in the engine diagnostics).
+//! over is counted (`midi_part_notes_dropped` in the engine diagnostics).
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -182,7 +182,7 @@ impl Operator for MidiPart {
                 fired += 1;
             }
         }
-        io.counts().midi_notes_dropped += dropped;
+        io.counts().midi_part_notes_dropped += dropped;
     }
 
     fn spawn(&self) -> Box<dyn Operator> {
@@ -268,7 +268,7 @@ mod tests {
                 (start + m.frame, key as u8, velocity)
             }));
         }
-        (out, plan.take_operator_counts().midi_notes_dropped)
+        (out, plan.take_operator_counts().midi_part_notes_dropped)
     }
 
     fn notes(file: &MidiFile, frames: usize) -> Vec<Ev> {

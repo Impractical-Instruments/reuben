@@ -588,6 +588,7 @@ impl Cut {
                 .map(|(pipe, from)| (pipe, InputValue::Wire { from }))
                 .collect(),
             sample: None,
+            midi: None,
             voice: None,
             patch: Some(patch_name.to_string()),
             bind: BTreeMap::new(),
@@ -704,6 +705,10 @@ impl ResourceResolver for Pending<'_> {
         self.inner.resolve_text(source)
     }
 
+    fn resolve_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        self.inner.resolve_bytes(source)
+    }
+
     fn write_text(&self, source: &str, text: &str) -> Result<(), ResolveError> {
         *self.held.borrow_mut() = Some((source.to_string(), text.to_string()));
         Ok(())
@@ -735,6 +740,10 @@ impl ResourceResolver for Undecoded<'_> {
         self.0.resolve_text(source)
     }
 
+    fn resolve_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        self.0.resolve_bytes(source)
+    }
+
     fn canonical(&self, source: &str, referrer: Option<&str>) -> String {
         self.0.canonical(source, referrer)
     }
@@ -747,6 +756,7 @@ struct Shape {
     values: Vec<(usize, Arg)>,
     constants: Vec<(usize, Arg)>,
     sample: Option<String>,
+    midi: Option<String>,
     voice: Option<String>,
 }
 
@@ -775,6 +785,7 @@ impl Shape {
                 &node.descriptor.constants,
             ),
             sample: node.sample_id.clone(),
+            midi: node.midi_id.clone(),
             voice: node.voice_id.clone(),
         }
     }

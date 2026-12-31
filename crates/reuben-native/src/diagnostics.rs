@@ -98,6 +98,9 @@ pub struct Diagnostics {
     /// Sounding pattern notes released early to make room for a new one, counted in **notes**.
     /// Diagnosis: a pattern holds more overlapping notes than the Operator tracks.
     pub pattern_notes_evicted: AtomicU64,
+    /// Notes a `midi_part` released early or did not play, counted in **notes**. Diagnosis: a MIDI
+    /// file holds more overlapping notes than the Operator tracks; split it across more parts.
+    pub midi_part_notes_dropped: AtomicU64,
     /// MIDI messages read from a device or injected, realtime and system messages excepted.
     pub midi_received: AtomicU64,
     /// Received MIDI messages of a kind no MIDI map can bind (polyphonic aftertouch) or not
@@ -214,11 +217,13 @@ impl Diagnostics {
             pattern_queries_truncated,
             pattern_atoms_skipped,
             pattern_notes_evicted,
+            midi_part_notes_dropped,
         } = counts;
         for (counter, n) in [
             (&self.pattern_queries_truncated, pattern_queries_truncated),
             (&self.pattern_atoms_skipped, pattern_atoms_skipped),
             (&self.pattern_notes_evicted, pattern_notes_evicted),
+            (&self.midi_part_notes_dropped, midi_part_notes_dropped),
         ] {
             if n > 0 {
                 counter.fetch_add(n, Ordering::Relaxed);
@@ -263,6 +268,7 @@ impl Diagnostics {
             pattern_queries_truncated: self.pattern_queries_truncated.load(Ordering::Relaxed),
             pattern_atoms_skipped: self.pattern_atoms_skipped.load(Ordering::Relaxed),
             pattern_notes_evicted: self.pattern_notes_evicted.load(Ordering::Relaxed),
+            midi_part_notes_dropped: self.midi_part_notes_dropped.load(Ordering::Relaxed),
             midi_received: self.midi_received.load(Ordering::Relaxed),
             midi_unsupported: self.midi_unsupported.load(Ordering::Relaxed),
             midi_routed: self.midi_routed.load(Ordering::Relaxed),
@@ -294,6 +300,7 @@ pub struct Snapshot {
     pub pattern_queries_truncated: u64,
     pub pattern_atoms_skipped: u64,
     pub pattern_notes_evicted: u64,
+    pub midi_part_notes_dropped: u64,
     pub midi_received: u64,
     pub midi_unsupported: u64,
     pub midi_routed: u64,
@@ -319,6 +326,7 @@ pub fn log_snapshot(s: &Snapshot) {
          unprepared_writes_dropped={} unaddressed_messages_dropped={} unfit_args_dropped={} \
          stale_sends_dropped={} \
          pattern_queries_truncated={} pattern_atoms_skipped={} pattern_notes_evicted={} \
+         midi_part_notes_dropped={} \
          midi_received={} midi_unsupported={} midi_routed={} midi_unmatched={} midi_devices_lost={}",
         s.output_xruns,
         s.input_ring_underruns,
@@ -335,6 +343,7 @@ pub fn log_snapshot(s: &Snapshot) {
         s.pattern_queries_truncated,
         s.pattern_atoms_skipped,
         s.pattern_notes_evicted,
+        s.midi_part_notes_dropped,
         s.midi_received,
         s.midi_unsupported,
         s.midi_routed,

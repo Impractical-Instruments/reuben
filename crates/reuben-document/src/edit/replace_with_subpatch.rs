@@ -128,7 +128,7 @@ pub fn replace_instrument_nodes_with_subpatch(
     // read through that map, they must be the ids the node read before.
     for node in after.graph.nodes.values_mut() {
         if let Some(bind) = rebound.get(&*node.address) {
-            for id in [&mut node.sample_id, &mut node.voice_id]
+            for id in [&mut node.sample_id, &mut node.midi_id, &mut node.voice_id]
                 .into_iter()
                 .flatten()
             {
@@ -832,6 +832,7 @@ impl<'a> Swap<'a> {
                         .filter_map(|(pipe, v)| Some((pipe.clone(), v.clone()?)))
                         .collect(),
                     sample: None,
+                    midi: None,
                     voice: None,
                     patch: Some(self.patch.to_string()),
                     bind: inst.bind.clone(),

@@ -6,9 +6,12 @@ use core::fmt;
 
 use crate::{MidiFile, Note, Position, Tempo};
 
-/// The largest file [`MidiFile::parse`] reads. A parsed note is about ten times the three bytes the
-/// shortest one takes, so this also bounds what a crafted file can make the parser hold.
+/// The largest file [`MidiFile::parse`] reads.
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// The most notes a file may hold. Notes at one onset are all passed in one frame on the Render
+/// thread, wanted or not, so the count is what bounds that frame.
+pub const MAX_NOTES: usize = 500_000;
 
 /// The most set-tempo events a file may hold. [`Transport`](crate::Transport) passes every one that
 /// falls between two frames before the second, on the Render thread, so the count is what bounds
@@ -32,6 +35,8 @@ pub enum ParseError {
     TooLarge,
     /// Longer than `i32::MAX` beats.
     TooLong,
+    /// More than [`MAX_NOTES`] notes.
+    TooManyNotes,
     /// More than [`MAX_TEMPO_CHANGES`] set-tempo events.
     TooManyTempos,
 }
@@ -64,6 +69,7 @@ impl fmt::Display for ParseError {
                 write!(f, "larger than {} MiB, the most read", MAX_BYTES >> 20)
             }
             ParseError::TooLong => write!(f, "longer than {} beats", i32::MAX),
+            ParseError::TooManyNotes => write!(f, "more than {MAX_NOTES} notes"),
             ParseError::TooManyTempos => {
                 write!(f, "more than {MAX_TEMPO_CHANGES} tempo changes")
             }
@@ -292,6 +298,9 @@ impl Score {
                             let second = events.data()?;
                             match (kind, second) {
                                 (0x9, 1..) => {
+                                    if self.notes.len() == MAX_NOTES {
+                                        return Err(ParseError::TooManyNotes);
+                                    }
                                     let onset = self.position(tick)?;
                                     (sounding.entry((channel, first)).or_default())
                                         .push_back(self.notes.len());

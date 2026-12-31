@@ -4,7 +4,9 @@ mod common;
 
 use common::{chunk, file, header, var, Track};
 use proptest::prelude::*;
-use reuben_midi_file::{phase, MidiFile, Note, ParseError, Position, MAX_BYTES, MAX_TEMPO_CHANGES};
+use reuben_midi_file::{
+    phase, MidiFile, Note, ParseError, Position, MAX_BYTES, MAX_NOTES, MAX_TEMPO_CHANGES,
+};
 
 fn at(beat: i32, num: u64, den: u64) -> Position {
     Position {
@@ -245,6 +247,15 @@ fn a_file_with_too_many_tempo_changes_is_refused() {
         fault(&raw(&change.repeat(MAX_TEMPO_CHANGES + 1))),
         ParseError::TooManyTempos
     );
+}
+
+#[test]
+fn a_file_with_too_many_notes_is_refused() {
+    let mut notes = vec![0, 0x90, 60, 1];
+    notes.extend([0, 60, 1].repeat(MAX_NOTES - 1));
+    assert!(MidiFile::parse(&raw(&notes)).is_ok());
+    notes.extend([0, 60, 1]);
+    assert_eq!(fault(&raw(&notes)), ParseError::TooManyNotes);
 }
 
 /// A file holding every kind of event the reader tells apart.

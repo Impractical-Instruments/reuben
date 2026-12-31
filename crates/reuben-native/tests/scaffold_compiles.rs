@@ -77,7 +77,7 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// The real root manifest with its member lists swapped for the three copied crates. Everything
+/// The real root manifest with its member lists swapped for the copied crates. Everything
 /// from `[workspace.package]` on (package metadata, the shared dependency table) is kept verbatim,
 /// so the copy resolves exactly the dependency versions the workspace does.
 fn copied_manifest(root_manifest: &str) -> String {

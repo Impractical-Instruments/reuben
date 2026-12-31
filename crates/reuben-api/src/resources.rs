@@ -11,6 +11,7 @@
 
 use alloc::format;
 use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 use crate::surface::SurfaceKind;
 
@@ -19,6 +20,9 @@ use reuben_document::resources::ResourceResolver;
 
 /// Decoded audio, planar per channel at the file's native rate.
 pub use reuben_core::resources::SampleBuffer;
+
+/// The largest MIDI file the engine reads.
+pub use reuben_core::midi_file::MAX_BYTES as MAX_MIDI_BYTES;
 
 /// Why a host could not produce a resource: not there, not decodable, not writable. Never fatal to
 /// a load — a document whose sample is missing loads and reports the failure as a warning.
@@ -52,6 +56,15 @@ pub trait Resources {
     /// Defaults to [`NotFound`](ResolveError::NotFound) so a sample-only store need not
     /// implement it.
     fn read_text(&self, source: &str) -> Result<String, ResolveError> {
+        Err(ResolveError::NotFound(source.to_string()))
+    }
+
+    /// Read `source` as raw bytes: a MIDI file, which the engine parses itself.
+    ///
+    /// The bytes may come from anywhere, so a store that can tell a file's size bounds it: the
+    /// engine refuses one over [`MAX_MIDI_BYTES`] in any case. Defaults to
+    /// [`NotFound`](ResolveError::NotFound); a store that wraps another forwards it.
+    fn read_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
         Err(ResolveError::NotFound(source.to_string()))
     }
 
@@ -153,6 +166,10 @@ impl Resources for Anchored<'_> {
         self.store.read_text(source)
     }
 
+    fn read_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        self.store.read_bytes(source)
+    }
+
     fn canonical(&self, source: &str, referrer: Option<&str>) -> String {
         self.store
             .canonical(source, referrer.or(Some(&self.referrer)))
@@ -192,6 +209,10 @@ impl Resources for ScopedTo<'_> {
         self.store.read_text(source)
     }
 
+    fn read_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        self.store.read_bytes(source)
+    }
+
     fn write_text(&self, source: &str, text: &str) -> Result<(), ResolveError> {
         self.store.write_text(source, text)
     }
@@ -220,7 +241,7 @@ impl Resources for ScopedTo<'_> {
 }
 
 /// `store` with every sample read only checked, never decoded: a present sample reads as an empty
-/// buffer. For the reads that report port metadata and never touch audio.
+/// buffer. A MIDI file, small beside a sample, is still read. For the reads that report port metadata and never touch audio.
 #[cfg(any(feature = "authoring", test))]
 pub(crate) struct Undecoded<'a>(pub &'a dyn Resources);
 
@@ -236,6 +257,10 @@ impl Resources for Undecoded<'_> {
 
     fn read_text(&self, source: &str) -> Result<String, ResolveError> {
         self.0.read_text(source)
+    }
+
+    fn read_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        self.0.read_bytes(source)
     }
 
     fn write_text(&self, source: &str, text: &str) -> Result<(), ResolveError> {
@@ -282,6 +307,10 @@ impl<R: Resources> ResourceResolver for OwnedAdapter<R> {
         self.0.read_text(source)
     }
 
+    fn resolve_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        self.0.read_bytes(source)
+    }
+
     fn write_text(&self, source: &str, text: &str) -> Result<(), ResolveError> {
         self.0.write_text(source, text)
     }
@@ -303,6 +332,10 @@ impl ResourceResolver for Adapter<'_> {
 
     fn resolve_text(&self, source: &str) -> Result<String, ResolveError> {
         self.0.read_text(source)
+    }
+
+    fn resolve_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        self.0.read_bytes(source)
     }
 
     fn write_text(&self, source: &str, text: &str) -> Result<(), ResolveError> {
@@ -345,6 +378,10 @@ impl<R: Resources + ?Sized> Resources for alloc::sync::Arc<R> {
         (**self).read_text(source)
     }
 
+    fn read_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        (**self).read_bytes(source)
+    }
+
     fn write_text(&self, source: &str, text: &str) -> Result<(), ResolveError> {
         (**self).write_text(source, text)
     }
@@ -383,6 +420,10 @@ impl<R: Resources + ?Sized> Resources for alloc::boxed::Box<R> {
         (**self).read_text(source)
     }
 
+    fn read_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        (**self).read_bytes(source)
+    }
+
     fn write_text(&self, source: &str, text: &str) -> Result<(), ResolveError> {
         (**self).write_text(source, text)
     }
@@ -405,5 +446,52 @@ impl<R: Resources + ?Sized> Resources for alloc::boxed::Box<R> {
 
     fn surface_source(&self, instrument: &str, surface: SurfaceKind) -> Option<String> {
         (**self).surface_source(instrument, surface)
+    }
+}
+
+#[cfg(all(test, feature = "render"))]
+mod tests {
+    use alloc::sync::Arc;
+
+    use super::*;
+
+    /// Holds one file, which is no sample and no text.
+    struct Bytes;
+
+    impl Resources for Bytes {
+        fn read_samples(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
+            Err(ResolveError::NotFound(source.to_string()))
+        }
+
+        fn read_bytes(&self, _source: &str) -> Result<Vec<u8>, ResolveError> {
+            Ok([7].to_vec())
+        }
+    }
+
+    /// A wrapper that kept the default would lose every MIDI file behind it, as a missing one.
+    #[test]
+    fn every_wrapped_store_hands_on_its_bytes() {
+        let store: &dyn Resources = &Bytes;
+        let wrapped: [&dyn Resources; 7] = [
+            &Anchored {
+                store,
+                referrer: String::new(),
+            },
+            &ScopedTo {
+                store,
+                documents: &[],
+                origin: "",
+            },
+            &Undecoded(store),
+            &Arc::new(Bytes),
+            &alloc::boxed::Box::new(Bytes),
+            &crate::staged::Staged::new(Bytes),
+            &crate::authoring::DocumentHistory::new(Bytes),
+        ];
+        for (i, wrapped) in wrapped.into_iter().enumerate() {
+            assert_eq!(wrapped.read_bytes("a.mid").unwrap(), [7], "{i}");
+        }
+        assert_eq!(Adapter(store).resolve_bytes("a.mid").unwrap(), [7]);
+        assert_eq!(OwnedAdapter(Bytes).resolve_bytes("a.mid").unwrap(), [7]);
     }
 }

@@ -52,7 +52,7 @@ pub struct OperatorCounts {
     pub pattern_notes_evicted: u64,
     /// Notes a `midi_part` Operator released early or did not play, because its held-notes list was
     /// full.
-    pub midi_notes_dropped: u64,
+    pub midi_part_notes_dropped: u64,
 }
 
 impl core::ops::AddAssign for OperatorCounts {
@@ -61,12 +61,12 @@ impl core::ops::AddAssign for OperatorCounts {
             pattern_queries_truncated,
             pattern_atoms_skipped,
             pattern_notes_evicted,
-            midi_notes_dropped,
+            midi_part_notes_dropped,
         } = rhs;
         self.pattern_queries_truncated += pattern_queries_truncated;
         self.pattern_atoms_skipped += pattern_atoms_skipped;
         self.pattern_notes_evicted += pattern_notes_evicted;
-        self.midi_notes_dropped += midi_notes_dropped;
+        self.midi_part_notes_dropped += midi_part_notes_dropped;
     }
 }
 

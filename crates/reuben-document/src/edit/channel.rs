@@ -59,6 +59,7 @@ pub(super) fn add_instrument_channel_apply(
         None,
         None,
         None,
+        None,
         BTreeMap::new(),
     )
 }

@@ -63,7 +63,9 @@ impl EngineHost for Host {
     fn offered(&self, what: reuben_api::engine::ListWhat, open: Option<&str>) -> Vec<String> {
         match what {
             reuben_api::engine::ListWhat::Instruments => self.library(open),
-            reuben_api::engine::ListWhat::Samples => Vec::new(),
+            reuben_api::engine::ListWhat::Samples | reuben_api::engine::ListWhat::Midi => {
+                Vec::new()
+            }
         }
     }
     /// The JSON files directly in each library, the user's first.

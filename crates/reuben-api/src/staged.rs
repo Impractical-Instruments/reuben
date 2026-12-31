@@ -169,6 +169,10 @@ impl<S: Resources> Resources for Staged<S> {
         self.shared.inner.check_samples(source)
     }
 
+    fn read_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        self.shared.inner.read_bytes(source)
+    }
+
     fn read_text(&self, source: &str) -> Result<String, ResolveError> {
         let key = self.key(source);
         let pending = lock(&self.shared.pending)

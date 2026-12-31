@@ -8,7 +8,7 @@
 //!   from there, whether the file was playing or had ended.
 //! - input `loop` (0/1, on at ≥ 0.5): off (the default), the file plays once and stops; on, it goes
 //!   back to the start at its end, for as long as `loop` stays on. Turned on after the file has
-//!   ended, it starts it again at once.
+//!   ended, it starts it again at once. A file under 10 ms long does not loop.
 //! - output `phase` (`f32_buffer`) and `beat` (`i32`, held): the position, as a Clock gives it. A
 //!   beat is a quarter note, counted from the start of the file.
 //!
@@ -82,9 +82,8 @@ impl Operator for MidiPlayer {
             }
             return;
         };
-        // The rate is first known here; a Transport not yet started runs at none. A file with no
-        // length is stopped however often it is started.
-        if !transport.runs_at(rate) || (looping && transport.is_stopped()) {
+        // The rate is first known here; a Transport not yet started runs at none.
+        if !transport.runs_at(rate) || (looping && transport.is_stopped() && file.can_loop()) {
             transport.restart(file, rate);
         }
 

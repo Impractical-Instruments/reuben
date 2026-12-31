@@ -73,6 +73,13 @@ pub trait ResourceResolver {
         Err(ResolveError::NotFound(source.to_string()))
     }
 
+    /// Read `source` as raw **bytes** — a MIDI file, which the loader parses itself so that every
+    /// host reads one alike. Defaults to [`ResolveError::NotFound`] so a resolver that serves no
+    /// such file need not implement it; one that wraps another hands it on.
+    fn resolve_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        Err(ResolveError::NotFound(source.to_string()))
+    }
+
     /// Write `text` **back** to `source` — the symmetric half of [`resolve_text`](Self::resolve_text):
     /// the door that resolved a source can also persist to it. `source` is opaque and
     /// door-resolved (a filesystem path natively, a store key on web).
@@ -125,6 +132,7 @@ pub trait ResourceResolver {
 pub struct MemoryResolver {
     texts: RefCell<BTreeMap<String, String>>,
     samples: BTreeMap<String, SampleBuffer>,
+    bytes: BTreeMap<String, Vec<u8>>,
 }
 
 impl MemoryResolver {
@@ -141,6 +149,12 @@ impl MemoryResolver {
     /// Register a decoded sample under `key`.
     pub fn insert_sample(&mut self, key: impl Into<String>, buffer: SampleBuffer) -> &mut Self {
         self.samples.insert(key.into(), buffer);
+        self
+    }
+
+    /// Register a file's raw bytes (a MIDI file) under `key`.
+    pub fn insert_bytes(&mut self, key: impl Into<String>, bytes: impl Into<Vec<u8>>) -> &mut Self {
+        self.bytes.insert(key.into(), bytes.into());
         self
     }
 }
@@ -166,6 +180,13 @@ impl ResourceResolver for MemoryResolver {
             .ok_or_else(|| ResolveError::NotFound(source.to_string()))
     }
 
+    fn resolve_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        self.bytes
+            .get(source)
+            .cloned()
+            .ok_or_else(|| ResolveError::NotFound(source.to_string()))
+    }
+
     /// Persist `text` under the (canonical) key — the non-file door writing its map. Symmetric
     /// with [`resolve_text`](Self::resolve_text): what you write is what a later resolve reads.
     fn write_text(&self, source: &str, text: &str) -> Result<(), ResolveError> {
@@ -176,7 +197,10 @@ impl ResourceResolver for MemoryResolver {
     }
 
     fn create_text(&self, source: &str, text: &str) -> Result<Created, ResolveError> {
-        if self.texts.borrow().contains_key(source) || self.samples.contains_key(source) {
+        if self.texts.borrow().contains_key(source)
+            || self.samples.contains_key(source)
+            || self.bytes.contains_key(source)
+        {
             return Ok(Created::Taken);
         }
         self.write_text(source, text).map(|()| Created::Written)
@@ -197,6 +221,18 @@ mod tests {
         // A second write to the same source overwrites — one source, one identity.
         resolver.write_text("patch.json", "{\"v\":4}").unwrap();
         assert_eq!(resolver.resolve_text("patch.json").unwrap(), "{\"v\":4}");
+    }
+
+    #[test]
+    fn memory_resolver_serves_bytes_and_creates_nothing_over_them() {
+        let mut r = MemoryResolver::new();
+        r.insert_bytes("a.mid", [1, 2]);
+        assert_eq!(r.resolve_bytes("a.mid").unwrap(), [1, 2]);
+        assert!(matches!(
+            r.resolve_bytes("b.mid"),
+            Err(ResolveError::NotFound(_))
+        ));
+        assert_eq!(r.create_text("a.mid", "{}").unwrap(), Created::Taken);
     }
 
     #[test]

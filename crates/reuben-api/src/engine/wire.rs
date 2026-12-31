@@ -357,6 +357,8 @@ pub enum ListWhat {
     Instruments,
     /// The samples a sample resource may reference.
     Samples,
+    /// The MIDI files a midi resource may reference.
+    Midi,
 }
 
 /// `Library`'s answer: what a library picker draws.
@@ -816,6 +818,10 @@ pub struct DiagnosticsReport {
     /// (notes). Absent from a report by an engine that predates it, and then zero.
     #[serde(default)]
     pub pattern_notes_evicted: u64,
+    /// Notes a `midi_part` Operator released early or did not play because its held-notes list was
+    /// full (notes). Absent from a report by an engine that predates it, and then zero.
+    #[serde(default)]
+    pub midi_part_notes_dropped: u64,
     /// MIDI messages read from a device or injected with `send_midi`, realtime and system
     /// messages excepted (messages). Absent from a report by an engine that predates it, and then
     /// zero.
@@ -1167,6 +1173,7 @@ mod tests {
             pattern_queries_truncated: 5,
             pattern_atoms_skipped: 6,
             pattern_notes_evicted: 7,
+            midi_part_notes_dropped: 13,
             midi_received: 8,
             midi_unsupported: 1,
             midi_routed: 6,
@@ -1752,6 +1759,7 @@ mod tests {
                 "pattern_queries_truncated": 5,
                 "pattern_atoms_skipped": 6,
                 "pattern_notes_evicted": 7,
+                "midi_part_notes_dropped": 13,
                 "midi_received": 8,
                 "midi_unsupported": 1,
                 "midi_routed": 6,
@@ -1781,6 +1789,7 @@ mod tests {
         assert_eq!(report.pattern_queries_truncated, 0);
         assert_eq!(report.pattern_atoms_skipped, 0);
         assert_eq!(report.pattern_notes_evicted, 0);
+        assert_eq!(report.midi_part_notes_dropped, 0);
     }
 
     #[test]

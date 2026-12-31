@@ -1,0 +1,161 @@
+{
+  "format_version": 3,
+  "instrument": "midi-song",
+  "doc": "A MIDI file played by three instruments: `midi_player` runs the file's clock at its own tempos, and one `midi_part` per part picks the notes of one channel for its own Voicer -- a melody, a bass, and a drum kit split by key into kick, snare and hat. `loop` on (the default here) starts it over at its end; a note sent to `restart` starts it over at once. To play another song, point the `song` resource at its .mid and set each part's `channel`.",
+  "resources": {
+    "acid-bass-voice": "voices/acid-bass-voice.json",
+    "default-voice": "voices/default-voice.json",
+    "hat-voice": "voices/hat-voice.json",
+    "kick-voice": "voices/kick-voice.json",
+    "snare-voice": "voices/snare-voice.json",
+    "song": "midi/midi-song.mid"
+  },
+  "interface": {
+    "inputs": {
+      "loop": {
+        "type": "f32",
+        "default": 1.0,
+        "min": 0.0,
+        "max": 1.0
+      },
+      "restart": {
+        "type": "note"
+      }
+    },
+    "outputs": {
+      "out": {
+        "from": "/out.audio"
+      }
+    }
+  },
+  "nodes": [
+    {
+      "type": "midi_player",
+      "address": "/player",
+      "doc": "The song's clock: where it is, in beats, at the tempos the file gives.",
+      "inputs": {
+        "loop": { "from": "/loop" },
+        "sync": { "from": "/restart" }
+      },
+      "midi": "song"
+    },
+    {
+      "type": "midi_part",
+      "address": "/melody",
+      "doc": "Channel 1.",
+      "inputs": {
+        "beat": { "from": "/player.beat" },
+        "channel": 1,
+        "phase": { "from": "/player.phase" }
+      },
+      "midi": "song"
+    },
+    {
+      "type": "midi_part",
+      "address": "/bass",
+      "doc": "Channel 2.",
+      "inputs": {
+        "beat": { "from": "/player.beat" },
+        "channel": 2,
+        "phase": { "from": "/player.phase" }
+      },
+      "midi": "song"
+    },
+    {
+      "type": "midi_part",
+      "address": "/kick",
+      "doc": "The drum channel's kicks: keys 35 and 36.",
+      "inputs": {
+        "beat": { "from": "/player.beat" },
+        "channel": 10,
+        "key_high": 36,
+        "key_low": 35,
+        "phase": { "from": "/player.phase" }
+      },
+      "midi": "song"
+    },
+    {
+      "type": "midi_part",
+      "address": "/snare",
+      "doc": "The drum channel's snares: keys 38 to 40.",
+      "inputs": {
+        "beat": { "from": "/player.beat" },
+        "channel": 10,
+        "key_high": 40,
+        "key_low": 38,
+        "phase": { "from": "/player.phase" }
+      },
+      "midi": "song"
+    },
+    {
+      "type": "midi_part",
+      "address": "/hat",
+      "doc": "The drum channel's closed hat: key 42.",
+      "inputs": {
+        "beat": { "from": "/player.beat" },
+        "channel": 10,
+        "key_high": 42,
+        "key_low": 42,
+        "phase": { "from": "/player.phase" }
+      },
+      "midi": "song"
+    },
+    {
+      "type": "voicer",
+      "address": "/melody_voices",
+      "config": { "voices": 4 },
+      "inputs": { "notes": { "from": "/melody.notes" } },
+      "voice": "default-voice"
+    },
+    {
+      "type": "voicer",
+      "address": "/bass_voices",
+      "config": { "voices": 2 },
+      "inputs": { "notes": { "from": "/bass.notes" } },
+      "voice": "acid-bass-voice"
+    },
+    {
+      "type": "voicer",
+      "address": "/kick_voices",
+      "config": { "voices": 1 },
+      "inputs": { "notes": { "from": "/kick.notes" }, "sustain": 1.0 },
+      "voice": "kick-voice"
+    },
+    {
+      "type": "voicer",
+      "address": "/snare_voices",
+      "config": { "voices": 1 },
+      "inputs": { "notes": { "from": "/snare.notes" } },
+      "voice": "snare-voice"
+    },
+    {
+      "type": "voicer",
+      "address": "/hat_voices",
+      "config": { "voices": 1 },
+      "inputs": { "notes": { "from": "/hat.notes" } },
+      "voice": "hat-voice"
+    },
+    {
+      "type": "mix8",
+      "address": "/mix",
+      "doc": "Melody, bass, kick, snare, hat.",
+      "inputs": {
+        "gain1": 0.2,
+        "gain2": 0.2,
+        "gain3": 0.28,
+        "gain4": 0.16,
+        "gain5": 0.14,
+        "in1": { "from": "/melody_voices.audio" },
+        "in2": { "from": "/bass_voices.audio" },
+        "in3": { "from": "/kick_voices.audio" },
+        "in4": { "from": "/snare_voices.audio" },
+        "in5": { "from": "/hat_voices.audio" }
+      }
+    },
+    {
+      "type": "output",
+      "address": "/out",
+      "inputs": { "audio": { "from": "/mix" } }
+    }
+  ]
+}

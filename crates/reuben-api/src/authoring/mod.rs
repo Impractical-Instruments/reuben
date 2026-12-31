@@ -62,4 +62,4 @@ pub use reuben_document::SCAFFOLD_DEFAULT_NAME;
 
 /// What [`codegen_instrument`] makes: Rust source, and the decoded samples it embeds. The engine's,
 /// re-exported: they cross no wire, and a build writes them straight to disk.
-pub use reuben_document::codegen::{Generated as GeneratedGraph, SampleFile};
+pub use reuben_document::codegen::{EmbeddedFile, Generated as GeneratedGraph};

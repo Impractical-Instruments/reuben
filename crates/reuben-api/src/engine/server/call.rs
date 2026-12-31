@@ -118,6 +118,10 @@ impl Resources for NoSamples<'_> {
         self.0.read_text(source)
     }
 
+    fn read_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        self.0.read_bytes(source)
+    }
+
     fn canonical(&self, source: &str, referrer: Option<&str>) -> String {
         self.0.canonical(source, referrer)
     }

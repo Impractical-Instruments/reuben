@@ -1,6 +1,6 @@
 //! The viewed document's `resources` table in the inspector, with nothing selected: each id and the
-//! source it names, added and repointed by picking one of the samples or instruments the server
-//! offers, and removed. With a node selected, the id each of its resource slots reads, picked from
+//! source it names, added and repointed by picking one of the samples, MIDI files or instruments
+//! the server offers, and removed. With a node selected, the id each of its resource slots reads, picked from
 //! the table.
 //!
 //! A picked file is stored relative to the viewed document's directory, which is where that
@@ -49,10 +49,11 @@ pub enum ResourceEdit {
     },
 }
 
-/// The three ways a node reads a resource.
+/// The ways a node reads a resource.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Slot {
     Sample,
+    Midi,
     Voice,
     Patch,
 }
@@ -61,6 +62,7 @@ impl Slot {
     fn parse(name: &str) -> Option<Self> {
         match name {
             "sample" => Some(Slot::Sample),
+            "midi" => Some(Slot::Midi),
             "voice" => Some(Slot::Voice),
             "patch" => Some(Slot::Patch),
             _ => None,
@@ -101,6 +103,7 @@ impl ResourceEdit {
                         source,
                         address,
                         sample: named(Slot::Sample),
+                        midi: named(Slot::Midi),
                         voice: named(Slot::Voice),
                         patch: named(Slot::Patch),
                         expect,
@@ -112,17 +115,22 @@ impl ResourceEdit {
     }
 }
 
-/// What a picked file is named as: a sample is a WAV, anything else here an instrument document.
+/// What a picked file is named as, by its extension: an instrument document is a `.json`, a MIDI
+/// file a `.mid` or `.midi`, anything else here a sample.
 #[derive(Debug, Clone, Copy, PartialEq, Hash)]
 enum Kind {
     Sample,
+    Midi,
     Document,
 }
 
 impl Kind {
     fn of(source: &str) -> Self {
-        if (Path::new(source).extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("json")) {
+        let ext = Path::new(source).extension().unwrap_or_default();
+        if ext.eq_ignore_ascii_case("json") {
             Kind::Document
+        } else if ext.eq_ignore_ascii_case("mid") || ext.eq_ignore_ascii_case("midi") {
+            Kind::Midi
         } else {
             Kind::Sample
         }
@@ -132,16 +140,18 @@ impl Kind {
     fn listed(self) -> ListWhat {
         match self {
             Kind::Sample => ListWhat::Samples,
+            Kind::Midi => ListWhat::Midi,
             Kind::Document => ListWhat::Instruments,
         }
     }
 
-    /// What a node's `slot` reads: a `sample` a sample, a `voice` or `patch` a document.
+    /// What a node's `slot` reads: a `sample` a sample, a `midi` a MIDI file, a `voice` or `patch`
+    /// a document.
     fn read_by(slot: &str) -> Self {
-        if slot == "sample" {
-            Kind::Sample
-        } else {
-            Kind::Document
+        match slot {
+            "sample" => Kind::Sample,
+            "midi" => Kind::Midi,
+            _ => Kind::Document,
         }
     }
 }
@@ -371,9 +381,12 @@ pub fn list(
             });
             ui.end_row();
         });
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui.button("Add sample…").clicked() {
             want = Some(Want::Add(Kind::Sample));
+        }
+        if ui.button("Add MIDI file…").clicked() {
+            want = Some(Want::Add(Kind::Midi));
         }
         if ui.button("Add instrument…").clicked() {
             want = Some(Want::Add(Kind::Document));
@@ -397,6 +410,7 @@ pub fn list(
     ui.separator();
     ui.label(match (&choosing.want, choosing.want.kind()) {
         (Want::Add(_), Kind::Sample) => "Add which sample?".to_string(),
+        (Want::Add(_), Kind::Midi) => "Add which MIDI file?".to_string(),
         (Want::Add(_), Kind::Document) => "Add which instrument?".to_string(),
         (Want::Repoint(id, _), _) => format!("Point {id} at which file?"),
         (Want::Slot(_), _) => "Play which instrument in a new slot?".to_string(),
@@ -531,7 +545,7 @@ fn node_slots(node: &StructureNode) -> Vec<(String, Option<String>)> {
     slots
 }
 
-/// The entries of `top` a node's `slot` can read: samples for `sample`, documents otherwise.
+/// The entries of `top` a node's `slot` can read: those of the kind it takes.
 pub(super) fn offered<'a>(top: &'a InstrumentStructure, slot: &str) -> Vec<&'a ResourceEntry> {
     let kind = Kind::read_by(slot);
     (top.resources.iter())
@@ -690,12 +704,18 @@ mod tests {
             source: "patches/ROOM.JSON".into(),
             canonical: "/l/patches/ROOM.JSON".into(),
         });
+        top.resources.push(ResourceEntry {
+            id: "song".into(),
+            source: "midi/SONG.MID".into(),
+            canonical: "/l/midi/SONG.MID".into(),
+        });
         let ids = |slot| -> Vec<String> {
             (offered(&top, slot).into_iter())
                 .map(|e| e.id.clone())
                 .collect()
         };
         assert_eq!(ids("sample"), ["testvox", "testvox_2"]);
+        assert_eq!(ids("midi"), ["song"]);
         assert_eq!(ids("patch"), ["room"]);
         assert_eq!(ids("voice"), ["room"]);
     }
@@ -794,6 +814,8 @@ mod tests {
         assert_eq!(Kind::of("samples/testvox.wav"), Kind::Sample);
         assert_eq!(Kind::of("samples/take"), Kind::Sample);
         assert_eq!(Kind::of("patches/ROOM.JSON"), Kind::Document);
+        assert_eq!(Kind::of("midi/song.mid"), Kind::Midi);
+        assert_eq!(Kind::of("SONG.MIDI"), Kind::Midi);
     }
 
     /// Commit `edit` to the viewed document and wait until the engine plays what it wrote.
@@ -823,6 +845,39 @@ mod tests {
         path.parent()
             .expect("a document has a directory")
             .to_path_buf()
+    }
+
+    /// A second MIDI file added to midi-song and read by its player in place of the first, with
+    /// nothing warned about on the way through the server's stores.
+    #[test]
+    fn a_midi_file_added_to_midi_song_is_read_by_its_player() {
+        within(HANG_SECS, || {
+            let mut rig = Rig::open("resources_midi", "midi-song.json");
+            let mut inspector = Inspector::default();
+            let take = rig.lib.join("midi/other.mid");
+            std::fs::copy(rig.lib.join("midi/midi-song.mid"), &take).unwrap();
+            let offered = (rig.channel().list(ListWhat::Midi)).expect("the server lists");
+            assert!(
+                offered.iter().any(|name| Path::new(name) == take),
+                "{offered:?}"
+            );
+            let add = (inspector.resource.add(&viewed(&rig), &dir(&rig), &take))
+                .expect("a file in the library");
+            landed(&mut rig, &mut inspector, add);
+            landed(
+                &mut rig,
+                &mut inspector,
+                ResourceEdit::Slot {
+                    address: "/player".into(),
+                    slot: Slot::parse("midi").expect("a slot"),
+                    id: "other".into(),
+                },
+            );
+            let top = viewed(&rig);
+            assert_eq!(readers(&top, "other"), ["/player"]);
+            assert!(top.report.ok, "{:?}", top.report);
+            assert!(top.report.warnings.is_empty(), "{:?}", top.report);
+        });
     }
 
     /// The acceptance case: a second sample added to granular-cloud, read by its granulator, and
