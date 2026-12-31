@@ -2,7 +2,7 @@
 
 Deterministic CI performance trend: callgrind **instruction counts (Ir)** for rendering **1 s of audio** (375 × 128-frame blocks @ 48 kHz), recorded on every direct push to `dev`. Instruction counts don't jitter — every visible move is a real code change (or a toolchain bump).
 
-**345 commits** · 2026-07-12 → 2026-12-31 · 31297 data points · last: `d5cf2bc6` (2026-12-31T15:01:57-05:00)
+**346 commits** · 2026-07-12 → 2026-12-31 · 31412 data points · last: `91caea96` (2026-12-31T15:05:04-05:00)
 
 *Companion trend: the **main** series lives on the [`bench-history`](https://github.com/Impractical-Instruments/reuben/tree/bench-history) branch.*
 
@@ -17,11 +17,11 @@ Deterministic CI performance trend: callgrind **instruction counts (Ir)** for re
 
 | Instrument | Latest Ir | vs prev | vs first | since |
 |---|---:|---:|---:|---|
-| `auto-filter` | 31.8M | ±0.0% | **-27.6%** | 2026-07-12 |
+| `auto-filter` | 31.7M | -0.3% | **-27.8%** | 2026-07-12 |
 | `autotune` | 29.5M | ±0.0% | **-27.9%** | 2026-07-12 |
-| `echo` | 32.1M | ±0.0% | **-25.7%** | 2026-07-12 |
-| `reverb` | 39.8M | ±0.0% | **-21.2%** | 2026-07-12 |
-| `sampler-arp` | 10.9M | ±0.0% | **-31.4%** | 2026-07-12 |
+| `echo` | 32.2M | +0.2% | **-25.5%** | 2026-07-12 |
+| `reverb` | 35.9M | **-9.8%** | **-28.9%** | 2026-07-12 |
+| `sampler-arp` | 11.1M | +1.7% | **-30.2%** | 2026-07-12 |
 
 ## Per-node engine overhead
 
@@ -75,11 +75,11 @@ Cost paid **once per Swap**, on the caller's thread — which in the browser is 
 
 | Case | Latest Ir | vs prev | vs first | since |
 |---|---:|---:|---:|---|
-| `macro/auto-filter` | 31.8M | ±0.0% | **-27.6%** | 2026-07-12 |
+| `macro/auto-filter` | 31.7M | -0.3% | **-27.8%** | 2026-07-12 |
 | `macro/autotune` | 29.5M | ±0.0% | **-27.9%** | 2026-07-12 |
-| `macro/echo` | 32.1M | ±0.0% | **-25.7%** | 2026-07-12 |
-| `macro/reverb` | 39.8M | ±0.0% | **-21.2%** | 2026-07-12 |
-| `macro/sampler-arp` | 10.9M | ±0.0% | **-31.4%** | 2026-07-12 |
+| `macro/echo` | 32.2M | +0.2% | **-25.5%** | 2026-07-12 |
+| `macro/reverb` | 35.9M | **-9.8%** | **-28.9%** | 2026-07-12 |
+| `macro/sampler-arp` | 11.1M | +1.7% | **-30.2%** | 2026-07-12 |
 | `construct/deep_n2048` | 67.5M | ±0.0% | +2.3% | 2026-07-30 |
 | `construct/deep_n4096` | 137.1M | ±0.0% | **+3.2%** | 2026-07-30 |
 | `construct/deep_n8192` | 274.6M | ±0.0% | -0.5% | 2026-07-30 |
@@ -89,38 +89,38 @@ Cost paid **once per Swap**, on the caller's thread — which in the browser is 
 | `construct/wide_n2048` | 58.7M | ±0.0% | **+6.7%** | 2026-07-30 |
 | `construct/wide_n4096` | 119.7M | ±0.0% | **+3.0%** | 2026-07-30 |
 | `construct/wide_n8192` | 240.7M | ±0.0% | +2.7% | 2026-07-30 |
-| `granulator` | 27.3M | ±0.0% | -0.6% | 2026-07-12 |
+| `granulator` | 28.2M | **+3.2%** | +2.6% | 2026-07-12 |
 | `limiter` | 17.2M | ±0.0% | -0.1% | 2026-12-31 |
 | `channel_strip` | 15.2M | ±0.0% | +2.9% | 2026-12-01 |
-| `resonator` | 15.0M | ±0.0% | **-19.0%** | 2026-07-12 |
+| `resonator` | 15.1M | +0.6% | **-18.5%** | 2026-07-12 |
 | `phaser` | 12.1M | ±0.0% | +1.4% | 2026-12-31 |
-| `reverb` | 10.9M | ±0.0% | -1.2% | 2026-07-12 |
-| `compressor` | 7.95M | ±0.0% | **-17.9%** | 2026-07-20 |
 | `mix` | 7.94M | ±0.0% | **-8.7%** | 2026-11-19 |
 | `mix16` | 7.94M | ±0.0% | **-7.0%** | 2026-11-28 |
+| `compressor` | 7.93M | -0.3% | **-18.2%** | 2026-07-20 |
 | `pattern` | 7.48M | ±0.0% | -2.7% | 2026-11-23 |
 | `stutter` | 7.36M | ±0.0% | -0.1% | 2026-12-31 |
-| `sample_loop` | 6.34M | ±0.0% | **-6.4%** | 2026-11-13 |
+| `reverb` | 6.96M | **-36.0%** | **-36.8%** | 2026-07-12 |
+| `sample_loop` | 6.72M | **+6.0%** | -0.7% | 2026-11-13 |
 | `chorus` | 6.20M | ±0.0% | **+3.9%** | 2026-12-31 |
 | `tape_stop` | 6.07M | ±0.0% | -0.1% | 2026-12-31 |
 | `pan` | 5.72M | ±0.0% | **-6.0%** | 2026-07-12 |
 | `midi_part` | 4.47M | ±0.0% | -0.1% | 2026-12-31 |
+| `saturator` | 4.42M | **+6.1%** | **-48.9%** | 2026-07-12 |
 | `mix8` | 4.21M | ±0.0% | **-9.0%** | 2026-11-28 |
-| `saturator` | 4.17M | ±0.0% | **-51.9%** | 2026-07-12 |
 | `sequencer` | 3.80M | ±0.0% | **-22.3%** | 2026-07-12 |
-| `sample` | 3.56M | ±0.0% | **-8.2%** | 2026-07-12 |
+| `sample` | 3.78M | **+6.4%** | -2.3% | 2026-07-12 |
 | `euclid` | 3.48M | ±0.0% | **-15.4%** | 2026-07-12 |
-| `delay` | 3.20M | ±0.0% | **-14.0%** | 2026-07-12 |
-| `lfo` | 2.72M | ±0.0% | **-11.3%** | 2026-07-12 |
+| `delay` | 3.25M | +1.7% | **-12.5%** | 2026-07-12 |
+| `lfo` | 2.62M | **-3.4%** | **-14.3%** | 2026-07-12 |
 | `clock` | 2.34M | ±0.0% | **-15.0%** | 2026-07-12 |
 | `mix4` | 2.31M | ±0.0% | **-12.1%** | 2026-11-28 |
 | `oscillator` | 2.30M | ±0.0% | **-13.0%** | 2026-07-12 |
 | `modulo_f32_signal` | 2.15M | ±0.0% | **-47.0%** | 2026-07-12 |
 | `eq` | 2.08M | ±0.0% | **+8.5%** | 2026-12-31 |
+| `plucked_string` | 1.91M | **+3.6%** | **-13.9%** | 2026-11-11 |
 | `power_f32_signal` | 1.86M | ±0.0% | **-47.3%** | 2026-07-12 |
-| `plucked_string` | 1.84M | ±0.0% | **-16.9%** | 2026-11-11 |
-| `djfilter` | 1.79M | ±0.0% | **-22.9%** | 2026-07-12 |
-| `envelope` | 1.65M | ±0.0% | **-5.1%** | 2026-07-12 |
+| `djfilter` | 1.81M | +1.2% | **-22.0%** | 2026-07-12 |
+| `envelope` | 1.64M | -0.6% | **-5.6%** | 2026-07-12 |
 | `midi_player` | 1.59M | ±0.0% | -0.2% | 2026-12-31 |
 | `mix2` | 1.38M | ±0.0% | **-16.1%** | 2026-11-28 |
 | `filter` | 1.37M | ±0.0% | **-18.3%** | 2026-07-12 |
@@ -215,7 +215,7 @@ The deterministic tier of the eval harness: each task's **reference solution** (
 | `intent_word` | fixed grounding | 49,117 | ±0.0% | **+161.6%** | 2026-07-28 |
 | `nudge` | grounding tokens | 19,324 | ±0.0% | **+207.6%** | 2026-07-22 |
 | `nudge` | fixed grounding | 17,808 | ±0.0% | **+273.6%** | 2026-07-22 |
-| `repair` | grounding tokens | 49,466 | ±0.0% | **+925.8%** | 2026-07-22 |
+| `repair` | grounding tokens | 49,470 | ±0.0% | **+925.9%** | 2026-07-22 |
 | `repair` | fixed grounding | 49,117 | ±0.0% | **+930.4%** | 2026-07-22 |
 | `repair_and_note` | grounding tokens | 49,545 | ±0.0% | **+131.2%** | 2026-11-19 |
 | `repair_and_note` | fixed grounding | 49,117 | ±0.0% | **+132.3%** | 2026-11-19 |
