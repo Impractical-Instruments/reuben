@@ -1422,6 +1422,33 @@ fn a_clocks_first_sync_touches_no_heap() {
     assert_eq!((c.allocs, c.frees), (0, 3));
 }
 
+/// A chorus sweeping its longest line with feedback, from a fresh Engine's first block, touches no
+/// heap: the line is allocated at instantiate.
+#[test]
+fn a_chorus_touches_no_heap_from_a_cold_start() {
+    const DOC: &str = r#"{ "format_version": 3, "instrument": "chorus",
+        "interface": { "outputs": { "out": { "from": "/chorus.audio" } } },
+        "nodes": [
+          { "type": "oscillator", "address": "/osc" },
+          { "type": "chorus", "address": "/chorus",
+            "inputs": { "audio": { "from": "/osc.audio" }, "rate": 20, "delay": 50,
+                        "depth": 1, "feedback": 0.9 } } ] }"#;
+    let cfg = AudioConfig::new(48_000.0, 64);
+    let graph = load_instrument(DOC, &Registry::builtin(), &InstrumentsDir)
+        .expect("load")
+        .graph;
+    let mut e = Engine::new(Plan::instantiate(graph, cfg).expect("instantiate"));
+    let mut out = vec![0.0f32; cfg.block_size * e.channels()];
+    assert_counter_is_live();
+    let c = measure(|| {
+        for _ in 0..200 {
+            e.fill(&mut out);
+        }
+    });
+    assert_eq!((c.allocs, c.frees), (0, 0));
+    assert!(out.iter().any(|&s| s != 0.0), "the chorus sounds");
+}
+
 /// `chord` from a fresh install: its first chord, and more roots held at once than it tracks,
 /// touch no heap. The roots past what it tracks evict the oldest, so none of them hangs.
 #[test]
