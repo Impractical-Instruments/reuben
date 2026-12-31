@@ -8,8 +8,9 @@ use crate::plan::LiveCarry;
 
 /// The precomputed **migration table**: the `(old index, new index)` survivor pairs the render
 /// side transplants by box swap, the live input values and wired held latches it carries across,
-/// and the surviving nodes' Event inputs that lost a source. The survivor semantics — which nodes survive, which values they
-/// keep, how indices map — stay off-thread with the Coordinator that built it.
+/// and the surviving nodes' Event inputs that lost a source. The survivor semantics — which nodes
+/// survive, which values they keep, how indices map — stay off-thread with the Coordinator that
+/// built it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MigrationTable {
     survivors: Vec<(usize, usize)>,
