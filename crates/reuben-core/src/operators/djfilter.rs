@@ -12,22 +12,18 @@
 //! an even musical sweep rather than bunching up at the top. One shared Cytomic SVF core
 //! produces both the low-pass and high-pass taps; `position`'s sign selects which one is heard.
 //!
-//! Port types: every control is a **`F32` input**, each owning its unwired default.
-//! When nothing is wired the engine materializes the input from its latched default (so a control
-//! surface can sweep the knob via `/djfilter/position`, bit-identical to the old param behavior);
-//! when an LFO/envelope is wired the source buffer passes through and sweeps the port audio-rate.
-//! There is no longer a separate "signal port + same-named param" pair, and no wired/unwired branch
-//! in `process` — `io.read(IN_POSITION)` is always a buffer. `position` stays a continuous
-//! bipolar `Float` in [-1, +1] (its sign selects low-pass vs high-pass), not an enum.
+//! `position` and `resonance` are Signals, followed every sample: wire an `lfo`, an `envelope`, or
+//! an `m2s` that smooths a control surface's knob. The four cutoff endpoints are the filter's
+//! voicing and are held.
 //!
-//! - input 0: `audio` (`Float`) — the signal to filter.
-//! - input 1: `position` (`Float`) — knob in [-1, +1] (materialized default 0.0).
-//! - input 2: `resonance` (`Float`) — filter resonance 0..1 for both directions.
+//! - input 0: `audio` (`Buffer`) — the signal to filter.
+//! - input 1: `position` (`Buffer`) — knob in [-1, +1] (materialized default 0.0).
+//! - input 2: `resonance` (`Buffer`) — filter resonance 0..1 for both directions.
 //! - input 3: `lp_start` (`Float`, Hz) — low-pass cutoff at North (open end of the CCW sweep).
 //! - input 4: `lp_end`   (`Float`, Hz) — low-pass cutoff fully CCW (position -1).
 //! - input 5: `hp_start` (`Float`, Hz) — high-pass cutoff at North (open end of the CW sweep).
 //! - input 6: `hp_end`   (`Float`, Hz) — high-pass cutoff fully CW (position +1).
-//! - output 0: `audio` (`Float`) — filtered output.
+//! - output 0: `audio` (`Buffer`) — filtered output.
 
 use alloc::boxed::Box;
 use num_traits::Float;
@@ -41,7 +37,7 @@ use crate::operator::{Io, Operator};
 crate::operator_contract!(Djfilter {
     inputs:  { audio: f32_buffer,
                position:  f32_buffer { -1.0..=1.0,     default 0.0,     "",   lin },
-               resonance: f32 { 0.0..=1.0,      default 0.1,     "",   lin },
+               resonance: f32_buffer { 0.0..=1.0,      default 0.1,     "",   lin },
                lp_start:  f32 { 20.0..=20000.0, default 20000.0, "Hz", exp },
                lp_end:    f32 { 20.0..=20000.0, default 200.0,   "Hz", exp },
                hp_start:  f32 { 20.0..=20000.0, default 20.0,    "Hz", exp },
@@ -60,6 +56,52 @@ pub struct Djfilter {
 impl Djfilter {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// One (sub)block. `RESONANCE_MOVES` is a const so that a held resonance costs the loop nothing.
+    #[inline(always)]
+    fn run<const RESONANCE_MOVES: bool>(&mut self, io: &mut Io) {
+        let n = io.frames();
+        let sample_rate = io.sample_rate();
+
+        // The cutoff endpoints are held: constant for this (sub)block.
+        let lp_start = io.read(IN_LP_START);
+        let lp_end = io.read(IN_LP_END);
+        let hp_start = io.read(IN_HP_START);
+        let hp_end = io.read(IN_HP_END);
+
+        // Mode and coefficients are recomputed only when `position` or `resonance` changes from the
+        // sample before — `target`/`coeffs` are pure, so reusing the cache is bit-identical to
+        // recomputing it, and a settled knob costs a compare per sample instead of a
+        // `tan()`/`powf()`. The cache lives in this call, not the struct: one that survived across
+        // `process` calls would go stale when an endpoint changed at an unchanged knob. The `NaN`
+        // seed (≠ anything) forces a compute on the first sample of every block.
+        let mut last_pos = f32::NAN;
+        let mut last_res = f32::NAN;
+        let mut use_hp = false;
+        let mut c = SvfCoeffs::default();
+        // Flat locals for the block loop, SVF stored back once after it.
+        let position = &io.read(IN_POSITION)[..n];
+        let resonance = &io.read(IN_RESONANCE)[..n];
+        let audio = &io.read(IN_AUDIO)[..n];
+        let out = &mut io.write(OUT_AUDIO)[..n];
+        let mut svf = self.svf;
+        let step = |svf: &mut Svf, i: usize| {
+            let pos = position[i];
+
+            if pos != last_pos || (RESONANCE_MOVES && resonance[i] != last_res) {
+                let (uh, cutoff) = target(pos, lp_start, lp_end, hp_start, hp_end);
+                c = SvfCoeffs::new(cutoff, resonance[i], sample_rate);
+                use_hp = uh;
+                last_pos = pos;
+                last_res = resonance[i];
+            }
+
+            let taps = svf.tick(audio[i], c);
+            out[i] = if use_hp { taps.hp } else { taps.lp };
+        };
+        self.snap.run(n, &mut svf, step, Svf::settle);
+        self.svf = svf;
     }
 }
 
@@ -89,48 +131,11 @@ impl Operator for Djfilter {
     }
 
     fn process(&mut self, io: &mut Io) {
-        let n = io.frames();
-        let sample_rate = io.sample_rate();
-
-        // Cutoff endpoints + resonance are the filter's voicing — `Float` inputs read once at
-        // block rate (the filter's character, constant for the (sub)block, block-sliced on change).
-        let resonance = io.read(IN_RESONANCE);
-        let lp_start = io.read(IN_LP_START);
-        let lp_end = io.read(IN_LP_END);
-        let hp_start = io.read(IN_HP_START);
-        let hp_end = io.read(IN_HP_END);
-
-        // `position` is a Signal input — always a buffer (wired source or materialized default),
-        // one read path. Mode + coefficients are recomputed only when `position`
-        // actually changes from the previous sample — `target`/`coeffs` are pure, so reusing the
-        // cache on an unchanged knob is bit-identical to recomputing it, and a settled or slow knob
-        // costs one compare per sample instead of a `tan()`/`powf()`. The cache lives in this call,
-        // not the struct: voicing (resonance/cutoffs) is read once per block, so a coeff cache that
-        // survived across `process` calls would go stale on any voicing change at an unchanged knob.
-        // The `NaN` seed (≠ anything) forces a compute on the first sample of every block.
-        let mut last_pos = f32::NAN;
-        let mut use_hp = false;
-        let mut c = SvfCoeffs::default();
-        // Flat locals for the block loop, SVF stored back once after it.
-        let position = &io.read(IN_POSITION)[..n];
-        let audio = &io.read(IN_AUDIO)[..n];
-        let out = &mut io.write(OUT_AUDIO)[..n];
-        let mut svf = self.svf;
-        let step = |svf: &mut Svf, i: usize| {
-            let pos = position[i];
-
-            if pos != last_pos {
-                let (uh, cutoff) = target(pos, lp_start, lp_end, hp_start, hp_end);
-                c = SvfCoeffs::new(cutoff, resonance, sample_rate);
-                use_hp = uh;
-                last_pos = pos;
-            }
-
-            let taps = svf.tick(audio[i], c);
-            out[i] = if use_hp { taps.hp } else { taps.lp };
-        };
-        self.snap.run(n, &mut svf, step, Svf::settle);
-        self.svf = svf;
+        if io.varying(IN_RESONANCE) {
+            self.run::<true>(io);
+        } else {
+            self.run::<false>(io);
+        }
     }
 
     fn spawn(&self) -> Box<dyn Operator> {
@@ -141,7 +146,7 @@ impl Operator for Djfilter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::op_driver::OpDriver;
+    use crate::op_driver::{OpDriver, SignalControl};
 
     const SR: f32 = 48_000.0;
 
@@ -392,10 +397,41 @@ mod tests {
             set: |d: &mut OpDriver| {
                 d.set(IN_POSITION, 0.5);
             },
-            audio: crate::operator::PortIndex::index(&IN_AUDIO),
+            audio: IN_AUDIO.index(),
             state: |op: &Djfilter| op.svf.state(),
             secs: 2,
         }
         .check_linear();
+    }
+
+    #[test]
+    fn a_tail_ends_at_zero_while_the_controls_move() {
+        crate::dsp::denormal::tail::Tail {
+            make: Djfilter::new,
+            set: |_: &mut OpDriver| {},
+            audio: IN_AUDIO.index(),
+            state: |op: &Djfilter| op.svf.state(),
+            secs: 2,
+        }
+        .dies_while_controls_move(&[
+            (IN_POSITION.index(), -1.0, 1.0),
+            (IN_RESONANCE.index(), 0.0, 1.0),
+        ]);
+    }
+
+    #[test]
+    fn resonance_is_followed_without_a_step() {
+        // The high-pass at about 200 Hz, near the tone: its tap takes the resonance most directly.
+        SignalControl {
+            make: &|| {
+                let mut d = OpDriver::for_type(Djfilter::new(), SR);
+                d.set(IN_POSITION, 0.4);
+                d
+            },
+            audio: Some((IN_AUDIO.index(), &[])),
+            port: IN_RESONANCE.index(),
+            range: (0.0, 1.0),
+        }
+        .sweeps_without_a_step(-130.0);
     }
 }
