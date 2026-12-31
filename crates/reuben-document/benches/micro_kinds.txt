@@ -63,6 +63,7 @@ output
 overhead
 pan
 pattern
+phaser
 pitch2freq
 plucked_string
 power_f32_signal

@@ -915,6 +915,15 @@ pub fn plan_error_diags(e: PlanError) -> Vec<Diag> {
             node: Some(voicer),
             port: None,
         }],
+        PlanError::Constant {
+            node,
+            constant,
+            reason,
+        } => vec![Diag {
+            message: format!("{node}.{constant}: {reason}"),
+            node: Some(node),
+            port: Some(constant.to_string()),
+        }],
     }
 }
 
@@ -1034,6 +1043,26 @@ mod tests {
             "message should name the bad type: {}",
             err.message
         );
+    }
+
+    #[test]
+    fn validate_refuses_an_odd_phaser_stage_count_on_the_constant() {
+        let check = |stages: u32| {
+            let doc = format!(
+                r#"{{"format_version":3,"instrument":"t","nodes":[
+                {{"type":"phaser","address":"/p","config":{{"stages":{stages}}}}}]}}"#
+            );
+            validate(&doc, &Registry::builtin(), &MemoryResolver::new())
+        };
+        let report = check(5);
+        assert!(!report.ok);
+        let [d] = report.errors.as_slice() else {
+            panic!("one error: {:?}", report.errors);
+        };
+        assert_eq!(d.node.as_deref(), Some("/p"));
+        assert_eq!(d.port.as_deref(), Some("stages"));
+        assert!(d.message.contains("even"), "{}", d.message);
+        assert!(check(6).ok);
     }
 
     #[test]

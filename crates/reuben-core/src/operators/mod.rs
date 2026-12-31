@@ -59,6 +59,7 @@ pub mod oscillator;
 pub mod output;
 pub mod pan;
 pub mod pattern;
+pub mod phaser;
 pub mod pitch2freq;
 pub mod plucked_string;
 pub mod power;
@@ -117,6 +118,7 @@ crate::operator_census! {
     output::{Output},
     pan::{Pan},
     pattern::{Pattern},
+    phaser::{Phaser},
     pitch2freq::{Pitch2Freq},
     plucked_string::{PluckedString},
     power::*,
