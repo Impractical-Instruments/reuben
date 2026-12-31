@@ -454,6 +454,7 @@ impl Operator for Pattern {
             self.prev = None;
             self.cached_cycle = None;
         }
+        let mut waiting = self.wait.waiting();
         self.mode = Some(mode);
         self.beats_per_cycle = bpc;
 
@@ -465,8 +466,11 @@ impl Operator for Pattern {
             let p = phase.get(f).copied().unwrap_or(0.0);
             // NaN fails `>=` and reads as 0, where `clamp` would pass it through.
             let p = if p >= 0.0 { p.min(PHASE_CEIL) } else { 0.0 };
-            if self.wait.waits(beat, p) {
-                continue;
+            if waiting {
+                waiting = self.wait.waits(beat, p);
+                if waiting {
+                    continue;
+                }
             }
             let pos = Pos {
                 cycle,

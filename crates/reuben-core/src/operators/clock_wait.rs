@@ -45,8 +45,13 @@ impl ClockWait {
         true
     }
 
+    /// Whether it is waiting as a call starts. While `false`, that call need not ask
+    /// [`waits`](Self::waits): only [`rewired`](Self::rewired) starts a wait.
+    pub fn waiting(&self) -> bool {
+        matches!(self, Self::Waiting(_))
+    }
+
     /// Whether the Operator plays nothing at a frame reading this position, which must not be NaN.
-    #[inline]
     pub fn waits(&mut self, beat: i32, phase: f32) -> bool {
         let Self::Waiting(rest) = self else {
             return false;

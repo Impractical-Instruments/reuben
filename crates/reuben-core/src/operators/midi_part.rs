@@ -151,6 +151,7 @@ impl Operator for MidiPart {
             }
             *prev = None;
         }
+        let mut waiting = wait.waiting();
         for f in 0..io.frames() {
             let phase = phases.get(f).copied().unwrap_or(0.0);
             // NaN fails `>=` and reads as 0, where `clamp` would pass it through.
@@ -159,8 +160,11 @@ impl Operator for MidiPart {
             } else {
                 0.0
             };
-            if wait.waits(beat, phase) {
-                continue;
+            if waiting {
+                waiting = wait.waits(beat, phase);
+                if waiting {
+                    continue;
+                }
             }
             let pos = Position { beat, phase };
             let jumped = prev.is_none_or(|prev| pos < prev || beat > prev.beat.saturating_add(1));

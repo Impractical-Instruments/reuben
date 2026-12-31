@@ -1030,6 +1030,7 @@ impl Plan {
             let overrides = &graph.nodes[*key].value_overrides;
             let n_inputs = descriptor.inputs.len();
 
+            let mut sourced: Vec<bool> = Vec::with_capacity(n_inputs);
             // The unified held latch per input port: seeded from each input's default or
             // an author override; `Copy`-normalized; carried across blocks.
             let latch: Vec<Arg> = descriptor
@@ -1037,12 +1038,22 @@ impl Plan {
                 .iter()
                 .enumerate()
                 .map(|(port, p)| {
-                    let fed = adj.feeder(*key, port).is_some();
-                    seed_latch(p, port, overrides, fed).map_err(|e| PlanError::Prepare {
-                        failures: vec![prepare_failure(&graph.nodes[*key].address, p, e)],
+                    let feeder = adj.feeder(*key, port);
+                    sourced.push(match feeder {
+                        Some((src, _)) => !idle_pipes.contains_key(src),
+                        None => host_driven.contains(&(*key, port)),
+                    });
+                    seed_latch(p, port, overrides, feeder.is_some()).map_err(|e| {
+                        PlanError::Prepare {
+                            failures: vec![prepare_failure(&graph.nodes[*key].address, p, e)],
+                        }
                     })
                 })
                 .collect::<Result<_, _>>()?;
+
+            if descriptor.type_name == "pipe" && !sourced.contains(&true) {
+                idle_pipes.insert(*key, ());
+            }
 
             // Input buffer wiring: a Buffer input wired to a Buffer source shares its
             // arena buffer (zero-copy); a Buffer input wired to a scalar source materializes a
@@ -1137,17 +1148,6 @@ impl Plan {
                         .collect()
                 })
                 .collect();
-
-            let sourced: Vec<bool> = (0..n_inputs)
-                .map(|port| {
-                    host_driven.contains(&(*key, port))
-                        || (adj.feeder(*key, port))
-                            .is_some_and(|(src, _)| !idle_pipes.contains_key(src))
-                })
-                .collect();
-            if descriptor.type_name == "pipe" && !sourced.contains(&true) {
-                idle_pipes.insert(*key, ());
-            }
 
             let node = graph.nodes.remove(*key).expect("key from topo order");
             let probe = probes.index_of(&node.address);
