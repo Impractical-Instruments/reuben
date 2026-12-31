@@ -51,29 +51,25 @@ const MAX_SWEEP_SECS: f32 = 0.1;
 /// over this time, so a shorter one turns a knob move into a harsher pitch swoop.
 const GLIDE_SECS: f32 = 0.05;
 
-/// The controls that glide, `delay` in samples.
+/// The controls that glide, `delay` in samples. In f64: an f32 approach stalls short of a large
+/// target by whole samples of delay, and closing that gap in one step clicks.
 #[derive(Clone, Copy)]
 struct Controls {
-    delay: f32,
-    depth: f32,
-    feedback: f32,
-    mix: f32,
-    phase: f32,
+    delay: f64,
+    depth: f64,
+    feedback: f64,
+    mix: f64,
+    phase: f64,
 }
 
 impl Controls {
     #[inline]
-    fn glide(&mut self, to: &Controls, step: f32) {
+    fn glide(&mut self, to: &Controls, step: f64) {
         #[inline]
-        fn toward(now: &mut f32, to: f32, step: f32) {
+        fn toward(now: &mut f64, to: f64, step: f64) {
             let next = *now + (to - *now) * step;
-            // Land exactly: in `f32` the approach stalls short of a large target, and runs on into
-            // denormals toward zero.
-            *now = if next == *now || (to - next).abs() < 1e-6 {
-                to
-            } else {
-                next
-            };
+            // Land exactly: the approach runs on into denormals toward zero.
+            *now = if (to - next).abs() < 1e-6 { to } else { next };
         }
         toward(&mut self.delay, to.delay, step);
         toward(&mut self.depth, to.depth, step);
@@ -149,13 +145,13 @@ impl Operator for Chorus {
 
         let rate = held(io.read(IN_RATE), 0.8, 0.01, 20.0);
         let to = Controls {
-            delay: held(io.read(IN_DELAY), 15.0, 0.1, 50.0) * 0.001 * sample_rate,
-            depth: held(io.read(IN_DEPTH), 0.2, 0.0, 1.0),
-            feedback: held(io.read(IN_FEEDBACK), 0.0, -0.95, 0.95),
-            mix: held(io.read(IN_MIX), 0.5, 0.0, 1.0),
-            phase: held(io.read(IN_PHASE), 0.0, 0.0, 1.0),
+            delay: (held(io.read(IN_DELAY), 15.0, 0.1, 50.0) * 0.001 * sample_rate) as f64,
+            depth: held(io.read(IN_DEPTH), 0.2, 0.0, 1.0) as f64,
+            feedback: held(io.read(IN_FEEDBACK), 0.0, -0.95, 0.95) as f64,
+            mix: held(io.read(IN_MIX), 0.5, 0.0, 1.0) as f64,
+            phase: held(io.read(IN_PHASE), 0.0, 0.0, 1.0) as f64,
         };
-        let step = 1.0 - Float::exp(-1.0 / (GLIDE_SECS * sample_rate));
+        let step = 1.0 - Float::exp(-1.0 / (GLIDE_SECS * sample_rate) as f64);
         let turn = rate as f64 / sample_rate as f64;
         let longest = (len - 1) as f32;
 
@@ -168,13 +164,15 @@ impl Operator for Chorus {
         let out = io.write(OUT_AUDIO);
         for i in 0..n {
             now.glide(&to, step);
+            let (centre, depth) = (now.delay as f32, now.depth as f32);
+            let (feedback, mix) = (now.feedback as f32, now.mix as f32);
 
             // The f64→f32 cast and the offset can both reach 1.0; fold back into [0, 1).
-            let at = phase as f32 + now.phase;
+            let at = phase as f32 + now.phase as f32;
             let lfo = sine.lookup(at - Float::floor(at));
             // The ends are floored rather than the swept value, so the sine is never flattened.
-            let low = (now.delay * (1.0 - now.depth)).max(1.0);
-            let high = (now.delay * (1.0 + now.depth)).max(low);
+            let low = (centre * (1.0 - depth)).max(1.0);
+            let high = (centre * (1.0 + depth)).max(low);
             let delay = (low + (high - low) * (0.5 + 0.5 * lfo)).clamp(1.0, longest);
 
             // Split before indexing: `head - delay` in f32 would lose the fraction's low bits.
@@ -185,10 +183,10 @@ impl Operator for Chorus {
             let delayed = newer + (older - newer) * frac;
 
             let x = audio[i];
-            let fed = x + now.feedback * delayed;
+            let fed = x + feedback * delayed;
             // A NaN or infinity kept in the line would recirculate for good.
             line[head] = if fed.is_finite() { fed } else { 0.0 };
-            out[i] = (1.0 - now.mix) * x + now.mix * delayed;
+            out[i] = (1.0 - mix) * x + mix * delayed;
 
             head = (head + 1) % len;
             phase += turn;
@@ -458,6 +456,48 @@ mod tests {
         let out = d.render(input.len()).output(OUT_AUDIO).to_vec();
         let last = *delays(&out, input.len() - 1).first().unwrap();
         assert!((last - 1_920.0).abs() < 0.5, "settled at {last}");
+    }
+
+    #[test]
+    fn mix_glided_back_to_zero_is_bit_exact() {
+        let input = sine(96_000, 440.0);
+        let mut d = driver(SR, WET, &input);
+        d.push(IN_MIX, 1_000, 0.0f32);
+        let out = d.render(input.len()).output(OUT_AUDIO).to_vec();
+        assert_eq!(out[48_000..], input[48_000..]);
+    }
+
+    #[test]
+    fn a_glide_ends_without_a_jump() {
+        for sample_rate in [48_000.0, 192_000.0] {
+            for (from, to) in [(10.0, 50.0), (50.0, 10.0)] {
+                // Long enough for the glide to land.
+                let input = ramp((sample_rate * 1.5) as usize);
+                let set = Set {
+                    depth: 0.0,
+                    delay: from,
+                    ..WET
+                };
+                let mut d = driver(sample_rate, set, &input);
+                d.push(IN_DELAY, 10_000, to);
+                let out = d.render(input.len()).output(OUT_AUDIO).to_vec();
+                let read = delays(&out, 10_000);
+                let target = to * 0.001 * sample_rate;
+                // Each sample covers its one-pole share of what is left, give or take the ramp's
+                // read-back precision.
+                let share = 1.0 / (GLIDE_SECS * sample_rate);
+                for i in 1..read.len() {
+                    let step = (read[i] - read[i - 1]).abs();
+                    let bound = (target - read[i - 1]).abs() * share * 1.01 + 0.05;
+                    assert!(
+                        step <= bound,
+                        "{from} -> {to} ms at {sample_rate} Hz: step {step} at {i}"
+                    );
+                }
+                let last = read[read.len() - 1];
+                assert!((last - target).abs() < 0.05, "settled at {last}");
+            }
+        }
     }
 
     #[test]
