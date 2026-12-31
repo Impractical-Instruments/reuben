@@ -1081,6 +1081,29 @@ mod tests {
         assert!(report.ok, "{:?}", report.errors);
     }
 
+    /// The controls that follow a Signal per sample, so `m2s` can smooth them.
+    const MODULATED: &[(&str, &str)] = &[("lfo", "depth"), ("lfo", "center")];
+
+    #[test]
+    fn a_smoother_an_lfo_and_an_envelope_wire_into_each_modulated_control() {
+        for (kind, input) in MODULATED {
+            for (source, out) in [("m2s", "out"), ("lfo", "out"), ("envelope", "cv")] {
+                let doc = format!(
+                    r#"{{"format_version":3,"instrument":"t","nodes":[
+                    {{"type":"{source}","address":"/src"}},
+                    {{"type":"{kind}","address":"/dst","inputs":{{
+                        "{input}":{{"from":"/src.{out}"}}}}}}]}}"#
+                );
+                let report = validate(&doc, &Registry::builtin(), &MemoryResolver::new());
+                assert!(
+                    report.ok,
+                    "{source} into {kind}.{input}: {:?}",
+                    report.errors
+                );
+            }
+        }
+    }
+
     #[test]
     fn validate_rejects_a_cycle_that_loads_cleanly() {
         // Two maps feeding each other: every port/kind is legal, so `load` accepts it — only the

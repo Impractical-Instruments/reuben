@@ -8,13 +8,14 @@
 //! block-slices and never drifts (phase held in f64 like the Clock). Designed to drive
 //! another operator's Signal input — e.g. an oscillator's `freq` — for a vibrato/siren drone.
 //!
-//! `rate`/`depth`/`center` are Value inputs: read held (block-sliced at changes), so a
-//! `/lfo/rate` change takes effect at the exact sample of the change and the phase stays continuous
-//! across the cut.
+//! `rate` is a Value input: read held (block-sliced at changes), so a `/lfo/rate` change takes
+//! effect at the exact sample of the change and the phase stays continuous across the cut.
+//! `depth` and `center` are Signal inputs, followed every sample: they reach the output directly,
+//! so an `m2s` in front of one moves it without a step. A number set on one steps.
 //!
 //! - input 0: `rate` (Hz) — modulation frequency.
-//! - input 1: `depth` — modulation amplitude (added to / subtracted from `center`).
-//! - input 2: `center` — bias / offset the modulation swings around.
+//! - input 1: `depth` (`Buffer`) — modulation amplitude (added to / subtracted from `center`).
+//! - input 2: `center` (`Buffer`) — bias / offset the modulation swings around.
 //! - output 0: `out` (`Buffer`) — `center + depth * sin(2π·phase)`.
 
 use alloc::boxed::Box;
@@ -27,8 +28,8 @@ use crate::wavetable::{shared_sine, Wavetable};
 // Single-source contract: one declaration -> IN_/OUT_ consts + Descriptor, no drift.
 crate::operator_contract!(Lfo {
     inputs:  { rate:   f32 { 0.01..=20.0,        default 5.0,   "Hz", exp },
-               depth:  f32 { 0.0..=1000.0,       default 10.0,  "",   lin },
-               center: f32 { -1000.0..=20_000.0, default 440.0, "",   lin } },
+               depth:  f32_buffer { 0.0..=1000.0,       default 10.0,  "",   lin },
+               center: f32_buffer { -1000.0..=20_000.0, default 440.0, "",   lin } },
     outputs: { out: f32_buffer },
 });
 
@@ -64,7 +65,6 @@ impl Operator for Lfo {
     }
 
     fn process(&mut self, io: &mut Io) {
-        let n = io.frames();
         let sample_rate = io.sample_rate();
 
         // Cycles advanced per sample. Rate is constant for this (sub)block (block-sliced).
@@ -73,21 +73,32 @@ impl Operator for Lfo {
         } else {
             0.0
         };
+        let varying = io.varying(IN_DEPTH) || io.varying(IN_CENTER);
         let depth = io.read(IN_DEPTH);
         let center = io.read(IN_CENTER);
 
         let mut phase = self.phase;
         let sine = self.sine; // `&'static`, copied out so the loop doesn't hold a borrow of `self`
-        let out = io.write(OUT_OUT);
-        for s in out.iter_mut().take(n) {
+        let mut tick = || {
             // Reduce the f64 phase to an f32 in [0, 1): the f64→f32 cast can round a value just
             // below 1.0 up to 1.0, so fold it back to meet `lookup`'s [0, 1) contract. The f64
             // accumulator below keeps the modulation grid drift-free regardless.
             let pf = phase as f32;
-            let pf = pf - Float::floor(pf);
-            *s = center + depth * sine.lookup(pf);
+            let s = sine.lookup(pf - Float::floor(pf));
             phase += dt;
             phase -= Float::floor(phase);
+            s
+        };
+        let out = io.write(OUT_OUT);
+        if varying {
+            for ((s, &depth), &center) in out.iter_mut().zip(depth).zip(center) {
+                *s = center + depth * tick();
+            }
+        } else if let (Some(&depth), Some(&center)) = (depth.first(), center.first()) {
+            // Each buffer is uniform, so sample 0 is the held value.
+            for s in out {
+                *s = center + depth * tick();
+            }
         }
         self.phase = phase;
     }
@@ -105,8 +116,8 @@ mod tests {
     const SR: f32 = 48_000.0;
 
     /// Drive `lfo` for `n` frames at the given params through the real engine, returning the out
-    /// buffer. `rate`/`depth`/`center` are held `Float` controls — set once (sticky), read via
-    /// `io.read`; `out` is the operator's Buffer output, accumulated across the real 128-frame blocks.
+    /// buffer. `rate`/`depth`/`center` are set once (sticky); `out` is the operator's Buffer output,
+    /// accumulated across the real 128-frame blocks.
     fn run(n: usize, rate: f32, depth: f32, center: f32) -> Vec<f32> {
         OpDriver::for_type(Lfo::new(), SR)
             .set(IN_RATE, rate)
@@ -213,7 +224,7 @@ mod tests {
 
     #[test]
     fn rate_change_mid_render_is_phase_continuous() {
-        // The module-doc invariant for the Value inputs: a `/lfo/rate` change
+        // The module-doc invariant for the Value input: a `/lfo/rate` change
         // block-slices and takes effect at the exact sample of the change, with the phase
         // continuous across the cut — the modulation speeds up in place, it never jumps.
         // depth 1 / center 0 makes the continuity bound exact: a unit sine at 8 Hz moves at
@@ -253,5 +264,98 @@ mod tests {
         let second = upward(&out[cut..]);
         assert_eq!(first, 1, "first half should run at 2 Hz (one cycle)");
         assert_eq!(second, 4, "second half should run at 8 Hz (four cycles)");
+    }
+
+    fn bits(v: &[f32]) -> Vec<u32> {
+        v.iter().map(|x| x.to_bits()).collect()
+    }
+
+    fn ramp(from: f32, to: f32, n: usize) -> Vec<f32> {
+        (0..n)
+            .map(|i| from + (to - from) * i as f32 / (n - 1) as f32)
+            .collect()
+    }
+
+    /// Render with `depth` and `center` fed as buffers, in renders of the given lengths.
+    fn run_buffers(rate: f32, depth: &[f32], center: &[f32], lens: &[usize]) -> Vec<f32> {
+        let mut d = OpDriver::for_type(Lfo::new(), SR);
+        d.set(IN_RATE, rate);
+        let mut out = Vec::new();
+        for &len in lens {
+            let r = out.len()..out.len() + len;
+            d.drive(IN_DEPTH, &depth[r.clone()])
+                .drive(IN_CENTER, &center[r]);
+            out.extend_from_slice(d.render(len).output(OUT_OUT));
+        }
+        out
+    }
+
+    #[test]
+    fn held_depth_and_center_match_constant_buffers() {
+        let n = 3_000;
+        let held = run(n, 7.0, 0.3, 0.45);
+        let fed = run_buffers(7.0, &vec![0.3; n], &vec![0.45; n], &[n]);
+        assert_eq!(bits(&held), bits(&fed));
+    }
+
+    #[test]
+    fn depth_and_center_ramps_are_followed_every_sample() {
+        let n = 24_000;
+        let unit = run(n, 5.0, 1.0, 0.0);
+        let (depth, center) = (ramp(0.0, 1_000.0, n), ramp(-1_000.0, 20_000.0, n));
+        let lens = [1, 7, 129, 1_000, 22_863];
+        for (d, c) in [
+            (depth.clone(), vec![0.0; n]),
+            (vec![10.0; n], center.clone()),
+            (depth, center),
+        ] {
+            let out = run_buffers(5.0, &d, &c, &lens);
+            for i in 0..n {
+                assert_eq!(out[i], c[i] + d[i] * unit[i], "sample {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_range_ramp_does_not_step_the_output() {
+        // Per sample the output moves by at most the control's own slope plus the sine's at the
+        // greatest depth; a control read once a block would move 128 slopes at once.
+        let n = 24_000;
+        let slope = |r: &[f32]| (r[n - 1] - r[0]).abs() / (n - 1) as f32;
+        let sine = core::f32::consts::TAU * 5.0 / SR;
+        for (d, c) in [
+            (ramp(0.0, 1_000.0, n), vec![0.0; n]),
+            (ramp(1_000.0, 0.0, n), vec![0.0; n]),
+            (vec![10.0; n], ramp(-1_000.0, 20_000.0, n)),
+            (vec![10.0; n], ramp(20_000.0, -1_000.0, n)),
+        ] {
+            let deepest = d.iter().fold(0.0f32, |m, x| m.max(*x));
+            let limit = (slope(&d) + slope(&c) + deepest * sine) * 1.05;
+            let out = run_buffers(5.0, &d, &c, &[n]);
+            for i in 1..n {
+                let step = (out[i] - out[i - 1]).abs();
+                assert!(step <= limit, "sample {i}: {step} over {limit}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_lands_on_its_frame() {
+        const AT: usize = 1_037;
+        let n = 2_000;
+        let step = |from: f32, to: f32| {
+            let mut v = vec![from; n];
+            v[AT..].fill(to);
+            v
+        };
+        let mut d = OpDriver::for_type(Lfo::new(), SR);
+        d.set(IN_RATE, 5.0)
+            .set(IN_DEPTH, 10.0)
+            .set(IN_CENTER, 440.0)
+            .push(IN_DEPTH, AT, 30.0)
+            .push(IN_CENTER, AT, 100.0);
+        let sent = d.render(n).output(OUT_OUT).to_vec();
+        let fed = run_buffers(5.0, &step(10.0, 30.0), &step(440.0, 100.0), &[n]);
+        assert_eq!(bits(&sent), bits(&fed));
     }
 }
