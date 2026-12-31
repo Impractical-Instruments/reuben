@@ -11,14 +11,17 @@
 //! `phase`s set.
 //!
 //! `feedback` returns the chain's output to its input one sample late. The dry signal is taken
-//! ahead of that loop, so `mix` 0 is the input, and feedback raises the peaks between the notches
-//! while making the notches shallower. A negative value moves the peaks.
+//! ahead of that loop, so `mix` 0 is the input, and the wet path is scaled by `1 + feedback` so
+//! that it still cancels the dry one at the notches. Positive feedback narrows the peaks between
+//! the notches and raises them, to `1 / (1 - feedback)` at an even mix; negative feedback narrows
+//! the notches instead and lowers the level between them. The loop's one sample of delay moves the
+//! upper notches and leaves them shallower than the lower ones.
 //!
 //! - input 0: `audio` (`Buffer`) — the signal to phase.
 //! - input 1: `rate` (Hz) — sweep frequency.
 //! - input 2: `depth` — sweep width; 1 is three octaves each side of `center`.
 //! - input 3: `center` (`Buffer`, Hz) — middle of the sweep.
-//! - input 4: `feedback` — -0.95..0.95.
+//! - input 4: `feedback` — -0.9..0.9.
 //! - input 5: `mix` — dry/wet; 0.5 gives the deepest notches.
 //! - input 6: `phase` — offset of this node's LFO, in cycles.
 //! - constant `stages` — 2 to 12, even; default 4.
@@ -41,7 +44,7 @@ crate::operator_contract!(Phaser {
                rate:     f32 { 0.01..=20.0,  default 0.5, "Hz", exp },
                depth:    f32 { 0.0..=1.0,    default 0.5, "",   lin },
                center:   f32_buffer { 50.0..=10_000.0, default 800.0, "Hz", exp },
-               feedback: f32 { -0.95..=0.95, default 0.0, "",   lin },
+               feedback: f32 { -0.9..=0.9,   default 0.0, "",   lin },
                mix:      f32 { 0.0..=1.0,    default 0.5, "",   lin },
                phase:    f32 { 0.0..=1.0,    default 0.0, "",   lin } },
     outputs: { audio: f32_buffer },
@@ -54,7 +57,8 @@ const SWEEP_OCTAVES: f32 = 3.0;
 const MIN_SWEEP_HZ: f32 = 10.0;
 /// Below 0.5 so `tan(π f / sr)` stays finite; the figure the SVF cutoff clamps to.
 const MAX_SWEEP_OF_SAMPLE_RATE: f32 = 0.45;
-const MAX_FEEDBACK: f32 = 0.95;
+/// The even-mix peak `1 / (1 - f)` is 20 dB here; at 0.95 it would be 26 dB.
+const MAX_FEEDBACK: f32 = 0.9;
 
 /// `center` moved by `octaves`. `max` then `min`, not `clamp`: a NaN takes the floor, and a sample
 /// rate that puts the ceiling under the floor does not panic.
@@ -170,6 +174,9 @@ impl Operator for Phaser {
         let feedback = bounded(io.read(IN_FEEDBACK), -MAX_FEEDBACK, MAX_FEEDBACK);
         let mix = bounded(io.read(IN_MIX), 0.0, 1.0);
 
+        // At a notch the chain is -1, so the loop returns `-1 / (1 + feedback)`.
+        let wet = mix * (1.0 + feedback);
+
         let audio = io.read(IN_AUDIO);
         let center = io.read(IN_CENTER);
         let out = io.write(OUT_AUDIO);
@@ -206,7 +213,7 @@ impl Operator for Phaser {
                 y = 0.0;
             }
             last = y;
-            out[i] = x * (1.0 - mix) + y * mix;
+            out[i] = x * (1.0 - mix) + y * wet;
 
             lfo += dt;
             lfo -= Float::floor(lfo);
@@ -303,11 +310,14 @@ mod tests {
 
     /// Magnitude of an impulse response's transform at `f` Hz.
     fn gain_at(ir: &[f32], f: f64) -> f64 {
-        let w = core::f64::consts::TAU * f / SR as f64;
-        let (re, im) = ir.iter().enumerate().fold((0.0, 0.0), |(re, im), (n, &x)| {
-            let (s, c) = (w * n as f64).sin_cos();
-            (re + x as f64 * c, im - x as f64 * s)
-        });
+        let (s, c) = (core::f64::consts::TAU * f / SR as f64).sin_cos();
+        // A phasor turned once a sample: `sin_cos` per sample is too slow for a long response.
+        let (mut re, mut im, mut pr, mut pi) = (0.0, 0.0, 1.0, 0.0);
+        for &x in ir {
+            re += x as f64 * pr;
+            im -= x as f64 * pi;
+            (pr, pi) = (pr * c - pi * s, pi * c + pr * s);
+        }
         f64::hypot(re, im)
     }
 
@@ -325,7 +335,8 @@ mod tests {
     }
 
     fn impulse_response(stages: i32, k: Knobs) -> Vec<f32> {
-        let mut input = vec![0.0f32; 4096];
+        // Long enough for the loop to ring out at the feedback limits.
+        let mut input = vec![0.0f32; 16_384];
         input[0] = 1.0;
         render(stages, SR, k, &input)
     }
@@ -340,6 +351,35 @@ mod tests {
             .map(|k| {
                 let theta = (2 * k + 1) as f64 * pi / (2 * stages) as f64;
                 sr / pi * (g * theta.tan()).atan()
+            })
+            .collect()
+    }
+
+    /// The notches with feedback: the wet path is `(1 + f) H / (1 - f z⁻¹ H)`, so it opposes the
+    /// dry signal where the phase of `H (1 + f - f z⁻¹)` reaches an odd multiple of 180°. The
+    /// `z⁻¹` is the loop's one sample, which moves the upper notches.
+    fn expected_fed_back_notches(stages: i32, center: f64, f: f64) -> Vec<f64> {
+        let sr = SR as f64;
+        let pi = core::f64::consts::PI;
+        let g = (pi * center / sr).tan();
+        let lag = |hz: f64| {
+            let w = 2.0 * pi * hz / sr;
+            let chain = 2.0 * stages as f64 * ((w / 2.0).tan() / g).atan();
+            chain - (f * w.sin()).atan2(1.0 + f * (1.0 - w.cos()))
+        };
+        (0..stages / 2)
+            .map(|k| {
+                let target = (2 * k + 1) as f64 * pi;
+                let (mut lo, mut hi) = (0.0, sr / 2.0);
+                for _ in 0..60 {
+                    let mid = 0.5 * (lo + hi);
+                    if lag(mid) < target {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                lo
             })
             .collect()
     }
@@ -379,6 +419,27 @@ mod tests {
     }
 
     #[test]
+    fn feedback_of_either_sign_keeps_every_notch() {
+        for feedback in [-0.9, -0.65, 0.5, 0.9] {
+            for (stages, center) in [(4, 1_000.0), (8, 500.0), (2, 1_000.0)] {
+                let ir = impulse_response(
+                    stages,
+                    Knobs {
+                        center,
+                        feedback,
+                        ..Knobs::default()
+                    },
+                );
+                assert_notches(
+                    &notches(&ir),
+                    &expected_fed_back_notches(stages, center as f64, feedback as f64),
+                    0.01,
+                );
+            }
+        }
+    }
+
+    #[test]
     fn sweep_is_even_in_pitch() {
         // Two stages notch exactly at the swept frequency. `phase` holds the sweep at a point of
         // the sine: its crest, its trough, and halfway up.
@@ -391,7 +452,8 @@ mod tests {
                     ..Knobs::default()
                 },
             );
-            let expected = 1_000.0 * 2f64.powf(SWEEP_OCTAVES as f64 * 0.5 * sine);
+            // Full `depth` is three octaves each side.
+            let expected = 1_000.0 * 2f64.powf(3.0 * 0.5 * sine);
             assert_notches(&notches(&ir), &[expected], 0.01);
         }
     }
@@ -429,7 +491,7 @@ mod tests {
             .map(|x| 50.0 + 4_975.0 * (x + 1.0))
             .collect();
         // Past the port's range too: a driven value reaches `process` unclamped.
-        for feedback in [0.95, -0.95, 5.0, -5.0, f32::NAN] {
+        for feedback in [0.9, -0.9, 5.0, -5.0, f32::NAN] {
             for stages in [2, 12] {
                 let k = Knobs {
                     rate: 20.0,
@@ -442,10 +504,12 @@ mod tests {
                 d.drive(IN_CENTER, &center).drive(IN_AUDIO, &input);
                 let out = d.render(n).output(OUT_AUDIO).to_vec();
                 // The all-passes keep energy, so the loop's is at most the input's over
-                // (1 - |feedback|).
+                // (1 - |feedback|), and the wet path scales that by (1 + feedback).
+                let f = bounded(feedback, -0.9, 0.9) as f64;
+                let gain = (1.0 + f) / (1.0 - f.abs());
                 let energy = |b: &[f32]| b.iter().map(|&x| x as f64 * x as f64).sum::<f64>();
                 assert!(
-                    energy(&out).sqrt() <= energy(&input).sqrt() / 0.05 * 1.001,
+                    energy(&out).sqrt() <= energy(&input).sqrt() * gain * 1.001,
                     "feedback {feedback}, {stages} stages"
                 );
                 assert!(out.iter().all(|s| s.is_finite()));
