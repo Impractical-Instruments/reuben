@@ -26,6 +26,10 @@
 //!
 //! - output 0: `out` (`Buffer`) — the string.
 //!
+//! As `freq`, `brightness` or `damping` moves, the loop's delay changes a whole sample at a time, and
+//! each change leaves a faint tick in the string: about 80 dB below the pluck for a third swept in
+//! 0.3 s, and more for a faster sweep.
+//!
 //! A `freq` moved at audio rate, or over most of its range many times a second, can put energy into
 //! the loop faster than the string loses it, so while any of the three moves the loop clips at 4.
 
@@ -246,6 +250,12 @@ impl PluckedString {
         let delay = (Float::floor(rest - 0.5) as usize).clamp(1, max_delay);
         let frac = rest - delay as f32;
         self.allpass = Float::sin(w * (1.0 - frac) / 2.0) / Float::sin(w * (1.0 + frac) / 2.0);
+        // The allpass's last input is the sample before the one the line is read at. When the read
+        // moves, so does that sample; the old one would put a click in the loop.
+        if delay != self.delay {
+            let len = self.line.len();
+            self.ap_x1 = self.line[(self.head + 2 * len - delay - 1) % len];
+        }
         self.delay = delay;
         self.loss_pole = p;
 
@@ -440,7 +450,7 @@ impl Operator for PluckedString {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::op_driver::OpDriver;
+    use crate::op_driver::{roughness, OpDriver, SignalControl};
 
     const SR: f32 = 48_000.0;
 
@@ -939,6 +949,115 @@ mod tests {
                 .zip(&one)
                 .fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
             assert!(off < 0.01, "{b} is {off} from 1");
+        }
+    }
+
+    #[test]
+    fn every_control_is_followed_without_a_step() {
+        // Each moves the loop's whole samples of delay on the way: `freq` by the period, the other
+        // two by the loss filter's share of it.
+        for (port, range, ceiling_db) in [
+            (IN_FREQ.index(), (200.0, 250.0), -140.0),
+            (IN_BRIGHTNESS.index(), (0.0, 1.0), -160.0),
+            (IN_DAMPING.index(), (0.0, 1.0), -130.0),
+        ] {
+            SignalControl {
+                make: &|| OpDriver::for_type(PluckedString::new(), SR),
+                audio: Some((IN_IN.index(), &[])),
+                port,
+                range,
+            }
+            .sweeps_without_a_step(ceiling_db);
+        }
+    }
+
+    #[test]
+    fn a_change_of_delay_is_only_a_faint_tick() {
+        let n = 24_000;
+        // A pluck, then tones off the string's own pitch.
+        for (tone, ceiling_db) in [
+            (None, -85.0),
+            (Some(330.0f32), -110.0),
+            (Some(900.0), -110.0),
+        ] {
+            for (from, to) in [(200.0f32, 250.0f32), (250.0, 200.0)] {
+                let smooth = |t: f32| 0.5 - 0.5 * (core::f32::consts::PI * t.clamp(0.0, 1.0)).cos();
+                let freq: Vec<f32> = (0..n)
+                    .map(|i| from * (to / from).powf(smooth((i as f32 - 7_000.0) / 14_000.0)))
+                    .collect();
+                let mut d = OpDriver::for_type(PluckedString::new(), SR);
+                d.drive(IN_FREQ, &freq);
+                if let Some(tone) = tone {
+                    let input: Vec<f32> = (0..n)
+                        .map(|i| {
+                            let phase = core::f64::consts::TAU * tone as f64 * i as f64 / SR as f64;
+                            phase.sin() as f32 * smooth(i as f32 / 4_800.0)
+                        })
+                        .collect();
+                    d.drive(IN_IN, &input);
+                } else {
+                    d.push(IN_GATE, 0, 1.0f32);
+                }
+                let tick = roughness(&d.render(n).output(OUT_OUT)[6_000..]);
+                assert!(
+                    tick < ceiling_db,
+                    "{tone:?} in, {from} to {to}: {tick:.1} dB"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_of_delay_puts_the_allpass_where_the_line_is_read() {
+        let lowest = PluckedString::new();
+        let len = lowest.line_len(SR);
+        for head in [0, 1, len / 2, len - 1] {
+            for freq in [20.0, 21.0, 440.0, 7_999.0, 8_000.0, 1e9, 1e-9] {
+                let mut s = PluckedString::new();
+                // `line[k]` holds how many samples ago slot `k` was written, 1 to `len`.
+                s.line = (0..len)
+                    .map(|k| ((head + len - 1 - k) % len + 1) as f32)
+                    .collect();
+                s.head = head;
+                s.recompute(freq, 0.5, 0.7, SR);
+                assert!((1..len).contains(&s.delay), "{freq} Hz");
+                assert_eq!(s.ap_x1, (s.delay + 1) as f32, "{freq} Hz, head {head}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_freq_that_jumps_across_its_range_stays_bounded() {
+        // Far more than a sample of delay at a time, and to both ends of the line.
+        let ends = [20.0, 8_000.0, 20.0, 333.0, 7_999.0, 20.5, 1e9, -1.0];
+        for hold in [1, 7, 1_000] {
+            let freq: Vec<f32> = (0..96_000).map(|i| ends[i / hold % ends.len()]).collect();
+            let mut d = driver(PluckedString::new(), Pluck::default());
+            d.drive(IN_FREQ, &freq);
+            let out = d.render(freq.len()).output(OUT_OUT);
+            assert!(
+                out.iter().all(|x| x.abs() < 1.5),
+                "held {hold}: {}",
+                peak(out)
+            );
+        }
+    }
+
+    #[test]
+    fn a_control_moving_at_lfo_rate_does_not_pump_the_loop_up() {
+        for (port, min, max) in [
+            (IN_FREQ.index(), 196.0, 208.0),
+            (IN_FREQ.index(), 110.0, 440.0),
+            (IN_BRIGHTNESS.index(), 0.0, 1.0),
+            (IN_DAMPING.index(), 0.5, 1.0),
+        ] {
+            for rate in [0.5, 5.0, 20.0] {
+                let (first, last) = plucked_while_moving(port, min, max, rate);
+                assert!(
+                    first < 1.5 && last < first,
+                    "input {port}, {min} to {max} at {rate} Hz: {first}, then {last}"
+                );
+            }
         }
     }
 }
