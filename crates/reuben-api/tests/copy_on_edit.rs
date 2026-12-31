@@ -1014,4 +1014,7 @@ fn a_surface_edit_after_a_failed_reload_watches_the_copy() {
     let watched = s.state.watched();
     assert!(watched.contains(&copy), "{watched:?}");
     assert!(!watched.contains(&name(&builtin)), "{watched:?}");
+    // The copy swapped nothing, so the song still plays and is still lost.
+    let event = s.state.reload();
+    assert!(matches!(event, Some(Event::Invalid { .. })), "{event:?}");
 }

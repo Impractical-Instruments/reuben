@@ -63,7 +63,7 @@ use reuben_document::format::LoadWarning;
 
 use crate::authoring::{Diag, DocumentHistory, Report};
 use crate::resources::Resources;
-use crate::staged::{lost_samples, Reads, Staged};
+use crate::staged::{lost_samples, Kind, Reads, Samples, Staged};
 use crate::surface::SurfaceKind;
 
 use super::channel::Transport;
@@ -468,18 +468,24 @@ impl ChannelState {
         };
         let (prepared, tree) = prepare_recording(self, &coordinator, &text, &origin);
         // Let go before the host is asked: it may look at the tree.
-        let (same_files, lost) = {
-            let Ok(playing) = self.tree_cell() else {
-                return Ok(None);
+        let (same_files, lost) =
+            {
+                let Ok(playing) = self.tree_cell() else {
+                    return Ok(None);
+                };
+                (
+                    playing.texts == tree.texts && playing.samples == tree.samples,
+                    match self.is_silent() {
+                        true => BTreeSet::new(),
+                        false => lost_samples(&playing.samples, &tree.samples, |(source, kind)| {
+                            match kind {
+                                Kind::Sample => self.store.check_samples(source).is_err(),
+                                Kind::Midi => self.store.read_bytes(source).is_err(),
+                            }
+                        }),
+                    },
+                )
             };
-            (
-                playing.texts == tree.texts && playing.samples == tree.samples,
-                match self.is_silent() {
-                    true => BTreeSet::new(),
-                    false => lost_samples(&playing.samples, &tree.samples),
-                },
-            )
-        };
         let mut unchanged = false;
         let prepared = prepared.and_then(|prepared| {
             unchanged = !self.is_silent()
@@ -500,7 +506,14 @@ impl ChannelState {
                 };
                 match self.is_silent() {
                     true => *playing = tree,
-                    false => playing.unplayed = Some(tree.watched()),
+                    false => {
+                        let mut asked = tree.watched();
+                        if !lost.is_empty() {
+                            // Its place in a library root is not one this load asked for.
+                            asked.extend(playing.samples.keys().map(|(source, _)| source.clone()));
+                        }
+                        playing.unplayed = Some(asked);
+                    }
                 }
                 drop(playing);
                 return Ok(self.invalid(errors));
@@ -1223,7 +1236,7 @@ struct Tree {
     texts: BTreeMap<String, u64>,
     /// The samples and MIDI files those documents play. Not in `sources`, which decides what a
     /// client may edit.
-    samples: BTreeMap<String, u64>,
+    samples: Samples,
     /// What the last [`reload`](ChannelState::reload) asked for, when it installed nothing and
     /// what plays is still the rest of this.
     unplayed: Option<BTreeSet<String>>,
@@ -1247,7 +1260,7 @@ impl Tree {
     fn watched(&self) -> BTreeSet<String> {
         self.sources
             .iter()
-            .chain(self.samples.keys())
+            .chain(self.samples.keys().map(|(source, _)| source))
             .cloned()
             .collect()
     }
@@ -1282,7 +1295,7 @@ fn unread(lost: &BTreeSet<String>, warnings: &[LoadWarning]) -> Vec<Diag> {
     };
     lost.iter()
         .map(|source| {
-            let reason = reason(source).unwrap_or_else(|| "could not be read".to_string());
+            let reason = reason(source).unwrap_or_else(|| "it holds no audio".to_string());
             diag(format!("{source}, which plays: {reason}"))
         })
         .collect()

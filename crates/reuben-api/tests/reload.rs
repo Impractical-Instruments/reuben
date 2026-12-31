@@ -147,7 +147,10 @@ impl Served {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let on_decode = OnDecode::default();
-        let files = Rewriting(FsResolver::new(&dir), Arc::clone(&on_decode));
+        let files = Rewriting(
+            FsResolver::new(&dir).with_root(dir.join("lib")),
+            Arc::clone(&on_decode),
+        );
         let store: Staged<Box<dyn Resources + Send + Sync>> = Staged::new(Box::new(files));
         let (coordinator, side, _) = reuben_api::engine::install_initial(
             SILENCE,
@@ -385,6 +388,45 @@ fn a_playing_sample_that_no_longer_reads_keeps_playing() {
     s.write_wav("hit.wav", 0.5);
     assert!(outside(&s.reload()));
     assert!(s.peak() > before * 1.5);
+}
+
+/// The same of a sample the library root serves: with it gone, the document's reference falls back
+/// to a path beside the document, where nothing ever was.
+#[test]
+fn a_playing_sample_gone_from_the_library_root_keeps_playing() {
+    let mut s = Served::new("root");
+    std::fs::create_dir_all(s.dir.join("lib")).unwrap();
+    s.write_wav("lib/hit.wav", 0.25);
+    s.write("top.json", SAMPLER.as_bytes());
+    s.open("top.json");
+    let before = s.peak();
+    assert!(before > 0.0);
+    std::fs::remove_file(s.path("lib/hit.wav")).unwrap();
+    let event = s.reload();
+    assert!(lost(&event, "hit.wav"), "{event:?}");
+    assert_eq!(s.peak(), before);
+    assert!(s.state.watched().contains(&s.path("lib/hit.wav")));
+
+    s.write_wav("lib/hit.wav", 0.5);
+    assert!(outside(&s.reload()));
+    assert!(s.peak() > before * 1.5);
+}
+
+/// A program that streams a WAV writes a header that counts no audio, and mends it at the end.
+#[test]
+fn a_playing_sample_rewritten_with_no_audio_yet_keeps_playing() {
+    let mut s = Served::new("no_audio");
+    s.write_wav("hit.wav", 0.25);
+    s.write("top.json", SAMPLER.as_bytes());
+    s.open("top.json");
+    let before = s.peak();
+    let mut bytes = std::fs::read(s.path("hit.wav")).unwrap();
+    let data = bytes.windows(4).position(|w| w == b"data").unwrap();
+    bytes[data + 4..data + 8].fill(0);
+    s.write("hit.wav", &bytes);
+    let event = s.reload();
+    assert!(lost(&event, "hit.wav"), "{event:?}");
+    assert_eq!(s.peak(), before);
 }
 
 /// A document edited to play another sample, missing, plays without it as an open does: only a

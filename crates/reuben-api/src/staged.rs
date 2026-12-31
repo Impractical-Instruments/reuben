@@ -48,9 +48,19 @@ struct Pending {
 pub struct Reads {
     /// The documents, by their text.
     pub texts: BTreeMap<String, u64>,
-    /// The samples, by their [stamp](Resources::sample_stamp), and the MIDI files, by their bytes:
-    /// one that would not decode or parse was not served. Of a source read twice, the first read.
-    pub samples: BTreeMap<String, u64>,
+    pub samples: Samples,
+}
+
+/// The samples a load asked for, by their [stamp](Resources::sample_stamp), and the MIDI files, by
+/// their bytes. One that would not decode or parse, or that holds no audio, was not served. Of a
+/// source read twice, the first read.
+pub type Samples = BTreeMap<(String, Kind), u64>;
+
+/// What a source was read as: a document may bind one as both, and only one of the reads serves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    Sample,
+    Midi,
 }
 
 /// What a source that could not be read is recorded as. Recorded at all so the file it would be
@@ -64,15 +74,32 @@ fn fingerprint(served: &[u8]) -> u64 {
     hasher.finish()
 }
 
-/// The sources of [`Reads::samples`] that `before` served and `now` asked for and was not.
+/// The sources `now` asked for and was not served that take away something `before` served: the
+/// same source, or one `now` does not name because it is `gone`. A reference to a file in a library
+/// root names a path beside its document once that file is removed.
 pub(crate) fn lost_samples(
-    before: &BTreeMap<String, u64>,
-    now: &BTreeMap<String, u64>,
+    before: &Samples,
+    now: &Samples,
+    gone: impl Fn(&(String, Kind)) -> bool,
 ) -> BTreeSet<String> {
-    now.iter()
+    let mut unserved = now
+        .iter()
         .filter(|(_, served)| **served == UNREAD)
-        .filter(|(source, _)| before.get(*source).is_some_and(|served| *served != UNREAD))
-        .map(|(source, _)| source.clone())
+        .peekable();
+    if unserved.peek().is_none() {
+        return BTreeSet::new();
+    }
+    let gone: BTreeSet<Kind> = before
+        .iter()
+        .filter(|(asked, served)| **served != UNREAD && !now.contains_key(asked) && gone(asked))
+        .map(|((_, kind), _)| *kind)
+        .collect();
+    unserved
+        .filter(|(asked, _)| match before.get(asked) {
+            Some(served) => *served != UNREAD,
+            None => gone.contains(&asked.1),
+        })
+        .map(|((source, _), _)| source.clone())
         .collect()
 }
 
@@ -191,8 +218,8 @@ impl<S: Resources> Staged<S> {
     /// in between, that identity would be of audio the load does not play, and the next load would
     /// take the stale audio for the new file's. A read that does not agree must be failed: a
     /// source that failed is identified as nothing, so the next load replaces it.
-    fn agrees(&self, source: &str, served: u64) -> bool {
-        let key = self.key(source);
+    fn agrees(&self, source: &str, kind: Kind, served: u64) -> bool {
+        let key = (self.key(source), kind);
         match lock(&self.shared.reads).as_mut() {
             Some(log) => *log.samples.entry(key).or_insert(served) == served,
             None => true,
@@ -207,9 +234,14 @@ impl<S: Resources> Resources for Staged<S> {
         if self.shared.inner.sample_stamp(source) != stamp {
             read = read.and(Err(changed_while_read(source)));
         }
-        // At least one: a store that cannot tell still says whether the sample was there.
-        let served = read.as_ref().map_or(UNREAD, |_| stamp.max(1));
-        match self.agrees(source, served) {
+        let served = match &read {
+            // A program streaming a WAV out counts its audio in the header only at the end.
+            Ok(buffer) if buffer.frame_count() == 0 => UNREAD,
+            // At least one: a store that cannot tell still says whether the sample was there.
+            Ok(_) => stamp.max(1),
+            Err(_) => UNREAD,
+        };
+        match self.agrees(source, Kind::Sample, served) {
             true => read,
             false => read.and(Err(changed_while_read(source))),
         }
@@ -229,7 +261,7 @@ impl<S: Resources> Resources for Staged<S> {
             Ok(bytes) if MidiFile::parse(bytes).is_ok() => fingerprint(bytes),
             _ => UNREAD,
         };
-        match self.agrees(source, served) {
+        match self.agrees(source, Kind::Midi, served) {
             true => bytes,
             false => bytes.and(Err(changed_while_read(source))),
         }
@@ -431,10 +463,13 @@ mod tests {
 
     impl Resources for Rewritten {
         fn read_samples(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
+            if source == "m" {
+                return Err(ResolveError::Decode("not a WAV".to_string()));
+            }
             if source != "still" {
                 self.rewrite();
             }
-            Ok(SampleBuffer::empty())
+            Ok(SampleBuffer::new(alloc::vec![alloc::vec![0.5]], 48e3))
         }
         fn sample_stamp(&self, _: &str) -> u64 {
             1 + self.now()
@@ -456,36 +491,56 @@ mod tests {
         assert!(staged.read_bytes("m").is_ok());
         assert!(staged.read_bytes("m").is_err());
         let first = log.finish();
-        assert_ne!(first.samples["m"], UNREAD);
+        assert_ne!(first.samples[&("m".to_string(), Kind::Midi)], UNREAD);
         assert!(staged.read_bytes("m").is_ok(), "nothing is recorded now");
 
         let log = staged.record_reads();
         assert!(staged.read_samples("a").is_err(), "rewritten as it decoded");
-        assert_eq!(log.finish().samples["a"], UNREAD);
+        assert_eq!(
+            log.finish().samples[&("a".to_string(), Kind::Sample)],
+            UNREAD
+        );
 
         let log = staged.record_reads();
         assert!(staged.read_samples("still").is_ok());
         assert!(staged.read_samples("still").is_ok());
         staged.shared.inner.rewrite();
         assert!(staged.read_samples("still").is_err());
-        assert_ne!(log.finish().samples["still"], UNREAD);
+        assert_ne!(
+            log.finish().samples[&("still".to_string(), Kind::Sample)],
+            UNREAD
+        );
+    }
+
+    /// A source bound as a sample by mistake, and as the song it is.
+    #[test]
+    fn a_midi_file_that_is_no_sample_still_reads_as_one() {
+        let staged = Staged::new(Rewritten::default());
+        let _log = staged.record_reads();
+        assert!(staged.read_samples("m").is_err());
+        assert!(staged.read_bytes("m").is_ok());
     }
 
     #[test]
-    fn a_lost_sample_is_one_served_before_and_asked_for_since() {
-        let reads = |samples: &[(&str, u64)]| -> BTreeMap<String, u64> {
-            samples.iter().map(|(s, r)| (s.to_string(), *r)).collect()
+    fn a_lost_sample_is_one_that_takes_away_what_was_served() {
+        let reads = |samples: &[(&str, u64)]| -> Samples {
+            (samples.iter())
+                .map(|(source, served)| ((source.to_string(), Kind::Sample), *served))
+                .collect()
         };
-        let before = reads(&[("gone", 5), ("same", 5), ("dropped", 5), ("never", UNREAD)]);
+        let before = reads(&[("torn", 5), ("same", 5), ("dropped", 5), ("never", UNREAD)]);
         let after = reads(&[
-            ("gone", UNREAD),
+            ("torn", UNREAD),
             ("same", 5),
             ("never", UNREAD),
             ("new", UNREAD),
         ]);
+        let lost = |gone: bool| lost_samples(&before, &after, |_| gone);
+        assert_eq!(lost(false), BTreeSet::from(["torn".to_string()]));
         assert_eq!(
-            lost_samples(&before, &after),
-            BTreeSet::from(["gone".to_string()])
+            lost(true),
+            BTreeSet::from(["new".to_string(), "torn".to_string()]),
+            "`new` stands where `dropped` was"
         );
     }
 
