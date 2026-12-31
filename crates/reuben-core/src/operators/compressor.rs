@@ -24,8 +24,10 @@
 //! The **key source** follows the sidechain when it is wired and falls back to the main input when
 //! it is not (an unwired bare Signal reads `io.varying == false`, a wired
 //! source `true`). So unwired it is a plain self-keyed compressor; wire a kick and it becomes a
-//! sidechain pumper — no mode switch. Controls are held Values (block-sliced at changes); the
-//! detector and ballistics coefficients are recomputed once per block, not per sample.
+//! sidechain pumper — no mode switch. The detector's controls are held Values (block-sliced at
+//! changes), their coefficients recomputed once per block, not per sample: `attack` and `release`
+//! already smooth what they feed. `makeup` reaches the output directly, so it is a Signal input,
+//! followed every sample; a wired value outside its range is clamped.
 //!
 //! - input 0: `audio` — the main signal to compress / duck.
 //! - input 1: `sidechain` — the external key (a kick). Unwired ⇒ the detector keys off `audio`.
@@ -33,7 +35,7 @@
 //! - input 3: `ratio` (:1) — compression ratio; `1` is a bypass, higher ducks harder.
 //! - input 4: `attack` (ms) — how fast the reduction engages on the key transient.
 //! - input 5: `release` (ms) — how fast the main recovers; the shape of the pump.
-//! - input 6: `makeup` (dB) — output gain applied after compression.
+//! - input 6: `makeup` (`Buffer`, dB) — output gain applied after compression.
 //! - input 7: `key_hp` (Hz) — high-pass on the key before detection (20 Hz ≈ off).
 //! - output 0: `audio` — the compressed / ducked signal.
 
@@ -53,10 +55,14 @@ crate::operator_contract!(Compressor {
               ratio:     f32 { 1.0..=20.0,     default 4.0,   ":1", lin },
               attack:    f32 { 0.1..=100.0,    default 5.0,   "ms", exp },
               release:   f32 { 1.0..=2000.0,   default 150.0, "ms", exp },
-              makeup:    f32 { -24.0..=24.0,   default 0.0,   "dB", lin },
+              makeup:    f32_buffer { -24.0..=24.0,   default 0.0,   "dB", lin },
               key_hp:    f32 { 20.0..=2000.0,  default 20.0,  "Hz", exp } },
     outputs: { audio: f32_buffer },
 });
+
+/// `makeup`'s declared range, for `process`'s runtime clamp: the macro takes only literals.
+const MAKEUP_MIN: f32 = -24.0;
+const MAKEUP_MAX: f32 = 24.0;
 
 /// `ln(10)/20` — converts dB to a linear factor via `exp(dB · this)` (i.e. `10^(dB/20)`), so the
 /// hot loop never calls `powf(10, …)`.
@@ -92,6 +98,15 @@ fn ballistics_coeff(time_ms: f32, sample_rate: f32, valid_sr: bool) -> f32 {
     Float::exp(-1.0 / (tau * sample_rate))
 }
 
+/// `makeup` as a linear gain, clamped to its declared range; a NaN is no makeup.
+#[inline]
+fn makeup_gain(db: f32) -> f32 {
+    if db.is_nan() {
+        return 1.0;
+    }
+    Float::exp(db.clamp(MAKEUP_MIN, MAKEUP_MAX) * LN10_OVER_20)
+}
+
 impl Operator for Compressor {
     fn descriptor() -> Descriptor {
         Self::contract()
@@ -107,15 +122,13 @@ impl Operator for Compressor {
         let ratio = io.read(IN_RATIO).max(1.0);
         let attack_ms = io.read(IN_ATTACK);
         let release_ms = io.read(IN_RELEASE);
-        let makeup_db = io.read(IN_MAKEUP);
         let key_hp = io.read(IN_KEY_HP);
 
         // Per-block derived coefficients (done once, reused every sample — like the filter's SVF
         // coeffs): the gain-computer slope, the linear threshold for the below-threshold early-out,
-        // the makeup factor, the attack/release poles, and the key high-pass coefficients.
+        // the attack/release poles, and the key high-pass coefficients.
         let slope = 1.0 - 1.0 / ratio; // (1 − 1/R) ≥ 0; ratio 1 ⇒ 0 ⇒ bypass.
         let thresh_lin = Float::exp(threshold_db * LN10_OVER_20); // 10^(T/20)
-        let makeup_lin = Float::exp(makeup_db * LN10_OVER_20);
         let alpha_a = ballistics_coeff(attack_ms, sample_rate, valid_sr);
         let alpha_r = ballistics_coeff(release_ms, sample_rate, valid_sr);
         let coeffs = if valid_sr {
@@ -133,12 +146,22 @@ impl Operator for Compressor {
         // reads borrow the arena (`'a`), so taking the output's mutable borrow after is fine.
         let audio = io.read(IN_AUDIO);
         let sidechain = io.read(IN_SIDECHAIN);
+        let makeup = io.read(IN_MAKEUP);
         let key_src = if key_wired { sidechain } else { audio };
         let out = io.write(OUT_AUDIO);
 
         let mut env = self.env; // smoothed reduction (dB), threaded across blocks
         let mut svf = self.svf; // key high-pass state, threaded across blocks
+
+        // The makeup factor, recomputed only when `makeup` moves: a held one costs one `exp` a
+        // block. The NaN seed forces the first.
+        let mut last_makeup = f32::NAN;
+        let mut makeup_lin = 1.0f32;
         for i in 0..n {
+            if makeup[i] != last_makeup {
+                last_makeup = makeup[i];
+                makeup_lin = makeup_gain(last_makeup);
+            }
             // Detect the high-passed key's rectified peak.
             let k = if valid_sr {
                 svf.tick(key_src[i], coeffs).hp
@@ -176,7 +199,7 @@ impl Operator for Compressor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::op_driver::OpDriver;
+    use crate::op_driver::{GainControl, OpDriver};
 
     const SR: f32 = 48_000.0;
 
@@ -496,6 +519,50 @@ mod tests {
                 out[i],
                 quiet[i]
             );
+        }
+    }
+
+    #[test]
+    fn makeup_is_followed_every_sample() {
+        // A full-scale low sine over the threshold, so the makeup rides on a moving reduction.
+        let tone: Vec<f32> = (0..24_000)
+            .map(|i| (core::f32::consts::TAU * 100.0 * i as f32 / SR).sin())
+            .collect();
+        GainControl {
+            make: &|| OpDriver::for_type(Compressor::new(), SR),
+            audio: Some((IN_AUDIO.index(), &tone)),
+            port: IN_MAKEUP.index(),
+            range: (MAKEUP_MIN, MAKEUP_MAX),
+            law: |db| 10f32.powf(db / 20.0),
+            unity: 0.0,
+        }
+        .check();
+    }
+
+    #[test]
+    fn a_wild_makeup_is_clamped() {
+        let input = ac(512, 0.5);
+        let held = |db: f32| {
+            OpDriver::for_type(Compressor::new(), SR)
+                .drive(IN_AUDIO, &input)
+                .set(IN_MAKEUP, db)
+                .render(512)
+                .output(OUT_AUDIO)
+                .to_vec()
+        };
+        for (wild, db) in [
+            (-1e30, MAKEUP_MIN),
+            (440.0, MAKEUP_MAX),
+            (f32::INFINITY, MAKEUP_MAX),
+            (f32::NAN, 0.0),
+        ] {
+            let out = OpDriver::for_type(Compressor::new(), SR)
+                .drive(IN_AUDIO, &input)
+                .drive(IN_MAKEUP, &[wild; 512])
+                .render(512)
+                .output(OUT_AUDIO)
+                .to_vec();
+            assert_eq!(out, held(db), "{wild}");
         }
     }
 }

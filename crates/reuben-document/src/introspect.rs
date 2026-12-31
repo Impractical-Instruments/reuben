@@ -1088,6 +1088,7 @@ mod tests {
         ("saturator", "level"),
         ("sample", "gain"),
         ("granulator", "gain"),
+        ("compressor", "makeup"),
     ];
 
     #[test]
