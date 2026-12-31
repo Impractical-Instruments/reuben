@@ -60,6 +60,17 @@ the new consumer, off the beat grid (`clock.rs` leaves `gate` alone for this rea
 the render-callback transplant loop, so it must not allocate. Signal outputs (refreshed every block)
 and event outputs (append-only) need nothing.
 
+A sixth, `on_source_lost(&mut self, input: usize)`, runs on a survivor after `on_transplant`, once
+for each of its Event inputs whose source the Swap removed, rebuilt or unwired. The note-offs that
+source owed never arrive, so an operator that remembers notes from an Event input ends them here:
+the Voicer releases every voice, `chord` sends its held roots' note-offs, `unpack_note` drops its
+`velocity` to 0. Set a flag and act on it at the start of the next `process`, before that call's
+events, since a source wired in by the same Swap can send at its first frame (`chord.rs` is the
+exemplar). What `process` emits then reaches its consumers in the same block. An operator that only
+passes notes on (`transpose`, `snap`) needs nothing: the Swap looks past it and tells its consumers
+too, as it does behind any survivor that lost an Event source. An input that only triggers
+(`clock.sync`) needs nothing either. RT-safe on the same terms as `on_transplant`.
+
 - **`descriptor()`** — see below. The single source of an operator's ports and metadata.
 - **`process(io)`** — the only realtime path. **Allocation-free.** Read inputs, write outputs
   through the `Io` view, by the contract's typed handles — the handle's form decides

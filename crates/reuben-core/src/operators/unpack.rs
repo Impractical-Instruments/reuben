@@ -2,6 +2,8 @@
 //!
 //! `unpack_note` turns a `Note` event into held `pitch` (a `Pitch` leaf) and `velocity` (`f32`),
 //! patchable as `unpack_note.pitch -> resolve -> osc` / `unpack_note.velocity -> envelope`.
+//! A Swap that takes away what feeds `in` drops `velocity` to 0 and keeps `pitch`, as the held
+//! note's note-off would.
 //!
 //! **One `unpack_op!` per module.** The macro emits this module's `OPERATORS` array, which the
 //! `unpack::*` census entry splices, so a second invocation here would define that array twice.
@@ -164,5 +166,18 @@ mod tests {
             "spawn resets the held pitch to the default"
         );
         assert_eq!(vels(&fresh), vec![(0, 0.0)]);
+    }
+
+    #[test]
+    fn a_lost_source_closes_the_velocity_and_keeps_the_pitch() {
+        let mut d = OpDriver::for_type(UnpackNote::new(), SR);
+        d.push(IN_IN, 10, Note::new(Pitch::Degree(3), 0.8));
+        d.render(128);
+        d.on_source_lost(IN_IN);
+        // Short of the frame the note is pushed at.
+        let emits = d.render(5).emits().to_vec();
+        let at = |port| emits.iter().find(|e| e.port == port).expect("a baseline");
+        assert_eq!(pitch_of(at(OUT_PITCH.index())), Pitch::Degree(3));
+        assert_eq!(at(OUT_VELOCITY.index()).arg, Arg::F32(0.0));
     }
 }

@@ -86,6 +86,11 @@ impl Note {
     pub fn is_off(&self) -> bool {
         self.velocity <= 0.0
     }
+
+    /// The note-off ending this note.
+    pub fn released(self) -> Self {
+        Self::new(self.pitch, 0.0)
+    }
 }
 
 /// External OSC form: `/note <pitch> [velocity]`. The pitch arg's **type** picks the

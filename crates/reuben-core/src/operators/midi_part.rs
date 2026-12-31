@@ -42,11 +42,9 @@
 //! least left to play, and at most [`HELD_CAP`] fire on one frame; each note cut short or passed
 //! over is counted (`midi_part_notes_dropped` in the engine diagnostics).
 //!
-//! **A Swap that replaces, removes or rewires a Part** while a note sounds leaves that Voice on
-//! until it is stolen: the Voicer survives the Swap, and the note-off it waits for goes with the
-//! Part or its wire. The file's bytes are part of what a Part is, so changing the `.mid`, or which
-//! one `midi` names, replaces it. The engine does this with any note source: a removed `pattern`,
-//! or one whose `seed` changed, leaves its note on too.
+//! **A Swap that replaces, removes or rewires a Part** while a note sounds releases that note: the
+//! Voicer the Part fed ends it ([`Operator::on_source_lost`]). The file's bytes are part of what a
+//! Part is, so changing the `.mid`, or which one `midi` names, replaces it.
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;

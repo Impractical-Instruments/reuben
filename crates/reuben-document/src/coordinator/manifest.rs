@@ -1,7 +1,8 @@
 //! The installed-Plan **manifest** and the swap **survivor key** — per node, its fully-qualified
 //! address, operator type, and instantiate-time identity fingerprint (a content hash over its
 //! normalized `config` plus everything it resolved at Instantiate) — every input latch a live
-//! message can set, with what it holds at rest, and every input latch one node's output feeds.
+//! message can set, with what it holds at rest, every input latch one node's output feeds, and what
+//! sends each Event input its events.
 //! [`Manifest::diff`] turns two manifests into the migration table the render side transplants by
 //! box swap.
 //!
@@ -52,6 +53,8 @@ pub struct Manifest {
     /// Every non-Event input latch exactly one node output feeds, read from the Plan before it
     /// renders, so each `seed` is what the latch holds until its feeder first sends.
     pub wired: Vec<WiredLatch>,
+    /// Every Event input, in (node, port) order.
+    pub events: Vec<EventInput>,
     /// Per dissolved interface pipe ([`InterfaceAt::Alias`] index), the `(node, port)` latch its
     /// value lands in.
     pub aliases: Vec<(usize, usize)>,
@@ -74,6 +77,25 @@ pub struct WiredLatch {
     pub seed: Arg,
     /// The feeder's output port and the consumer's input port.
     pub ports: (Port, Port),
+}
+
+/// An Event input and everything that can send it an event, by Plan indices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventInput {
+    pub node: usize,
+    pub port: usize,
+    /// Never empty. One for any input a document wires; a `Graph` built in Rust can wire more.
+    pub sources: Vec<EventSource>,
+}
+
+/// What sends an Event input its events, seen through any interface pipe between them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EventSource {
+    /// A node's (all-outputs) output port.
+    Output(usize, usize),
+    /// Messages to this address: an interface input's `<pipe>/in`, or the input's own when
+    /// nothing feeds it.
+    Address(String),
 }
 
 impl Manifest {
@@ -103,6 +125,12 @@ impl Manifest {
     /// consumer sees exactly the changes it would have seen had no Swap happened. A consumer that
     /// does not survive starts from its seed: its box is fresh, and an edge it detects against a
     /// carried level would be off the producer's grid.
+    ///
+    /// A surviving node's **Event input loses a source** when something that fed it no longer
+    /// does: not the same output port of the same surviving node, nor the same interface input,
+    /// nor messages to the input's own address. A source counts as lost too when it is a survivor
+    /// that itself lost a source, since what it passes on (`transpose`, `snap`) has no more
+    /// note-offs coming either. The consumer then ends the notes it remembers from that input.
     pub fn diff(&self, new: &Manifest) -> (MigrationTable, DiffSummary) {
         self.diff_relocated(new, &|address| Some(Cow::Borrowed(address)))
     }
@@ -168,7 +196,10 @@ impl Manifest {
             self.disjoint(new, &live_values, &held_latches),
             "a latch both carried as a live value and held: {live_values:?} {held_latches:?}"
         );
-        let table = MigrationTable::new(survivors, live_values).with_held_latches(held_latches);
+        let lost_sources = self.lost_sources(new, &survivors, relocate);
+        let table = MigrationTable::new(survivors, live_values)
+            .with_held_latches(held_latches)
+            .with_lost_sources(lost_sources);
         (table, diff)
     }
 
@@ -234,6 +265,44 @@ impl Manifest {
             }
         }
         carried
+    }
+
+    /// The surviving Event inputs that lost a source, `(new index, port)` (see [`Manifest::diff`]
+    /// for the rule). A Plan's nodes are in execution order, so a feeder is judged before what it
+    /// feeds.
+    fn lost_sources(
+        &self,
+        new: &Manifest,
+        survivors: &[(usize, usize)],
+        relocate: Relocate<'_>,
+    ) -> Vec<(usize, usize)> {
+        let old_to_new: BTreeMap<usize, usize> = survivors.iter().copied().collect();
+        // By the new index of the node each belongs to.
+        let old_inputs: BTreeMap<(usize, usize), &EventInput> = (self.events.iter())
+            .filter_map(|e| Some(((*old_to_new.get(&e.node)?, e.port), e)))
+            .collect();
+        let mut lost = Vec::new();
+        let mut losers: BTreeSet<usize> = BTreeSet::new();
+        for input in &new.events {
+            let Some(old) = old_inputs.get(&(input.node, input.port)) else {
+                continue;
+            };
+            let kept = old.sources.iter().all(|source| match source {
+                EventSource::Output(node, port) => old_to_new.get(node).is_some_and(|&node| {
+                    !losers.contains(&node)
+                        && input.sources.contains(&EventSource::Output(node, *port))
+                }),
+                EventSource::Address(address) => relocate(address).is_some_and(|address| {
+                    (input.sources.iter())
+                        .any(|s| matches!(s, EventSource::Address(a) if *a == address))
+                }),
+            });
+            if !kept {
+                losers.insert(input.node);
+                lost.push((input.node, input.port));
+            }
+        }
+        lost
     }
 
     /// The addresses of this (new) manifest's interface inputs that `carried` lands no live value
@@ -356,10 +425,12 @@ pub fn build_manifest(
             fingerprint: fingerprints.get(&*node.address).copied(),
         })
         .collect();
+    let feeders = feeders(plan);
     Manifest {
         nodes,
         slots: plan.live_slots(),
-        wired: wired_latches(plan),
+        wired: wired_latches(plan, &feeders),
+        events: event_inputs(plan, &feeders),
         aliases: (plan.input_aliases().iter())
             .map(|a| (a.node, a.dst_port))
             .collect(),
@@ -367,21 +438,74 @@ pub fn build_manifest(
     }
 }
 
-/// Every non-Event input latch of `plan` exactly one node output feeds, in (node, port) order. An
-/// input more than one wire feeds holds whichever sent last, which no single feeder's survival
-/// accounts for, so it is left out.
-fn wired_latches(plan: &Plan) -> Vec<WiredLatch> {
-    let nodes = plan.nodes();
-    let mut feeders: BTreeMap<(usize, usize), Vec<(usize, usize)>> = BTreeMap::new();
-    for (src, n) in nodes.iter().enumerate() {
+/// The `(node, output port)`s whose message output feeds each `(node, input port)`.
+type Feeders = BTreeMap<(usize, usize), Vec<(usize, usize)>>;
+
+fn feeders(plan: &Plan) -> Feeders {
+    let mut feeders = Feeders::new();
+    for (src, n) in plan.nodes().iter().enumerate() {
         for (out, targets) in n.out_targets.iter().enumerate() {
             for &(dst, port) in targets {
                 feeders.entry((dst, port)).or_default().push((src, out));
             }
         }
     }
-    (feeders.into_iter())
-        .filter_map(|((node, port), feeders)| {
+    feeders
+}
+
+/// Every Event input of `plan` with its sources, in (node, port) order. A pipe rendered as a node
+/// is looked through: whether an interface input keeps one depends on how many inputs it feeds,
+/// which an edit can change without changing what they hear.
+fn event_inputs(plan: &Plan, feeders: &Feeders) -> Vec<EventInput> {
+    let mut unfed: BTreeMap<(usize, usize), Vec<String>> = BTreeMap::new();
+    for a in plan.input_aliases() {
+        if a.seed.is_some() {
+            (unfed.entry((a.node, a.dst_port)).or_default())
+                .push(format!("{}/{}", a.address, a.port.name));
+        }
+    }
+    let nodes = plan.nodes();
+    let mut inputs = Vec::new();
+    for (node, n) in nodes.iter().enumerate() {
+        for (port, kind) in n.input_kinds.iter().enumerate() {
+            if *kind != PortKind::Event {
+                continue;
+            }
+            let mut sources = Vec::new();
+            let mut pending = vec![(node, port)];
+            while let Some(at) = pending.pop() {
+                let fed = feeders.get(&at).map_or(&[][..], Vec::as_slice);
+                for &(src, out) in fed {
+                    match nodes[src].descriptor.type_name == "pipe" {
+                        true => pending.push((src, 0)),
+                        false => sources.push(EventSource::Output(src, out)),
+                    }
+                }
+                let aliases = unfed.get(&at).map_or(&[][..], Vec::as_slice);
+                sources.extend(aliases.iter().cloned().map(EventSource::Address));
+                if fed.is_empty() && aliases.is_empty() {
+                    let (n, port) = (&nodes[at.0], at.1);
+                    let name = n.descriptor.inputs[port].name;
+                    sources.push(EventSource::Address(format!("{}/{name}", n.address)));
+                }
+            }
+            inputs.push(EventInput {
+                node,
+                port,
+                sources,
+            });
+        }
+    }
+    inputs
+}
+
+/// Every non-Event input latch of `plan` exactly one node output feeds, in (node, port) order. An
+/// input more than one wire feeds holds whichever sent last, which no single feeder's survival
+/// accounts for, so it is left out.
+fn wired_latches(plan: &Plan, feeders: &Feeders) -> Vec<WiredLatch> {
+    let nodes = plan.nodes();
+    (feeders.iter())
+        .filter_map(|(&(node, port), feeders)| {
             let [feeder] = feeders[..] else { return None };
             let consumer = nodes.get(node)?;
             if consumer.input_kinds.get(port) == Some(&PortKind::Event) {
@@ -1234,6 +1358,7 @@ mod tests {
             }],
             slots: vec![slot(route)],
             wired: Vec::new(),
+            events: Vec::new(),
             aliases: vec![(0, 0)],
             splices: BTreeMap::new(),
         };
@@ -1459,5 +1584,44 @@ mod tests {
             },
         });
         let _ = m.diff(&m);
+    }
+
+    #[test]
+    fn losing_any_of_several_sources_loses_the_input_and_gaining_one_does_not() {
+        let node = |address: &str| NodeIdentity {
+            address: address.to_string(),
+            type_name: "t".to_string(),
+            fingerprint: Some(1),
+        };
+        // `/c` fed by each node of `feeders`, a shape only a `Graph` built in Rust takes.
+        let manifest = |feeders: &[&str]| Manifest {
+            nodes: feeders
+                .iter()
+                .map(|a| node(a))
+                .chain([node("/c")])
+                .collect(),
+            events: vec![EventInput {
+                node: feeders.len(),
+                port: 0,
+                sources: (0..feeders.len())
+                    .map(|i| EventSource::Output(i, 0))
+                    .collect(),
+            }],
+            ..Manifest::default()
+        };
+        let lost = |old: &[&str], new: &[&str]| {
+            (manifest(old).diff(&manifest(new)).0)
+                .lost_sources()
+                .to_vec()
+        };
+        assert_eq!(lost(&["/a", "/b"], &["/b"]), vec![(1, 0)]);
+        assert_eq!(lost(&["/b"], &["/a", "/b"]), vec![]);
+        assert_eq!(lost(&["/a", "/b"], &["/b", "/a"]), vec![]);
+        let (table, _) = manifest(&["/a", "/b"]).diff(&manifest(&["/b"]));
+        assert_eq!(
+            table.without_live_values().lost_sources(),
+            &[(1, 0)],
+            "on open too"
+        );
     }
 }

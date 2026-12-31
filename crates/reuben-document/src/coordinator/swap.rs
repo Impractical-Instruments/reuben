@@ -653,6 +653,9 @@ mod tests {
                     .transplant_survivors(&mut self.engine, bundle.migration.survivors());
                 bundle
                     .engine
+                    .notify_lost_sources(bundle.migration.lost_sources());
+                bundle
+                    .engine
                     .carry_live_values(&mut self.engine, bundle.migration.live_values());
                 bundle
                     .engine
