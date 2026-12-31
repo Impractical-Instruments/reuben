@@ -36,7 +36,8 @@ pub fn resolve(
     let within = roots
         .iter()
         .find_map(|root| Some(base.strip_prefix(normalize(root)).ok()?.to_path_buf()))
-        // Nothing left is the root itself, searched below; a leading `..` is above a root spelled `.`.
+        // Nothing left is the root itself, searched below. A leading `..` is above a root spelled
+        // `.`, not under it.
         .filter(|dir| matches!(dir.components().next(), Some(Component::Normal(_))));
     let in_dir = within
         .iter()
@@ -55,12 +56,14 @@ pub(crate) fn normalize(p: &Path) -> PathBuf {
     for c in p.components() {
         match c {
             Component::CurDir => {}
-            Component::ParentDir => {
-                // A leading `..` is a step already taken above a relative start, not one to undo.
-                if out.ends_with("..") && !out.has_root() || !out.pop() {
-                    out.push(c.as_os_str());
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
                 }
-            }
+                Some(Component::RootDir) => {}
+                // Above a relative start: every step is kept.
+                _ => out.push(c),
+            },
             other => out.push(other.as_os_str()),
         }
     }
@@ -159,6 +162,18 @@ mod tests {
             resolved("../../../x.json", "user", &["user/x.json"]),
             Path::new("../../x.json")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn climbing_above_the_filesystem_root_stays_at_it() {
+        for source in ["../../x.json", "../../../x.json"] {
+            assert_eq!(
+                resolved(source, "/user", &[]),
+                Path::new("/x.json"),
+                "{source}"
+            );
+        }
     }
 
     #[test]
