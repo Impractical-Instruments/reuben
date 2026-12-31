@@ -81,7 +81,7 @@ fn rendering_allocates_nothing_while_limiting_and_while_the_controls_move() {
     let low = [
         Message::float("/lim/ceiling", -30.0, 40),
         Message::float("/lim/drive", 36.0, 80),
-        Message::float("/lim/release", 1.0, 90),
+        Message::float("/lim/release", 10.0, 90),
     ];
     let high = [
         Message::float("/lim/ceiling", 0.0, 40),

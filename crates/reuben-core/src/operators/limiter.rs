@@ -11,29 +11,30 @@
 //! but a fast transient distorts more.
 //!
 //! Per sample:
-//! 1. **Drive** — both sides are multiplied by `drive`. A sample that is not finite afterwards
-//!    reads as silence.
-//! 2. **Peak window** — the largest driven magnitude over the last `lookahead` plus a 12.5 ms hold.
+//! 1. **Peak window** — the largest input magnitude over the last `lookahead` plus a 12.5 ms hold.
 //!    It covers everything still in the delay line, and the hold keeps the gain still between the
-//!    peaks of a low note, which would otherwise distort it.
-//! 3. **Envelope** — `ceiling / peak`, or 1 when the peak is under the ceiling. It falls at once and
-//!    rises back over `release` (the time to recover about 63% of the way).
-//! 4. **Average** — the mean envelope over the line's length turns each instant fall into a ramp
+//!    peaks of a low note, which would otherwise distort it. An input sample that is not finite
+//!    reads as silence.
+//! 2. **Envelope** — the gain, `drive` included: `drive`, or `ceiling / peak` where that is lower. It
+//!    falls at once and rises back over `release` (the time to recover about 63% of the way).
+//! 3. **Average** — the mean envelope over the line's length turns each instant fall into a ramp
 //!    that is complete as the peak leaves the line. Every value in the mean was held down by that
 //!    same peak, so the mean is too.
-//! 5. **Apply** — the delayed audio times the gain, bounded to the ceiling, which trims rounding.
+//! 4. **Apply** — the delayed audio times the gain. A sample still over the ceiling, which only a
+//!    lowered `ceiling` leaves, takes the gain that puts its louder side on it.
 //!
-//! The envelope and its running sum are integers: a float sum would drift, and a float
-//! release would stall short of 1. So after limiting the gain returns to exactly 1, where the
-//! output is the driven input bit for bit.
+//! The envelope and its running sum are integers: a float sum would drift, and a float release would
+//! stall short of `drive`. So at `drive` 0 the gain returns to exactly 1 after limiting, and the
+//! output is again the input bit for bit.
 //!
-//! A `ceiling` lowered while louder audio is in the line can outrun step 4. The first delayed sample
-//! the mean would let over restarts the mean from the current envelope, which already allows for the
-//! new ceiling: one step down in gain, not a clipped stretch.
+//! The controls can be moved while audio plays without a click. `drive` and `ceiling` glide to a new
+//! value over 30 ms, evenly in dB; `release` only sets how fast the gain moves. **A lowered `ceiling`
+//! still holds from the frame it arrives**: while the gain glides down, whatever is over the new
+//! ceiling is held flat at it, which distorts for that long. If the output is over it at that very
+//! frame, it steps down to it, the smallest step that keeps the guarantee.
 //!
-//! The controls are held Values. `drive` acts as audio enters the line and `ceiling` as it leaves.
-//! Across a Swap a surviving limiter keeps its line and gain. Changing `lookahead` rebuilds the
-//! node, so it starts over on an empty line: `lookahead` of silence.
+//! Across a Swap a surviving limiter keeps its line, gain and glides. Changing `lookahead` rebuilds
+//! the node, so it starts over on an empty line: `lookahead` of silence.
 //!
 //! - inputs 0, 1: `l`, `r` — the audio. An unwired side is silent.
 //! - input 2: `ceiling` (dB) — the level no output sample exceeds. It bounds samples, not the
@@ -61,7 +62,7 @@ crate::operator_contract!(Limiter {
               r:       f32_buffer,
               ceiling: f32 { -60.0..=0.0,   default -1.0,  "dB", lin },
               drive:   f32 { 0.0..=36.0,    default 0.0,   "dB", lin },
-              release: f32 { 1.0..=2000.0,  default 100.0, "ms", exp } },
+              release: f32 { 10.0..=2000.0, default 100.0, "ms", exp } },
     outputs: { l: f32_buffer, r: f32_buffer },
     constants: { lookahead: f32 { 0.0..=20.0, default 2.0, "ms", lin } },
 });
@@ -73,12 +74,57 @@ const MAX_LOOKAHEAD_MS: f32 = 20.0;
 /// two peaks per cycle of anything higher always overlap.
 const HOLD_SECS: f64 = 0.0125;
 
-/// A gain of 1 in the envelope's fixed point.
-const UNITY: u32 = 1 << 30;
+/// How long `drive` and `ceiling` take to reach a new value.
+const GLIDE_SECS: f64 = 0.03;
 
-/// How far over the ceiling the averaged gain may put a sample before it counts as a lowered
-/// ceiling rather than `f32` rounding, which stays under four parts in 2^24.
-const ROUNDING: f32 = 1.0 + 1.0e-6;
+/// A gain of 1 in the envelope's fixed point. The largest `drive` is just under 2^6 of these.
+const UNITY: u64 = 1 << 30;
+
+/// A whole release step. With a gap under 2^36 their product fits a `u64`.
+const WHOLE_STEP: u64 = 1 << 26;
+
+/// A gain on its way to a new value, by the same ratio each sample. In f64, so that `now` follows the
+/// even ramp to within rounding and landing on `to` is not a step.
+#[derive(Clone, Copy)]
+struct Glide {
+    now: f64,
+    to: f64,
+    ratio: f64,
+    /// Samples until `now` is `to`.
+    left: u32,
+}
+
+impl Glide {
+    fn at(gain: f64) -> Self {
+        Self {
+            now: gain,
+            to: gain,
+            ratio: 1.0,
+            left: 0,
+        }
+    }
+
+    fn aim(&mut self, to: f64, samples: u32) {
+        if to != self.to {
+            self.to = to;
+            self.left = samples;
+            self.ratio = Float::powf(to / self.now, 1.0 / f64::from(samples));
+        }
+    }
+
+    #[inline]
+    fn step(&mut self) -> f64 {
+        if self.left > 0 {
+            self.left -= 1;
+            self.now = if self.left == 0 {
+                self.to
+            } else {
+                self.now * self.ratio
+            };
+        }
+        self.now
+    }
+}
 
 /// The largest of the last `len` values pushed, at the same cost for every push: a complete binary
 /// tree of maxima over a ring, of which a push rewrites one leaf and its ancestors.
@@ -124,7 +170,7 @@ impl PeakWindow {
 struct Slot {
     l: f32,
     r: f32,
-    env: u32,
+    env: u64,
 }
 
 pub struct Limiter {
@@ -133,12 +179,13 @@ pub struct Limiter {
     line: Vec<Slot>,
     pos: usize,
     peaks: PeakWindow,
-    /// The gain the window's peak allows, released: at most [`UNITY`].
-    env: u32,
+    /// The gain the window's peak and `drive` allow, released.
+    env: u64,
+    /// `drive` and `ceiling`. `None` until the first block, which takes them as they are.
+    glides: Option<(Glide, Glide)>,
     /// The sum of the `summed` newest `env` values in `line`.
     sum: u64,
-    /// How many values the mean covers: `line.len()` once that many samples have passed since it
-    /// last restarted.
+    /// How many values the mean covers: `line.len()` once that many samples have passed.
     summed: usize,
 }
 
@@ -160,7 +207,8 @@ impl Limiter {
             line: Vec::new(),
             pos: 0,
             peaks: PeakWindow::new(1),
-            env: UNITY,
+            env: 0,
+            glides: None,
             sum: 0,
             summed: 0,
         };
@@ -172,12 +220,13 @@ impl Limiter {
         let silent = Slot {
             l: 0.0,
             r: 0.0,
-            env: UNITY,
+            env: 0,
         };
         self.line = vec![silent; lookahead + 1];
         self.pos = 0;
         self.peaks = PeakWindow::new(lookahead + 1 + hold);
-        self.env = UNITY;
+        self.env = 0;
+        self.glides = None;
         self.sum = 0;
         self.summed = 0;
     }
@@ -207,12 +256,12 @@ fn ceiling_gain(db: f32) -> f32 {
     }
 }
 
-/// The share of the way back to its target the envelope recovers per sample, in units of 2^-32:
-/// `1 − exp(−1/(τ·fs))`.
+/// The share of the way back to its target the envelope recovers per sample, out of
+/// [`WHOLE_STEP`]: `1 − exp(−1/(τ·fs))`.
 fn release_step(release_ms: f32, sample_rate: f32) -> u64 {
     let samples = f64::from(release_ms) * 1.0e-3 * f64::from(sample_rate);
     let share = -Float::exp_m1(-1.0 / samples);
-    (share * (1u64 << 32) as f64) as u64
+    (share * WHOLE_STEP as f64) as u64
 }
 
 #[inline]
@@ -247,32 +296,44 @@ impl Operator for Limiter {
     fn process(&mut self, io: &mut Io) {
         let n = io.frames();
         let ceiling = ceiling_gain(within(io.read(IN_CEILING), -60.0, 0.0, -1.0));
-        let drive = db_to_gain(within(io.read(IN_DRIVE), 0.0, 36.0, 0.0)) as f32;
+        let drive = db_to_gain(within(io.read(IN_DRIVE), 0.0, 36.0, 0.0));
         let release = release_step(
-            within(io.read(IN_RELEASE), 1.0, 2000.0, 100.0),
+            within(io.read(IN_RELEASE), 10.0, 2000.0, 100.0),
             io.sample_rate(),
         );
+        let glide = (GLIDE_SECS * f64::from(io.sample_rate())).max(1.0) as u32;
+        let (mut driving, mut lowering) = self.glides.unwrap_or_else(|| {
+            self.env = (drive * UNITY as f64) as u64;
+            (Glide::at(drive), Glide::at(f64::from(ceiling)))
+        });
+        driving.aim(drive, glide);
+        lowering.aim(f64::from(ceiling), glide);
         let l = io.read(IN_L);
         let r = io.read(IN_R);
 
         let len = self.line.len();
         for i in 0..n {
-            let in_l = finite_or_silent(l[i] * drive);
-            let in_r = finite_or_silent(r[i] * drive);
+            let in_l = finite_or_silent(l[i]);
+            let in_r = finite_or_silent(r[i]);
 
+            let before = driving.now;
+            let drive = driving.step();
+            if drive > before {
+                // Louder at once where nothing limits, not at the speed of `release`.
+                self.env = (self.env as f64 * (drive / before)) as u64;
+            }
+            let bound = lowering.step() as f32;
             let peak = self.peaks.push(in_l.abs().max(in_r.abs()));
-            let target = if peak > ceiling {
-                (ceiling / peak * UNITY as f32) as u32
-            } else {
-                UNITY
-            };
+            let mut target = (drive * UNITY as f64) as u64;
+            if peak * drive as f32 > bound {
+                target = target.min((bound / peak * UNITY as f32) as u64);
+            }
             self.env = if target <= self.env {
                 target
             } else {
                 // Rounded up, so the last step always lands on `target`; a share of at most 1
                 // cannot pass it.
-                let gap = u64::from(target - self.env);
-                self.env + (gap * release).div_ceil(1 << 32) as u32
+                self.env + ((target - self.env) * release).div_ceil(WHOLE_STEP)
             };
 
             let entering = Slot {
@@ -281,24 +342,25 @@ impl Operator for Limiter {
                 env: self.env,
             };
             let replaced = core::mem::replace(&mut self.line[self.pos], entering);
-            self.sum += u64::from(self.env);
+            self.sum += self.env;
             if self.summed == len {
-                self.sum -= u64::from(replaced.env);
+                self.sum -= replaced.env;
             } else {
                 self.summed += 1;
             }
             self.pos = if self.pos + 1 == len { 0 } else { self.pos + 1 };
             let leaving = self.line[self.pos];
 
-            let mut gain = self.sum as f32 / (self.summed as u64 * u64::from(UNITY)) as f32;
-            if leaving.l.abs().max(leaving.r.abs()) * gain > ceiling * ROUNDING {
-                self.sum = u64::from(self.env);
-                self.summed = 1;
-                gain = self.env as f32 / UNITY as f32;
+            let mut gain = self.sum as f32 / (self.summed as u64 * UNITY) as f32;
+            let over = leaving.l.abs().max(leaving.r.abs()) * gain;
+            if over > ceiling {
+                gain *= ceiling / over;
             }
+            // Trims rounding.
             io.write(OUT_L)[i] = (leaving.l * gain).clamp(-ceiling, ceiling);
             io.write(OUT_R)[i] = (leaving.r * gain).clamp(-ceiling, ceiling);
         }
+        self.glides = Some((driving, lowering));
     }
 
     fn spawn(&self) -> Box<dyn Operator> {
@@ -369,7 +431,7 @@ mod tests {
         let (l, r) = (hostile(n, 1), hostile(n, 2));
         for ms in LOOKAHEADS_MS {
             for ceiling in [0.0, -0.1, -1.0, -7.3, -60.0] {
-                for release in [1.0, 100.0] {
+                for release in [10.0, 100.0] {
                     let mut d = limiter(ms);
                     d.set(IN_CEILING, ceiling)
                         .set(IN_DRIVE, 11.0)
@@ -399,7 +461,7 @@ mod tests {
                 let ceiling = [-1.0, -20.0, -3.0, -3.5, -60.0, 0.0][k % 6];
                 d.push(IN_CEILING, at, ceiling);
                 d.push(IN_DRIVE, at, [0.0f32, 24.0, 6.0, 36.0][k % 4]);
-                d.push(IN_RELEASE, at, [1.0f32, 2_000.0, 30.0][k % 3]);
+                d.push(IN_RELEASE, at, [10.0f32, 2_000.0, 30.0][k % 3]);
                 ceilings[at..].fill(ceiling);
             }
             d.render(n);
@@ -412,29 +474,102 @@ mod tests {
     }
 
     #[test]
-    fn a_lowered_ceiling_steps_the_gain_and_does_not_clip() {
-        // A steady tone under the first ceiling and 6 dB over the second. From the change on, the
-        // output must be the tone times one gain that only moves down by a step, then holds.
-        let (n, at) = (9_600, 4_810);
-        let tone = sine(n, 1_000.0, 0.8);
-        let mut d = limiter(2.0);
-        d.set(IN_CEILING, 0.0)
-            .push(IN_CEILING, at, -8.0f32)
-            .drive(IN_L, &tone)
-            .render(n);
-        let out = d.output(OUT_L);
-        let limit = 10f32.powf(-8.0 / 20.0);
-        assert_eq!(over(&out[at..], -8.0), None);
-        let first = (at..n)
-            .find(|&i| tone[i - DEFAULT_LATE].abs() > limit)
-            .unwrap();
-        for i in first..n {
-            let dry = tone[i - DEFAULT_LATE];
-            if dry.abs() > 0.05 {
-                let gain = out[i] / dry;
-                assert!((gain - limit / 0.8).abs() < 1e-3, "frame {i}: gain {gain}");
+    fn moving_a_control_makes_no_step() {
+        let (n, hz) = (24_000, 50.0);
+        let tone = sine(n, hz, 1.0);
+        let own = core::f32::consts::TAU * hz / SR;
+        for ms in [0.0, 2.0, 20.0] {
+            for (port, from, to) in [
+                (IN_CEILING, -30.0, 0.0),
+                (IN_CEILING, -60.0, 0.0),
+                (IN_CEILING, 0.0, -6.0),
+                (IN_CEILING, 0.0, -60.0),
+                (IN_DRIVE, 0.0, 36.0),
+                (IN_DRIVE, 36.0, 0.0),
+                (IN_RELEASE, 2_000.0, 10.0),
+                (IN_RELEASE, 10.0, 2_000.0),
+            ] {
+                // Quarter-cycle steps through the tone: a crest, a crossing, and between.
+                for at in [9_600, 9_720, 9_840, 9_960] {
+                    let mut d = limiter(ms);
+                    d.set(port, from).push(port, at, to).drive(IN_L, &tone);
+                    let out = d.render(n).output(OUT_L).to_vec();
+                    // The step the ceiling itself forces, if the output is over it as it lands.
+                    let ceiling = if port.index() == IN_CEILING.index() {
+                        ceiling_gain(to)
+                    } else {
+                        1.0
+                    };
+                    for i in 4_800..n {
+                        let forced = if i == at {
+                            (out[i - 1].abs() - ceiling).max(0.0)
+                        } else {
+                            0.0
+                        };
+                        let step = (out[i] - out[i - 1]).abs() - forced;
+                        assert!(
+                            step < own * 1.3,
+                            "{ms} ms, {from} to {to} at {at}: {step} at frame {i}, the tone's own \
+                             is {own}"
+                        );
+                    }
+                }
             }
         }
+    }
+
+    #[test]
+    fn a_faster_release_mid_recovery_makes_no_step() {
+        let n = 24_000;
+        let mut l = sine(n, 50.0, 0.8);
+        l[4_000] = 30.0;
+        for ms in [0.0, 2.0] {
+            let mut d = limiter(ms);
+            d.set(IN_RELEASE, 2_000.0)
+                .push(IN_RELEASE, 9_720, 10.0f32)
+                .drive(IN_L, &l)
+                .render(n);
+            for (i, w) in d.output(OUT_L)[9_000..].windows(2).enumerate() {
+                assert!((w[1] - w[0]).abs() < 0.0066, "{ms} ms, frame {}", 9_000 + i);
+            }
+        }
+    }
+
+    #[test]
+    fn a_lowered_ceiling_leaves_audio_under_it_alone() {
+        let l = noise(6_000, 13).iter().map(|x| x * 0.1).collect::<Vec<_>>();
+        let mut d = limiter(2.0);
+        d.push(IN_CEILING, 3_001, -18.0f32)
+            .drive(IN_L, &l)
+            .render(6_000);
+        assert_eq!(d.output(OUT_L)[DEFAULT_LATE..], l[..6_000 - DEFAULT_LATE]);
+    }
+
+    #[test]
+    fn drive_returned_to_zero_passes_the_input_bit_for_bit() {
+        let n = 24_000;
+        let l: Vec<f32> = noise(n, 14).iter().map(|x| x * 0.5).collect();
+        let mut d = limiter(2.0);
+        d.set(IN_RELEASE, 10.0)
+            .push(IN_DRIVE, 2_000, 17.0f32)
+            .push(IN_DRIVE, 5_000, 0.0f32)
+            .drive(IN_L, &l)
+            .render(n);
+        let out = d.output(OUT_L);
+        assert!(out[4_000..5_000] != l[4_000 - DEFAULT_LATE..5_000 - DEFAULT_LATE]);
+        assert_eq!(out[14_000..], l[14_000 - DEFAULT_LATE..n - DEFAULT_LATE]);
+    }
+
+    #[test]
+    fn drive_moves_an_unlimited_level_in_the_glide_not_the_release() {
+        let mut d = limiter(0.0);
+        d.set(IN_RELEASE, 2_000.0)
+            .push(IN_DRIVE, 1_000, 20.0f32)
+            .drive(IN_L, &[0.01; 4_000])
+            .render(4_000);
+        let out = d.output(OUT_L);
+        assert!((out[1_000 + 1_440] - 0.1).abs() < 1e-4, "{}", out[2_440]);
+        assert_eq!(out[1_000 - 1], 0.01);
     }
 
     #[test]
@@ -491,7 +626,11 @@ mod tests {
         for ms in LOOKAHEADS_MS {
             for (l, r, scale) in [(&loud, &quiet, 16.0), (&quiet, &loud, 1.0 / 16.0)] {
                 let mut d = limiter(ms);
-                d.set(IN_DRIVE, 6.0).drive(IN_L, l).drive(IN_R, r).render(n);
+                d.set(IN_DRIVE, 6.0)
+                    .push(IN_CEILING, 6_600, -30.0f32)
+                    .drive(IN_L, l)
+                    .drive(IN_R, r)
+                    .render(n);
                 assert!(d.output(OUT_L).iter().any(|x| *x != 0.0));
                 for (i, (a, b)) in d.output(OUT_L).iter().zip(d.output(OUT_R)).enumerate() {
                     let diff = (a - b * scale).abs();
@@ -503,6 +642,7 @@ mod tests {
 
     #[test]
     fn output_does_not_depend_on_where_blocks_fall() {
+        const MOVE: usize = 640;
         let n = 2_000;
         let (l, r) = (hostile(n, 8), hostile(n, 9));
         for ms in LOOKAHEADS_MS {
@@ -510,7 +650,11 @@ mod tests {
                 let mut d = limiter(ms);
                 d.set(IN_DRIVE, 3.0).set(IN_RELEASE, 20.0);
                 let (mut out_l, mut out_r) = (Vec::new(), Vec::new());
-                for (l, r) in l.chunks(size).zip(r.chunks(size)) {
+                for (k, (l, r)) in l.chunks(size).zip(r.chunks(size)).enumerate() {
+                    // Every size has a block starting on this frame, mid-burst.
+                    if k * size == MOVE {
+                        d.set(IN_DRIVE, 20.0).set(IN_CEILING, -12.0);
+                    }
                     d.drive(IN_L, l).drive(IN_R, r).render(l.len());
                     out_l.extend_from_slice(d.output(OUT_L));
                     out_r.extend_from_slice(d.output(OUT_R));
@@ -519,7 +663,7 @@ mod tests {
             };
             let whole = render(128);
             assert!(whole.0.iter().any(|x| *x != 0.0));
-            for size in [1, 7, 64, 97] {
+            for size in [1, 5, 32, 64] {
                 assert!(render(size) == whole, "{ms} ms in blocks of {size}");
             }
         }
