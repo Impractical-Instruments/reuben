@@ -1,0 +1,417 @@
+//! An outside write to a file the open instrument uses goes live, and a swap the host cannot carry
+//! is refused before anything commits.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use reuben_api::authoring::{Diag, DocumentHistory, Resources};
+use reuben_api::engine::{
+    dispatch, ChangedBy, ChannelState, DiagnosticsReport, EngineHost, Event, IngressClosed,
+    PreparedMessage, Request, Response, SwapReport, SILENCE,
+};
+use reuben_api::render::{AudioConfig, RenderSlot};
+use reuben_api::staged::Staged;
+use reuben_api::FsResolver;
+use serde_json::{json, Value};
+
+const BLOCK: usize = 128;
+const RATE: u32 = 48_000;
+
+/// Loops one sample, its gate held.
+const SAMPLER: &str = r#"{"format_version":3,"instrument":"sampler",
+    "resources":{"hit":"hit.wav"},
+    "interface":{"outputs":{"out":{"from":"/play.audio"}}},
+    "nodes":[{"type":"sample","address":"/play","sample":"hit","inputs":{"gate":1,"loop":1}}]}"#;
+
+const MIDI: &str = r#"{"format_version":3,"instrument":"song",
+    "resources":{"tune":"tune.mid"},
+    "interface":{"outputs":{"out":{"from":"/osc.audio"}}},
+    "nodes":[{"type":"oscillator","address":"/osc"},
+             {"type":"midi_player","address":"/player","midi":"tune"}]}"#;
+
+const NESTS: &str = r#"{"format_version":3,"instrument":"nests",
+    "resources":{"v":"v.json"},
+    "interface":{"outputs":{"out":{"from":"/voice.out"}}},
+    "nodes":[{"type":"subpatch","address":"/voice","patch":"v"}]}"#;
+
+/// A `/osc` tone on output channels `0..channels`, so it renders that many.
+fn wide(channels: usize) -> String {
+    let outputs: serde_json::Map<String, Value> = (0..channels)
+        .map(|c| {
+            let to = json!({"from": "/osc.audio", "channel": c});
+            (format!("out{c}"), to)
+        })
+        .collect();
+    json!({"format_version": 3, "instrument": "wide",
+        "interface": {"outputs": outputs},
+        "nodes": [{"type": "oscillator", "address": "/osc"}]})
+    .to_string()
+}
+
+const TOO_WIDE: &str = "this host plays two channels";
+
+/// Plays at most `most` channels, and counts how often it was asked.
+struct Host {
+    most: usize,
+    asked: AtomicUsize,
+}
+
+impl EngineHost for Host {
+    fn accepts(&self, channels: usize, _input_channels: usize) -> Result<(), String> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        match channels <= self.most {
+            true => Ok(()),
+            false => Err(TOO_WIDE.to_string()),
+        }
+    }
+    fn deliver_control(&self, _: Vec<PreparedMessage>) -> Result<(), IngressClosed> {
+        Ok(())
+    }
+    fn diagnostics(&self) -> DiagnosticsReport {
+        DiagnosticsReport::default()
+    }
+    fn publish_render_config(&self, _: usize, _: usize) -> Vec<Diag> {
+        Vec::new()
+    }
+    fn retire_poll(&self) -> Box<dyn FnMut() -> bool + Send + '_> {
+        Box::new(|| true)
+    }
+}
+
+/// A directory of the test's own, served by an engine whose host plays two channels.
+struct Served {
+    dir: PathBuf,
+    state: ChannelState,
+    slot: RenderSlot,
+    host: Arc<Host>,
+    /// The time given to the last file written, so each write moves it whatever the filesystem's
+    /// clock resolves.
+    written: SystemTime,
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Served {
+    fn new(case: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("reuben_reload_{case}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store: Staged<Box<dyn Resources + Send + Sync>> =
+            Staged::new(Box::new(FsResolver::new(&dir)));
+        let (coordinator, side, _) = reuben_api::engine::install_initial(
+            SILENCE,
+            store.clone(),
+            AudioConfig::new(RATE as f32, BLOCK),
+        )
+        .unwrap();
+        let host = Arc::new(Host {
+            most: 2,
+            asked: AtomicUsize::new(0),
+        });
+        let state = ChannelState::new(
+            coordinator,
+            Arc::clone(&host) as Arc<dyn EngineHost>,
+            Arc::new(DocumentHistory::new(store)),
+        )
+        .with_nothing_open();
+        Self {
+            dir,
+            state,
+            slot: RenderSlot::new(side),
+            host,
+            written: SystemTime::now(),
+        }
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.dir.join(name).display().to_string()
+    }
+
+    fn write(&mut self, name: &str, bytes: &[u8]) {
+        let path = self.dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        self.written += Duration::from_secs(1);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(self.written).unwrap();
+    }
+
+    /// A mono WAV of 4800 frames, every one `level`.
+    fn write_wav(&mut self, name: &str, level: f32) {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: RATE,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut wav = hound::WavWriter::new(&mut bytes, spec).unwrap();
+        for _ in 0..4800 {
+            wav.write_sample(level).unwrap();
+        }
+        wav.finalize().unwrap();
+        self.write(name, &bytes.into_inner());
+    }
+
+    fn open(&mut self, name: &str) -> SwapReport {
+        let line = Request::Open {
+            name: self.path(name),
+            expect: None,
+        }
+        .to_ndjson();
+        let Response::SwapReport(report) = dispatch(&self.state, &line) else {
+            panic!("an open answers a swap report");
+        };
+        self.settle();
+        report
+    }
+
+    fn reload(&mut self) -> Option<Event> {
+        let event = self.state.try_reload().expect("no swap in flight");
+        self.settle();
+        event
+    }
+
+    fn edit(&mut self, tool: &str, mut args: Value) -> Value {
+        args["source"] = json!(self.path("top.json"));
+        let line = Request::Call {
+            tool: tool.to_string(),
+            args,
+        }
+        .to_ndjson();
+        let answer = dispatch(&self.state, &line);
+        self.settle();
+        match answer {
+            Response::Called { output, .. } => output,
+            other => panic!("expected a called answer, got {other:?}"),
+        }
+    }
+
+    fn render(&mut self, blocks: usize) -> Vec<f32> {
+        let mut played = Vec::new();
+        for _ in 0..blocks {
+            let mut buf = vec![0.0; BLOCK * self.slot.channels()];
+            self.slot.fill(&mut buf);
+            played.extend(buf);
+        }
+        played
+    }
+
+    /// Render past any swap, its ramps included.
+    fn settle(&mut self) {
+        self.render(16);
+    }
+
+    fn peak(&mut self) -> f32 {
+        self.render(4).iter().fold(0.0, |peak, s| peak.max(s.abs()))
+    }
+}
+
+fn outside(event: &Option<Event>) -> bool {
+    matches!(
+        event,
+        Some(Event::Changed {
+            by: ChangedBy::Outside,
+            ..
+        })
+    )
+}
+
+fn refused(event: &Option<Event>) -> bool {
+    matches!(event, Some(Event::Invalid { errors }) if errors.len() == 1 && errors[0].message == TOO_WIDE)
+}
+
+#[test]
+fn a_changed_sample_reloads() {
+    let mut s = Served::new("changed");
+    s.write_wav("hit.wav", 0.25);
+    s.write("top.json", SAMPLER.as_bytes());
+    assert!(s.open("top.json").report.ok);
+    let before = s.peak();
+    s.write_wav("hit.wav", 0.5);
+    let event = s.reload();
+    assert!(outside(&event), "{event:?}");
+    let after = s.peak();
+    assert!((after / before - 2.0).abs() < 0.01, "{before} then {after}");
+}
+
+#[test]
+fn an_unchanged_reload_is_none() {
+    let mut s = Served::new("unchanged");
+    s.write_wav("hit.wav", 0.25);
+    s.write("top.json", SAMPLER.as_bytes());
+    s.open("top.json");
+    let asked = s.host.asked.load(Ordering::SeqCst);
+    assert_eq!(s.reload(), None);
+    assert_eq!(
+        s.host.asked.load(Ordering::SeqCst),
+        asked,
+        "nothing would commit, so the host is not asked"
+    );
+}
+
+/// The tree a host names at the start records the samples as an open's does.
+#[test]
+fn an_unchanged_reload_of_the_initial_document_is_none() {
+    let mut s = Served::new("initial");
+    s.write_wav("hit.wav", 0.25);
+    s.write("top.json", SAMPLER.as_bytes());
+    s.open("top.json");
+    s.state = (s.state.clone()).with_installed_source(Some(s.path("top.json")));
+    assert_eq!(s.reload(), None);
+    s.write_wav("hit.wav", 0.5);
+    assert!(outside(&s.reload()));
+}
+
+#[test]
+fn a_missing_sample_that_appears_reloads() {
+    let mut s = Served::new("appears");
+    s.write("top.json", SAMPLER.as_bytes());
+    assert!(s.open("top.json").report.ok);
+    assert_eq!(s.peak(), 0.0);
+    assert_eq!(s.reload(), None);
+    s.write_wav("hit.wav", 0.25);
+    let event = s.reload();
+    assert!(outside(&event), "{event:?}");
+    assert!(s.peak() > 0.0);
+}
+
+#[test]
+fn a_changed_midi_file_reloads() {
+    let mut s = Served::new("midi");
+    s.write("top.json", MIDI.as_bytes());
+    assert!(s.open("top.json").report.ok);
+    assert!(s.state.watched().contains(&s.path("tune.mid")));
+    assert_eq!(s.reload(), None);
+    s.write("tune.mid", b"one");
+    assert!(outside(&s.reload()));
+    assert_eq!(s.reload(), None);
+    s.write("tune.mid", b"two");
+    assert!(outside(&s.reload()));
+}
+
+#[test]
+fn samples_are_watched_but_not_in_the_tree() {
+    let mut s = Served::new("watched");
+    s.write("top.json", SAMPLER.as_bytes());
+    s.open("top.json");
+    let (top, hit) = (s.path("top.json"), s.path("hit.wav"));
+    assert_eq!(s.state.tree(), [top.clone()].into());
+    assert_eq!(s.state.watched(), [top, hit].into(), "missing, but watched");
+}
+
+/// The file whose repair would mend a document that stopped loading is watched, while an edit is
+/// still held to the documents that play.
+#[test]
+fn what_a_failed_reload_asked_for_is_watched_until_it_plays() {
+    let mut s = Served::new("failed");
+    s.write("top.json", wide(1).as_bytes());
+    s.open("top.json");
+    let (top, voice) = (s.path("top.json"), s.path("v.json"));
+    s.write("v.json", b"{ not json");
+    s.write("top.json", NESTS.as_bytes());
+    assert!(matches!(s.reload(), Some(Event::Invalid { .. })));
+    assert_eq!(s.state.watched(), [top.clone(), voice.clone()].into());
+    assert_eq!(s.state.tree(), [top.clone()].into());
+
+    s.write("top.json", wide(1).as_bytes());
+    assert!(outside(&s.reload()), "back to what plays");
+    assert_eq!(s.state.watched(), [top.clone()].into());
+
+    s.write("top.json", NESTS.as_bytes());
+    s.reload();
+    s.write("v.json", wide(1).replace("out0", "out").as_bytes());
+    let event = s.reload();
+    assert!(outside(&event), "{event:?}");
+    assert_eq!(s.state.tree(), [top, voice].into());
+    assert_eq!(s.state.watched(), s.state.tree());
+}
+
+#[test]
+fn a_reload_the_host_refuses_keeps_playing() {
+    let mut s = Served::new("refused");
+    let mut untouched = Served::new("refused_untouched");
+    for s in [&mut s, &mut untouched] {
+        s.write("top.json", wide(2).as_bytes());
+        assert!(s.open("top.json").report.ok);
+    }
+    let events = s.state.subscribe();
+    s.write("top.json", wide(3).as_bytes());
+    let event = s.reload();
+    assert!(refused(&event), "{event:?}");
+    assert_eq!(events.try_recv().ok(), event);
+    assert_eq!(s.reload(), None, "the same refusal is published once");
+    untouched.settle();
+    untouched.settle();
+    assert_eq!(s.render(64), untouched.render(64));
+
+    s.write("top.json", wide(2).as_bytes());
+    assert!(outside(&s.reload()), "the refusal is over");
+}
+
+#[test]
+fn an_open_the_host_refuses_plays_silence_and_recovers() {
+    let mut s = Served::new("open");
+    s.write("other.json", wide(1).as_bytes());
+    s.write("top.json", wide(3).as_bytes());
+    s.open("other.json");
+    assert!(s.peak() > 0.0);
+    let report = s.open("top.json");
+    assert!(!report.report.ok);
+    assert_eq!(report.report.errors[0].message, TOO_WIDE);
+    assert_eq!(report.content_hash, "", "nothing plays");
+    assert_eq!(s.peak(), 0.0);
+    assert_eq!(s.reload(), None, "reported by the open");
+
+    s.write("top.json", wide(2).as_bytes());
+    assert!(outside(&s.reload()));
+    assert!(s.peak() > 0.0);
+}
+
+#[test]
+fn an_edit_the_host_refuses_writes_nothing() {
+    let mut s = Served::new("edit");
+    s.write("top.json", wide(2).as_bytes());
+    s.open("top.json");
+    let on_disk = std::fs::read(s.path("top.json")).unwrap();
+    let events = s.state.subscribe();
+    let output = s.edit(
+        "add_instrument_interface_output",
+        json!({"name": "out2", "from": "/osc.audio", "channel": 2}),
+    );
+    assert_eq!(output["written"], false, "{output}");
+    assert_eq!(
+        output["report"]["errors"][0]["message"], TOO_WIDE,
+        "{output}"
+    );
+    assert_eq!(std::fs::read(s.path("top.json")).unwrap(), on_disk);
+    assert!(events.try_recv().is_err());
+    assert_eq!(s.slot.channels(), 2);
+    assert!(s.peak() > 0.0);
+}
+
+/// An instrument the host refused to open is mended by edits as one that does not load is: each is
+/// written, and the one the host accepts starts it playing.
+#[test]
+fn edits_narrow_an_instrument_the_host_refused_to_open() {
+    let mut s = Served::new("narrow");
+    s.write("top.json", wide(4).as_bytes());
+    s.open("top.json");
+    let output = s.edit(
+        "remove_instrument_interface_output",
+        json!({"name": "out3"}),
+    );
+    assert_eq!(output["written"], true, "{output}");
+    assert_eq!(s.peak(), 0.0);
+    let output = s.edit(
+        "remove_instrument_interface_output",
+        json!({"name": "out2"}),
+    );
+    assert_eq!(output["written"], true, "{output}");
+    assert!(s.peak() > 0.0);
+}

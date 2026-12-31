@@ -70,6 +70,11 @@ required-features = ["ingress"]
 name = "copy_on_edit"
 required-features = ["fs-resolver", "render"]
 
+# Outside writes to a directory of documents and samples.
+[[test]]
+name = "reload"
+required-features = ["fs-resolver", "render"]
+
 # A batch is served through the engine channel over a directory of documents.
 [[test]]
 name = "batch_edit"

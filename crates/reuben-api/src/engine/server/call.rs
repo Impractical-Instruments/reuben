@@ -19,11 +19,11 @@ use crate::authoring::{
 use crate::resources::{Adapter, Anchored, ResolveError, Resources, SampleBuffer};
 use crate::surface::{relocate, surface_view, SlotChange, SurfaceKind};
 
-use super::super::wire::{
-    ChangedBy, Event, Library, LibraryEntry, LibraryOrigin, Response, SwapReport,
-};
+use super::super::wire::{ChangedBy, Event, Library, LibraryEntry, LibraryOrigin, Response};
 use super::copy_on_edit;
-use super::{prepare_recording, went_live, ChannelState, Poisoned, ServerStore, Tree, Went};
+use super::{
+    accepted, prepare_recording, went_live, ChannelState, Poisoned, ServerStore, Tree, Went,
+};
 
 /// What the document at `origin` reaches, itself included: one load through `store`, building no
 /// Plan. A document that does not load still names the sources it read.
@@ -679,10 +679,10 @@ fn in_client_terms(mut message: String, named: &[(String, String)]) -> String {
 }
 
 /// An edit the verb has staged: write it and swap the new Plan in only if the open instrument,
-/// with the edit, still loads and plans; otherwise discard it and say why.
+/// with the edit, still loads and plans and the host accepts it; otherwise discard it and say why.
 ///
-/// While the open instrument does not load and nothing plays, an edit that leaves it unable to
-/// load is written anyway, with [`Event::Invalid`](super::Event::Invalid) for what is still
+/// While the open instrument does not load, or was refused by the host, and nothing plays, an edit
+/// that leaves it so is written anyway, with [`Event::Invalid`](super::Event::Invalid) for what is still
 /// wrong: that is how a broken document is repaired. The edit that makes it load starts it
 /// playing.
 fn edit_or_refuse(
@@ -762,19 +762,20 @@ fn edit_or_refuse(
         }
     };
     let (prepared, tree) = prepare_recording(state, coordinator, &text, &origin);
-    let prepared = match prepared {
+    let built = prepared.is_ok();
+    let prepared = match accepted(state, prepared) {
         Ok(prepared) => prepared,
-        Err(rejected) if state.is_silent() => {
-            let errors = SwapReport::from_core(rejected).report.errors;
+        Err(errors) if state.is_silent() => {
             return written_while_silent(state, result, source, &top, tree, errors);
         }
-        Err(rejected) => {
-            return not_written(
-                state,
-                source,
-                SwapReport::from_core(rejected).report.errors,
-                vec![unloadable],
-            );
+        Err(errors) => {
+            let note = match built {
+                true => format!(
+                    "this engine cannot play {top} with the edit to {source}; nothing was written"
+                ),
+                false => unloadable,
+            };
+            return not_written(state, source, errors, vec![note]);
         }
     };
     if coordinator.swap_in_flight() {
@@ -874,6 +875,7 @@ fn written_while_silent(
         Ok(mut cell) => *cell = tree,
         Err(poisoned) => return poisoned.into(),
     }
+    state.set_unplayed(None);
     let still = errors
         .iter()
         .map(|e| e.message.as_str())

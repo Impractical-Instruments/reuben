@@ -47,9 +47,9 @@ impl Drop for TreeWatch {
     }
 }
 
-/// Watch the files of `state`'s open instrument and [reload](ChannelState::reload) them a
+/// Watch the files of `state`'s open instrument, its samples among them, and [reload](ChannelState::reload) them a
 /// debounced moment after each burst of writes. The files watched follow
-/// [`tree`](ChannelState::tree): it is read again after each reload and after each install the
+/// [`watched`](ChannelState::watched): it is read again after each reload and after each install the
 /// state publishes, so a newly referenced file, or a newly opened instrument, is watched.
 ///
 /// A platform that cannot watch files leaves the engine playing and not following; the reason is
@@ -85,7 +85,7 @@ pub fn spawn(state: ChannelState) -> TreeWatch {
                 files,
                 directories: BTreeSet::new(),
             };
-            let _ = watch.set(&state.tree());
+            let _ = watch.set(&state.watched());
             Some((watch, state.subscription()))
         }
         Err(e) => {
@@ -146,7 +146,7 @@ fn follow(state: &ChannelState, watch: &mut Watch, woken: &Receiver<Wake>, event
         }
         // A file newly in the tree may have been written between the install that read it and
         // the watch reaching it, which no touch reports: read the tree once more to see.
-        if aim && watch.set(&state.tree()) && due.is_none() {
+        if aim && watch.set(&state.watched()) && due.is_none() {
             first = Some(Instant::now());
             due = Some(Instant::now() + QUIET);
         }
@@ -273,16 +273,16 @@ mod tests {
     }
 
     /// Serve `top` from a fresh directory holding `files`, watch it, save `edited` over the file
-    /// at `edit` the way a text editor does, and expect the engine to follow within 2 s.
-    fn follows(case: &str, top: &str, files: &[(&str, &str)], edit: &str, edited: &str) {
+    /// at `edit` the way a text editor does (a sample the same way), and expect the engine to follow within 2 s.
+    fn follows(case: &str, top: &str, files: &[(&str, &[u8])], edit: &str, edited: &[u8]) {
         // Process-unique: a fixed name collides between concurrent checkouts, and this test
         // deletes the directory it is about to use.
         let dir = std::env::temp_dir().join(format!("reuben_{case}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        for (name, text) in [("top.json", top)].iter().chain(files) {
+        for (name, bytes) in [("top.json", top.as_bytes())].iter().chain(files) {
             let path = dir.join(name);
             std::fs::create_dir_all(path.parent().expect("a directory")).expect("case dir");
-            std::fs::write(&path, text).expect("seed the open instrument");
+            std::fs::write(&path, bytes).expect("seed the open instrument");
         }
         let top_path = dir.join("top.json");
 
@@ -309,6 +309,7 @@ mod tests {
 
         // A text editor's save: a temp file renamed over the document.
         let target = dir.join(edit);
+        std::fs::create_dir_all(target.parent().expect("a directory")).expect("case dir");
         let temp = target.with_extension("json.tmp");
         std::fs::write(&temp, edited).expect("write");
         std::fs::rename(&temp, &target).expect("rename over");
@@ -465,7 +466,7 @@ mod tests {
     #[test]
     fn watcher_follows_a_file_edit() {
         let renamed = TOP.replace(r#""top""#, r#""renamed""#);
-        follows("tree_watch_top", TOP, &[], "top.json", &renamed);
+        follows("tree_watch_top", TOP, &[], "top.json", renamed.as_bytes());
     }
 
     #[test]
@@ -474,9 +475,38 @@ mod tests {
         follows(
             "tree_watch_nested",
             NESTING,
-            &[("voices/v.json", VOICE)],
+            &[("voices/v.json", VOICE.as_bytes())],
             "voices/v.json",
-            &moved,
+            moved.as_bytes(),
         );
+    }
+
+    /// Plays `samples/hit.wav`.
+    const SAMPLER: &str = r#"{"format_version":3,"instrument":"top",
+        "resources":{"hit":"samples/hit.wav"},
+        "interface":{"outputs":{"out":{"from":"/play.audio"}}},
+        "nodes":[{"type":"sample","address":"/play","sample":"hit"}]}"#;
+
+    #[test]
+    fn watcher_follows_a_sample() {
+        let wav = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/samples/blip.wav"
+        );
+        let wav = std::fs::read(wav).expect("the fixture");
+        let old = &wav[..wav.len() / 2];
+        let files: &[(&str, &[u8])] = &[("samples/hit.wav", old)];
+        follows("tree_watch_sample", SAMPLER, files, "samples/hit.wav", &wav);
+    }
+
+    /// The sample's directory is not there either until the sample is.
+    #[test]
+    fn watcher_follows_a_sample_that_appears() {
+        let wav = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/samples/blip.wav"
+        );
+        let wav = std::fs::read(wav).expect("the fixture");
+        follows("tree_watch_appears", SAMPLER, &[], "samples/hit.wav", &wav);
     }
 }

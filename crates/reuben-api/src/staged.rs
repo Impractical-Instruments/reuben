@@ -36,22 +36,30 @@ struct Pending {
     create: bool,
 }
 
-/// Every canonical source a [`ReadLog`] saw asked for, each with a fingerprint of the text it was
-/// served, or a fixed value when none could be: two loads read the same texts exactly when their
-/// `Reads` are equal.
+/// Every canonical source a [`ReadLog`] saw asked for, each with a fingerprint of what it was
+/// served, or a fixed value when nothing could be: two loads read the same files exactly when
+/// their `Reads` are equal.
 ///
 /// The fingerprint is std's `DefaultHasher`, whose output may change between Rust releases: it
 /// compares reads within one process and must not be persisted.
-pub type Reads = BTreeMap<String, u64>;
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reads {
+    /// The documents, by their text.
+    pub texts: BTreeMap<String, u64>,
+    /// The samples, by their [stamp](Resources::sample_stamp), and the MIDI files, by their bytes.
+    /// Of a source read twice, the first: a load plays its first read, so a file that changed
+    /// before the second is a change still to be loaded.
+    pub samples: BTreeMap<String, u64>,
+}
 
-/// What a source that could not be read is recorded as. Recorded at all so the document it would
-/// be stays one of the load's, and its file coming back reads as a change.
+/// What a source that could not be read is recorded as. Recorded at all so the file it would be
+/// stays one of the load's, and its coming back reads as a change.
 const UNREAD: u64 = 0;
 
-fn fingerprint(text: &str) -> u64 {
+fn fingerprint(served: &[u8]) -> u64 {
     use core::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut hasher);
+    served.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -71,8 +79,8 @@ impl<S> Clone for Staged<S> {
     }
 }
 
-/// Recording of every canonical source [`Staged::read_text`](Resources::read_text) was asked for
-/// since [`Staged::record_reads`], and the text it served. Dropping it without [`finish`](Self::finish) stops the recording.
+/// Recording of every canonical source a [`Staged`] was asked to read since
+/// [`Staged::record_reads`], and what it served. Dropping it without [`finish`](Self::finish) stops the recording.
 pub struct ReadLog {
     reads: Arc<ReadSlot>,
 }
@@ -146,10 +154,10 @@ impl<S: Resources> Staged<S> {
         lock(&self.shared.pending).clear();
     }
 
-    /// Start recording the canonical source of every text read served, to learn which documents
-    /// a load reached.
+    /// Start recording the canonical source of every read served, to learn which files a load
+    /// reached.
     pub fn record_reads(&self) -> ReadLog {
-        *lock(&self.shared.reads) = Some(Reads::new());
+        *lock(&self.shared.reads) = Some(Reads::default());
         ReadLog {
             reads: Arc::clone(&self.shared.reads),
         }
@@ -158,11 +166,24 @@ impl<S: Resources> Staged<S> {
     fn key(&self, source: &str) -> String {
         self.shared.inner.canonical(source, None)
     }
+
+    fn log_sample(&self, source: &str, served: u64) {
+        let key = self.key(source);
+        if let Some(log) = lock(&self.shared.reads).as_mut() {
+            log.samples.entry(key).or_insert(served);
+        }
+    }
 }
 
 impl<S: Resources> Resources for Staged<S> {
     fn read_samples(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
+        // Stamped before the decode: a write landing between the two then reads as a change.
+        self.log_sample(source, self.shared.inner.sample_stamp(source));
         self.shared.inner.read_samples(source)
+    }
+
+    fn sample_stamp(&self, source: &str) -> u64 {
+        self.shared.inner.sample_stamp(source)
     }
 
     fn check_samples(&self, source: &str) -> Result<(), ResolveError> {
@@ -170,7 +191,9 @@ impl<S: Resources> Resources for Staged<S> {
     }
 
     fn read_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
-        self.shared.inner.read_bytes(source)
+        let bytes = self.shared.inner.read_bytes(source);
+        self.log_sample(source, bytes.as_deref().map_or(UNREAD, fingerprint));
+        bytes
     }
 
     fn read_text(&self, source: &str) -> Result<String, ResolveError> {
@@ -183,7 +206,8 @@ impl<S: Resources> Resources for Staged<S> {
             None => self.shared.inner.read_text(&key),
         };
         if let Some(log) = lock(&self.shared.reads).as_mut() {
-            log.insert(key, text.as_deref().map_or(UNREAD, fingerprint));
+            let served = (text.as_deref()).map_or(UNREAD, |text| fingerprint(text.as_bytes()));
+            log.texts.insert(key, served);
         }
         text
     }
@@ -331,12 +355,13 @@ mod tests {
         staged.read_text("b").unwrap();
         let seen = log.finish();
         assert_eq!(
-            seen.keys()
+            seen.texts
+                .keys()
                 .cloned()
                 .collect::<alloc::collections::BTreeSet<_>>(),
             alloc::collections::BTreeSet::from(["a".to_string(), "b".to_string()])
         );
-        assert_ne!(seen["a"], seen["b"]);
+        assert_ne!(seen.texts["a"], seen.texts["b"]);
         staged.read_text("a").unwrap();
         assert!(lock(&staged.shared.reads).is_none());
     }
@@ -348,8 +373,34 @@ mod tests {
         staged.read_text("a").unwrap();
         assert!(staged.read_text("gone").is_err());
         let seen = log.finish();
-        assert_eq!(seen.get("gone"), Some(&UNREAD));
-        assert_ne!(seen["a"], UNREAD);
+        assert_eq!(seen.texts.get("gone"), Some(&UNREAD));
+        assert_ne!(seen.texts["a"], UNREAD);
+    }
+
+    /// A sample rewritten while it is being decoded, every time.
+    #[derive(Default)]
+    struct Rewritten(core::sync::atomic::AtomicU64);
+
+    impl Resources for Rewritten {
+        fn read_samples(&self, _: &str) -> Result<SampleBuffer, ResolveError> {
+            self.0.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+            Ok(SampleBuffer::empty())
+        }
+        fn sample_stamp(&self, _: &str) -> u64 {
+            1 + self.0.load(core::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    /// A load decodes a sample to play it and again to identify it. The stamp kept is from before
+    /// the first, so a write during either is still a change to the next load.
+    #[test]
+    fn a_sample_is_recorded_as_it_stood_before_its_first_decode() {
+        let staged = Staged::new(Rewritten::default());
+        let log = staged.record_reads();
+        staged.read_samples("a").unwrap();
+        staged.read_samples("a").unwrap();
+        assert_eq!(log.finish().samples["a"], 1);
+        assert_eq!(staged.sample_stamp("a"), 3);
     }
 
     #[test]
