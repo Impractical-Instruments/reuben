@@ -31,6 +31,7 @@ use num_traits::Float;
 
 use crate::config::AudioConfig;
 use crate::descriptor::Descriptor;
+use crate::dsp::denormal::TINY;
 use crate::operator::{Io, Operator};
 use crate::plan::PlanError;
 use crate::wavetable::{shared_sine, Wavetable};
@@ -141,7 +142,11 @@ impl Chorus {
             let x = audio[i];
             let fed = x + now.feedback * delayed;
             // A NaN or infinity kept in the line would recirculate for good.
-            line[head] = if fed.is_finite() { fed } else { 0.0 };
+            line[head] = if (TINY..=f32::MAX).contains(&fed.abs()) {
+                fed
+            } else {
+                0.0
+            };
             out[i] = (1.0 - now.mix) * x + now.mix * delayed;
 
             head = (head + 1) % len;
@@ -618,5 +623,19 @@ mod tests {
             .set(IN_PHASE, set.phase)
             .drive(IN_AUDIO, &input);
         assert_eq!(copy.render(input.len()).output(OUT_AUDIO), &fresh[..]);
+    }
+
+    #[test]
+    fn a_tail_ends_at_zero() {
+        crate::dsp::denormal::tail::Tail {
+            make: Chorus::new,
+            set: |d: &mut OpDriver| {
+                d.set(IN_FEEDBACK, -0.8);
+            },
+            audio: crate::operator::PortIndex::index(&IN_AUDIO),
+            state: |op: &Chorus| op.line.clone(),
+            secs: 6,
+        }
+        .check_linear();
     }
 }

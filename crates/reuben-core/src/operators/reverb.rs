@@ -18,6 +18,7 @@ use alloc::vec::Vec;
 use num_traits::Float;
 
 use crate::descriptor::Descriptor;
+use crate::dsp::denormal::snap_to_zero;
 use crate::operator::{Io, Operator};
 
 // Single-source contract: one declaration -> IN_/OUT_ consts + Descriptor, no drift.
@@ -37,66 +38,81 @@ const ALLPASS_TUNING: [usize; 4] = [556, 441, 341, 225];
 /// Fixed input gain that keeps the comb bank well-conditioned.
 const FIXED_GAIN: f32 = 0.015;
 
-/// A single lowpass-feedback comb filter (one of the 8 parallel branches).
+/// One delay line, as long as its delay.
 #[derive(Default)]
-struct Comb {
+struct Line {
     buffer: Vec<f32>,
     pos: usize,
-    /// One-pole lowpass state in the feedback path (the "damping" filter).
-    filter_store: f32,
 }
 
-impl Comb {
-    fn resize(&mut self, len: usize) {
-        self.buffer = vec![0.0; len];
-        self.pos = 0;
-        self.filter_store = 0.0;
+impl Line {
+    fn new(len: usize) -> Self {
+        Self {
+            buffer: vec![0.0; len],
+            pos: 0,
+        }
     }
 
+    /// The oldest sample, to read and then overwrite with the newest.
+    #[inline]
+    fn next(&mut self) -> &mut f32 {
+        let at = self.pos;
+        self.pos = if at + 1 >= self.buffer.len() {
+            0
+        } else {
+            at + 1
+        };
+        &mut self.buffer[at]
+    }
+}
+
+/// The 8 parallel lowpass-feedback comb filters, taken a step at a time together rather than one
+/// after another, so their arithmetic compiles to vector code.
+#[derive(Default)]
+struct Combs {
+    lines: [Line; 8],
+    /// One-pole lowpass state in each feedback path (the "damping" filter).
+    stores: [f32; 8],
+}
+
+impl Combs {
+    /// One sample through every comb, summed.
     #[inline]
     fn process(&mut self, input: f32, feedback: f32, damp: f32) -> f32 {
-        let output = self.buffer[self.pos];
-        // One-pole lowpass on the feedback signal (high-frequency damping).
-        self.filter_store = output * (1.0 - damp) + self.filter_store * damp;
-        self.buffer[self.pos] = input + self.filter_store * feedback;
-        self.pos += 1;
-        if self.pos >= self.buffer.len() {
-            self.pos = 0;
+        let slots = self.lines.each_mut().map(Line::next);
+        let outputs = slots.each_ref().map(|slot| **slot);
+        // One-pole lowpass on the feedback signal (high-frequency damping). Its state is all that
+        // feeds back into a line, so the snap here keeps the lines out of the denormals too.
+        for (store, output) in self.stores.iter_mut().zip(outputs) {
+            *store = snap_to_zero(output * (1.0 - damp) + *store * damp);
         }
-        output
+        for (slot, store) in slots.into_iter().zip(self.stores) {
+            *slot = input + store * feedback;
+        }
+        outputs.iter().fold(0.0, |sum, output| sum + output)
     }
 }
 
 /// A single allpass filter (one of the 4 series stages).
 #[derive(Default)]
 struct Allpass {
-    buffer: Vec<f32>,
-    pos: usize,
+    line: Line,
 }
 
 impl Allpass {
-    fn resize(&mut self, len: usize) {
-        self.buffer = vec![0.0; len];
-        self.pos = 0;
-    }
-
     #[inline]
     fn process(&mut self, input: f32, feedback: f32) -> f32 {
-        let buffered = self.buffer[self.pos];
-        let output = -input + buffered;
-        self.buffer[self.pos] = input + buffered * feedback;
-        self.pos += 1;
-        if self.pos >= self.buffer.len() {
-            self.pos = 0;
-        }
-        output
+        let slot = self.line.next();
+        let buffered = *slot;
+        *slot = snap_to_zero(input + buffered * feedback);
+        -input + buffered
     }
 }
 
 #[derive(Default)]
 pub struct Reverb {
     /// 8 parallel lowpass-feedback comb filters (allocated lazily on first process).
-    combs: [Comb; 8],
+    combs: Combs,
     /// 4 series allpass filters (allocated lazily on first process).
     allpasses: [Allpass; 4],
     /// Sample rate the delay buffers were sized for; 0.0 until the first process.
@@ -126,12 +142,12 @@ impl Operator for Reverb {
         // Lazily (re)size the delay buffers when the sample rate is known/changed. This is
         // rt-safe: in steady state the rate is constant, so nothing allocates.
         if self.sized_rate != sample_rate {
-            for (comb, &len) in self.combs.iter_mut().zip(COMB_TUNING.iter()) {
-                comb.resize(Self::scaled(len, sample_rate));
-            }
-            for (ap, &len) in self.allpasses.iter_mut().zip(ALLPASS_TUNING.iter()) {
-                ap.resize(Self::scaled(len, sample_rate));
-            }
+            let line = |len| Line::new(Self::scaled(len, sample_rate));
+            self.combs = Combs {
+                lines: COMB_TUNING.map(line),
+                stores: [0.0; 8],
+            };
+            self.allpasses = ALLPASS_TUNING.map(|len| Allpass { line: line(len) });
             self.sized_rate = sample_rate;
         }
 
@@ -152,13 +168,10 @@ impl Operator for Reverb {
         let out = io.write(OUT_AUDIO);
         for i in 0..n {
             let dry_in = audio[i];
-            let input = dry_in * FIXED_GAIN;
+            let input = snap_to_zero(dry_in * FIXED_GAIN);
 
             // 8 parallel comb filters summed.
-            let mut wet_sig = 0.0;
-            for comb in &mut self.combs {
-                wet_sig += comb.process(input, roomsize, damp_coeff);
-            }
+            let mut wet_sig = self.combs.process(input, roomsize, damp_coeff);
 
             // 4 series allpass filters.
             for ap in &mut self.allpasses {
@@ -352,5 +365,24 @@ mod tests {
                 b[i]
             );
         }
+    }
+
+    #[test]
+    fn a_tail_ends_at_zero() {
+        crate::dsp::denormal::tail::Tail {
+            make: Reverb::new,
+            set: |d: &mut OpDriver| {
+                d.set(IN_ROOM, 0.0);
+            },
+            audio: crate::operator::PortIndex::index(&IN_AUDIO),
+            state: |op: &Reverb| {
+                let combs = op.combs.lines.iter().map(|line| &line.buffer);
+                let allpasses = op.allpasses.iter().map(|ap| &ap.line.buffer);
+                let lines = combs.chain(allpasses).flatten().copied();
+                lines.chain(op.combs.stores).collect()
+            },
+            secs: 5,
+        }
+        .check_linear();
     }
 }

@@ -21,6 +21,7 @@
 use alloc::boxed::Box;
 
 use crate::descriptor::Descriptor;
+use crate::dsp::denormal::SnapClock;
 use crate::dsp::svf::{Svf, SvfCoeffs, SvfTaps};
 use crate::operator::{Io, Operator};
 use crate::vocab::FilterMode;
@@ -42,6 +43,7 @@ pub struct Filter {
     /// Shared SVF core (`dsp::svf`), continuous across calls / block slices. `process`
     /// copies it to a local, ticks that, and writes it back once per block.
     svf: Svf,
+    snap: SnapClock,
 }
 
 impl Filter {
@@ -59,14 +61,19 @@ impl Filter {
 #[inline]
 fn const_block(
     svf: &mut Svf,
+    snap: &mut SnapClock,
     c: SvfCoeffs,
     audio: &[f32],
     out: &mut [f32],
     tap: impl Fn(SvfTaps) -> f32,
 ) {
-    for i in 0..out.len() {
-        out[i] = tap(svf.tick(audio[i], c));
-    }
+    let audio = &audio[..out.len()];
+    snap.run(
+        out.len(),
+        svf,
+        |svf, i| out[i] = tap(svf.tick(audio[i], c)),
+        Svf::settle,
+    );
 }
 
 /// The modulated path: per-sample `cutoff`/`resonance`, coefficients recomputed only when
@@ -80,6 +87,7 @@ fn const_block(
 #[allow(clippy::too_many_arguments)]
 fn modulated_block(
     svf: &mut Svf,
+    snap: &mut SnapClock,
     sample_rate: f32,
     audio: &[f32],
     cutoff_buf: &[f32],
@@ -87,10 +95,12 @@ fn modulated_block(
     out: &mut [f32],
     tap: impl Fn(SvfTaps) -> f32,
 ) {
+    let n = out.len();
+    let (audio, cutoff_buf, resonance_buf) = (&audio[..n], &cutoff_buf[..n], &resonance_buf[..n]);
     let mut last_cutoff = f32::NAN;
     let mut last_resonance = f32::NAN;
     let mut c = SvfCoeffs::default();
-    for i in 0..out.len() {
+    let step = |svf: &mut Svf, i: usize| {
         let cutoff = cutoff_buf[i];
         let resonance = resonance_buf[i];
         if cutoff != last_cutoff || resonance != last_resonance {
@@ -99,7 +109,8 @@ fn modulated_block(
             last_resonance = resonance;
         }
         out[i] = tap(svf.tick(audio[i], c));
-    }
+    };
+    snap.run(n, svf, step, Svf::settle);
 }
 
 impl Operator for Filter {
@@ -132,9 +143,9 @@ impl Operator for Filter {
             let audio = io.read(IN_AUDIO);
             let out = io.write(OUT_AUDIO);
             match mode {
-                FilterMode::Lp => const_block(&mut svf, c, audio, out, |t| t.lp),
-                FilterMode::Bp => const_block(&mut svf, c, audio, out, |t| t.bp),
-                FilterMode::Hp => const_block(&mut svf, c, audio, out, |t| t.hp),
+                FilterMode::Lp => const_block(&mut svf, &mut self.snap, c, audio, out, |t| t.lp),
+                FilterMode::Bp => const_block(&mut svf, &mut self.snap, c, audio, out, |t| t.bp),
+                FilterMode::Hp => const_block(&mut svf, &mut self.snap, c, audio, out, |t| t.hp),
             }
             self.svf = svf;
             return;
@@ -151,6 +162,7 @@ impl Operator for Filter {
         match mode {
             FilterMode::Lp => modulated_block(
                 &mut svf,
+                &mut self.snap,
                 sample_rate,
                 audio,
                 cutoff_buf,
@@ -160,6 +172,7 @@ impl Operator for Filter {
             ),
             FilterMode::Bp => modulated_block(
                 &mut svf,
+                &mut self.snap,
                 sample_rate,
                 audio,
                 cutoff_buf,
@@ -169,6 +182,7 @@ impl Operator for Filter {
             ),
             FilterMode::Hp => modulated_block(
                 &mut svf,
+                &mut self.snap,
                 sample_rate,
                 audio,
                 cutoff_buf,
@@ -458,5 +472,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_tail_ends_at_zero() {
+        crate::dsp::denormal::tail::Tail {
+            make: Filter::new,
+            set: |d: &mut OpDriver| {
+                d.set(IN_CUTOFF, 200.0);
+            },
+            audio: crate::operator::PortIndex::index(&IN_AUDIO),
+            state: |op: &Filter| op.svf.state(),
+            secs: 2,
+        }
+        .check_linear();
     }
 }

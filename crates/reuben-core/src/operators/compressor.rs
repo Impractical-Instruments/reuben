@@ -41,6 +41,7 @@ use alloc::boxed::Box;
 use num_traits::Float;
 
 use crate::descriptor::Descriptor;
+use crate::dsp::denormal::{snap_to_zero, SnapClock};
 use crate::dsp::svf::{Svf, SvfCoeffs};
 use crate::operator::{Io, Operator};
 
@@ -73,6 +74,7 @@ pub struct Compressor {
     /// Sidechain-key high-pass state (shared Cytomic SVF), continuous across blocks. Copied to a
     /// local for the block loop and written back once.
     svf: Svf,
+    snap: SnapClock,
 }
 
 impl Compressor {
@@ -131,14 +133,14 @@ impl Operator for Compressor {
 
         // Resolve slices once (each is exactly `n` samples — the buffer-presence invariant). The
         // reads borrow the arena (`'a`), so taking the output's mutable borrow after is fine.
-        let audio = io.read(IN_AUDIO);
-        let sidechain = io.read(IN_SIDECHAIN);
+        let audio = &io.read(IN_AUDIO)[..n];
+        let sidechain = &io.read(IN_SIDECHAIN)[..n];
         let key_src = if key_wired { sidechain } else { audio };
-        let out = io.write(OUT_AUDIO);
+        let out = &mut io.write(OUT_AUDIO)[..n];
 
-        let mut env = self.env; // smoothed reduction (dB), threaded across blocks
-        let mut svf = self.svf; // key high-pass state, threaded across blocks
-        for i in 0..n {
+        // Smoothed reduction (dB) and key high-pass state, threaded across blocks.
+        let mut state = (self.env, self.svf);
+        let step = |(env, svf): &mut (f32, Svf), i: usize| {
             // Detect the high-passed key's rectified peak.
             let k = if valid_sr {
                 svf.tick(key_src[i], coeffs).hp
@@ -154,18 +156,21 @@ impl Operator for Compressor {
                 0.0
             };
             // Branched one-pole: attack when the reduction is growing, release when recovering.
-            let coeff = if target > env { alpha_a } else { alpha_r };
-            env += (1.0 - coeff) * (target - env);
+            let coeff = if target > *env { alpha_a } else { alpha_r };
+            *env += (1.0 - coeff) * (target - *env);
             // makeup − reduction, as a linear gain on the main signal.
-            let gain = if env > GAIN_EPS_DB {
-                makeup_lin * Float::exp(-env * LN10_OVER_20)
+            let gain = if *env > GAIN_EPS_DB {
+                makeup_lin * Float::exp(-*env * LN10_OVER_20)
             } else {
                 makeup_lin
             };
             out[i] = gain * audio[i];
-        }
-        self.env = env;
-        self.svf = svf;
+        };
+        self.snap.run(n, &mut state, step, |(env, svf)| {
+            *env = snap_to_zero(*env);
+            svf.settle();
+        });
+        (self.env, self.svf) = state;
     }
 
     fn spawn(&self) -> Box<dyn Operator> {
@@ -497,5 +502,20 @@ mod tests {
                 quiet[i]
             );
         }
+    }
+
+    #[test]
+    fn a_tail_ends_at_zero() {
+        crate::dsp::denormal::tail::Tail {
+            make: Compressor::new,
+            set: |d: &mut OpDriver| {
+                d.set(IN_KEY_HP, 100.0);
+                d.set(IN_RELEASE, 50.0);
+            },
+            audio: crate::operator::PortIndex::index(&IN_AUDIO),
+            state: |op: &Compressor| [vec![op.env], op.svf.state()].concat(),
+            secs: 4,
+        }
+        .check();
     }
 }
