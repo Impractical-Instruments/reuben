@@ -11,7 +11,6 @@
 //! Incoming OSC is stamped `frame = 0` ("now") and bundle timetags are ignored — block-quantized
 //! by design.
 
-use reuben_api::engine::PreparedAgainst;
 use reuben_api::render::Arg;
 use rosc::{OscMessage, OscPacket, OscType};
 
@@ -26,69 +25,15 @@ use rosc::{OscMessage, OscPacket, OscType};
 /// to drift from, and core carries no network plumbing.
 pub const DEFAULT_OSC_PORT: u16 = 9000;
 
-/// One inbound control message in **flat primitive form**: an address plus its args as primitive
-/// [`Arg`]s, *before* dest-port-type-driven conversion to the single typed `Arg`. The engine routes
-/// `address` to a node/port and converts against that port's type to produce the Message.
-///
-/// **Two producers feed this, not one.** [`decode`] mints them from external UDP datagrams (the
-/// foreign edge), and the engine channel's `send` verb mints them from its own NDJSON framing
-/// (`crate::engine_channel`) — every door ships `{address, [Arg]}` in its own framing and converges
-/// here, at the render callback's `queue_osc`. So this type is the flat carrier, not an
-/// OSC-specific one; it lives in this module because decoding is where most of them are born.
-/// They travel in [`ControlBatch`]es, never singly, and are dropped on the thread that made them:
-/// the callback hands every batch back (see [`crate::control`]), because dropping one frees its
-/// `address`, its `args` and any `Arg::Str` the port lookup did not keep.
-#[derive(Debug, Clone, PartialEq)]
-pub struct OscIn {
-    /// OSC address path, e.g. `/notes/in`.
-    pub address: String,
-    /// The OSC args as primitive `Arg`s (`F32`/`I32`/`Str`), in order; from a `send`, a string
-    /// bound for an input that compiles its text arrives as the `Arg::Prepared` it compiled to.
-    pub args: Vec<Arg>,
-    /// The Plan a `send` compiled this message's string against; `None` for everything else, UDP
-    /// included. The callback queues the message only while that Plan is live.
-    pub against: Option<PreparedAgainst>,
-    /// Set by the callback when it dropped this message because `against` was no longer live, so
-    /// its producer can name the address once the batch is back.
-    pub dropped: bool,
-}
-
-impl OscIn {
-    /// A message with no compiled string, as a UDP datagram decodes to.
-    pub fn new(address: String, args: Vec<Arg>) -> Self {
-        Self {
-            address,
-            args,
-            against: None,
-            dropped: false,
-        }
-    }
-}
-
-/// One unit of control traffic on the way to the render callback: the messages of a single gesture,
-/// applied together.
-///
-/// The callback takes a batch **whole** — it never applies part of one and defers the rest — so a
-/// multi-control gesture reaches one rendered block and a paired `(freq, gate)` cannot straddle two.
-/// That holds for both producers: one UDP datagram (an OSC bundle may carry several messages, and
-/// a bundle means "these are simultaneous") and one engine-channel `send`.
-///
-/// **Producers must bound what they push.** A batch's whole cost lands in one callback, so an
-/// unbounded one would blow a render deadline; `send` is capped at
-/// [`MAX_SEND_BATCH`](reuben_api::engine::MAX_SEND_BATCH) and a UDP datagram is capped by the
-/// receive buffer it arrived in.
-///
-/// Each producer thread pushes batches onto a bounded ring pair of its own
-/// ([`crate::control`]), and the callback returns each spent batch on that pair's return ring, so
-/// the producer frees or reuses it. A producer whose pair already holds
-/// [`CONTROL_RING_BATCHES`](crate::control::CONTROL_RING_BATCHES) it has not had back drops the
-/// batch whole and counts it.
-pub type ControlBatch = Vec<OscIn>;
+/// One inbound control message, as [`decode`] mints it from a datagram and the engine channel's
+/// `send` from its own framing: the flat carrier every door converges on.
+pub use reuben_api::engine::ingress::{ControlBatch, Inbound as OscIn};
 
 /// Decode a single UDP datagram of OSC into one [`ControlBatch`] — zero or more flat [`OscIn`]s.
 ///
 /// A bundle yields one `OscIn` per contained message (recursively), and they stay in one batch, so
-/// the callback applies a bundle's messages to the same block. Unsupported argument types
+/// the callback applies a bundle's messages to the same block. The receive buffer a datagram arrived
+/// in bounds the batch. Unsupported argument types
 /// (blob, nil, time, color, midi, …) are dropped from the arg list.
 pub fn decode(bytes: &[u8]) -> Result<ControlBatch, rosc::OscError> {
     let mut out = Vec::new();

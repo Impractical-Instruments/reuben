@@ -1327,7 +1327,8 @@ mod tests {
         d.record_input_ring_overrun_frames(22);
         d.record_input_ring_producer_drop_frames(33);
         for _ in 0..4 {
-            d.record_control_batch_dropped_full();
+            d.control_batches_dropped_full
+                .fetch_add(1, Ordering::Relaxed);
         }
         d.record_wired_writes_dropped(5);
         d.record_wired_writes_dropped(0);

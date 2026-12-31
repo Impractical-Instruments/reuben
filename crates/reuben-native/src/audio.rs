@@ -48,7 +48,7 @@ use std::time::{Duration, Instant};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream, SupportedBufferSize};
 use reuben_api::authoring::Diag;
-use reuben_api::engine::{control_fate, ControlFate, Coordinator, FromDocumentError, LoadWarning};
+use reuben_api::engine::{ingress, Coordinator, FromDocumentError, LoadWarning};
 use reuben_api::render::{
     swap_pair, AudioConfig, CoordinatorMailbox, Message, RenderMailbox, RenderSide, RenderSlot,
     SwapInFlight,
@@ -555,19 +555,8 @@ where
     })
 }
 
-/// Queue every control batch waiting on `control` at the slot's Engine, each batch whole, and hand
-/// each back to its producer. The render callback's control step, so RT-safe: see
-/// [`ControlDrain::drain`].
-///
-/// Each batch's fate is [`control_fate`]'s. While a swap installs, batches wait on their rings for
-/// the Engine that installs, so none is queued on an Engine about to retire. A batch the Engine's
-/// queue has no room for whole waits, and its ring is drained first next callback (see
-/// [`ControlDrain::drain`]), so a burst spreads over blocks and no ring starves. Whether one
-/// installs is read once, by [`RenderSlot::latch_install`], and the callback's fill must follow the
-/// drain: a swap the drain did not see begins its ramp on the next callback. A batch whose strings
-/// a `send` compiled for a Plan no longer live is queued not at all: every message is marked
-/// [`dropped`](crate::osc::OscIn::dropped) for its producer to name, and counted into
-/// `diagnostics` once every batch is back, so whoever sees the count move finds them there.
+/// The render callback's control step: [`ingress::drain_control`], with what it drops as stale
+/// counted into `diagnostics`.
 pub fn drain_control(control: &mut ControlDrain, slot: &mut RenderSlot, diagnostics: &Diagnostics) {
     drain_control_each(control, slot, diagnostics, |_| {});
 }
@@ -578,31 +567,9 @@ pub(crate) fn drain_control_each(
     control: &mut ControlDrain,
     slot: &mut RenderSlot,
     diagnostics: &Diagnostics,
-    mut each: impl FnMut(&ControlBatch),
+    each: impl FnMut(&ControlBatch),
 ) {
-    // One look per callback, shared with this callback's fill: a swap committed after it waits
-    // for the next callback to begin its ramp, so what this queues renders on the live Engine.
-    slot.latch_install();
-    let mut stale = 0;
-    control.drain(|batch| {
-        match control_fate(slot, batch.len(), batch.iter().map(|m| m.against.as_ref())) {
-            ControlFate::Wait => return false,
-            ControlFate::Drop => {
-                for m in batch.iter_mut() {
-                    m.dropped = true;
-                }
-                stale += batch.len() as u64;
-            }
-            ControlFate::Queue => {
-                for m in batch.iter() {
-                    slot.queue_osc(&m.address, &m.args);
-                }
-            }
-        }
-        each(batch);
-        true
-    });
-    diagnostics.record_stale_sends_dropped(stale);
+    diagnostics.record_stale_sends_dropped(ingress::drain_control(control, slot, each));
 }
 
 /// What crosses the parallel render mailbox: the freshly-validated device output map
