@@ -296,7 +296,7 @@ impl SignalControl<'_> {
     const FRAMES: usize = 24_000;
 
     /// Render `control` as a buffer, in renders of the given lengths.
-    pub fn fed(&self, control: &[f32], lens: &[usize]) -> Vec<f32> {
+    pub fn fed(&self, control: BlockView<'_>, lens: &[usize]) -> Vec<AudioSample> {
         let mut d = (self.make)();
         let mut out = Vec::new();
         for &len in lens {
@@ -311,7 +311,7 @@ impl SignalControl<'_> {
     }
 
     /// Render with the control held at `value`, then sent `then` as a message.
-    fn held(&self, value: f32, then: Option<(usize, f32)>) -> Vec<f32> {
+    fn held(&self, value: f32, then: Option<(usize, f32)>) -> Vec<AudioSample> {
         let mut d = (self.make)();
         if let Some((port, audio)) = self.audio {
             d.drive(port, audio);
@@ -336,7 +336,7 @@ impl SignalControl<'_> {
     }
 
     /// `control` as a buffer, checked not to depend on where the blocks fall.
-    fn fed_any_split(&self, control: &[f32]) -> Vec<f32> {
+    fn fed_any_split(&self, control: BlockView<'_>) -> Vec<AudioSample> {
         let n = Self::FRAMES;
         let out = self.fed(control, &[n]);
         let split = self.fed(control, &[1, 7, 129, 1_000, n - 1_137]);
@@ -355,7 +355,7 @@ impl SignalControl<'_> {
     pub fn sweeps_without_a_step(&self, ceiling_db: f32) {
         let n = Self::FRAMES;
         let smooth = |t: f32| 0.5 - 0.5 * (core::f32::consts::PI * t.clamp(0.0, 1.0)).cos();
-        let tone: Vec<f32> = (0..n)
+        let tone: Vec<AudioSample> = (0..n)
             .map(|i| {
                 let phase = core::f64::consts::TAU * 100.0 * i as f64 / 48_000.0;
                 phase.sin() as f32 * smooth(i as f32 / 4_800.0)
@@ -377,8 +377,8 @@ impl SignalControl<'_> {
                     from + (to - from) * t
                 }
             };
-            let sweep: Vec<f32> = (0..n).map(at).collect();
-            let stairs: Vec<f32> = (0..n).map(|i| at(i - i % 128)).collect();
+            let sweep: Vec<AudioSample> = (0..n).map(at).collect();
+            let stairs: Vec<AudioSample> = (0..n).map(|i| at(i - i % 128)).collect();
             let out = sounded.fed_any_split(&sweep);
             assert!(out.iter().all(|x| x.is_finite()));
             let swept = roughness(&out[6_000..]);
@@ -393,7 +393,7 @@ impl SignalControl<'_> {
 
 /// The first sample whose bits differ.
 #[cfg(test)]
-fn first_difference(a: &[f32], b: &[f32]) -> Option<usize> {
+fn first_difference(a: BlockView<'_>, b: BlockView<'_>) -> Option<usize> {
     assert_eq!(a.len(), b.len());
     a.iter()
         .zip(b)
@@ -403,7 +403,7 @@ fn first_difference(a: &[f32], b: &[f32]) -> Option<usize> {
 /// The peak of `x` through a steep high-pass, in dB: its sixth difference over 64, which is unity
 /// at Nyquist and about -200 dB at 500 Hz, so what is left of a low tone is its steps and corners.
 #[cfg(test)]
-pub(crate) fn roughness(x: &[f32]) -> f32 {
+pub(crate) fn roughness(x: BlockView<'_>) -> f32 {
     let mut v: Vec<f64> = x.iter().map(|&x| x as f64).collect();
     for _ in 0..6 {
         v = v.windows(2).map(|w| w[1] - w[0]).collect();
@@ -443,15 +443,16 @@ impl GainControl<'_> {
         );
 
         let unity = control.held(self.unity, None);
-        let steepest = |v: &[f32]| v.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        let steepest =
+            |v: BlockView<'_>| v.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
         let peak = unity.iter().fold(0.0f32, |m, x| m.max(x.abs()));
         assert!(peak > 0.1, "the operator must sound to be measured");
         for (from, to) in [(min, max), (max, min)] {
-            let ramp: Vec<f32> = (0..n)
+            let ramp: Vec<AudioSample> = (0..n)
                 .map(|i| from + (to - from) * i as f32 / (n - 1) as f32)
                 .collect();
             let out = control.fed_any_split(&ramp);
-            let gain: Vec<f32> = ramp.iter().map(|&v| (self.law)(v)).collect();
+            let gain: Vec<AudioSample> = ramp.iter().map(|&v| (self.law)(v)).collect();
             let loudest = gain.iter().fold(0.0f32, |m, x| m.max(*x));
             for i in 0..n {
                 let want = gain[i] * unity[i];
