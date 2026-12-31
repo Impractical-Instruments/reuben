@@ -78,6 +78,62 @@ impl Envelope {
     pub fn new() -> Self {
         Self::default()
     }
+
+    /// Advance the contour across the (sub)block. Generic over where `sustain` comes from, so a held
+    /// one pays nothing per sample.
+    #[inline(always)]
+    fn contour(
+        &mut self,
+        io: &mut Io,
+        attack_step: f32,
+        decay_rate: f32,
+        sustain: impl Fn(usize) -> f32,
+    ) {
+        for i in 0..io.frames() {
+            match self.stage {
+                Stage::Idle => {
+                    self.level = 0.0;
+                }
+                Stage::Attack => {
+                    self.level += attack_step;
+                    if self.level >= 1.0 {
+                        self.level = 1.0;
+                        self.stage = Stage::Decay;
+                    }
+                }
+                Stage::Decay => {
+                    let sustain = sustain(i);
+                    self.level -= decay_rate * (1.0 - sustain);
+                    if self.level <= sustain {
+                        self.level = sustain;
+                        self.stage = Stage::Sustain;
+                    }
+                }
+                Stage::Sustain => {
+                    self.level = sustain(i);
+                }
+                Stage::Release => {
+                    self.level -= self.release_step;
+                    if self.level <= 0.0 {
+                        self.level = 0.0;
+                        self.stage = Stage::Idle;
+                    }
+                }
+            }
+
+            io.write(OUT_CV)[i] = self.level;
+
+            // Voice-liveness: active for the whole contour incl. the release tail, idle
+            // only at Stage::Idle (level == 0). Emit a sparse held change on each transition; the
+            // MsgWriter dedups, so an unchanging block emits nothing and the latch holds.
+            let now_active = self.stage != Stage::Idle;
+            if now_active != self.active {
+                io.write(OUT_ACTIVE)
+                    .set(i, if now_active { 1.0 } else { 0.0 });
+                self.active = now_active;
+            }
+        }
+    }
 }
 
 /// Convert a time in seconds into a per-sample linear increment that traverses a
@@ -107,7 +163,6 @@ impl Operator for Envelope {
     }
 
     fn process(&mut self, io: &mut Io) {
-        let n = io.frames();
         let sample_rate = io.sample_rate();
 
         // The times are held, constant for this slice; `sustain` is read per sample below.
@@ -135,51 +190,12 @@ impl Operator for Envelope {
         }
         self.held = gate_on;
 
-        // The CV contour itself is a continuous Signal (`cv` stays `f32_buffer`): advance it
-        // per-sample across the whole (sub)block.
-        for i in 0..n {
-            match self.stage {
-                Stage::Idle => {
-                    self.level = 0.0;
-                }
-                Stage::Attack => {
-                    self.level += attack_step;
-                    if self.level >= 1.0 {
-                        self.level = 1.0;
-                        self.stage = Stage::Decay;
-                    }
-                }
-                Stage::Decay => {
-                    let sustain = unit(sustain[i]);
-                    self.level -= decay_rate * (1.0 - sustain);
-                    if self.level <= sustain {
-                        self.level = sustain;
-                        self.stage = Stage::Sustain;
-                    }
-                }
-                Stage::Sustain => {
-                    self.level = unit(sustain[i]);
-                }
-                Stage::Release => {
-                    self.level -= self.release_step;
-                    if self.level <= 0.0 {
-                        self.level = 0.0;
-                        self.stage = Stage::Idle;
-                    }
-                }
-            }
-
-            io.write(OUT_CV)[i] = self.level;
-
-            // Voice-liveness: active for the whole contour incl. the release tail, idle
-            // only at Stage::Idle (level == 0). Emit a sparse held change on each transition; the
-            // MsgWriter dedups, so an unchanging block emits nothing and the latch holds.
-            let now_active = self.stage != Stage::Idle;
-            if now_active != self.active {
-                io.write(OUT_ACTIVE)
-                    .set(i, if now_active { 1.0 } else { 0.0 });
-                self.active = now_active;
-            }
+        if io.varying(IN_SUSTAIN) {
+            self.contour(io, attack_step, decay_rate, |i| unit(sustain[i]));
+        } else {
+            // The buffer is uniform, so sample 0 is the held value.
+            let sustain = unit(sustain.first().copied().unwrap_or(0.0));
+            self.contour(io, attack_step, decay_rate, |_| sustain);
         }
     }
 
