@@ -151,22 +151,21 @@ impl Operator for MidiPart {
             }
             *prev = None;
         }
-        let mut waiting = wait.waiting();
-        for f in 0..io.frames() {
+        let phase_at = |f: usize| {
             let phase = phases.get(f).copied().unwrap_or(0.0);
             // NaN fails `>=` and reads as 0, where `clamp` would pass it through.
-            let phase = if phase >= 0.0 {
+            if phase >= 0.0 {
                 phase.min(PHASE_CEIL)
             } else {
                 0.0
-            };
-            if waiting {
-                waiting = wait.waits(beat, phase);
-                if waiting {
-                    continue;
-                }
             }
-            let pos = Position { beat, phase };
+        };
+        let n = io.frames();
+        for f in wait.plays_from(beat, n, phase_at)..n {
+            let pos = Position {
+                beat,
+                phase: phase_at(f),
+            };
             let jumped = prev.is_none_or(|prev| pos < prev || beat > prev.beat.saturating_add(1));
             *prev = Some(pos);
             if jumped {

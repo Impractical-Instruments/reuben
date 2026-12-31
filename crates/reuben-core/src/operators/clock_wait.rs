@@ -45,22 +45,20 @@ impl ClockWait {
         true
     }
 
-    /// Whether it is waiting as a call starts. While `false`, that call need not ask
-    /// [`waits`](Self::waits): only [`rewired`](Self::rewired) starts a wait.
-    pub fn waiting(&self) -> bool {
-        matches!(self, Self::Waiting(_))
-    }
-
-    /// Whether the Operator plays nothing at a frame reading this position, which must not be NaN.
-    pub fn waits(&mut self, beat: i32, phase: f32) -> bool {
+    /// The first of this call's `frames` the Operator plays from: 0 unless it waits, and `frames`
+    /// while the position stays where it rests. `phase` reads the phase at a frame, never NaN.
+    pub fn plays_from(&mut self, beat: i32, frames: usize, phase: impl Fn(usize) -> f32) -> usize {
         let Self::Waiting(rest) = self else {
-            return false;
+            return 0;
         };
-        if *rest.get_or_insert((beat, phase)) == (beat, phase) {
-            return true;
+        for f in 0..frames {
+            let at = (beat, phase(f));
+            if *rest.get_or_insert(at) != at {
+                *self = Self::Moved;
+                return f;
+            }
         }
-        *self = Self::Moved;
-        false
+        frames
     }
 
     /// For [`Operator::on_transplant`](crate::operator::Operator::on_transplant).
