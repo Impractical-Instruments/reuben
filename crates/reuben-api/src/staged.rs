@@ -416,7 +416,7 @@ mod tests {
         assert_ne!(seen.texts["a"], UNREAD);
     }
 
-    /// A sample and a MIDI file, each one version further on after every read.
+    /// Samples and MIDI files, all one version further on after every read but one of `still`.
     #[derive(Default)]
     struct Rewritten(core::sync::atomic::AtomicU64);
 
@@ -430,8 +430,10 @@ mod tests {
     }
 
     impl Resources for Rewritten {
-        fn read_samples(&self, _: &str) -> Result<SampleBuffer, ResolveError> {
-            self.rewrite();
+        fn read_samples(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
+            if source != "still" {
+                self.rewrite();
+            }
             Ok(SampleBuffer::empty())
         }
         fn sample_stamp(&self, _: &str) -> u64 {
@@ -460,6 +462,13 @@ mod tests {
         let log = staged.record_reads();
         assert!(staged.read_samples("a").is_err(), "rewritten as it decoded");
         assert_eq!(log.finish().samples["a"], UNREAD);
+
+        let log = staged.record_reads();
+        assert!(staged.read_samples("still").is_ok());
+        assert!(staged.read_samples("still").is_ok());
+        staged.shared.inner.rewrite();
+        assert!(staged.read_samples("still").is_err());
+        assert_ne!(log.finish().samples["still"], UNREAD);
     }
 
     #[test]
