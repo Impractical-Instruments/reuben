@@ -240,7 +240,8 @@ pub(crate) mod tail {
         }
 
         /// With each of `controls` sweeping its range, as an LFO would drive it, the state still
-        /// reaches zero, and does not depend on the block splits.
+        /// reaches zero, is never denormal at the end of a block, and does not depend on the block
+        /// splits.
         pub(crate) fn dies_while_controls_move(&self, controls: &[(usize, f32, f32)]) {
             let input = self.burst_then_silence();
             // Each at its own rate, so they do not move together.
@@ -271,6 +272,9 @@ pub(crate) mod tail {
                     }
                     d.render(end - at);
                     out.extend_from_slice(&d.outputs()[0]);
+                    let state = (self.state)(&op.lock().unwrap());
+                    let denormal = state.into_iter().find(|x| x.is_subnormal());
+                    assert_eq!(denormal, None, "in the state at frame {end}");
                 }
                 let left = (self.state)(&op.lock().unwrap());
                 assert!(left.iter().all(|&x| x == 0.0), "the state is not zero");

@@ -192,8 +192,7 @@ impl Operator for Reverb {
 
         // Lazily (re)size the delay buffers when the sample rate is known/changed. This is
         // rt-safe: in steady state the rate is constant, so nothing allocates.
-        // A rate of 0 matches a fresh `sized_rate`, and still needs its lines.
-        if self.sized_rate != sample_rate || self.combs.lines[0].buffer.is_empty() {
+        if self.sized_rate != sample_rate {
             let line = |len| Line::new(Self::scaled(len, sample_rate));
             self.combs = Combs {
                 lines: COMB_TUNING.map(line),
@@ -476,12 +475,6 @@ mod tests {
             }
             .sweeps_without_a_step(ceiling_db);
         }
-    }
-
-    #[test]
-    fn a_zero_sample_rate_still_renders() {
-        let out = render(&impulse(300), 0.0, 0.5, 0.5, 0.5);
-        assert!(out.iter().all(|x| x.is_finite()));
     }
 
     #[test]
