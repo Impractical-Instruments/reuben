@@ -1087,6 +1087,7 @@ mod tests {
         ("lfo", "center"),
         ("saturator", "level"),
         ("sample", "gain"),
+        ("granulator", "gain"),
     ];
 
     #[test]
