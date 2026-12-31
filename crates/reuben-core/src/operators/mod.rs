@@ -30,6 +30,7 @@ pub mod ceil;
 pub mod channel;
 pub mod channel_strip;
 pub mod chord;
+pub mod chorus;
 pub mod clamp;
 pub mod clock;
 pub mod compressor;
@@ -88,6 +89,7 @@ crate::operator_census! {
     channel::{Channel},
     channel_strip::{ChannelStrip},
     chord::{Chord},
+    chorus::{Chorus},
     clamp::*,
     clock::{Clock},
     compressor::{Compressor},

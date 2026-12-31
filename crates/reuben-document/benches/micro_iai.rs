@@ -72,6 +72,7 @@ micro_bench_ops! {
     channel => "channel",
     channel_strip => "channel_strip",
     chord => "chord",
+    chorus => "chorus",
     clamp => "clamp_f32_signal",
     clamp_value => "clamp_f32_value",
     clamp_i32_value => "clamp_i32_value",
