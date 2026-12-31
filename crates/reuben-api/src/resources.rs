@@ -51,12 +51,10 @@ pub trait Resources {
         self.read_samples(source).map(|_| ())
     }
 
-    /// A value that moves when the sample at `source` does, read without decoding it: a
-    /// [reload](crate::engine::ChannelState::try_reload) takes two equal stamps to mean the sample
-    /// did not change between them.
+    /// A value that moves when the sample at `source` does, read without decoding it: one that
+    /// moved across a decode says the audio may be half of each version.
     ///
-    /// Defaults to `0`, "cannot tell": a reload over such a store sees a sample appear or go, but
-    /// not one change. A store that wraps another forwards it.
+    /// Defaults to `0`, "cannot tell". A store that wraps another forwards it.
     fn sample_stamp(&self, source: &str) -> u64 {
         let _ = source;
         0

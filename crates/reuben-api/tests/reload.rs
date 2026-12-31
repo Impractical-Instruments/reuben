@@ -452,6 +452,34 @@ fn a_reload_that_names_a_missing_sample_plays_without_it() {
         SAMPLER.replace("hit.wav", "gone.wav").as_bytes(),
     );
     assert!(outside(&s.reload()), "the old one deleted with the edit");
+
+    std::fs::create_dir_all(s.dir.join("kicks")).unwrap();
+    s.write_wav("kicks/01.wav", 0.25);
+    let kick = SAMPLER.replace("hit.wav", "kicks/01.wav");
+    s.write("top.json", kick.as_bytes());
+    assert!(outside(&s.reload()));
+    std::fs::remove_file(s.path("kicks/01.wav")).unwrap();
+    s.write("top.json", kick.replace("kicks", "snares").as_bytes());
+    assert!(outside(&s.reload()), "another of the same file name");
+}
+
+/// File times can be coarser than two saves are apart.
+#[test]
+fn a_sample_changed_within_one_tick_of_its_file_time_reloads() {
+    let mut s = Served::new("tick");
+    s.write_wav("hit.wav", 0.25);
+    s.write("top.json", SAMPLER.as_bytes());
+    s.open("top.json");
+    let before = s.peak();
+    let time = std::fs::metadata(s.path("hit.wav")).unwrap().modified();
+    s.write_wav("hit.wav", 0.5);
+    let file = std::fs::File::options()
+        .write(true)
+        .open(s.path("hit.wav"))
+        .unwrap();
+    file.set_modified(time.unwrap()).unwrap();
+    assert!(outside(&s.reload()));
+    assert!(s.peak() > before * 1.5);
 }
 
 #[cfg(unix)]

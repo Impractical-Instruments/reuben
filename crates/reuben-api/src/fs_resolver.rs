@@ -184,8 +184,7 @@ impl Resources for FsResolver {
         }
     }
 
-    /// From the file's length and modification time: a file replaced by one of the same length and
-    /// time, as an archive that normalizes times may do, reads as unchanged.
+    /// From the file's length and modification time.
     fn sample_stamp(&self, source: &str) -> u64 {
         use core::hash::{Hash, Hasher};
         let Ok(file) = std::fs::metadata(self.base_dir.join(source)) else {

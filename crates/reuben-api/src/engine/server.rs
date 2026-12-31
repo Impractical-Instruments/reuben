@@ -63,7 +63,7 @@ use reuben_document::format::LoadWarning;
 
 use crate::authoring::{Diag, DocumentHistory, Report};
 use crate::resources::Resources;
-use crate::staged::{lost_samples, Kind, Reads, Samples, Staged};
+use crate::staged::{lost_samples, same_reference, Kind, Reads, Samples, Staged};
 use crate::surface::SurfaceKind;
 
 use super::channel::Transport;
@@ -468,24 +468,24 @@ impl ChannelState {
         };
         let (prepared, tree) = prepare_recording(self, &coordinator, &text, &origin);
         // Let go before the host is asked: it may look at the tree.
-        let (same_files, lost) =
-            {
-                let Ok(playing) = self.tree_cell() else {
-                    return Ok(None);
-                };
-                (
-                    playing.texts == tree.texts && playing.samples == tree.samples,
-                    match self.is_silent() {
-                        true => BTreeSet::new(),
-                        false => lost_samples(&playing.samples, &tree.samples, |(source, kind)| {
-                            match kind {
-                                Kind::Sample => self.store.check_samples(source).is_err(),
-                                Kind::Midi => self.store.read_bytes(source).is_err(),
-                            }
-                        }),
-                    },
-                )
+        let (same_files, lost) = {
+            let Ok(playing) = self.tree_cell() else {
+                return Ok(None);
             };
+            (
+                playing.texts == tree.texts && playing.samples == tree.samples,
+                match self.is_silent() {
+                    true => BTreeSet::new(),
+                    false => lost_samples(&playing.samples, &tree.samples, |old, new, kind| {
+                        same_reference(old, new, &tree.sources)
+                            && match kind {
+                                Kind::Sample => self.store.check_samples(old).is_err(),
+                                Kind::Midi => self.store.read_bytes(old).is_err(),
+                            }
+                    }),
+                },
+            )
+        };
         let mut unchanged = false;
         let prepared = prepared.and_then(|prepared| {
             unchanged = !self.is_silent()

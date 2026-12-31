@@ -51,8 +51,7 @@ pub struct Reads {
     pub samples: Samples,
 }
 
-/// The samples a load asked for, by their [stamp](Resources::sample_stamp), and the MIDI files, by
-/// their bytes. One that would not decode or parse, or that holds no audio, was not served. Of a
+/// The samples a load asked for, by their decoded audio, and the MIDI files, by their bytes. One that would not decode or parse, or that holds no audio, was not served. Of a
 /// source read twice, the first read.
 pub type Samples = BTreeMap<(String, Kind), u64>;
 
@@ -75,33 +74,54 @@ fn fingerprint(served: &[u8]) -> u64 {
 }
 
 /// The sources `now` asked for and was not served that take away something `before` served: the
-/// same source, or one of the same file name that `now` does not name because it is `gone`. A
-/// reference to a file in a library root names a path beside its document once that file is removed.
+/// same source, or one `now` does not name whose place it takes, as `replaces(old, new, kind)`
+/// answers.
 pub(crate) fn lost_samples(
     before: &Samples,
     now: &Samples,
-    gone: impl Fn(&(String, Kind)) -> bool,
+    replaces: impl Fn(&str, &str, Kind) -> bool,
 ) -> BTreeSet<String> {
-    let mut unserved = now
-        .iter()
+    now.iter()
         .filter(|(_, served)| **served == UNREAD)
-        .peekable();
-    if unserved.peek().is_none() {
-        return BTreeSet::new();
-    }
-    let file = |source: &str| source.rsplit(['/', '\\']).next().map(String::from);
-    let gone: BTreeSet<_> = before
-        .iter()
-        .filter(|(asked, served)| **served != UNREAD && !now.contains_key(asked) && gone(asked))
-        .map(|((source, kind), _)| (file(source), *kind))
-        .collect();
-    unserved
         .filter(|(asked, _)| match before.get(asked) {
             Some(served) => *served != UNREAD,
-            None => gone.contains(&(file(&asked.0), asked.1)),
+            None => before.iter().any(|(old, served)| {
+                *served != UNREAD
+                    && old.1 == asked.1
+                    && !now.contains_key(old)
+                    && replaces(&old.0, &asked.0, asked.1)
+            }),
         })
         .map(|((source, _), _)| source.clone())
         .collect()
+}
+
+/// Whether one reference in one of `documents` could name both `old` and `new`: `new` beside the
+/// document, where a reference to a file no library root has leads, and `old` in a root.
+pub(crate) fn same_reference(old: &str, new: &str, documents: &BTreeSet<String>) -> bool {
+    let separator = ['/', '\\'];
+    documents.iter().any(|document| {
+        let directory = document
+            .rfind(separator)
+            .map_or("", |end| &document[..=end]);
+        (new.strip_prefix(directory))
+            .and_then(|reference| old.strip_suffix(reference))
+            .is_some_and(|root| root.ends_with(separator))
+    })
+}
+
+/// A buffer's content, so a sample saved twice within one tick of its file time is a change.
+fn audio_fingerprint(buffer: &SampleBuffer) -> u64 {
+    use core::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    buffer.sample_rate().to_bits().hash(&mut hasher);
+    for channel in 0..buffer.channel_count() {
+        buffer.frame_count().hash(&mut hasher);
+        for frame in 0..buffer.frame_count() {
+            hasher.write_u32(buffer.sample(channel, frame).to_bits());
+        }
+    }
+    hasher.finish().max(1)
 }
 
 fn changed_while_read(source: &str) -> ResolveError {
@@ -238,8 +258,8 @@ impl<S: Resources> Resources for Staged<S> {
         let served = match &read {
             // A program streaming a WAV out counts its audio in the header only at the end.
             Ok(buffer) if buffer.frame_count() == 0 => UNREAD,
-            // At least one: a store that cannot tell still says whether the sample was there.
-            Ok(_) => stamp.max(1),
+            Ok(_) if lock(&self.shared.reads).is_none() => return read,
+            Ok(buffer) => audio_fingerprint(buffer),
             Err(_) => UNREAD,
         };
         match self.agrees(source, Kind::Sample, served) {
@@ -470,7 +490,8 @@ mod tests {
             if source != "still" {
                 self.rewrite();
             }
-            Ok(SampleBuffer::new(alloc::vec![alloc::vec![0.5]], 48e3))
+            let level = self.now() as f32;
+            Ok(SampleBuffer::new(alloc::vec![alloc::vec![level]], 48e3))
         }
         fn sample_stamp(&self, _: &str) -> u64 {
             1 + self.now()
@@ -537,12 +558,29 @@ mod tests {
             ("new", UNREAD),
             ("hit", UNREAD),
         ]);
-        let lost = |gone: bool| lost_samples(&before, &after, |_| gone);
+        let lost = |gone: bool| {
+            lost_samples(&before, &after, |old, new, _| {
+                gone && (old, new) == ("lib/hit", "hit")
+            })
+        };
         assert_eq!(lost(false), BTreeSet::from(["torn".to_string()]));
         assert_eq!(
             lost(true),
             BTreeSet::from(["hit".to_string(), "torn".to_string()])
         );
+    }
+
+    #[test]
+    fn one_reference_names_a_root_file_and_the_place_beside_its_document() {
+        let documents =
+            BTreeSet::from(["/proj/top.json".to_string(), "/proj/v/a.json".to_string()]);
+        let same = |old, new| same_reference(old, new, &documents);
+        assert!(same("/lib/hit.wav", "/proj/hit.wav"));
+        assert!(same("/lib/kicks/01.wav", "/proj/kicks/01.wav"));
+        assert!(same("/lib/hit.wav", "/proj/v/hit.wav"));
+        assert!(!same("/proj/kicks/01.wav", "/proj/snares/01.wav"));
+        assert!(!same("/lib/a_hit.wav", "/proj/hit.wav"));
+        assert!(!same("/lib/old.wav", "/proj/new.wav"));
     }
 
     #[test]
