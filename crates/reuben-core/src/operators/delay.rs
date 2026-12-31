@@ -1,16 +1,15 @@
 //! Delay — feedback echo with a dry/wet mix.
 //!
-//! Port types: `time`, `feedback`, and `mix` are **`F32` inputs**, each owning its
-//! unwired default. When nothing is wired the engine materializes the input from its latched
-//! default; when an LFO or envelope is wired the source buffer passes through. They are read
-//! block-rate via `io.read` (the held ZOH value), and `io.read(IN_AUDIO)` is always a
-//! buffer (wired source or materialized latch).
+//! `time`, `feedback` and `mix` are Signals, followed every sample, so an `m2s` in front of one
+//! moves it without a step. Moving `time` moves the read head along the line, which bends the pitch
+//! of what is in it by the speed of the move: down while `time` grows, up while it shrinks. A `time`
+//! that jumps, unsmoothed, cuts from one point of the line to another.
 //!
-//! - input 0: `audio` (`Float`) — the signal to delay.
-//! - input 1: `time` (`Float`, s) — delay time (materialized default 0.3).
-//! - input 2: `feedback` (`Float`) — feedback amount 0..0.95 (materialized default 0.4).
-//! - input 3: `mix` (`Float`) — dry/wet blend 0..1 (materialized default 0.5).
-//! - output 0: `audio` (`Float`) — the dry+wet mix.
+//! - input 0: `audio` (`Buffer`) — the signal to delay.
+//! - input 1: `time` (`Buffer`, s) — delay time (default 0.3).
+//! - input 2: `feedback` (`Buffer`) — feedback amount 0..0.95 (default 0.4).
+//! - input 3: `mix` (`Buffer`) — dry/wet blend 0..1 (default 0.5).
+//! - output 0: `audio` (`Buffer`) — the dry+wet mix.
 //!
 //! DSP: a ring buffer sized to the maximum delay is allocated in `on_instantiate`, once the
 //! sample rate is fixed. The maximum is 2 s from [`Delay::new`]; [`Delay::with_max_time`] lowers
@@ -32,20 +31,32 @@ use num_traits::Float;
 use crate::config::AudioConfig;
 use crate::descriptor::Descriptor;
 use crate::dsp::denormal::snap_to_zero;
+use crate::dsp::range::in_range;
 use crate::operator::{Io, Operator};
 use crate::plan::PlanError;
 
 // Single-source contract: one declaration -> IN_/OUT_ consts + Descriptor, no drift.
 crate::operator_contract!(Delay {
     inputs:  { audio: f32_buffer,
-               time:     f32 { 0.001..=2.0, default 0.3, "s", lin },
-               feedback: f32 { 0.0..=0.95,  default 0.4, "",  lin },
-               mix:      f32 { 0.0..=1.0,   default 0.5, "",  lin } },
+               time:     f32_buffer { 0.001..=2.0, default 0.3, "s", lin },
+               feedback: f32_buffer { 0.0..=0.95,  default 0.4, "",  lin },
+               mix:      f32_buffer { 0.0..=1.0,   default 0.5, "",  lin } },
     outputs: { audio: f32_buffer },
 });
 
 /// Maximum delay time in seconds for [`Delay::new`]; the top of the `time` range.
 const MAX_DELAY_SECS: f32 = 2.0;
+/// The bottom of the `time` range, in seconds.
+const MIN_DELAY_SECS: f32 = 0.001;
+
+/// The controls, clamped so the loop is safe on any of them.
+#[derive(Clone, Copy)]
+struct Settings {
+    /// How far behind the write head to read, in samples: at least 1, and inside the line.
+    delay_samples: f32,
+    feedback: f32,
+    mix: f32,
+}
 
 pub struct Delay {
     /// Ring buffer of past (input + feedback) samples, sized to `ceil(max_time * sample_rate)`.
@@ -71,13 +82,7 @@ impl Delay {
     /// A Delay whose line holds at most `max_time` seconds, clamped to the `time` port's range; a
     /// NaN takes the floor. The line costs `4 * ceil(max_time * sample_rate)` bytes of heap.
     pub fn with_max_time(max_time: f32) -> Self {
-        // Not `f32::clamp`: it passes NaN through, and `process` clamps `time` against this, where
-        // a NaN bound panics on the render thread.
-        let max_time = if max_time >= 0.001 {
-            max_time.min(MAX_DELAY_SECS)
-        } else {
-            0.001
-        };
+        let max_time = in_range(max_time, MIN_DELAY_SECS, MAX_DELAY_SECS);
         Self {
             buf: Vec::new(),
             head: 0,
@@ -88,6 +93,35 @@ impl Delay {
     /// At least 2: the read head clamps to `1..=len - 1`, which is an empty range below that.
     fn line_len(&self, sample_rate: f32) -> usize {
         (Float::ceil(self.max_time * sample_rate) as usize).max(2)
+    }
+
+    /// Generic over where the settings come from, so held ones cost the loop nothing.
+    #[inline(always)]
+    fn run(&mut self, audio: &[f32], out: &mut [f32], settings: impl Fn(usize) -> Settings) {
+        let len = self.buf.len();
+        for (i, (out, &x)) in out.iter_mut().zip(audio).enumerate() {
+            let Settings {
+                delay_samples,
+                feedback,
+                mix,
+            } = settings(i);
+
+            // Fractional read position `delay_samples` behind the write head.
+            let read_pos = self.head as f32 + len as f32 - delay_samples;
+            let base = Float::floor(read_pos) as usize;
+            let frac = read_pos - Float::floor(read_pos);
+            let i0 = base % len;
+            let i1 = (base + 1) % len;
+            let delayed = self.buf[i0] * (1.0 - frac) + self.buf[i1] * frac;
+
+            // Feed input + feedback of the delayed signal into the line.
+            self.buf[self.head] = snap_to_zero(x + feedback * delayed);
+
+            // Dry/wet mix.
+            *out = (1.0 - mix) * x + mix * delayed;
+
+            self.head = (self.head + 1) % len;
+        }
     }
 }
 
@@ -114,34 +148,26 @@ impl Operator for Delay {
             self.head = 0;
         }
 
-        let feedback = io.read(IN_FEEDBACK).clamp(0.0, 0.95);
-        let mix = io.read(IN_MIX).clamp(0.0, 1.0);
-        // Read offset in samples; clamp so the interpolated tap stays inside the buffer.
-        let time = io.read(IN_TIME).clamp(0.001, self.max_time);
-        let delay_samples = (time * sample_rate).clamp(1.0, (cap - 1) as f32);
+        let time = &io.read(IN_TIME)[..n];
+        let feedback = &io.read(IN_FEEDBACK)[..n];
+        let mix = &io.read(IN_MIX)[..n];
+        let moves = io.varying(IN_TIME) || io.varying(IN_FEEDBACK) || io.varying(IN_MIX);
 
-        let len = self.buf.len();
-        // Flat locals for the block loop.
         let audio = &io.read(IN_AUDIO)[..n];
         let out = &mut io.write(OUT_AUDIO)[..n];
-        for i in 0..n {
-            let x = audio[i];
-
-            // Fractional read position `delay_samples` behind the write head.
-            let read_pos = self.head as f32 + len as f32 - delay_samples;
-            let base = Float::floor(read_pos) as usize;
-            let frac = read_pos - Float::floor(read_pos);
-            let i0 = base % len;
-            let i1 = (base + 1) % len;
-            let delayed = self.buf[i0] * (1.0 - frac) + self.buf[i1] * frac;
-
-            // Feed input + feedback of the delayed signal into the line.
-            self.buf[self.head] = snap_to_zero(x + feedback * delayed);
-
-            // Dry/wet mix.
-            out[i] = (1.0 - mix) * x + mix * delayed;
-
-            self.head = (self.head + 1) % len;
+        let max_time = self.max_time;
+        let farthest = (cap - 1) as f32;
+        let at = |i: usize| Settings {
+            delay_samples: (in_range(time[i], MIN_DELAY_SECS, max_time) * sample_rate)
+                .clamp(1.0, farthest),
+            feedback: in_range(feedback[i], 0.0, 0.95),
+            mix: in_range(mix[i], 0.0, 1.0),
+        };
+        if moves {
+            self.run(audio, out, at);
+        } else if n > 0 {
+            let held = at(0);
+            self.run(audio, out, |_| held);
         }
     }
 
@@ -153,7 +179,7 @@ impl Operator for Delay {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::op_driver::OpDriver;
+    use crate::op_driver::{OpDriver, SignalControl};
 
     /// Drive `input` through a fresh Delay at the given values through the real engine, returning the
     /// output buffer. `time`/`feedback`/`mix` are held `Float` controls (`set` once, read via
@@ -403,10 +429,109 @@ mod tests {
                 d.set(IN_TIME, 0.0123);
                 d.set(IN_FEEDBACK, 0.8);
             },
-            audio: crate::operator::PortIndex::index(&IN_AUDIO),
+            audio: IN_AUDIO.index(),
             state: |op: &Delay| op.buf.clone(),
             secs: 5,
         }
         .check_linear();
+    }
+
+    #[test]
+    fn a_tail_ends_at_zero_while_the_controls_move() {
+        crate::dsp::denormal::tail::Tail {
+            make: Delay::new,
+            set: |_: &mut OpDriver| {},
+            audio: IN_AUDIO.index(),
+            state: |op: &Delay| op.buf.clone(),
+            secs: 5,
+        }
+        .dies_while_controls_move(&[
+            (IN_TIME.index(), 0.01, 0.02),
+            (IN_FEEDBACK.index(), 0.0, 0.8),
+            (IN_MIX.index(), 0.0, 1.0),
+        ]);
+    }
+
+    #[test]
+    fn every_control_is_followed_without_a_step() {
+        // `time` crosses its range in a third of a second, which plays the line several times too
+        // fast: its ceiling is what the linear interpolation leaves at that speed.
+        for (port, range, ceiling_db) in [
+            (IN_TIME.index(), (0.001, 2.0), -70.0),
+            (IN_FEEDBACK.index(), (0.0, 0.95), -130.0),
+            (IN_MIX.index(), (0.0, 1.0), -130.0),
+        ] {
+            SignalControl {
+                make: &|| {
+                    let mut d = OpDriver::for_type(Delay::new(), 48_000.0);
+                    d.set(IN_TIME, 0.0123);
+                    d
+                },
+                audio: Some((IN_AUDIO.index(), &[])),
+                port,
+                range,
+            }
+            .sweeps_without_a_step(ceiling_db);
+        }
+    }
+
+    #[test]
+    fn the_read_stays_in_the_line_at_any_time_and_speed() {
+        // A distinct value in every slot, so the tap names the slots it came from.
+        let sr = 1_000.0;
+        let mut d = Delay::with_max_time(0.05);
+        d.on_instantiate(&AudioConfig::new(sr, 128)).unwrap();
+        let n = 4_096;
+        let input: Vec<f32> = (0..n).map(|i| i as f32).collect();
+        let wild = [
+            0.0,
+            0.05,
+            -1.0,
+            9.0,
+            0.001,
+            f32::NAN,
+            0.0312,
+            f32::INFINITY,
+            0.049_999,
+            f32::MIN,
+        ];
+        let time: Vec<f32> = (0..n).map(|i| wild[(i * 7) % wild.len()]).collect();
+        let out = OpDriver::for_type(d, sr)
+            .set(IN_FEEDBACK, 0.0)
+            .set(IN_MIX, 1.0)
+            .drive(IN_TIME, &time)
+            .drive(IN_AUDIO, &input)
+            .render(n)
+            .output(OUT_AUDIO)
+            .to_vec();
+        for i in 50..n {
+            let behind = i as f32 - out[i];
+            assert!(
+                (1.0..=49.0).contains(&behind),
+                "frame {i}, time {}: read {behind} samples back",
+                time[i]
+            );
+        }
+    }
+
+    #[test]
+    fn a_wild_control_is_clamped() {
+        let input: Vec<f32> = (0..9_600).map(|i| (i as f32 * 0.05).sin()).collect();
+        for (wild, bottom) in [(-3.0, true), (7.0, false), (f32::NAN, true)] {
+            let (time, feedback, mix) = if bottom {
+                (0.001, 0.0, 0.0)
+            } else {
+                (2.0, 0.95, 1.0)
+            };
+            let out = OpDriver::for_type(Delay::new(), 48_000.0)
+                .drive(IN_AUDIO, &input)
+                .drive(IN_TIME, &vec![wild; input.len()])
+                .drive(IN_FEEDBACK, &vec![wild; input.len()])
+                .drive(IN_MIX, &vec![wild; input.len()])
+                .render(input.len())
+                .output(OUT_AUDIO)
+                .to_vec();
+            assert_eq!(out, render(&input, 48_000.0, time, feedback, mix), "{wild}");
+        }
     }
 }
