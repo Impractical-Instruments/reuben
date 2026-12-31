@@ -499,7 +499,7 @@ fn a_reload_that_names_a_missing_sample_plays_without_it() {
 }
 
 /// An edit saved while a playing sample is missing goes live without it, as one made through the
-/// engine does: only a reload with nothing else to play waits for the sample.
+/// engine does: only a reload of the documents that already play waits for the sample.
 #[test]
 fn an_outside_edit_goes_live_while_a_playing_sample_is_missing() {
     let mut s = Served::new("edited_lost");
