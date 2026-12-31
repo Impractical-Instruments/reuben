@@ -207,6 +207,11 @@ impl OpDriver {
             }
 
             self.renderer.step_node(&mut self.plan, 0, frames, &msgs);
+            // A held input's buffer was filled only as far as this block ran, and the next may be
+            // longer.
+            if frames < BLOCK_SIZE {
+                self.plan.nodes[0].materialize_clean.fill(false);
+            }
 
             for (ord, &bi) in self.plan.nodes[0].outputs.iter().enumerate() {
                 let src = self.renderer.arena_buffer(bi);
@@ -267,6 +272,113 @@ impl OpDriver {
             .iter()
             .filter(|p| p.ty.is_buffer())
             .count()
+    }
+}
+
+/// A Signal control that scales an operator's whole output, for [`check`](GainControl::check).
+#[cfg(test)]
+pub(crate) struct GainControl<'a> {
+    /// A fresh driver, every other input set.
+    pub make: &'a dyn Fn() -> OpDriver,
+    /// The Signal input that sounds it, and what to feed it, for an operator that needs one.
+    pub audio: Option<(usize, &'a [AudioSample])>,
+    pub port: usize,
+    pub range: (f32, f32),
+    /// The linear gain at a control value.
+    pub law: fn(f32) -> f32,
+    /// The control value `law` maps to 1.
+    pub unity: f32,
+}
+
+#[cfg(test)]
+impl GainControl<'_> {
+    const FRAMES: usize = 24_000;
+
+    /// Render `control` as a buffer, in renders of the given lengths.
+    fn fed(&self, control: &[f32], lens: &[usize]) -> Vec<f32> {
+        let mut d = (self.make)();
+        let mut out = Vec::new();
+        for &len in lens {
+            let r = out.len()..out.len() + len;
+            if let Some((port, audio)) = self.audio {
+                d.drive(port, &audio[r.clone()]);
+            }
+            d.drive(self.port, &control[r]);
+            out.extend_from_slice(d.render(len).output(0usize));
+        }
+        out
+    }
+
+    /// Render with the control held at `value`, then sent `then` as a message.
+    fn held(&self, value: f32, then: Option<(usize, f32)>) -> Vec<f32> {
+        let mut d = (self.make)();
+        if let Some((port, audio)) = self.audio {
+            d.drive(port, audio);
+        }
+        d.set(self.port, value);
+        if let Some((at, value)) = then {
+            d.push(self.port, at, value);
+        }
+        d.render(Self::FRAMES).output(0usize).to_vec()
+    }
+
+    /// A held value renders as a constant buffer does, a message lands on its frame, and a ramp
+    /// over the whole range scales each sample by that sample's own value, however the blocks fall
+    /// and without a step.
+    pub fn check(&self) {
+        let n = Self::FRAMES;
+        // The first sample whose bits differ.
+        let split = |a: &[f32], b: &[f32]| {
+            assert_eq!(a.len(), b.len());
+            a.iter()
+                .zip(b)
+                .position(|(a, b)| a.to_bits() != b.to_bits())
+        };
+        let (min, max) = self.range;
+
+        for v in [min, min + 0.3 * (max - min), max] {
+            let (held, fed) = (self.held(v, None), self.fed(&vec![v; n], &[n]));
+            assert_eq!(split(&held, &fed), None, "held at {v}");
+        }
+
+        const AT: usize = 1_037;
+        let mut step = vec![self.unity; n];
+        step[AT..].fill(max);
+        let sent = self.held(self.unity, Some((AT, max)));
+        assert_eq!(
+            split(&sent, &self.fed(&step, &[n])),
+            None,
+            "a message at frame {AT}"
+        );
+
+        let unity = self.held(self.unity, None);
+        let steepest = |v: &[f32]| v.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        let peak = unity.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(peak > 0.1, "the operator must sound to be measured");
+        for (from, to) in [(min, max), (max, min)] {
+            let ramp: Vec<f32> = (0..n)
+                .map(|i| from + (to - from) * i as f32 / (n - 1) as f32)
+                .collect();
+            let out = self.fed(&ramp, &[n]);
+            assert_eq!(
+                split(&out, &self.fed(&ramp, &[1, 7, 129, 1_000, n - 1_137])),
+                None,
+                "the ramp depends on where the blocks fall"
+            );
+            let gain: Vec<f32> = ramp.iter().map(|&v| (self.law)(v)).collect();
+            let loudest = gain.iter().fold(0.0f32, |m, x| m.max(*x));
+            for i in 0..n {
+                let want = gain[i] * unity[i];
+                assert!(
+                    (out[i] - want).abs() <= 1e-5 * loudest * peak,
+                    "sample {i} of {from} to {to}: {} vs {want}",
+                    out[i]
+                );
+            }
+            // What the sound's own slope and the ramp's can add up to.
+            let limit = (steepest(&unity) * loudest + steepest(&gain) * peak) * 1.01;
+            assert!(steepest(&out) <= limit, "{from} to {to} steps the output");
+        }
     }
 }
 

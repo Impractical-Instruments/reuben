@@ -1082,7 +1082,8 @@ mod tests {
     }
 
     /// The controls that follow a Signal per sample, so `m2s` can smooth them.
-    const MODULATED: &[(&str, &str)] = &[("lfo", "depth"), ("lfo", "center")];
+    const MODULATED: &[(&str, &str)] =
+        &[("lfo", "depth"), ("lfo", "center"), ("saturator", "level")];
 
     #[test]
     fn a_smoother_an_lfo_and_an_envelope_wire_into_each_modulated_control() {
