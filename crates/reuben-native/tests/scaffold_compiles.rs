@@ -8,7 +8,7 @@
 //!
 //! The copy is a four-crate workspace (`reuben-core` plus the three path crates it depends on)
 //! under `CARGO_TARGET_TMPDIR`, recopied from the real sources on every run. Its target dir
-//! persists, so registry dependencies build once; the four copied crates rebuild each run.
+//! persists, so registry dependencies build once; the five copied crates rebuild each run.
 //! `CARGO_TARGET_TMPDIR` is shared by every profile and by any worktree on the same target dir,
 //! so a file lock serializes runs that would otherwise rewrite one copy under each other.
 
@@ -16,10 +16,11 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const CRATES: [&str; 4] = [
+const CRATES: [&str; 5] = [
     "reuben-contract",
     "reuben-macros",
     "reuben-pattern",
+    "reuben-midi-file",
     "reuben-core",
 ];
 

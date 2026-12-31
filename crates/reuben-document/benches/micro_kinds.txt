@@ -39,6 +39,8 @@ map_f32_value
 max_f32_signal
 max_f32_value
 max_i32_value
+midi_part
+midi_player
 min_f32_signal
 min_f32_value
 min_i32_value
