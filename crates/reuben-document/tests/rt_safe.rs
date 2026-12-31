@@ -1231,7 +1231,9 @@ fn dense_song() -> Vec<u8> {
 
 /// The MIDI Operators from a fresh install's first block, playing a file dense enough to overflow
 /// a Part's held-notes list, through its loop point, and restarted mid-beat: nothing on the render
-/// thread touches the heap, and nothing is left to parse there.
+/// thread touches the heap, and nothing is left to parse there. The busiest block, the restart's,
+/// has about 200 events, under the 256 the render scratch is sized for; a file dense enough to
+/// pass that grows it on the render thread, which this does not cover.
 #[test]
 fn a_dense_midi_file_touches_no_heap_from_a_cold_start() {
     let doc = include_str!("../../../instruments/midi-song.json");

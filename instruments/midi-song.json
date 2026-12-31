@@ -1,7 +1,7 @@
 {
   "format_version": 3,
   "instrument": "midi-song",
-  "doc": "A MIDI file played by three instruments: `midi_player` runs the file's clock at its own tempos, and one `midi_part` per part picks the notes of one channel for its own Voicer -- a melody, a bass, and a drum kit split by key into kick, snare and hat. `loop` on (the default here) starts it over at its end; a note sent to `restart` starts it over at once. To play another song, point the `song` resource at its .mid and set each part's `channel`.",
+  "doc": "A MIDI file played by three instruments: `midi_player` runs the file's clock at its own tempos, and one `midi_part` per part picks the notes of one channel for its own Voicer -- a melody, a bass, and a drum kit split by key into kick, snare and hat. `loop` on (the default here) starts it over at its end; a note sent to `restart` starts it over at once. To play another song, set `loop` to 0 and let this one end, then point the `song` resource at its .mid and set each part's `channel`: a note still sounding when the file changes stays on.",
   "resources": {
     "acid-bass-voice": "voices/acid-bass-voice.json",
     "default-voice": "voices/default-voice.json",

@@ -338,9 +338,9 @@ pub fn library_index_line(source: &str, resources: &dyn Resources) -> Result<Str
         .map_err(Refusal::new)
 }
 
-/// Generate the Rust source that builds `source`'s graph, its samples decoded for the source to
-/// embed — the codegen behind the `reuben codegen` subcommand and [`crate::codegen`]'s build-script
-/// entry point. `stem` names the file the caller writes the source to; the files it embeds, written
+/// Generate the Rust source that builds `source`'s graph, its samples decoded and its MIDI files
+/// kept as they are for the source to embed — the codegen behind the `reuben codegen` subcommand
+/// and [`crate::codegen`]'s build-script entry point. `stem` names the file the caller writes the source to; the files it embeds, written
 /// beside it, are named after it.
 ///
 /// Not a roster verb: no door serves it to a caller. What it makes is source for a build, and every

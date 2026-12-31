@@ -6,7 +6,7 @@
 //! that, so this test runs the real CLI against a copy of `reuben-core` and lints the copy with
 //! `cargo clippy -D warnings`, the same verdict the author's own gate reaches.
 //!
-//! The copy is a four-crate workspace (`reuben-core` plus the three path crates it depends on)
+//! The copy is a five-crate workspace (`reuben-core` plus the four path crates it depends on)
 //! under `CARGO_TARGET_TMPDIR`, recopied from the real sources on every run. Its target dir
 //! persists, so registry dependencies build once; the five copied crates rebuild each run.
 //! `CARGO_TARGET_TMPDIR` is shared by every profile and by any worktree on the same target dir,
