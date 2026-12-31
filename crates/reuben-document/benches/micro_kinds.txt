@@ -6,6 +6,7 @@ abs_i32_value
 add_f32_signal
 add_f32_value
 add_i32_value
+bitcrush
 ceil_f32_i32_value
 ceil_f32_signal
 ceil_f32_value

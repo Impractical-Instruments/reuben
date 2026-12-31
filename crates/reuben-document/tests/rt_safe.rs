@@ -1879,3 +1879,34 @@ fn swap_to_a_wider_plan_is_allocation_free_on_the_render_side() {
     assert!(out.iter().any(|&s| s != 0.0), "the wide Plan sounds");
     assert!(coord.try_reclaim().is_some(), "the narrow Plan came home");
 }
+
+/// `bitcrush` with a moving signal on each control, so the per-sample path runs.
+#[test]
+fn a_swept_bitcrush_is_allocation_free() {
+    const DOC: &str = r#"{ "instrument": "crushed", "nodes": [
+        { "type": "oscillator", "address": "/osc" },
+        { "type": "lfo", "address": "/bits", "inputs": { "center": 8, "depth": 6 } },
+        { "type": "lfo", "address": "/rate", "inputs": { "center": 8000, "depth": 1000 } },
+        { "type": "lfo", "address": "/mix", "inputs": { "center": 0.5, "depth": 0.5 } },
+        { "type": "bitcrush", "address": "/crush", "inputs": {
+            "audio": { "from": "/osc" }, "bits": { "from": "/bits" },
+            "rate": { "from": "/rate" }, "mix": { "from": "/mix" } } } ],
+        "outputs": [ { "node": "/crush", "port": "audio" } ] }"#;
+    let cfg = AudioConfig::new(48_000.0, 128);
+    let graph = load_instrument(DOC, &Registry::builtin(), &InstrumentsDir)
+        .expect("load")
+        .graph;
+    let mut plan = Plan::instantiate(graph, cfg).expect("instantiate");
+    let mut r = Renderer::new(&plan);
+    let mut out = vec![0.0f32; cfg.block_size];
+    r.render_block(&mut plan, &[], &mut out);
+    assert_counter_is_live();
+
+    let swept = measure(|| {
+        for _ in 0..200 {
+            r.render_block(&mut plan, &[], &mut out);
+        }
+    });
+    assert_eq!((swept.allocs, swept.frees), (0, 0));
+    assert!(out.iter().any(|&s| s != 0.0), "the crushed tone sounds");
+}
