@@ -51,6 +51,18 @@ impl Operator for IntegrateF32Signal {
             acc = accumulate(acc, input[i]);
             out[i] = acc;
         }
+        // A total that is not finite stays that way, so the last one shows a bad sample anywhere.
+        if !acc.is_finite() {
+            core::hint::cold_path();
+            acc = self.acc;
+            for i in 0..n {
+                let next = accumulate(acc, input[i]);
+                if next.is_finite() {
+                    acc = next;
+                }
+                out[i] = acc;
+            }
+        }
         self.acc = acc;
     }
 

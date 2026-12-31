@@ -115,7 +115,9 @@ impl Svf {
         v1
     }
 
-    /// Clears integrators that have decayed to nothing. Every user of an [`Svf`] calls this from a
+    /// Clears integrators that have decayed to nothing, and both where either is not finite: an
+    /// infinity or an overflow on the input, or a NaN in the coefficients, gets that far, and would
+    /// otherwise stay. Every user of an [`Svf`] calls this from a
     /// [`SnapClock`](crate::dsp::denormal::SnapClock).
     ///
     /// Zeroing either one alone only takes energy out (`ic1eq² + ic2eq²` never grows on its own),
@@ -131,6 +133,9 @@ impl Svf {
             if is_tiny(self.ic2eq) {
                 self.ic2eq = 0.0;
             }
+        }
+        if !(self.ic1eq.is_finite() && self.ic2eq.is_finite()) {
+            *self = Self::default();
         }
     }
 }

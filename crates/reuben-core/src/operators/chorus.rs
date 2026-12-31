@@ -31,7 +31,7 @@ use num_traits::Float;
 
 use crate::config::AudioConfig;
 use crate::descriptor::Descriptor;
-use crate::dsp::denormal::TINY;
+use crate::dsp::denormal::snap_to_finite;
 use crate::operator::{Io, Operator};
 use crate::plan::PlanError;
 use crate::wavetable::{shared_sine, Wavetable};
@@ -143,11 +143,7 @@ impl Chorus {
             let fed = x + now.feedback * delayed;
             // Nothing non-finite, which would recirculate for good, and nothing on its way to the
             // denormals.
-            line[head] = if (TINY..=f32::MAX).contains(&fed.abs()) {
-                fed
-            } else {
-                0.0
-            };
+            line[head] = snap_to_finite(fed);
             out[i] = (1.0 - now.mix) * x + now.mix * delayed;
 
             head = (head + 1) % len;

@@ -90,8 +90,13 @@ impl Operator for Oscillator {
             *slot = sample;
 
             // Advance and wrap the phase accumulator (kept continuous across calls).
-            phase += dt;
-            phase -= Float::floor(phase);
+            let next = phase + dt;
+            let next = next - Float::floor(next);
+            // False only for a NaN, which is what a step that is not finite makes: the phase then
+            // stays where it was.
+            if next >= 0.0 {
+                phase = next;
+            }
         }
         self.phase = phase;
     }

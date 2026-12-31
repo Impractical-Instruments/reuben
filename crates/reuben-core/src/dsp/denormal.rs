@@ -1,4 +1,4 @@
-//! Snapping a decaying state to exact zero.
+//! Snapping a decaying state to exact zero, and keeping what is not finite from staying in it.
 //!
 //! State that feeds back decays geometrically once its input goes silent, so it reaches the
 //! denormal floats (below about 1e-38), and many CPUs take tens of times longer over those. It
@@ -7,6 +7,10 @@
 //! through [`snap_to_zero`] as each sample is written, or on a [`SnapClock`].
 //!
 //! Both go by samples, never by blocks: otherwise the output would depend on where the blocks fall.
+//!
+//! State that feeds back also holds on to a NaN or an infinity, for good. [`snap_to_zero`] stops a
+//! NaN; [`snap_to_finite`] stops both, at a second compare; and an infinity that got in can be
+//! cleared on the [`SnapClock`] instead, at no cost to speak of.
 //!
 //! The CPU's own flush-to-zero mode is not an option: changing it is undefined behaviour in Rust,
 //! which assumes the default float environment.
@@ -20,14 +24,26 @@ pub fn is_tiny(x: f32) -> bool {
     x.abs() < TINY
 }
 
-/// `x`, or zero when it is under [`TINY`] in magnitude. A NaN or an infinity comes back unchanged:
-/// keeping those out of the state is the Operator's own job.
+/// `x`, or zero when it is under [`TINY`] in magnitude or a NaN. An infinity comes back unchanged:
+/// testing for it here would cost every loop that calls this up to a fifth more. An Operator whose
+/// state an infinity can reach uses [`snap_to_finite`], or clears it on a [`SnapClock`].
 #[inline]
 pub fn snap_to_zero(x: f32) -> f32 {
-    if is_tiny(x) {
-        0.0
-    } else {
+    // Compares false for a NaN.
+    if x.abs() >= TINY {
         x
+    } else {
+        0.0
+    }
+}
+
+/// [`snap_to_zero`], and zero for an infinity too.
+#[inline]
+pub fn snap_to_finite(x: f32) -> f32 {
+    if (TINY..=f32::MAX).contains(&x.abs()) {
+        x
+    } else {
+        0.0
     }
 }
 
@@ -312,8 +328,32 @@ mod tests {
         for x in [TINY, -TINY, 1.1e-15, 1.0, -1.0, f32::MAX, f32::INFINITY] {
             assert_eq!(snap_to_zero(x), x, "{x:e}");
         }
-        assert!(snap_to_zero(f32::NAN).is_nan());
         assert!(!is_tiny(f32::NAN));
+    }
+
+    #[test]
+    fn what_is_not_finite_is_snapped() {
+        for nan in [f32::NAN, -f32::NAN] {
+            assert_eq!(snap_to_zero(nan).to_bits(), 0);
+            assert_eq!(snap_to_finite(nan).to_bits(), 0);
+        }
+        for inf in [f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(snap_to_zero(inf), inf);
+            assert_eq!(snap_to_finite(inf).to_bits(), 0);
+        }
+        for x in [
+            0.0,
+            1e-45,
+            9.9e-16,
+            TINY,
+            -TINY,
+            1.0,
+            -1.0,
+            f32::MAX,
+            f32::MIN,
+        ] {
+            assert_eq!(snap_to_finite(x), snap_to_zero(x), "{x:e}");
+        }
     }
 
     #[test]

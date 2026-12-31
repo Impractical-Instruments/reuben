@@ -20,6 +20,9 @@ pub mod math_test;
 pub mod pipe;
 /// The total arithmetic the generated number operators' scalar fns are written over.
 pub mod pointwise;
+/// Checks every Operator's recovery from samples that are not finite.
+#[cfg(test)]
+mod recovery_test;
 /// Shared test helpers for the Operators that replay their own live input.
 #[cfg(test)]
 pub mod replay_test;

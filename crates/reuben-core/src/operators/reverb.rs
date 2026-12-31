@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 use num_traits::Float;
 
 use crate::descriptor::Descriptor;
-use crate::dsp::denormal::snap_to_zero;
+use crate::dsp::denormal::{snap_to_finite, snap_to_zero};
 use crate::dsp::range::in_range;
 use crate::operator::{Io, Operator};
 
@@ -155,7 +155,7 @@ impl Allpass {
     fn process(&mut self, input: f32, feedback: f32) -> f32 {
         let slot = self.line.next();
         let buffered = *slot;
-        *slot = snap_to_zero(input + buffered * feedback);
+        *slot = snap_to_finite(input + buffered * feedback);
         -input + buffered
     }
 }
@@ -217,7 +217,9 @@ impl Operator for Reverb {
             let mut input = [0.0f32; STRETCH];
             let input = &mut input[..audio.len()];
             for (input, &dry) in input.iter_mut().zip(audio) {
-                *input = snap_to_zero(dry * FIXED_GAIN);
+                // With this finite the combs are too: they gain at most 1 / (1 - 0.98), which
+                // `FIXED_GAIN` more than takes back.
+                *input = snap_to_finite(dry * FIXED_GAIN);
             }
             if moves {
                 let (room, damp) = (&room[r.clone()], &damp[r.clone()]);

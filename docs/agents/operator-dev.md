@@ -376,6 +376,20 @@ directly on the code you write here:
   that sweeping it as an `lfo` would, at rates that keep step with the ring, leaves the ring dying
   away: a loop that is stable at every held setting can still grow without limit between them.
   `resonator.rs` shows carrying a mode's amplitude and phase through each change.
+- **A bad sample may be lost, but the Operator recovers.** Once its Signal inputs are good again
+  after a NaN, an infinity or an overflow, its output is finite again within 256 samples. Anything
+  that stays in the state breaks that: it circulates for good, or leaves a detector stuck while the
+  output still looks fine. Stop it where state is written, with
+  [`dsp::denormal`](../../crates/reuben-core/src/dsp/denormal.rs) again:
+  - `snap_to_zero` also turns a NaN into 0, but lets an infinity through.
+  - `snap_to_finite` stops both. Use it on what is written to a delay line: a check on the output
+    finds a bad sample there only when it comes round.
+  - Or clear state that is not finite from the `SnapClock`, where a second compare on every sample
+    would show in the perf gate. `Svf::settle` does.
+  - Check the sum that is written, not just the input: large finite samples can overflow in the loop.
+  - `operators/recovery_test.rs` feeds bad samples to every Signal input of every registered
+    Operator with a Signal output, so a new one is covered without being listed. One that needs
+    longer than 256 samples gives its bound there, and why.
 - **State that feeds back ends at exact zero.** A decaying state otherwise reaches the denormal
   floats, which many CPUs handle tens of times slower, and it can stay there: the Operator then
   costs far more on silence than while playing. Pass such state through
