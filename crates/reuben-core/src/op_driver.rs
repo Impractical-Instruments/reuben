@@ -207,11 +207,6 @@ impl OpDriver {
             }
 
             self.renderer.step_node(&mut self.plan, 0, frames, &msgs);
-            // A held input's buffer was filled only as far as this block ran, and the next may be
-            // longer.
-            if frames < BLOCK_SIZE {
-                self.plan.nodes[0].materialize_clean.fill(false);
-            }
 
             for (ord, &bi) in self.plan.nodes[0].outputs.iter().enumerate() {
                 let src = self.renderer.arena_buffer(bi);

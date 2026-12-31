@@ -1089,6 +1089,7 @@ mod tests {
         ("sample", "gain"),
         ("granulator", "gain"),
         ("compressor", "makeup"),
+        ("envelope", "sustain"),
     ];
 
     #[test]
@@ -1293,11 +1294,11 @@ mod tests {
     fn describe_speaks_the_glossary_for_the_two_numeric_forms() {
         // A held `f32` is a Value, a dense `f32_buffer` is a Signal — `describe` must
         // not collapse both into `"signal"`. The envelope has both:
-        // its gate/ADSR inputs are held Values, its `cv` output a per-sample Signal.
+        // its gate and its times are held Values, its `cv` output a per-sample Signal.
         let ops = describe(&Registry::builtin(), Some("envelope")).expect("describe envelope");
         let env = &ops[0];
 
-        for held in ["gate", "attack", "decay", "sustain", "release"] {
+        for held in ["gate", "attack", "decay", "release"] {
             let p = env.inputs.iter().find(|p| p.name == held).expect(held);
             assert_eq!(p.kind, "value", "envelope.{held} is a held f32 Value");
         }
