@@ -3594,6 +3594,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "reuben-midi-file"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "reuben-native"
 version = "0.0.0"
 dependencies = [
