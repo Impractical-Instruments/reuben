@@ -45,6 +45,9 @@ pub enum Recipe {
     /// high-pass; an above-threshold AC key runs the real path (peak log + ballistics + makeup exp)
     /// every sample.
     Sidechain,
+    /// `Default`, plus a constant-magnitude AC waveform 6 dB over full scale driven into `l` — for
+    /// the limiter, which skips its gain computation under the ceiling.
+    Loud,
     /// `Default`, plus the `gate` input held high — a rising edge at block 0 opens the envelope so
     /// its attack/decay/sustain math runs (an ungated envelope idles at zero).
     Gate,
@@ -107,6 +110,7 @@ pub const WORKLOADS: &[Workload] = &[
     w("euclid", Recipe::Clocked),
     w("granulator", Recipe::Grains),
     w("integrate_f32_signal", Recipe::Value),
+    w("limiter", Recipe::Loud),
     w("m2s", Recipe::Value),
     w("mix", Recipe::Sources),
     w("mix16", Recipe::Sources),
@@ -270,6 +274,7 @@ fn apply_recipe(driver: &mut OpDriver, desc: &Descriptor, recipe: Recipe) {
         Recipe::Default => {}
         Recipe::Audio => set_const(driver, desc, "audio", 0.5),
         Recipe::Sidechain => drive_ac(driver, desc, "sidechain", 0.5),
+        Recipe::Loud => drive_ac(driver, desc, "l", 2.0),
         Recipe::Gate => set_const(driver, desc, "gate", 1.0),
         Recipe::Clocked => drive_clock(driver, desc, "clock"),
         Recipe::Sample => {
