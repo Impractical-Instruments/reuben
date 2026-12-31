@@ -60,11 +60,9 @@ const DC_CORNER_HZ: f32 = 5.0;
 /// `level` clamped to its declared range; a NaN is silence.
 #[inline]
 fn trim(level: f32) -> f32 {
-    if level.is_nan() {
-        LEVEL_MIN
-    } else {
-        level.clamp(LEVEL_MIN, LEVEL_MAX)
-    }
+    // Compares false for a NaN. Two selects, no branch: this runs every sample.
+    let level = if level > LEVEL_MIN { level } else { LEVEL_MIN };
+    level.min(LEVEL_MAX)
 }
 
 #[derive(Default)]

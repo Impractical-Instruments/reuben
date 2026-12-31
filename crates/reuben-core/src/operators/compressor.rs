@@ -147,6 +147,7 @@ impl Operator for Compressor {
         let audio = io.read(IN_AUDIO);
         let sidechain = io.read(IN_SIDECHAIN);
         let makeup = io.read(IN_MAKEUP);
+        let makeup_moves = io.varying(IN_MAKEUP);
         let key_src = if key_wired { sidechain } else { audio };
         let out = io.write(OUT_AUDIO);
 
@@ -154,11 +155,11 @@ impl Operator for Compressor {
         let mut svf = self.svf; // key high-pass state, threaded across blocks
 
         // The makeup factor, recomputed only when `makeup` moves: a held one costs one `exp` a
-        // block. The NaN seed forces the first.
-        let mut last_makeup = f32::NAN;
-        let mut makeup_lin = 1.0f32;
+        // block.
+        let mut last_makeup = makeup.first().copied().unwrap_or(0.0);
+        let mut makeup_lin = makeup_gain(last_makeup);
         for i in 0..n {
-            if makeup[i] != last_makeup {
+            if makeup_moves && makeup[i] != last_makeup {
                 last_makeup = makeup[i];
                 makeup_lin = makeup_gain(last_makeup);
             }
