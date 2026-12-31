@@ -18,11 +18,37 @@
 //!    that voice's own arena;
 //! 4. sums the voices' `audio` into its single audio output, in fixed voice-index order.
 //!
+//! That is `voice_mode` `Poly`. In `Mono` and `Legato` one voice plays a line, the newest note first
+//! and back to the newest still held when it is released. In `Mono` each of those restarts the
+//! envelope. In `Legato` a note overlapping a held one only changes pitch, and a detached one
+//! restarts. A release and an onset at one frame are detached, in the order they were delivered.
+//!
+//! - A restart while the gate is high drives `gate` to 0 at the note's frame and back to 1 at the
+//!   next, since a voice sees one gate value per frame. Pitch and velocity change at the note's
+//!   frame.
+//! - Only a note that restarts the envelope brings its velocity, so a legato one keeps the velocity
+//!   the phrase was struck at. A `Mono` return restarts with the held note's own.
+//! - `glide_time` slides `freq` into a note, even in pitch, in steps half a millisecond apart that
+//!   land on the target exactly `glide_time` after the note. A note arriving mid-slide slides on
+//!   from the pitch reached, over the whole time again. A note at the frame of a `harmony` change
+//!   slides from the pitch that was sounding, not from the last note's new spelling. A slide runs to the end with the
+//!   `glide_time` and `glide_when` it started with, and lands where its degree is spelled by then.
+//!   The first note never slides, and `Poly` never does.
+//! - 32 held notes are remembered. One more forgets the oldest: its note-off does nothing, and the
+//!   line never returns to it. A pitch held twice takes two note-offs.
+//! - Going from `Poly` to either keeps the newest held note sounding, and releases the others and
+//!   remembers them. Going to `Poly` keeps the sounding note, at its own pitch, and forgets the
+//!   others.
+//!
 //! There is no Lane fan-out: the Voicer is an ordinary operator whose polyphony lives in the hosted
 //! sub-plans (supersedes the retired per-Lane replication model).
 //!
 //! - input 0: `notes` (`Note`) — note events. Velocity 0 is a note-off.
 //! - input 1: `harmony` (`Harmony`, held) — the tonal context degree notes resolve against.
+//! - input 2: `voice_mode` ([`VoiceMode`], held) — `Poly`, `Mono` or `Legato`.
+//! - input 3: `glide_time` (`f32`, held) — seconds a slide takes; 0 is no slide.
+//! - input 4: `glide_when` ([`GlideWhen`](crate::vocab::GlideWhen), held) — `Always`, or `Overlap`: only into a note that
+//!   overlaps a held one.
 //! - output 0: `audio` (`f32_buffer`) — the summed audio of all hosted voices.
 //! - constant 0: `voices` (`i32`, `1..=32`) — voice-pool size (read by the loader to decide how many
 //!   sub-patches to build).
@@ -39,6 +65,8 @@
 //! committed once per `process`. A Voicer inside a voice patch exposes only the inner slot set of
 //! the outer Voicer's voice 0, so its voice meters show that voice alone and freeze while it is
 //! idle.
+
+mod line;
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -60,15 +88,21 @@ use crate::probe::ProbeSlots;
 use crate::render::{render_plan_resolved, RenderScratch, Resolved, SerialExecutor, Target};
 use crate::vocab::harmony::Harmony;
 use crate::vocab::pitch::{Note, Pitch};
+use crate::vocab::VoiceMode;
+use line::{glide_step_frames, Line, Settings};
+use num_traits::Float;
 
-// Single-source contract: `notes` is a `Note` event port, `harmony` a held
-// `Harmony`; the one output `audio` is the summed voice mix. `voices` sizes the hosted voice pool —
-// the loader reads it to decide how many voice sub-patches to build, so it is the operator's
-// instantiate-time `Constant`, declared via `constant: voices`. Polyphony is hosted
-// internally (N voice sub-plans summed into `audio`), not fanned out across engine Lanes — the Lane
-// model is gone.
+// Single-source contract: `notes` is a `Note` event port, every other input held; the one output
+// `audio` is the summed voice mix. `voices` sizes the hosted voice pool — the loader reads it to
+// decide how many voice sub-patches to build, so it is the operator's instantiate-time `Constant`,
+// declared via `constant: voices`. Polyphony is hosted internally (N voice sub-plans summed into
+// `audio`), not fanned out across engine Lanes — the Lane model is gone.
 crate::operator_contract!(Voicer {
-    inputs:  { notes: note, harmony: harmony },
+    inputs:  { notes: note,
+               harmony: harmony,
+               voice_mode: enum(VoiceMode),
+               glide_time: f32 { 0.0..=10.0, default 0.0, "s", exp },
+               glide_when: enum(GlideWhen) },
     outputs: { audio: f32_buffer },
     constants: { voices: i32 { 1..=32, default 8 } },
     resources: { voice },
@@ -82,7 +116,15 @@ pub const FORWARD_PORTS: [&str; 16] = [
 ];
 
 /// Index of [`FORWARD_PORTS`]`[0]` on a forwarding Voicer: right after the contract's own inputs.
-const FORWARD_BASE: usize = IN_HARMONY.index() + 1;
+const FORWARD_BASE: usize = IN_GLIDE_WHEN.index() + 1;
+
+/// How many changes made by notes at distinct frames each driven voice input is reserved room for,
+/// per block and voice. A `Mono` note over a held one makes two gate changes, and a trill over a held
+/// note four: the strike and the return each drop the gate and raise it. A block with more grows the
+/// buffers once, on the render thread, and keeps the capacity, as a routed-change bucket does.
+/// Reserving for a change at every frame would cost every Voicer memory in proportion to the block,
+/// and the buffers of the Plan around it, which carry the notes here, would still grow.
+const NOTE_CHANGES: usize = 16;
 
 /// One voice input a Voicer forwards: its interface name, and its pipe's input port, carrying the
 /// preparer of whatever reads it in the voice when it is a `str`.
@@ -261,12 +303,12 @@ impl VoicePool {
     }
 }
 
-/// What one voice's driven inputs become at `frame`.
+/// What one voice's driven inputs become at `frame`. `None` leaves an input as it was.
 struct Change {
     voice: usize,
     frame: usize,
-    hz: f32,
-    on: bool,
+    hz: Option<f32>,
+    on: Option<bool>,
     velocity: Option<f32>,
 }
 
@@ -275,8 +317,8 @@ impl Change {
         Self {
             voice,
             frame,
-            hz: harmony.hz(v.pitch),
-            on: v.on,
+            hz: Some(harmony.hz(v.pitch)),
+            on: Some(v.on),
             velocity: v.velocity,
         }
     }
@@ -297,6 +339,12 @@ pub struct Voicer {
     graphs: Vec<Graph>,
     /// Note-allocation pool (musical state), parallel by index to `slots`.
     pool: VoicePool,
+    /// The one-voice line `Mono` and `Legato` play on a voice of `pool`.
+    line: Line,
+    /// `voice_mode` as of the last `process`.
+    mode: VoiceMode,
+    /// `harmony` as of the last `process`.
+    spelled: Harmony,
     /// Per-voice render state (sub-plan + arena), parallel by index to `pool.voices`.
     slots: Vec<VoiceSlot>,
     /// The one probe slot set every voice plan measures into; committed at the end of each
@@ -311,9 +359,10 @@ pub struct Voicer {
     executor: SerialExecutor,
     /// Reusable per-voice render control (`freq`/`gate`/`velocity` changes), cleared per voice.
     msg_buf: Vec<Resolved>,
-    /// Reusable allocation change-list, at most one per voice and frame. Cleared per block.
+    /// Reusable change-list: at most one per voice and frame from a note, plus a line's gate rises
+    /// and glide steps. Cleared per block.
     changes: Vec<Change>,
-    /// Each voice's latest entry in `changes` this block (parallel to `pool.voices`).
+    /// In `Poly`, each voice's latest entry in `changes` this block (parallel to `pool.voices`).
     last_change: Vec<usize>,
     /// Reusable note-event snapshot `(frame, delivery index, note)`. Cleared per block.
     events: Vec<(usize, usize, Note)>,
@@ -473,16 +522,16 @@ impl Operator for Voicer {
             let arena = (0..plan.num_buffers).map(|_| vec![0.0; block]).collect();
             slots.push(VoiceSlot { plan, arena });
         }
-        self.scratch = Some(RenderScratch::new(&slots[0].plan));
         self.master = (0..slots[0].plan.config.channels)
             .map(|_| vec![0.0; block])
             .collect();
         self.outbound = Vec::with_capacity(64);
         // A voice's changes coalesce per frame, and external notes all arrive at frame 0, so
-        // external control keeps each voice to its baseline. Only notes emitted at distinct frames
-        // reach past these, and grow them once.
-        self.msg_buf = Vec::with_capacity(6 + forward_addrs.len());
-        self.changes = Vec::with_capacity(slots.len() * 4);
+        // external control keeps each voice to its baseline. Notes emitted at distinct frames reach
+        // past it: these hold a line's glide steps and `NOTE_CHANGES` more.
+        let glide_steps = block / glide_step_frames(config.sample_rate) as usize + 1;
+        self.msg_buf = Vec::with_capacity(glide_steps + 3 * NOTE_CHANGES + forward_addrs.len());
+        self.changes = Vec::with_capacity(slots.len() * 4 + glide_steps + NOTE_CHANGES);
         self.last_change = vec![0; slots.len()];
         // Notes are not coalesced: a block's external notes are at most a control queue's worth.
         self.events = Vec::with_capacity(PENDING_CAP);
@@ -494,6 +543,12 @@ impl Operator for Voicer {
         self.freq = target(&freq_addr, &slots[0].plan);
         self.gate = target(&gate_addr, &slots[0].plan);
         self.velocity = target(&velocity_addr, &slots[0].plan);
+        let driven = [
+            (self.freq, glide_steps + NOTE_CHANGES),
+            (self.gate, NOTE_CHANGES),
+            (self.velocity, NOTE_CHANGES),
+        ];
+        self.scratch = Some(RenderScratch::driven(&slots[0].plan, &driven));
         self.forwards = (forward_addrs.iter().zip(rests))
             .map(|(addr, rest)| Forward {
                 target: target(addr, &slots[0].plan),
@@ -525,6 +580,8 @@ impl Operator for Voicer {
             "voice plans disagree on their boundary slots — one patch must instantiate identically"
         );
         self.pool = VoicePool::new(slots.len());
+        self.line = Line::new(config.sample_rate);
+        self.mode = VoiceMode::Poly;
         self.slots = slots;
         self.probes = probes;
         Ok(())
@@ -588,31 +645,64 @@ impl Operator for Voicer {
         // cross-block hold lands) plus each allocation change at its event frame.
         self.changes.clear();
         self.touched.iter_mut().for_each(|t| *t = false);
+        let mode = io.read(IN_VOICE_MODE);
+        match (self.mode, mode) {
+            (VoiceMode::Poly, VoiceMode::Mono | VoiceMode::Legato) => {
+                self.line
+                    .enter(&mut self.pool, &self.spelled, &mut self.touched)
+            }
+            (VoiceMode::Mono | VoiceMode::Legato, VoiceMode::Poly) => self.line.leave(),
+            _ => {}
+        }
+        self.mode = mode;
+        self.spelled = harmony;
+        let lead = (mode != VoiceMode::Poly).then_some(self.line.lead);
         for (i, v) in self.pool.voices.iter().enumerate() {
             self.last_change[i] = self.changes.len();
-            self.changes.push(Change::of(i, 0, v, &harmony));
+            self.changes.push(if lead == Some(i) {
+                self.line.baseline(&self.pool, &harmony)
+            } else {
+                Change::of(i, 0, v, &harmony)
+            });
         }
-        for k in 0..self.events.len() {
-            let (frame, _, note) = self.events[k];
-            let idx = if note.velocity > 0.0 {
-                self.pool.assign(note.pitch, note.velocity)
-            } else {
-                match self.pool.release(note.pitch) {
-                    Some(i) => i,
-                    None => continue,
-                }
+        if let Some(lead) = lead {
+            let settings = Settings {
+                mode,
+                glide_frames: Float::round(io.read(IN_GLIDE_TIME) * io.sample_rate()) as u32,
+                glide_when: io.read(IN_GLIDE_WHEN),
+                harmony,
             };
-            self.touched[idx] = true;
-            let change = Change::of(idx, frame, &self.pool.voices[idx], &harmony);
-            // Events arrive in frame order, so a voice's latest change is the only one this frame
-            // can repeat. A voice plan applies one input's changes at one frame last-write-wins,
-            // so keeping only the last is what it would have rendered.
-            let last = self.last_change[idx];
-            if self.changes[last].frame == frame {
-                self.changes[last] = change;
-            } else {
-                self.last_change[idx] = self.changes.len();
-                self.changes.push(change);
+            self.touched[lead] |= !self.events.is_empty();
+            self.line.play(
+                &mut self.pool,
+                &self.events,
+                n,
+                &settings,
+                &mut self.changes,
+            );
+        } else {
+            for k in 0..self.events.len() {
+                let (frame, _, note) = self.events[k];
+                let idx = if note.velocity > 0.0 {
+                    self.pool.assign(note.pitch, note.velocity)
+                } else {
+                    match self.pool.release(note.pitch) {
+                        Some(i) => i,
+                        None => continue,
+                    }
+                };
+                self.touched[idx] = true;
+                let change = Change::of(idx, frame, &self.pool.voices[idx], &harmony);
+                // Events arrive in frame order, so a voice's latest change is the only one this
+                // frame can repeat. A voice plan applies one input's changes at one frame
+                // last-write-wins, so keeping only the last is what it would have rendered.
+                let last = self.last_change[idx];
+                if self.changes[last].frame == frame {
+                    self.changes[last] = change;
+                } else {
+                    self.last_change[idx] = self.changes.len();
+                    self.changes.push(change);
+                }
             }
         }
 
@@ -672,8 +762,8 @@ impl Operator for Voicer {
             synced[i] = *generation;
             for change in changes.iter().filter(|c| c.voice == i) {
                 let driven = [
-                    (*freq, Some(change.hz)),
-                    (*gate, Some(if change.on { 1.0 } else { 0.0 })),
+                    (*freq, change.hz),
+                    (*gate, change.on.map(|on| if on { 1.0 } else { 0.0 })),
                     (*velocity, change.velocity),
                 ];
                 for (target, value) in driven {

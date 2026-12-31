@@ -554,11 +554,24 @@ it. Wire it (`"cutoff": {"from": "/lfo.out"}`), set it (`"cutoff": 2500`) or sen
 (`/voicer/cutoff/in`), and every voice gets the value, including voices that start sounding later.
 **Signal** and **note** input pipes are not forwarded: a signal pipe the Voicer does not drive keeps its
 default, and a note pipe receives nothing. A voice may forward at most 16 inputs, and none named
-like one of the Voicer's own (`notes`, `harmony`, the `voices` constant); either is a load error
-naming the voice patch. Hosted this way, any `channel` binding on a voice's pipes is inert,
+like one of the Voicer's own (`notes`, `harmony`, `voice_mode`, `glide_time`, `glide_when`, the
+`voices` constant); either is a load error naming the voice patch. Hosted this way, any `channel` binding on a voice's pipes is inert,
 exactly as for a nested subpatch.
 (`interface` is real wiring the engine type-checks — the contract a surface doc binds to,
 never surface metadata itself.) See `instruments/default.json` + `instruments/voices/default-voice.json`.
+
+Three inputs on the Voicer node make it play a line, the way a mono synth does. The voice patch needs
+nothing for them.
+
+- **`voice_mode`**: `Poly` (default) gives each note a voice. `Mono` and `Legato` play one voice
+  whatever `voices` is: the newest note sounds, and releasing it returns to the newest still held.
+  `Mono` restarts the envelope on every note and every return. `Legato` restarts it only on a note
+  played with none held; an overlapping note changes pitch and keeps the envelope, and the velocity,
+  it has. Notes that end exactly where the next begins don't overlap, so overlap them to tie.
+- **`glide_time`**: seconds to slide from the last pitch into a note, even in pitch; 0 (default) jumps.
+  `Poly` never glides.
+- **`glide_when`**: `Always` (default) slides into every note, `Overlap` only into one that overlaps a
+  held note, so a sequence picks its slides by overlapping them, as a 303 does.
 
 ### Nesting: a `subpatch` node inlined at build <!-- lanes: skills,mcp,web -->
 

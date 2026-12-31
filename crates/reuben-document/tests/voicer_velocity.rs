@@ -5,6 +5,7 @@
 //! values its voices hold. Pitches are octaves of A4, whose Hz are exact.
 
 use reuben_core::message::{Arg, Message};
+use reuben_core::operators::voicer;
 use reuben_core::plan::Plan;
 use reuben_core::render::Renderer;
 use reuben_core::vocab::pitch::{Note, Pitch};
@@ -214,7 +215,8 @@ fn velocity_is_not_forwarded_and_takes_none_of_the_sixteen() {
     let read = structure::read(&doc, &registry, &r);
     let node = read.nodes.iter().find(|n| n.address == "/v").expect("/v");
     let names: Vec<&str> = node.ports.inputs.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(names.len(), 16 + ["notes", "harmony", "voices"].len());
+    let own = voicer::Voicer::contract();
+    assert_eq!(names.len(), 16 + own.inputs.len() + own.constants.len());
     assert!(!names.contains(&"velocity"), "{names:?}");
 }
 

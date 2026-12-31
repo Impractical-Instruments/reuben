@@ -3125,7 +3125,14 @@ mod tests {
         let voicer = node(&doc, "/v");
         assert_eq!(
             names(&voicer.ports.inputs),
-            vec!["notes", "harmony", "voices"]
+            vec![
+                "notes",
+                "harmony",
+                "voice_mode",
+                "glide_time",
+                "glide_when",
+                "voices"
+            ]
         );
         assert_eq!(names(&voicer.ports.outputs), vec!["audio"]);
         let hosted = voicer.child.as_ref().expect("the voice patch loaded");
