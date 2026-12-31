@@ -23,9 +23,12 @@ authoring = ["dep:reuben-contract", "dep:reuben-document", "dep:serde", "dep:ser
 render = []
 # The shareable reference filesystem resolver, for a host whose sources are files. Off by
 # default — the resource seam is host-implemented; this is one implementation, not the seam.
-# Implies `authoring`: it implements the resolver trait the loader calls, and there is nothing
-# for it to resolve *for* without the loader.
-fs-resolver = ["authoring", "dep:hound"]
+# Implies `authoring`, through `wav`: it implements the resolver trait the loader calls, and there
+# is nothing for it to resolve *for* without the loader.
+fs-resolver = ["wav"]
+# WAV decode from bytes, for a host that serves the resource seam from something other than
+# `std::fs`. `fs-resolver` decodes through it.
+wav = ["authoring", "dep:hound"]
 # The loopback TCP transport a client outside the engine dials the engine channel with. Off by
 # default for the same reason as `fs-resolver`: the transport is the client's to supply, and this is
 # one implementation of it, shared by the processes that dial `reuben play`.
@@ -42,7 +45,7 @@ serde = { workspace = true, optional = true, features = ["std"] }
 # where the document format's own union is what the model sends and the engine type-checks.
 serde_json = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
-# WAV decode for the reference filesystem resolver, and only for it.
+# WAV decode, behind `wav`.
 hound = { workspace = true, optional = true }
 
 # A live `send` to inputs that compile their text: the authoring half serves it and the render half

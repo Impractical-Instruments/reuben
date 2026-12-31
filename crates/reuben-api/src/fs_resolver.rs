@@ -2,7 +2,7 @@
 //! host whose sources are files.
 //!
 //! Fills the [`Resources`] seam with a filesystem resolver that decodes **WAV**
-//! (`hound`; PCM int + float); compressed formats and non-file sources drop in behind the same
+//! ([`crate::wav`]); compressed formats and non-file sources drop in behind the same
 //! trait later. [`FsResolver::canonical`] lexically normalizes the winning absolute path, so
 //! `a.json`, `./a.json`, and `x/../a.json` are one cycle-guard/dedup key.
 
@@ -11,10 +11,12 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::resources::{Resources, MAX_MIDI_BYTES};
+use crate::sources::{normalize, resolve};
 use crate::surface::SurfaceKind;
+use crate::wav::decode_wav_bytes;
 use reuben_core::resources::SampleBuffer;
 use reuben_document::resources::{Created, ResolveError};
 
@@ -162,24 +164,6 @@ fn absolute(p: PathBuf) -> PathBuf {
     normalize(&std::path::absolute(&p).unwrap_or(p))
 }
 
-/// Lexical normalization: fold `.` away and resolve `..` against the path built so far.
-/// Pure string work — no IO, so it holds for missing files and `stat_only` introspection.
-fn normalize(p: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push(c.as_os_str());
-                }
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
 impl Resources for FsResolver {
     fn read_samples(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
         if self.stat_only {
@@ -295,23 +279,10 @@ impl Resources for FsResolver {
             .map_err(|e| ResolveError::Write(format!("{}: {e}", path.display())))
     }
 
-    /// Canonical identity = the winning absolute path, lexically normalized. Sibling-first:
-    /// resolve relative to the referencing document's directory (`referrer` is that document's
-    /// canonical id; the top level uses `base_dir`). If nothing exists there, the
-    /// [library roots](FsResolver::with_roots) are searched, the first existing file winning:
-    ///
-    /// 1. when the referrer's directory lies under a root at relative directory `d`, `<root>/d/`
-    ///    in each root, in order, so a document copied from one root to another still finds the
-    ///    siblings it left behind;
-    /// 2. then each root itself, in order.
-    ///
-    /// A miss everywhere canonicalizes to the sibling candidate, so the eventual `NotFound`
-    /// warning names the path the author most likely meant.
-    ///
-    /// Only a relative source that stays under its directory falls back to the roots. One that
-    /// climbs out (`../x.json`) or is absolute names a place relative to its referrer and nowhere
-    /// else: under a root it would name a file outside the root, chosen by whether something
-    /// exists beside the referrer.
+    /// Canonical identity = the winning absolute path, lexically normalized: what
+    /// [`resolve`] picks from the referencing document's directory
+    /// (`referrer` is that document's canonical id; the top level uses `base_dir`) and the
+    /// [library roots](FsResolver::with_roots).
     ///
     /// A [document-scoped](FsResolver::for_document) resolver answers for its own document here
     /// too, and must: identity has to agree with where `locate` actually reads and writes, or a
@@ -329,22 +300,7 @@ impl Resources for FsResolver {
             .and_then(|r| Path::new(r).parent())
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(&self.base_dir);
-        let sibling = normalize(&base.join(source));
-        if self.roots.is_empty() || !stays_under(source) || sibling.is_file() {
-            return sibling.display().to_string();
-        }
-        let within = self
-            .library_relative(base)
-            .map(|(_, dir)| dir)
-            .filter(|dir| !dir.as_os_str().is_empty());
-        let in_dir = within
-            .iter()
-            .flat_map(|dir| self.roots.iter().map(move |root| root.join(dir)));
-        in_dir
-            .chain(self.roots.iter().cloned())
-            .map(|dir| normalize(&dir.join(source)))
-            .find(|candidate| candidate.is_file())
-            .unwrap_or(sibling)
+        resolve(source, base, &self.roots, &|path| path.is_file())
             .display()
             .to_string()
     }
@@ -395,56 +351,15 @@ impl Resources for FsResolver {
     }
 }
 
-/// Whether `source` is relative and, with `.` and `..` folded, never climbs above the directory it
-/// is joined to.
-fn stays_under(source: &str) -> bool {
-    let mut depth = 0usize;
-    for c in Path::new(source).components() {
-        match c {
-            Component::CurDir => {}
-            Component::Normal(_) => depth += 1,
-            Component::ParentDir => match depth.checked_sub(1) {
-                Some(up) => depth = up,
-                None => return false,
-            },
-            Component::RootDir | Component::Prefix(_) => return false,
-        }
-    }
-    true
-}
-
-/// Decode a WAV file into a planar [`SampleBuffer`] at its native sample rate. Integer PCM
-/// is normalized to `[-1, 1)`; float PCM passes through.
+/// Decode a WAV file into a planar [`SampleBuffer`] at its native sample rate, as
+/// [`decode_wav_bytes`] does. A file that will not decode is named in the error.
 pub fn decode_wav(path: &Path) -> Result<SampleBuffer, ResolveError> {
-    let mut reader = hound::WavReader::open(path)
+    let bytes = std::fs::read(path)
         .map_err(|e| ResolveError::NotFound(format!("{}: {e}", path.display())))?;
-    let spec = reader.spec();
-    let channels = spec.channels as usize;
-    if channels == 0 {
-        return Err(ResolveError::Decode("zero channels".to_string()));
-    }
-    let sample_rate = spec.sample_rate as f32;
-
-    // De-interleave into one Vec per channel.
-    let mut planar: Vec<Vec<f32>> = vec![Vec::new(); channels];
-    match spec.sample_format {
-        hound::SampleFormat::Float => {
-            for (i, s) in reader.samples::<f32>().enumerate() {
-                let v = s.map_err(|e| ResolveError::Decode(e.to_string()))?;
-                planar[i % channels].push(v);
-            }
-        }
-        hound::SampleFormat::Int => {
-            // Normalize by the full-scale magnitude for the bit depth.
-            let scale = (1i64 << (spec.bits_per_sample - 1)) as f32;
-            for (i, s) in reader.samples::<i32>().enumerate() {
-                let v = s.map_err(|e| ResolveError::Decode(e.to_string()))?;
-                planar[i % channels].push(v as f32 / scale);
-            }
-        }
-    }
-
-    Ok(SampleBuffer::new(planar, sample_rate))
+    decode_wav_bytes(&bytes).map_err(|e| match e {
+        ResolveError::Decode(why) => ResolveError::Decode(format!("{}: {why}", path.display())),
+        other => other,
+    })
 }
 
 #[cfg(test)]
