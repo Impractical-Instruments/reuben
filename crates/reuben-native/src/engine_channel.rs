@@ -519,6 +519,7 @@ impl EngineHost for NativeHost {
         let extension = match what {
             ListWhat::Instruments => "json",
             ListWhat::Samples => "wav",
+            ListWhat::Midi => "mid",
         };
         let mut found = std::collections::BTreeSet::new();
         for (dir, deep) in self.walked_dirs(open) {
@@ -749,6 +750,7 @@ pub fn diagnostics_report(snapshot: &Snapshot) -> DiagnosticsReport {
         pattern_queries_truncated,
         pattern_atoms_skipped,
         pattern_notes_evicted,
+        midi_part_notes_dropped,
         midi_received,
         midi_unsupported,
         midi_routed,
@@ -771,6 +773,7 @@ pub fn diagnostics_report(snapshot: &Snapshot) -> DiagnosticsReport {
         pattern_queries_truncated,
         pattern_atoms_skipped,
         pattern_notes_evicted,
+        midi_part_notes_dropped,
         midi_received,
         midi_unsupported,
         midi_routed,
@@ -1342,6 +1345,7 @@ mod tests {
             pattern_queries_truncated: 8,
             pattern_atoms_skipped: 9,
             pattern_notes_evicted: 10,
+            midi_part_notes_dropped: 20,
         });
         for (counter, n) in [
             (&d.midi_received, 12),
@@ -1374,6 +1378,7 @@ mod tests {
         assert_eq!(report.pattern_queries_truncated, 8);
         assert_eq!(report.pattern_atoms_skipped, 9);
         assert_eq!(report.pattern_notes_evicted, 10);
+        assert_eq!(report.midi_part_notes_dropped, 20);
         assert_eq!(
             report.retire_queue_dropped_full, 0,
             "no retire queue watched yet"
@@ -1437,12 +1442,13 @@ mod tests {
     fn offered_lists_only_library_and_open_dir() {
         let base = std::env::temp_dir().join(format!("reuben-offered-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        for dir in ["lib/nested", "open", "elsewhere"] {
+        for dir in ["lib/nested", "lib/midi", "open", "elsewhere"] {
             std::fs::create_dir_all(base.join(dir)).unwrap();
         }
         for file in [
             "lib/a.json",
             "lib/s.wav",
+            "lib/midi/song.mid",
             "lib/nested/n.json",
             "open/b.json",
             "elsewhere/c.json",
@@ -1473,6 +1479,10 @@ mod tests {
         assert_eq!(
             host.offered(ListWhat::Samples, Some(&open)),
             [abs("lib/s.wav")]
+        );
+        assert_eq!(
+            host.offered(ListWhat::Midi, Some(&open)),
+            [abs("lib/midi/song.mid")]
         );
         assert_eq!(
             host.offered(ListWhat::Instruments, None),

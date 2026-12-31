@@ -494,9 +494,10 @@ output channels + the device profile that maps them) and `stereo-autopan.json` (
 channel-pinned outputs).
 
 A document may also carry a top-level `resources` table (logical id → source path) that
-resource-bearing nodes reference by a `sample` field. Resolving + decoding those needs a
+resource-bearing nodes reference by a `sample` or `midi` field. Resolving + decoding those needs a
 `ResourceResolver`, so use `format::load_instrument(json, registry, resolver)` — it returns the
-`Graph` plus any non-fatal `LoadWarning`s (a missing/undecodable sample degrades to silence).
+`Graph` plus any non-fatal `LoadWarning`s (a missing/undecodable sample or MIDI file degrades to
+silence).
 `crates/reuben-native/tests/fixtures/sampler.json` is the worked example (frozen as a test
 fixture since the library cull); `reuben-native` supplies a filesystem WAV resolver.
 A source path resolves **relative to the document that names it** (a nested patch's own resources
@@ -859,6 +860,23 @@ so this is a filesystem gesture followed by two ordinary verbs.
    warning naming the node — a wrong path is diagnosed from the report, not by ear. An
    undecodable file surfaces the same way in the edit's report as the dark-degrade warning:
    announced, not discovered.
+
+## Playing a MIDI file <!-- lanes: skills,mcp -->
+
+A `.mid` (Standard MIDI File, format 0 or 1) is placed and referenced as a sample is, through a
+node's `midi` field. Two operators play it, and `instruments/midi-song.json` is the worked example:
+
+- **One `midi_player`** is the clock. It follows the file's own tempos and gives `phase` and `beat`
+  (a beat is a quarter note), which a `pattern` can follow too. It stops at the end; `loop` at 1
+  starts it over, and a note into `sync` restarts it at any time.
+- **One `midi_part` per instrument of the song**, on the **same** `midi` id, its `phase` and `beat`
+  wired from the player, its `notes` into a voicer. `channel` (1–16) and `track` (from 1) pick the
+  notes; 0 takes all. Pitches are the file's own: a `harmony` does not move them.
+- **A drum kit** is one channel (10 by convention) with a sound per key: one part per sound, with
+  `key_low` and `key_high` around its keys, each into its own voicer. Kick is 35–36, snare 38–40,
+  closed hat 42, open hat 46 in the General MIDI map most files follow.
+
+Controllers, pitch bend and program changes in the file are not read.
 
 ## "Audio vs control" is boundary metadata, not a type <!-- lanes: skills,mcp,web -->
 

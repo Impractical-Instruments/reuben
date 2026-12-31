@@ -1,0 +1,15 @@
+[package]
+name = "reuben-midi-file"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Standard MIDI File reader: a sorted note list, a tempo map, and an exact sample clock over them."
+
+# Depends on nothing in the workspace and nothing outside `core` + `alloc`: the MIDI Operators'
+# Render side walks what this crate parses, so it has to build wherever `reuben-core` does.
+[dependencies]
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }

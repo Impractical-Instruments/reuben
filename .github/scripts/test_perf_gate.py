@@ -35,6 +35,7 @@ _BASE_TREE = {
     "crates/reuben-macros/src/lib.rs": "// macros base\n",
     "crates/reuben-contract/src/lib.rs": "// contract base\n",
     "crates/reuben-pattern/src/lib.rs": "// pattern base\n",
+    "crates/reuben-midi-file/src/lib.rs": "// midi-file base\n",
     "crates/reuben-api/src/lib.rs": "// api base\n",
     "crates/reuben-document/benches/fixtures/pad.json": "{}\n",
     "instruments/pad.json": '{"v": 1}\n',
@@ -588,6 +589,7 @@ class PerfGateWorkingTree(unittest.TestCase):
             "crates/reuben-macros/src/lib.rs",
             "crates/reuben-contract/src/lib.rs",
             "crates/reuben-pattern/src/lib.rs",
+            "crates/reuben-midi-file/src/lib.rs",
             "crates/reuben-api/src/lib.rs",
             "crates/reuben-document/benches/fixtures/pad.json",
             "instruments/pad.json",
@@ -898,7 +900,7 @@ class BenchClosureIsCovered(unittest.TestCase):
     def test_the_closure_reaches_the_engine(self) -> None:
         self.assertLessEqual(
             {"crates/reuben-document", "crates/reuben-core", "crates/reuben-macros",
-             "crates/reuben-contract", "crates/reuben-pattern"},
+             "crates/reuben-contract", "crates/reuben-pattern", "crates/reuben-midi-file"},
             _bench_closure(),
         )
 

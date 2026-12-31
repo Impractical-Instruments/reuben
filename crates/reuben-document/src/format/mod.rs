@@ -25,15 +25,16 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::resources::ResourceResolver;
+use crate::resources::{ResolveError, ResourceResolver};
 use reuben_core::descriptor::{Curve, Descriptor, F32Meta, I32Meta, Port, PortType};
 use reuben_core::graph::{Graph, Interface, Node, NodeKey};
 use reuben_core::message::Arg;
+use reuben_core::midi_file::MidiFile;
 use reuben_core::operators::pipe::Pipe;
 use reuben_core::operators::voicer;
 use reuben_core::plan::PortKind;
 use reuben_core::registry::Registry;
-use reuben_core::resources::{ResolvedRefs, ResourceStore, SampleBuffer, SampleId};
+use reuben_core::resources::{MidiId, ResolvedRefs, ResourceStore, SampleBuffer, SampleId};
 
 /// The document format version this engine reads and writes. **v2**: the
 /// `interface` direction flip — inputs/outputs are named pipes; the target-pointing entry form
@@ -471,6 +472,12 @@ pub struct NodeDoc {
     /// sample player); rejected elsewhere as a structural [`LoadError::UnknownResource`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<String>,
+    /// MIDI file reference: a logical id into the document's `resources` table whose source is a
+    /// Standard MIDI File, format 0 or 1. Only valid on an operator whose descriptor declares a
+    /// `midi` resource slot (`midi_player`, `midi_part`); rejected elsewhere as a structural
+    /// [`LoadError::UnknownResource`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi: Option<String>,
     /// Instrument-resource reference: a logical id into the document's `resources`
     /// table whose source is a **voice patch** (a standalone instrument JSON). Only valid on an
     /// operator declaring a `voice` resource slot (the Voicer); rejected elsewhere as a structural
@@ -524,16 +531,17 @@ pub struct NodeDoc {
 
 impl NodeDoc {
     /// This node's resource references paired with the slot each targets: the
-    /// typed `sample`/`voice`/`patch` fields surfaced as one `(slot, ref)` list. The single place the
+    /// typed `sample`/`midi`/`voice`/`patch` fields surfaced as one `(slot, ref)` list. The single place the
     /// format maps its fields to descriptor [`ResourceSlot`](reuben_core::descriptor::ResourceSlot)
     /// names, so generic resource validation iterates this rather than enumerating known slots arm
     /// by arm — a new slot extends this list and nothing downstream. `pub(crate)` so the
     /// [`projection`](crate::projection) reads the same list rather than keeping its own copy: its
     /// dark markers, `res:` lines and resources view all have to start covering a new slot the
     /// moment one is added here.
-    pub(crate) fn resource_refs(&self) -> [(&'static str, &Option<String>); 3] {
+    pub(crate) fn resource_refs(&self) -> [(&'static str, &Option<String>); 4] {
         [
             ("sample", &self.sample),
+            ("midi", &self.midi),
             ("voice", &self.voice),
             ("patch", &self.patch),
         ]
@@ -1142,7 +1150,7 @@ pub fn load(json: &str, registry: &Registry) -> Result<Graph, LoadErrors> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoadWarning {
     /// A node names a resource id absent from the `resources` table. `slot` is the resource slot
-    /// the ref targeted (`"sample"`/`"voice"`/`"patch"`, `NodeDoc::resource_refs`) so the
+    /// the ref targeted (`"sample"`/`"midi"`/`"voice"`/`"patch"`, `NodeDoc::resource_refs`) so the
     /// message names what actually failed.
     MissingResource {
         node: String,
@@ -1345,13 +1353,14 @@ pub struct Loaded {
 #[derive(Default)]
 pub(crate) struct Bindings(pub(crate) BTreeMap<String, Bound>);
 
-/// One node's binding: a decoded sample, the voice patch a Voicer hosts `count` copies of, or the
+/// One node's binding: a decoded sample, a parsed MIDI file, the voice patch a Voicer hosts `count` copies of, or the
 /// form an interface pipe's operator was built in.
 pub(crate) enum Bound {
     Sample {
         id: String,
         buffer: Arc<SampleBuffer>,
     },
+    Midi(Arc<MidiSource>),
     Voices {
         count: usize,
         /// One of the bound copies: its graph after the voice pass cleared its channel bindings,
@@ -1359,7 +1368,16 @@ pub(crate) enum Bound {
         patch: Box<Loaded>,
     },
     /// An interface pipe: [`Pipe::text`] when `text`, else [`Pipe::new`] of `kind`.
-    Pipe { kind: PortKind, text: bool },
+    Pipe {
+        kind: PortKind,
+        text: bool,
+    },
+}
+
+/// A MIDI file as a load read it: the bytes, which is what a codegen embeds, and their parse.
+pub(crate) struct MidiSource {
+    pub(crate) bytes: Vec<u8>,
+    file: Arc<MidiFile>,
 }
 
 impl Bindings {
@@ -1369,6 +1387,7 @@ impl Bindings {
                 id: id.clone(),
                 buffer: Arc::clone(buffer),
             },
+            Bound::Midi(midi) => Bound::Midi(Arc::clone(midi)),
             Bound::Voices { count, patch } => Bound::Voices {
                 count: *count,
                 patch: Box::new(patch.copy()),
@@ -1408,14 +1427,14 @@ impl Loaded {
     /// child, and — because those are exactly the references the cycle guard walks — freezing one
     /// in that form would let it answer past the guard. So such a build is not reusable.
     ///
-    /// A failed **`sample`** does not count. A sample is not a graph: it cannot re-enter this load,
+    /// A failed **`sample`** or **`midi`** does not count. Neither is a graph: it cannot re-enter this load,
     /// so it cannot hide a cycle, and its warning is cloned to every site either way. Refusing the
     /// cache for it would cost every reuse of a library child whose sample the user has not
     /// installed — a common case — and buy nothing.
     fn availability_held(&self) -> bool {
         fn unavailable(w: &LoadWarning) -> bool {
             match w {
-                LoadWarning::ResolveFailed { slot, .. } => *slot != "sample",
+                LoadWarning::ResolveFailed { slot, .. } => !matches!(*slot, "sample" | "midi"),
                 LoadWarning::Nested { warning, .. } => unavailable(warning),
                 _ => false,
             }
@@ -1439,6 +1458,8 @@ struct LoadCtx {
     /// `Arc`. Failures are deliberately not cached, so every referencing
     /// document still surfaces its own warning.
     samples: BTreeMap<String, Arc<SampleBuffer>>,
+    /// Parsed MIDI files, under the same key and the same rule: once per load, failures not kept.
+    midi: BTreeMap<String, Arc<MidiSource>>,
     /// Parsed (normalized) child-document cache, keyed by canonical id: a child source is read
     /// and parsed **once** per load, however many re-exported v1 entries
     /// (the migration's child re-export arm) or `subpatch` nodes reference it.
@@ -1479,6 +1500,27 @@ struct LoadCtx {
     /// Record every binding into [`Loaded::bindings`]. Off for every load but the codegen's: a
     /// voice binding's record is one more copy of the voice patch.
     capture: bool,
+}
+
+impl LoadCtx {
+    /// The MIDI file at canonical `source`, read and parsed the first time this load asks for it.
+    fn midi_source(
+        &mut self,
+        source: &str,
+        resolver: &dyn ResourceResolver,
+    ) -> Result<Arc<MidiSource>, ResolveError> {
+        if let Some(song) = self.midi.get(source) {
+            return Ok(Arc::clone(song));
+        }
+        let bytes = resolver.resolve_bytes(source)?;
+        let file = MidiFile::parse(&bytes).map_err(|e| ResolveError::Decode(e.to_string()))?;
+        let song = Arc::new(MidiSource {
+            bytes,
+            file: Arc::new(file),
+        });
+        self.midi.insert(source.to_string(), Arc::clone(&song));
+        Ok(song)
+    }
 }
 
 /// The node addresses minted during one load, deduped by value — the table and its own index in
@@ -1732,6 +1774,38 @@ fn load_doc_guarded(
         handles.insert(id.clone(), store.insert(id.clone(), buffer));
     }
 
+    // MIDI files likewise, each id once. One that is missing or does not parse stays unbound: its
+    // operators play nothing, as they do before any file is bound.
+    let mut songs: BTreeMap<&str, Option<(MidiId, Arc<MidiSource>)>> = BTreeMap::new();
+    for n in &doc.nodes {
+        let Some(id) = &n.midi else { continue };
+        if songs.contains_key(id.as_str()) {
+            continue;
+        }
+        let source = lookup_source(
+            doc,
+            &n.address,
+            "midi",
+            id,
+            resolver,
+            referrer,
+            &mut warnings,
+        );
+        let song = source.and_then(|canon| match ctx.midi_source(&canon, resolver) {
+            Ok(song) => Some((store.insert_midi(Arc::clone(&song.file)), song)),
+            Err(e) => {
+                warnings.push(LoadWarning::ResolveFailed {
+                    slot: "midi",
+                    id: id.clone(),
+                    source: canon,
+                    reason: e.to_string(),
+                });
+                None
+            }
+        });
+        songs.insert(id, song);
+    }
+
     let store = Arc::new(store);
 
     // Bind each resource-bearing node's op (spawn carries the binding to any voice copies).
@@ -1745,6 +1819,21 @@ fn load_doc_guarded(
             if let Some(buffer) = captured.get(id) {
                 let (id, buffer) = (id.clone(), Arc::clone(buffer));
                 let bound = Bound::Sample { id, buffer };
+                bindings.0.insert(n.address.clone(), bound);
+            }
+        }
+    }
+
+    for n in &doc.nodes {
+        let Some(Some((handle, song))) = n.midi.as_deref().map(|id| &songs[id]) else {
+            continue;
+        };
+        let mut refs = ResolvedRefs::new();
+        refs.set_midi("midi", *handle);
+        if let Some(key) = graph.find(&n.address) {
+            graph.nodes[key].op.bind_resources(&store, &refs);
+            if ctx.capture {
+                let bound = Bound::Midi(Arc::clone(song));
                 bindings.0.insert(n.address.clone(), bound);
             }
         }
@@ -2628,6 +2717,7 @@ impl InstrumentDoc {
             // Retain the logical resource ids so `from_graph` round-trips the reference on save
             // (the resolved bytes/sub-graphs are bound out-of-band and do not survive the build).
             graph.nodes[key].sample_id = n.sample.clone();
+            graph.nodes[key].midi_id = n.midi.clone();
             graph.nodes[key].voice_id = n.voice.clone();
 
             // `config`: every name must be a declared Constant, and every value must be one the
@@ -3333,6 +3423,7 @@ impl InstrumentDoc {
                     // Resource ids round-trip from the ids stashed at build; the decoded
                     // bytes/sub-graphs are bound out-of-band and are not reconstructed here.
                     sample: node.sample_id.clone(),
+                    midi: node.midi_id.clone(),
                     voice: node.voice_id.clone(),
                     // A subpatch dissolves at build, so from_graph only emits the inlined
                     // children, never the reference

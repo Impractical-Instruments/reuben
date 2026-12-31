@@ -45,7 +45,7 @@ pub const SET_INSTRUMENT_DESCRIPTION: &str =
 
 pub const ADD_INSTRUMENT_NODE: &str =
     "Add a node in one call: required `address` and `type`, plus optional inputs (literal or \
-     wire-ref), config constants, description, a sample/voice/patch resource id, and for a \
+     wire-ref), config constants, description, a sample/midi/voice/patch resource id, and for a \
      subpatch a `bind` map (child resource id -> this document's resource id) that reuses one \
      child with a different sample per use. Atomic — a wire to a missing source or a duplicate \
      address rejects the whole call.";
@@ -60,7 +60,7 @@ pub const RENAME_INSTRUMENT_NODE: &str =
      to the new address and reporting each rewire.";
 
 pub const REPLACE_INSTRUMENT_NODE: &str =
-    "Change a node's `type` and/or sample/voice/patch resource id in one edit, keeping its \
+    "Change a node's `type` and/or sample/midi/voice/patch resource id in one edit, keeping its \
      address. A wire survives only where the new node has a same-named port that still accepts \
      it; every wire, input, constant, resource or bind key it drops is reported.";
 
@@ -160,7 +160,7 @@ pub const CLEAR_INSTRUMENT_INTERFACE_META: &str =
      error; `curve` exists on input pipes only.";
 
 pub const ADD_INSTRUMENT_RESOURCE: &str =
-    "Add a resource entry: a logical `id` (what a node's sample/voice/patch references) mapped \
+    "Add a resource entry: a logical `id` (what a node's sample/midi/voice/patch references) mapped \
      to a `resource_source` (a file path for this door).";
 
 pub const REMOVE_INSTRUMENT_RESOURCE: &str = "Remove a resource entry by id.";

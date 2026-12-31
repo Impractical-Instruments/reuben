@@ -6,6 +6,7 @@ abs_i32_value
 add_f32_signal
 add_f32_value
 add_i32_value
+bitcrush
 ceil_f32_i32_value
 ceil_f32_signal
 ceil_f32_value
@@ -42,6 +43,8 @@ map_f32_value
 max_f32_signal
 max_f32_value
 max_i32_value
+midi_part
+midi_player
 min_f32_signal
 min_f32_value
 min_i32_value

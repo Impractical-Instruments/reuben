@@ -233,6 +233,7 @@ fn get_diagnostics_round_trips_every_counter() {
         pattern_queries_truncated: 7,
         pattern_atoms_skipped: 8,
         pattern_notes_evicted: 9,
+        midi_part_notes_dropped: 17,
         midi_received: 10,
         midi_unsupported: 11,
         midi_routed: 12,

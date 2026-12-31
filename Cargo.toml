@@ -11,6 +11,7 @@ members = [
     "crates/reuben-mcp",
     "crates/reuben-guide",
     "crates/reuben-pattern",
+    "crates/reuben-midi-file",
     "crates/reuben-codegen-check",
     "crates/reuben-editor",
 ]
@@ -28,6 +29,7 @@ default-members = [
     "crates/reuben-mcp",
     "crates/reuben-guide",
     "crates/reuben-pattern",
+    "crates/reuben-midi-file",
     "crates/reuben-codegen-check",
 ]
 

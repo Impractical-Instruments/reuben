@@ -86,6 +86,12 @@ pub enum Recipe {
     /// every 3000 frames, so the second crosses four cycles) — for the `pattern`
     /// Operator, which fires nothing on an empty pattern or a still clock.
     Pattern,
+    /// `Default`, plus a synthetic song bound to the resource slot — for the MIDI file's player,
+    /// which with no file only holds position 0.
+    Midi,
+    /// `Midi`, plus [`Pattern`](Self::Pattern)'s clock driven into `phase` and `beat`, for the part
+    /// that follows one.
+    MidiPart,
 }
 
 /// One micro-bench workload: its kind and how to drive it.
@@ -103,6 +109,7 @@ const fn w(kind: &'static str, recipe: Recipe) -> Workload {
 /// The kinds whose micro bench needs a recipe other than [`Recipe::Default`]. Every other kind in
 /// [`bench_census::kinds`] is benched with `Default` and has no line here. Keep alphabetical.
 pub const WORKLOADS: &[Workload] = &[
+    w("bitcrush", Recipe::Audio),
     w("chord", Recipe::ChordSet),
     w("compressor", Recipe::Sidechain),
     w("differentiate_f32_signal", Recipe::Value),
@@ -112,6 +119,8 @@ pub const WORKLOADS: &[Workload] = &[
     w("integrate_f32_signal", Recipe::Value),
     w("limiter", Recipe::Loud),
     w("m2s", Recipe::Value),
+    w("midi_part", Recipe::MidiPart),
+    w("midi_player", Recipe::Midi),
     w("mix", Recipe::Sources),
     w("mix16", Recipe::Sources),
     w("mix2", Recipe::Sources),
@@ -303,6 +312,11 @@ fn apply_recipe(driver: &mut OpDriver, desc: &Descriptor, recipe: Recipe) {
             }
         }
         Recipe::Pattern => drive_pattern(driver, desc),
+        Recipe::Midi => bind_synthetic_song(driver, desc),
+        Recipe::MidiPart => {
+            bind_synthetic_song(driver, desc);
+            drive_beats(driver, desc);
+        }
         Recipe::Sources => {
             for (i, p) in desc.inputs.iter().enumerate() {
                 let numbered = p
@@ -379,11 +393,10 @@ fn drive_clock(driver: &mut OpDriver, desc: &Descriptor, name: &str) {
     }
 }
 
-/// Frames per beat in [`Recipe::Pattern`]'s clock: 16 beats in the fixed second.
+/// Frames per beat in [`drive_beats`]'s clock: 16 beats in the fixed second.
 const PATTERN_BEAT: usize = 3_000;
 
-/// Set `pat` to a pattern compiled by the port's own preparer, and drive `phase` and `beat` as a
-/// Clock would: `phase` ramping over each [`PATTERN_BEAT`] frames, `beat` stepping where it wraps.
+/// Set `pat` to a pattern compiled by the port's own preparer, over [`drive_beats`].
 fn drive_pattern(driver: &mut OpDriver, desc: &Descriptor) {
     let pat = input_index(desc, "pat");
     let preparer = desc.inputs[pat]
@@ -394,6 +407,12 @@ fn drive_pattern(driver: &mut OpDriver, desc: &Descriptor) {
         .prepare(&text.into())
         .expect("the bench pattern compiles");
     driver.set(pat, crate::message::Arg::Prepared(prepared));
+    drive_beats(driver, desc);
+}
+
+/// Drive `phase` and `beat` as a Clock would: `phase` ramping over each [`PATTERN_BEAT`] frames,
+/// `beat` stepping where it wraps.
+fn drive_beats(driver: &mut OpDriver, desc: &Descriptor) {
     let frames = BLOCKS * BLOCK_SIZE;
     let phase: Vec<f32> = (0..frames)
         .map(|f| (f % PATTERN_BEAT) as f32 / PATTERN_BEAT as f32)
@@ -417,6 +436,38 @@ fn bind_synthetic_sample(driver: &mut OpDriver, desc: &Descriptor) {
         .expect("Sample recipe needs a resource slot")
         .name;
     driver.bind(slot, SampleBuffer::new(vec![channel], SAMPLE_RATE));
+}
+
+/// Bind a one-track format 0 file: at 0.0625 s a beat (the [`PATTERN_BEAT`] frames), a note every
+/// quarter of a beat for 16 beats, each as long as the step, with a tempo change every four beats.
+fn bind_synthetic_song(driver: &mut OpDriver, desc: &Descriptor) {
+    const TICKS: u8 = 24;
+    let mut track = Vec::new();
+    for step in 0..64u8 {
+        if step % 16 == 0 {
+            // 62 500 us, and a hair off it, so each change is one.
+            track.extend([0, 0xFF, 0x51, 3, 0, 0xF4, 0x24 + step / 16]);
+        }
+        let key = |step: u8| 48 + step % 24;
+        track.extend([0, 0x90, key(step), 100]);
+        if let Some(ended) = step.checked_sub(1) {
+            track.extend([0, 0x80, key(ended), 0]);
+        }
+        // The last note is left for the track's end to release.
+        track.extend([TICKS / 4, 0xB0, 1, step]);
+    }
+    let mut file = b"MThd\0\0\0\x06\0\0\0\x01\0".to_vec();
+    file.push(TICKS);
+    file.extend(b"MTrk");
+    file.extend((track.len() as u32).to_be_bytes());
+    file.extend(track);
+    let slot = desc
+        .resources
+        .first()
+        .expect("the Midi recipes need a resource slot")
+        .name;
+    let song = reuben_midi_file::MidiFile::parse(&file).expect("the bench song parses");
+    driver.bind_midi(slot, song);
 }
 
 #[cfg(test)]
@@ -476,6 +527,19 @@ mod tests {
     /// Every workload builds and renders a full block schedule without panicking — a cheap smoke
     /// test that the harness wires each operator's `Io` correctly (right slice lengths, resource
     /// bound, latch/streams attached) regardless of its port shape.
+    #[test]
+    fn the_midi_recipes_play_their_song() {
+        let mut part = OpHarness::for_kind("midi_part");
+        part.driver.render(part.frames);
+        let ons = (part.driver.emits().iter())
+            .filter(|e| matches!(e.arg, crate::message::Arg::Note(n) if !n.is_off()))
+            .count();
+        assert_eq!(ons, 64);
+        let mut player = OpHarness::for_kind("midi_player");
+        player.driver.render(player.frames);
+        assert_eq!(player.driver.emits().len(), 16, "one `beat` per beat");
+    }
+
     #[test]
     fn the_pattern_recipe_fires_notes_every_cycle() {
         let mut h = OpHarness::for_kind("pattern");
