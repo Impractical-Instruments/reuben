@@ -33,6 +33,10 @@ wav = ["authoring", "dep:hound"]
 # default for the same reason as `fs-resolver`: the transport is the client's to supply, and this is
 # one implementation of it, shared by the processes that dial `reuben play`.
 tcp = ["authoring"]
+# The control ingress a host shares rather than writes: the bounded rings from its control threads
+# into its render callback. Off by default for the same reason. Both halves, because what it carries
+# is compiled by the authoring half and queued at the render half's slot.
+ingress = ["authoring", "render", "dep:rtrb"]
 
 [dependencies]
 reuben-core = { path = "../reuben-core" }
@@ -45,6 +49,8 @@ serde = { workspace = true, optional = true, features = ["std"] }
 # where the document format's own union is what the model sends and the engine type-checks.
 serde_json = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
+# The control rings, behind `ingress`.
+rtrb = { workspace = true, optional = true }
 # WAV decode, behind `wav`.
 hound = { workspace = true, optional = true }
 
@@ -53,6 +59,11 @@ hound = { workspace = true, optional = true }
 [[test]]
 name = "prepared_send"
 required-features = ["authoring", "render"]
+
+# The control rings, drained into a slot.
+[[test]]
+name = "ingress"
+required-features = ["ingress"]
 
 # The built-in and user libraries are directories, so this serves them through the filesystem store.
 [[test]]

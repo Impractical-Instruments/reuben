@@ -26,6 +26,9 @@
 //!   decides what each verb *means*, the expect guard included. [`InProcess`] is the transport a
 //!   host embedding the engine uses to reach its own server state with no socket between.
 //!
+//! `ingress`, behind the feature of that name, is a control ingress for a host to share rather
+//! than write: the bounded rings into the render callback, and the drain the callback runs.
+//!
 //! This module is compiled with the `authoring` feature: it is the control half of the
 //! authoring/control side of the window — off-thread, serialized, and never on a block.
 
@@ -38,6 +41,8 @@ use alloc::vec::Vec;
 mod args;
 mod channel;
 mod events;
+#[cfg(feature = "ingress")]
+pub mod ingress;
 mod messages;
 mod result;
 mod send;

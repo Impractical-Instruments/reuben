@@ -57,7 +57,8 @@ pub struct Diagnostics {
     /// callback already held [`CONTROL_RING_BATCHES`](crate::control::CONTROL_RING_BATCHES) it had
     /// not had back. One batch is one UDP datagram or one engine-channel `send`, lost whole.
     /// Diagnosis: control is arriving faster than the callback runs, or the callback has stopped.
-    pub control_batches_dropped_full: AtomicU64,
+    /// Shared with each producer, which counts into it.
+    pub control_batches_dropped_full: Arc<AtomicU64>,
     /// Inbound control messages the engine dropped because its per-block queue was full, counted
     /// in **messages**. The callback's drain waits for room before it queues a batch, so only a
     /// single batch larger than the queue (a UDP bundle of hundreds of messages) reaches this.
@@ -152,12 +153,6 @@ impl Diagnostics {
     pub fn record_input_ring_producer_drop_frames(&self, frames: u64) {
         self.input_ring_producer_drops
             .fetch_add(frames, Ordering::Relaxed);
-    }
-
-    /// Count one control batch a producer dropped against a full ring pair. A single atomic add.
-    pub fn record_control_batch_dropped_full(&self) {
-        self.control_batches_dropped_full
-            .fetch_add(1, Ordering::Relaxed);
     }
 
     /// Count `n` control messages the engine dropped against its full queue. A single atomic add,
