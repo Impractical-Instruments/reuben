@@ -67,6 +67,9 @@ crate::operator_contract!(Resonator {
     outputs: { out: f32_buffer },
 });
 
+/// The `freq` range. A wire into a Signal input is not clamped on the way, as a message is.
+const FREQ_MIN: f32 = 20.0;
+const FREQ_MAX: f32 = 8000.0;
 /// Most modes (resonant partials) a bank can hold. Fixed so `process` allocates nothing. Modes past
 /// Nyquist or past the instance's cap are muted, and the bank stops advancing at the last one that
 /// sounds.
@@ -95,9 +98,10 @@ const BURST_K: f32 = 0.031;
 /// Contact time is clamped to a physical range: never a sub-sample click, never a smear.
 const BURST_MIN_SECS: f32 = 0.0005;
 const BURST_MAX_SECS: f32 = 0.008;
-/// The least phase step, as its sine, a ring is carried over from: under it, far below any `freq` in
-/// range, a mode barely turns and its amplitude cannot be told from its two samples.
-const SIN_MIN: f32 = 1e-4;
+/// The most either of a mode's two samples may be when a control steps. Each step can raise the ring,
+/// so one stepping in time with it raises it without limit; this only keeps it from overflowing, and
+/// is far over anything a playable patch reaches.
+const STEPPED_CEILING: f32 = 1e6;
 /// Drive level of the mallet burst into the bank.
 const EXC_GAIN: f32 = 4.0;
 /// Output trim. With the mallet path impulse-normalized this is an honest level knob — it sets what
@@ -137,6 +141,8 @@ pub struct Resonator {
     last_damping: f32,
     last_position: f32,
     last_sr: f32,
+    /// Whether a control changed on the last sample.
+    moving: bool,
 
     /// xorshift32 PRNG state for the mallet noise (continuous across blocks; reset to SEED).
     rng: u32,
@@ -173,6 +179,7 @@ impl Default for Resonator {
             last_damping: f32::NAN,
             last_position: f32::NAN,
             last_sr: f32::NAN,
+            moving: false,
             rng: SEED,
             exc_lp: 0.0,
             burst_remaining: 0,
@@ -220,8 +227,7 @@ impl Resonator {
     }
 
     /// Recompute the per-mode coefficients from the controls. Pure given its args, so reusing the
-    /// cache when nothing changed is identical to recomputing. A NaN `freq` mutes the bank and any
-    /// other NaN is 0, so none can get into the ring.
+    /// cache when nothing changed is identical to recomputing. `freq` is above 0.
     ///
     /// The bank has two excitation paths, and they need **different** input gains, because a
     /// two-pole resonator's gain depends on what you feed it:
@@ -236,13 +242,14 @@ impl Resonator {
     /// longer it rings, and higher notes get quieter than low ones — a level that slides around with
     /// `damping` and `freq` and can't be rescued by a fixed makeup gain downstream.
     ///
-    /// `CARRY` keeps each mode's amplitude and phase through the change. Left as they are, `y1` and
+    /// `carry` keeps each mode's amplitude and phase through the change. Left as they are, `y1` and
     /// `y2` stand for a different amplitude under new coefficients, louder or quieter by where in
     /// its cycle the mode is; a control moving at a rate the ring keeps step with then pumps it up
     /// without limit. With the mode as `y[n] = A·sin(φ)`, the previous sample is
     /// `A·sin(φ - w) / r`, so `y1` stays and `y2` is recomputed.
-    fn recompute<const CARRY: bool>(
+    fn recompute(
         &mut self,
+        carry: bool,
         freq: f32,
         structure: f32,
         brightness: f32,
@@ -264,8 +271,7 @@ impl Resonator {
         for i in 0..NUM_MODES {
             let n = (i + 1) as f32;
             let f = freq * n * Float::sqrt(1.0 + b * n * n) / ratio1;
-            let sounds = f > 0.0 && f < nyq;
-            if i >= self.max_modes || !sounds {
+            if i >= self.max_modes || f >= nyq {
                 self.c[i] = 0.0;
                 self.d[i] = 0.0;
                 self.g[i] = 0.0;
@@ -281,7 +287,13 @@ impl Resonator {
             // Snapped, or a dark bank's upper modes would be driven into the denormals.
             let amp = snap_to_zero(Float::powi(brightness, i as i32) * comb);
             let (sin, cos) = (Float::sin(w), Float::cos(w));
-            if CARRY && self.sin[i] > SIN_MIN {
+            if !carry {
+                let over = self.y1[i].abs().max(self.y2[i].abs()) / STEPPED_CEILING;
+                if over > 1.0 {
+                    self.y1[i] /= over;
+                    self.y2[i] /= over;
+                }
+            } else if self.sin[i] > 0.0 {
                 let stretch = sin / self.sin[i];
                 let (y1, y2) = (self.y1[i], self.y2[i]);
                 self.y2[i] = (stretch * self.r[i] * y2 + (cos - stretch * self.cos[i]) * y1) / r;
@@ -306,9 +318,11 @@ impl Resonator {
         self.active = active;
     }
 
-    /// [`recompute`](Self::recompute) if any control differs from the last it ran for.
+    /// [`recompute`](Self::recompute) if any control differs from the last it ran for. The ring is
+    /// carried over while a control moves, that is, from the second sample in a row it changes on. A
+    /// lone step, such as a message makes, leaves the last two samples as they are.
     #[inline]
-    fn retune<const CARRY: bool>(
+    fn retune(
         &mut self,
         freq: f32,
         structure: f32,
@@ -317,14 +331,23 @@ impl Resonator {
         position: f32,
         sample_rate: f32,
     ) {
-        if freq != self.last_freq
+        let changed = freq != self.last_freq
             || structure != self.last_structure
             || brightness != self.last_brightness
             || damping != self.last_damping
             || position != self.last_position
-            || sample_rate != self.last_sr
-        {
-            self.recompute::<CARRY>(freq, structure, brightness, damping, position, sample_rate);
+            || sample_rate != self.last_sr;
+        if changed {
+            let carry = self.moving;
+            self.recompute(
+                carry,
+                freq,
+                structure,
+                brightness,
+                damping,
+                position,
+                sample_rate,
+            );
             self.last_freq = freq;
             self.last_structure = structure;
             self.last_brightness = brightness;
@@ -332,6 +355,7 @@ impl Resonator {
             self.last_position = position;
             self.last_sr = sample_rate;
         }
+        self.moving = changed;
     }
 
     /// One sample of the modal bank: advance every mode and sum. `EXCITED` is a const so the mallet
@@ -410,8 +434,8 @@ impl Resonator {
         let damping = &io.read(IN_DAMPING)[..n];
         let position = &io.read(IN_POSITION)[..n];
         let retune = |bank: &mut Self, i: usize| {
-            bank.retune::<MOVES>(
-                freq[i],
+            bank.retune(
+                in_range(freq[i], FREQ_MIN, FREQ_MAX),
                 structure[i],
                 brightness[i],
                 damping[i],
@@ -430,7 +454,7 @@ impl Resonator {
         let gate_hi = gate > 0.5;
         if gate_hi && !self.prev_gate {
             let contact =
-                (BURST_K / Float::sqrt(freq[0].max(1.0))).clamp(BURST_MIN_SECS, BURST_MAX_SECS);
+                (BURST_K / Float::sqrt(self.last_freq)).clamp(BURST_MIN_SECS, BURST_MAX_SECS);
             self.burst_len = ((contact * sample_rate) as i32).max(1);
             self.burst_remaining = self.burst_len;
             self.burst_amp = gate.clamp(0.0, 1.0);
@@ -442,7 +466,8 @@ impl Resonator {
         let audio = io.read(IN_IN);
         let out = io.write(OUT_OUT);
         let step = |bank: &mut Self, i: usize| {
-            if MOVES {
+            // The first sample's was done above, before the gate.
+            if MOVES && i > 0 {
                 lp_alpha = retune(bank, i);
             }
             let x_in = snap_to_zero(audio[i]);
@@ -459,6 +484,8 @@ impl Resonator {
         let mut snap = self.snap;
         snap.run(n, self, step, Self::settle);
         self.snap = snap;
+        // Held, only the first sample can have been a change.
+        self.moving &= MOVES || n == 1;
     }
 }
 
@@ -954,11 +981,11 @@ mod tests {
         // as they leave, or retuning down later brings them back mid-ring.
         let m = Macros::default();
         let mut r = Resonator::new();
-        r.recompute::<false>(220.0, 0.0, m.brightness, m.damping, m.position, SR);
+        r.recompute(false, 220.0, 0.0, m.brightness, m.damping, m.position, SR);
         assert_eq!(r.active, NUM_MODES);
         r.y1 = [1.0; NUM_MODES];
         r.y2 = [1.0; NUM_MODES];
-        r.recompute::<false>(2_000.0, 0.0, m.brightness, m.damping, m.position, SR);
+        r.recompute(false, 2_000.0, 0.0, m.brightness, m.damping, m.position, SR);
         assert_eq!(r.active, 10);
         assert!(r.y1[..10].iter().chain(&r.y2[..10]).all(|&y| y == 1.0));
         assert!(r.y1[10..].iter().chain(&r.y2[10..]).all(|&y| y == 0.0));
@@ -998,7 +1025,7 @@ mod tests {
     #[test]
     fn a_slow_mode_still_reaches_zero() {
         let mut op = Resonator::with_modes(1);
-        op.recompute::<false>(187.5, 0.0, 1.0, 1.0, 1.0, SR);
+        op.recompute(false, 187.5, 0.0, 1.0, 1.0, 1.0, SR);
         op.y1[0] = 1e-13;
         let step = |op: &mut Resonator, _: usize| _ = op.bank_step::<false>(0.0, 0.0);
         SnapClock::default().run(60 * SR as usize, &mut op, step, Resonator::settle);
@@ -1028,7 +1055,7 @@ mod tests {
         // `freq` with few enough modes to keep the ring itself out of the band steps are looked
         // for in.
         for (port, modes, range, ceiling_db) in [
-            (IN_FREQ.index(), 4, (50.0, 200.0), -130.0),
+            (IN_FREQ.index(), 4, (200.0, 800.0), -175.0),
             (IN_STRUCTURE.index(), NUM_MODES, (0.0, 1.0), -180.0),
             (IN_BRIGHTNESS.index(), NUM_MODES, (0.0, 1.0), -140.0),
             (IN_DAMPING.index(), NUM_MODES, (0.0, 1.0), -140.0),
@@ -1077,9 +1104,41 @@ mod tests {
     }
 
     #[test]
+    fn a_freq_out_of_range_rings_at_the_end_of_it() {
+        let input = sine(220.0, 4_800);
+        let fed = |freq: f32| {
+            let mut d = OpDriver::for_type(Resonator::new(), SR);
+            d.drive(IN_IN, &input).drive(IN_FREQ, &[freq; 4_800]);
+            d.push(IN_GATE, 0, 1.0f32);
+            d.render(4_800).output(OUT_OUT).to_vec()
+        };
+        for (wild, freq) in [(-1e8, 20.0), (0.0, 20.0), (1e9, 8_000.0), (f32::NAN, 20.0)] {
+            assert_eq!(fed(wild), fed(freq), "{wild} Hz");
+        }
+    }
+
+    #[test]
+    fn a_control_stepping_in_time_with_the_ring_stays_finite() {
+        for rate in [5.0, 110.0, 440.0, 1_000.0] {
+            let freq: Vec<f32> = sine(rate, 96_000)
+                .iter()
+                .map(|&x| if x > 0.0 { 440.0 } else { 220.0 })
+                .collect();
+            let out = OpDriver::for_type(Resonator::new(), SR)
+                .set(IN_DAMPING, 1.0)
+                .drive(IN_FREQ, &freq)
+                .push(IN_GATE, 0, 1.0f32)
+                .render(freq.len())
+                .output(OUT_OUT)
+                .to_vec();
+            assert!(out.iter().all(|x| x.is_finite()), "{rate} Hz");
+        }
+    }
+
+    #[test]
     fn a_dark_bank_is_not_driven_into_the_denormals() {
         let mut op = Resonator::new();
-        op.recompute::<false>(220.0, 0.0, 0.01, 0.7, 0.3, SR);
+        op.recompute(false, 220.0, 0.0, 0.01, 0.7, 0.3, SR);
         for i in 0..20_000 {
             op.bank_step::<false>((i as f32 * 0.03).sin(), 0.0);
             assert!(!op.y1.iter().any(|y| y.is_subnormal()), "sample {i}");

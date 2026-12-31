@@ -59,6 +59,8 @@ crate::operator_contract!(PluckedString {
 
 /// The lowest `freq` the line holds for [`PluckedString::new`]; the bottom of the `freq` range.
 const LOWEST_FREQ: f32 = 20.0;
+/// The top of the `freq` range.
+const HIGHEST_FREQ: f32 = 8000.0;
 /// The highest `freq`, as a fraction of the sample rate. The loop needs at least one whole sample
 /// of line besides what the allpass and loss filter delay, and the loss filter delays up to ~2.3.
 const HIGHEST_FREQ_RATIO: f32 = 1.0 / 6.0;
@@ -153,7 +155,7 @@ impl PluckedString {
     /// `4 * (ceil(sample_rate / lowest_freq) + 2)` bytes of heap.
     pub fn with_lowest_freq(lowest_freq: f32) -> Self {
         let lowest_freq = if lowest_freq >= LOWEST_FREQ {
-            lowest_freq.min(8000.0)
+            lowest_freq.min(HIGHEST_FREQ)
         } else {
             LOWEST_FREQ
         };
@@ -209,7 +211,9 @@ impl PluckedString {
     /// frequency.
     fn recompute(&mut self, freq: f32, brightness: f32, damping: f32, sample_rate: f32) {
         use core::f32::consts::TAU;
-        let highest = sample_rate * HIGHEST_FREQ_RATIO;
+        // The range's top too: a wire into a Signal input is not clamped on the way, as a message
+        // is.
+        let highest = (sample_rate * HIGHEST_FREQ_RATIO).min(HIGHEST_FREQ);
         let freq = if freq.is_nan() { 220.0 } else { freq }
             .max(self.lowest_freq)
             .min(highest);
