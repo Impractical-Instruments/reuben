@@ -218,10 +218,12 @@ impl Stutter {
             return x;
         }
         if gate && !self.gate {
-            // The last slice may still be fading out. Its history is about to be let go, so what
-            // it adds to this frame decays as an offset instead.
-            let old = self.play(x, length);
-            self.declick.start(old - x, self.fade);
+            // The last slice is still fading out, and its history is about to be let go, so fade
+            // from its value at this frame instead.
+            if !self.is_live() {
+                let old = self.play(x, length);
+                self.declick.start(old, self.fade);
+            }
             self.origin = self.head;
             self.moved = 0;
             self.wet = 0;
@@ -373,6 +375,44 @@ mod tests {
                 got <= limit,
                 "length {length}: a step of {got} over {limit}"
             );
+        }
+    }
+
+    #[test]
+    fn the_exit_fades_the_same_slice_whenever_the_gate_closes() {
+        // At these lengths a pass can begin in the oldest part of the history just as the ring
+        // comes round to it, so an exit then reads what the ring has overwritten since it began.
+        const OPEN: usize = 6_001;
+        let x = noise(OPEN + 5_200 + FADE);
+        for length in [1_030, 860] {
+            let open = at(OPEN, IN_GATE, 1.0);
+            let held = render(&mut driver(length), IN_AUDIO, &x, &[open]);
+            for close in (OPEN + 3_500..OPEN + 5_200).step_by(40) {
+                let gate = [open, at(close, IN_GATE, 0.0)];
+                let x = &x[..close + FADE];
+                let out = render(&mut driver(length), IN_AUDIO, x, &gate);
+                let want: Vec<f32> = (0..FADE)
+                    .map(|k| {
+                        let w = (FADE - 1 - k) as f32 / FADE as f32;
+                        blend(x[close + k], held[close + k], w)
+                    })
+                    .collect();
+                assert_same_bits(&out[close..], &want);
+            }
+        }
+    }
+
+    #[test]
+    fn reopening_mid_exit_stays_within_the_inputs_range() {
+        let x = noise(6_000);
+        for reopen in (3_002..3_240).step_by(17) {
+            let gate = [
+                at(2_001, IN_GATE, 1.0),
+                at(3_001, IN_GATE, 0.0),
+                at(reopen, IN_GATE, 1.0),
+            ];
+            let out = render(&mut driver(1_000), IN_AUDIO, &x, &gate);
+            assert!(out.iter().all(|s| s.abs() <= 1.0 + 1e-6), "at {reopen}");
         }
     }
 

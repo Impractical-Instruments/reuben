@@ -1,5 +1,5 @@
-//! Linear crossfades between two signals, and a decaying offset for a jump with no outgoing
-//! signal left to fade.
+//! Linear crossfades: between two signals, and out of one held value for a jump with no outgoing
+//! signal left to read.
 
 use num_traits::Float;
 
@@ -24,22 +24,22 @@ pub fn blend(a: f32, b: f32, w: f32) -> f32 {
     }
 }
 
-/// An offset that falls linearly to 0. Added to a signal that has just jumped, it starts it from
-/// where the old one was.
+/// A crossfade out of one held value, for a jump whose outgoing signal can no longer be read. It
+/// never leaves the range between that value and the new signal.
 #[derive(Clone, Copy, Default)]
 pub struct Declick {
-    offset: f32,
+    from: f32,
     left: usize,
     len: usize,
 }
 
 impl Declick {
-    /// Start over from `offset` (old minus new), gone after `len` frames. A non-finite one is
-    /// dropped.
-    pub fn start(&mut self, offset: f32, len: usize) {
-        *self = if offset.is_finite() && offset != 0.0 {
+    /// Fade out of `from`, the old signal's value on the next frame, over `len` frames. A
+    /// non-finite one is dropped.
+    pub fn start(&mut self, from: f32, len: usize) {
+        *self = if from.is_finite() {
             Self {
-                offset,
+                from,
                 left: len,
                 len,
             }
@@ -52,14 +52,14 @@ impl Declick {
         self.left > 0
     }
 
-    /// `x` plus this frame's offset; `x` untouched once the offset is gone.
+    /// The new signal's next sample `x`, faded into; `x` untouched once the fade is over.
     #[inline]
     pub fn apply(&mut self, x: f32) -> f32 {
         if self.left == 0 {
             return x;
         }
         self.left -= 1;
-        x + self.offset * (self.left as f32 / self.len as f32)
+        blend(x, self.from, self.left as f32 / self.len as f32)
     }
 }
 
@@ -78,7 +78,7 @@ mod tests {
     #[test]
     fn a_declick_falls_evenly_and_ends() {
         let mut d = Declick::default();
-        d.start(1.0, 4);
+        d.start(11.0, 4);
         let out: Vec<f32> = (0..5).map(|_| d.apply(10.0)).collect();
         assert_eq!(out, [10.75, 10.5, 10.25, 10.0, 10.0]);
         assert!(!d.is_active());

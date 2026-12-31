@@ -146,10 +146,12 @@ impl TapeStop {
         }
         self.line[self.head] = if x.is_finite() { x } else { 0.0 };
         if gate && !self.gate {
-            // The last stop may still be fading out. The playhead is about to leave it, so what it
-            // adds to this frame decays as an offset instead.
-            let old = self.play(x, slow, rise);
-            self.declick.start(old - x, self.fade);
+            // The last stop is still fading out, and the playhead is about to leave it, so fade from
+            // its value at this frame instead.
+            if !self.is_live() {
+                let old = self.play(x, slow, rise);
+                self.declick.start(old, self.fade);
+            }
             self.speed = 1.0;
             self.lag = 0.0;
             self.live = 0.0;
@@ -411,6 +413,43 @@ mod tests {
             assert!((got - want).abs() < 1e-3, "frame {k}: {got}, not {want}");
         }
         assert!(out[GATE + 1_200 + 4_801..].iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn the_longest_stop_reads_the_right_samples_to_the_end() {
+        // At the shortest constant the level is still up when the playhead is furthest behind.
+        const GATE: usize = 5_001;
+        const STOP: usize = 2_400;
+        let x = noise(8_000);
+        let mut op = TapeStop::new();
+        op.bind_constants(&[(C_MAX_STOP, Arg::F32(0.05))]);
+        let mut d = OpDriver::for_type(op, SR);
+        d.set(IN_STOP, 0.05);
+        let out = render(&mut d, IN_AUDIO, &x, &[at(GATE, IN_GATE, 1.0)]);
+        for k in 0..STOP {
+            let j = (k + 1) as f64;
+            let playhead = (GATE + k) as f64 - j * (j + 1.0) / 2.0 / STOP as f64;
+            let (older, frac) = (playhead as usize, playhead.fract());
+            let read = x[older] as f64 * (1.0 - frac) + x[older + 1] as f64 * frac;
+            let want = read * level(1.0 - j / STOP as f64);
+            let got = out[GATE + k] as f64;
+            // `stop` is an f32 of seconds, so the lag is out by up to 2e-5 of a frame.
+            assert!((got - want).abs() < 1e-4, "frame {k}: {got}, not {want}");
+        }
+    }
+
+    #[test]
+    fn reopening_mid_release_stays_within_the_inputs_range() {
+        let x = noise(6_000);
+        for reopen in (2_002..2_960).step_by(41) {
+            let gate = [
+                at(1_001, IN_GATE, 1.0),
+                at(2_001, IN_GATE, 0.0),
+                at(reopen, IN_GATE, 1.0),
+            ];
+            let out = render(&mut driver(4_800, 960), IN_AUDIO, &x, &gate);
+            assert!(out.iter().all(|s| s.abs() <= 1.0 + 1e-6), "at {reopen}");
+        }
     }
 
     #[test]
