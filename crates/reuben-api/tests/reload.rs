@@ -181,8 +181,12 @@ impl Served {
         }
     }
 
+    /// With the platform's separator throughout, as the store names it.
     fn path(&self, name: &str) -> String {
-        self.dir.join(name).display().to_string()
+        let path = name
+            .split('/')
+            .fold(self.dir.clone(), |d, part| d.join(part));
+        path.display().to_string()
     }
 
     fn write(&mut self, name: &str, bytes: &[u8]) {
