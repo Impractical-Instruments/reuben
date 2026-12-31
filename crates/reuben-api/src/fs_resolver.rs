@@ -184,7 +184,8 @@ impl Resources for FsResolver {
         }
     }
 
-    /// From the file's length and modification time.
+    /// From the file's length and modification time: a file replaced by one of the same length and
+    /// time, as an archive that normalizes times may do, reads as unchanged.
     fn sample_stamp(&self, source: &str) -> u64 {
         use core::hash::{Hash, Hasher};
         let Ok(file) = std::fs::metadata(self.base_dir.join(source)) else {
@@ -195,7 +196,7 @@ impl Resources for FsResolver {
         }
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         (file.len(), file.modified().ok()).hash(&mut hasher);
-        hasher.finish().max(1)
+        hasher.finish()
     }
 
     /// Read a patch path (an instrument-kind resource) to its JSON text, relative to

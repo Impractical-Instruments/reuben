@@ -8,12 +8,14 @@
 //! spelling a caller used: where a store's key differs from the spelling (a library-root fallback),
 //! the place checked, the place read and the place written are then one place.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use std::sync::{Mutex, MutexGuard};
+
+use reuben_core::midi_file::MidiFile;
 
 use crate::resources::{Created, ResolveError, Resources, SampleBuffer};
 use crate::surface::SurfaceKind;
@@ -46,9 +48,8 @@ struct Pending {
 pub struct Reads {
     /// The documents, by their text.
     pub texts: BTreeMap<String, u64>,
-    /// The samples, by their [stamp](Resources::sample_stamp), and the MIDI files, by their bytes.
-    /// Of a source read twice, the first: a load plays its first read, so a file that changed
-    /// before the second is a change still to be loaded.
+    /// The samples, by their [stamp](Resources::sample_stamp), and the MIDI files, by their bytes:
+    /// one that would not decode or parse was not served. Of a source read twice, the first read.
     pub samples: BTreeMap<String, u64>,
 }
 
@@ -61,6 +62,22 @@ fn fingerprint(served: &[u8]) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     served.hash(&mut hasher);
     hasher.finish()
+}
+
+/// The sources of [`Reads::samples`] that `before` served and `now` asked for and was not.
+pub(crate) fn lost_samples(
+    before: &BTreeMap<String, u64>,
+    now: &BTreeMap<String, u64>,
+) -> BTreeSet<String> {
+    now.iter()
+        .filter(|(_, served)| **served == UNREAD)
+        .filter(|(source, _)| before.get(*source).is_some_and(|served| *served != UNREAD))
+        .map(|(source, _)| source.clone())
+        .collect()
+}
+
+fn changed_while_read(source: &str) -> ResolveError {
+    ResolveError::Decode(format!("{source}: changed while it was being read"))
 }
 
 /// A [`Resources`] store that holds [`write_text`](Resources::write_text) in memory until
@@ -167,19 +184,35 @@ impl<S: Resources> Staged<S> {
         self.shared.inner.canonical(source, None)
     }
 
-    fn log_sample(&self, source: &str, served: u64) {
+    /// Record what a sample or MIDI file read served, and answer whether it agrees with the first
+    /// read of it this recording saw.
+    ///
+    /// A load reads each twice, to play it and then to identify what it plays. If the file changed
+    /// in between, that identity would be of audio the load does not play, and the next load would
+    /// take the stale audio for the new file's. A read that does not agree must be failed: a
+    /// source that failed is identified as nothing, so the next load replaces it.
+    fn agrees(&self, source: &str, served: u64) -> bool {
         let key = self.key(source);
-        if let Some(log) = lock(&self.shared.reads).as_mut() {
-            log.samples.entry(key).or_insert(served);
+        match lock(&self.shared.reads).as_mut() {
+            Some(log) => *log.samples.entry(key).or_insert(served) == served,
+            None => true,
         }
     }
 }
 
 impl<S: Resources> Resources for Staged<S> {
     fn read_samples(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
-        // Stamped before the decode: a write landing between the two then reads as a change.
-        self.log_sample(source, self.shared.inner.sample_stamp(source));
-        self.shared.inner.read_samples(source)
+        let stamp = self.shared.inner.sample_stamp(source);
+        let mut read = self.shared.inner.read_samples(source);
+        if self.shared.inner.sample_stamp(source) != stamp {
+            read = read.and(Err(changed_while_read(source)));
+        }
+        // At least one: a store that cannot tell still says whether the sample was there.
+        let served = read.as_ref().map_or(UNREAD, |_| stamp.max(1));
+        match self.agrees(source, served) {
+            true => read,
+            false => read.and(Err(changed_while_read(source))),
+        }
     }
 
     fn sample_stamp(&self, source: &str) -> u64 {
@@ -192,8 +225,14 @@ impl<S: Resources> Resources for Staged<S> {
 
     fn read_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
         let bytes = self.shared.inner.read_bytes(source);
-        self.log_sample(source, bytes.as_deref().map_or(UNREAD, fingerprint));
-        bytes
+        let served = match &bytes {
+            Ok(bytes) if MidiFile::parse(bytes).is_ok() => fingerprint(bytes),
+            _ => UNREAD,
+        };
+        match self.agrees(source, served) {
+            true => bytes,
+            false => bytes.and(Err(changed_while_read(source))),
+        }
     }
 
     fn read_text(&self, source: &str) -> Result<String, ResolveError> {
@@ -377,30 +416,68 @@ mod tests {
         assert_ne!(seen.texts["a"], UNREAD);
     }
 
-    /// A sample rewritten while it is being decoded, every time.
+    /// A sample and a MIDI file, each one version further on after every read.
     #[derive(Default)]
     struct Rewritten(core::sync::atomic::AtomicU64);
 
-    impl Resources for Rewritten {
-        fn read_samples(&self, _: &str) -> Result<SampleBuffer, ResolveError> {
-            self.0.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
-            Ok(SampleBuffer::empty())
+    impl Rewritten {
+        fn now(&self) -> u64 {
+            self.0.load(core::sync::atomic::Ordering::SeqCst)
         }
-        fn sample_stamp(&self, _: &str) -> u64 {
-            1 + self.0.load(core::sync::atomic::Ordering::SeqCst)
+        fn rewrite(&self) {
+            self.0.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
         }
     }
 
-    /// A load decodes a sample to play it and again to identify it. The stamp kept is from before
-    /// the first, so a write during either is still a change to the next load.
+    impl Resources for Rewritten {
+        fn read_samples(&self, _: &str) -> Result<SampleBuffer, ResolveError> {
+            self.rewrite();
+            Ok(SampleBuffer::empty())
+        }
+        fn sample_stamp(&self, _: &str) -> u64 {
+            1 + self.now()
+        }
+        fn read_bytes(&self, _: &str) -> Result<Vec<u8>, ResolveError> {
+            let mut song = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x04\0\xff\x2f\0".to_vec();
+            song[13] += self.now() as u8;
+            self.rewrite();
+            Ok(song)
+        }
+    }
+
+    /// The identity a load gives a sample comes from its second read of it, so one that is not of
+    /// what the first read played is failed rather than taken for it.
     #[test]
-    fn a_sample_is_recorded_as_it_stood_before_its_first_decode() {
+    fn a_file_rewritten_between_the_reads_of_one_load_fails_the_second() {
         let staged = Staged::new(Rewritten::default());
         let log = staged.record_reads();
-        staged.read_samples("a").unwrap();
-        staged.read_samples("a").unwrap();
-        assert_eq!(log.finish().samples["a"], 1);
-        assert_eq!(staged.sample_stamp("a"), 3);
+        assert!(staged.read_bytes("m").is_ok());
+        assert!(staged.read_bytes("m").is_err());
+        let first = log.finish();
+        assert_ne!(first.samples["m"], UNREAD);
+        assert!(staged.read_bytes("m").is_ok(), "nothing is recorded now");
+
+        let log = staged.record_reads();
+        assert!(staged.read_samples("a").is_err(), "rewritten as it decoded");
+        assert_eq!(log.finish().samples["a"], UNREAD);
+    }
+
+    #[test]
+    fn a_lost_sample_is_one_served_before_and_asked_for_since() {
+        let reads = |samples: &[(&str, u64)]| -> BTreeMap<String, u64> {
+            samples.iter().map(|(s, r)| (s.to_string(), *r)).collect()
+        };
+        let before = reads(&[("gone", 5), ("same", 5), ("dropped", 5), ("never", UNREAD)]);
+        let after = reads(&[
+            ("gone", UNREAD),
+            ("same", 5),
+            ("never", UNREAD),
+            ("new", UNREAD),
+        ]);
+        assert_eq!(
+            lost_samples(&before, &after),
+            BTreeSet::from(["gone".to_string()])
+        );
     }
 
     #[test]

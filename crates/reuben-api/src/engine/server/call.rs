@@ -763,7 +763,7 @@ fn edit_or_refuse(
     };
     let (prepared, tree) = prepare_recording(state, coordinator, &text, &origin);
     let built = prepared.is_ok();
-    let prepared = match accepted(state, prepared) {
+    let prepared = match prepared.and_then(|prepared| accepted(state, prepared)) {
         Ok(prepared) => prepared,
         Err(errors) if state.is_silent() => {
             return written_while_silent(state, result, source, &top, tree, errors);
@@ -875,7 +875,6 @@ fn written_while_silent(
         Ok(mut cell) => *cell = tree,
         Err(poisoned) => return poisoned.into(),
     }
-    state.set_unplayed(None);
     let still = errors
         .iter()
         .map(|e| e.message.as_str())

@@ -3,10 +3,10 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use reuben_api::authoring::{Diag, DocumentHistory, Resources};
+use reuben_api::authoring::{Diag, DocumentHistory, ResolveError, Resources, SampleBuffer};
 use reuben_api::engine::{
     dispatch, ChangedBy, ChannelState, DiagnosticsReport, EngineHost, Event, IngressClosed,
     PreparedMessage, Request, Response, SwapReport, SILENCE,
@@ -14,6 +14,7 @@ use reuben_api::engine::{
 use reuben_api::render::{AudioConfig, RenderSlot};
 use reuben_api::staged::Staged;
 use reuben_api::FsResolver;
+use reuben_core::signal::AudioSample;
 use serde_json::{json, Value};
 
 const BLOCK: usize = 128;
@@ -56,11 +57,16 @@ const TOO_WIDE: &str = "this host plays two channels";
 struct Host {
     most: usize,
     asked: AtomicUsize,
+    /// Looked at while the host is asked, as one wording its refusal might.
+    state: Mutex<Option<ChannelState>>,
 }
 
 impl EngineHost for Host {
     fn accepts(&self, channels: usize, _input_channels: usize) -> Result<(), String> {
         self.asked.fetch_add(1, Ordering::SeqCst);
+        if let Some(state) = &*self.state.lock().unwrap() {
+            assert!(!state.watched().is_empty());
+        }
         match channels <= self.most {
             true => Ok(()),
             false => Err(TOO_WIDE.to_string()),
@@ -80,12 +86,50 @@ impl EngineHost for Host {
     }
 }
 
+/// How many decodes to let by, then what to write where during the next.
+type OnDecode = Arc<Mutex<Option<(usize, PathBuf, Vec<u8>)>>>;
+
+/// A filesystem store that, asked to, writes a file while it decodes a sample.
+struct Rewriting(FsResolver, OnDecode);
+
+impl Resources for Rewriting {
+    fn read_samples(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
+        let read = self.0.read_samples(source);
+        let mut next = self.1.lock().unwrap();
+        if let Some((skip @ 1.., ..)) = &mut *next {
+            *skip -= 1;
+        } else if let Some((_, path, bytes)) = next.take() {
+            std::fs::write(&path, bytes).unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(SystemTime::now() + Duration::from_secs(60))
+                .unwrap();
+        }
+        read
+    }
+    fn sample_stamp(&self, source: &str) -> u64 {
+        self.0.sample_stamp(source)
+    }
+    fn read_text(&self, source: &str) -> Result<String, ResolveError> {
+        self.0.read_text(source)
+    }
+    fn read_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        self.0.read_bytes(source)
+    }
+    fn write_text(&self, source: &str, text: &str) -> Result<(), ResolveError> {
+        self.0.write_text(source, text)
+    }
+    fn canonical(&self, source: &str, referrer: Option<&str>) -> String {
+        self.0.canonical(source, referrer)
+    }
+}
+
 /// A directory of the test's own, served by an engine whose host plays two channels.
 struct Served {
     dir: PathBuf,
     state: ChannelState,
     slot: RenderSlot,
     host: Arc<Host>,
+    on_decode: OnDecode,
     /// The time given to the last file written, so each write moves it whatever the filesystem's
     /// clock resolves.
     written: SystemTime,
@@ -102,8 +146,9 @@ impl Served {
         let dir = std::env::temp_dir().join(format!("reuben_reload_{case}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let store: Staged<Box<dyn Resources + Send + Sync>> =
-            Staged::new(Box::new(FsResolver::new(&dir)));
+        let on_decode = OnDecode::default();
+        let files = Rewriting(FsResolver::new(&dir), Arc::clone(&on_decode));
+        let store: Staged<Box<dyn Resources + Send + Sync>> = Staged::new(Box::new(files));
         let (coordinator, side, _) = reuben_api::engine::install_initial(
             SILENCE,
             store.clone(),
@@ -113,6 +158,7 @@ impl Served {
         let host = Arc::new(Host {
             most: 2,
             asked: AtomicUsize::new(0),
+            state: Mutex::new(None),
         });
         let state = ChannelState::new(
             coordinator,
@@ -125,6 +171,7 @@ impl Served {
             state,
             slot: RenderSlot::new(side),
             host,
+            on_decode,
             written: SystemTime::now(),
         }
     }
@@ -192,7 +239,7 @@ impl Served {
         }
     }
 
-    fn render(&mut self, blocks: usize) -> Vec<f32> {
+    fn render(&mut self, blocks: usize) -> Vec<AudioSample> {
         let mut played = Vec::new();
         for _ in 0..blocks {
             let mut buf = vec![0.0; BLOCK * self.slot.channels()];
@@ -207,8 +254,11 @@ impl Served {
         self.render(16);
     }
 
+    /// Over more than one pass of a looped sample, so its crossfade is always in it.
     fn peak(&mut self) -> f32 {
-        self.render(4).iter().fold(0.0, |peak, s| peak.max(s.abs()))
+        self.render(48)
+            .iter()
+            .fold(0.0, |peak, s| peak.max(s.abs()))
     }
 }
 
@@ -220,6 +270,20 @@ fn outside(event: &Option<Event>) -> bool {
             ..
         })
     )
+}
+
+/// Invalid, for `file` alone.
+fn lost(event: &Option<Event>, file: &str) -> bool {
+    matches!(event, Some(Event::Invalid { errors }) if errors.len() == 1 && errors[0].message.contains(file))
+}
+
+/// A MIDI file of one note.
+fn song(key: u8) -> Vec<u8> {
+    let track = [0, 0x90, key, 100, 96, 0x80, key, 0, 0, 0xff, 0x2f, 0];
+    let mut bytes = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0".to_vec();
+    bytes.push(track.len() as u8);
+    bytes.extend(track);
+    bytes
 }
 
 fn refused(event: &Option<Event>) -> bool {
@@ -288,11 +352,124 @@ fn a_changed_midi_file_reloads() {
     assert!(s.open("top.json").report.ok);
     assert!(s.state.watched().contains(&s.path("tune.mid")));
     assert_eq!(s.reload(), None);
-    s.write("tune.mid", b"one");
+    s.write("tune.mid", &song(60));
     assert!(outside(&s.reload()));
     assert_eq!(s.reload(), None);
-    s.write("tune.mid", b"two");
+    s.write("tune.mid", &song(61));
     assert!(outside(&s.reload()));
+    s.write("tune.mid", &song(61)[..20]);
+    let event = s.reload();
+    assert!(lost(&event, "tune.mid"), "{event:?}");
+}
+
+/// A sample read while a program is still writing it, or gone, leaves what plays alone until it
+/// can be read again.
+#[test]
+fn a_playing_sample_that_no_longer_reads_keeps_playing() {
+    let mut s = Served::new("lost");
+    s.write_wav("hit.wav", 0.25);
+    s.write("top.json", SAMPLER.as_bytes());
+    s.open("top.json");
+    let before = s.peak();
+    let whole = std::fs::read(s.path("hit.wav")).unwrap();
+    s.write("hit.wav", &whole[..30]);
+    let event = s.reload();
+    assert!(lost(&event, "hit.wav"), "{event:?}");
+    assert_eq!(s.peak(), before);
+    std::fs::remove_file(s.path("hit.wav")).unwrap();
+    let event = s.reload();
+    assert!(lost(&event, "hit.wav"), "{event:?}");
+    assert_eq!(s.peak(), before);
+    assert!(s.state.watched().contains(&s.path("hit.wav")));
+
+    s.write_wav("hit.wav", 0.5);
+    assert!(outside(&s.reload()));
+    assert!(s.peak() > before * 1.5);
+}
+
+/// A document edited to play another sample, missing, plays without it as an open does: only a
+/// sample that was playing is held on to.
+#[test]
+fn a_reload_that_names_a_missing_sample_plays_without_it() {
+    let mut s = Served::new("names_missing");
+    s.write_wav("hit.wav", 0.25);
+    s.write("top.json", SAMPLER.as_bytes());
+    s.open("top.json");
+    s.write(
+        "top.json",
+        SAMPLER.replace("hit.wav", "gone.wav").as_bytes(),
+    );
+    assert!(outside(&s.reload()));
+    assert_eq!(s.peak(), 0.0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sample_made_readable_reloads() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut s = Served::new("readable");
+    s.write_wav("hit.wav", 0.25);
+    let mode = |mode| {
+        let path = s.path("hit.wav");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::read(path).is_ok()
+    };
+    if mode(0o000) {
+        return; // Run as root, which reads anything.
+    }
+    s.write("top.json", SAMPLER.as_bytes());
+    s.open("top.json");
+    assert_eq!(s.peak(), 0.0);
+    std::fs::set_permissions(s.path("hit.wav"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(outside(&s.reload()));
+    assert!(s.peak() > 0.0);
+}
+
+/// A load reads a sample once to play it and once to identify it. One rewritten during either is
+/// what the next reload plays.
+#[test]
+fn a_sample_rewritten_during_a_load_is_what_the_next_reload_plays() {
+    for during in [0, 1] {
+        let mut s = Served::new(&format!("torn{during}"));
+        s.write_wav("hit.wav", 0.25);
+        s.write("top.json", SAMPLER.as_bytes());
+        s.open("top.json");
+        let before = s.peak();
+        s.write_wav("half.wav", 0.5);
+        let half = std::fs::read(s.path("half.wav")).unwrap();
+        s.write_wav("hit.wav", 0.375);
+        *s.on_decode.lock().unwrap() = Some((during, s.dir.join("hit.wav"), half));
+        let event = s.reload();
+        match during {
+            0 => assert!(lost(&event, "hit.wav"), "{event:?}"),
+            _ => assert!(outside(&event), "{event:?}"),
+        }
+        assert!(s.on_decode.lock().unwrap().is_none(), "rewritten");
+        assert!(s.peak() > 0.0);
+        assert!(outside(&s.reload()));
+        let after = s.peak();
+        assert!((after / before - 2.0).abs() < 0.01, "{before} then {after}");
+        assert_eq!(s.reload(), None);
+    }
+}
+
+/// A host may look at the engine's files while it is asked, and from another thread while a reload
+/// fails.
+#[test]
+fn a_host_may_ask_what_is_watched_at_any_time() {
+    let mut s = Served::new("asks");
+    s.write("top.json", wide(2).as_bytes());
+    s.open("top.json");
+    *s.host.state.lock().unwrap() = Some(s.state.clone());
+    s.write("top.json", wide(3).as_bytes());
+    let (done, finished) = std::sync::mpsc::channel();
+    let state = s.state.clone();
+    std::thread::spawn(move || {
+        let _ = done.send(state.reload());
+    });
+    let event = finished.recv_timeout(Duration::from_secs(5));
+    assert!(refused(&event.expect("the reload returned")));
+    *s.host.state.lock().unwrap() = None;
 }
 
 #[test]
