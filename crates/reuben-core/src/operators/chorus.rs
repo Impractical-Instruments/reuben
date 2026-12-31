@@ -76,7 +76,7 @@ impl Sweep {
 }
 
 /// `x` clamped to `min..=max`, or `nan` for a NaN: `f32::clamp` passes a NaN through, and one
-/// reaching a glide or the line would stay there.
+/// reaching the line would stay there.
 fn held(x: f32, nan: f32, min: f32, max: f32) -> f32 {
     if x.is_nan() {
         nan
