@@ -65,6 +65,9 @@ pub struct Node {
     /// save. `None` unless the node declared a `sample` slot and named an id. The *decoded bytes* are
     /// bound out-of-band and do not round-trip; only this id does.
     pub sample_id: Option<String>,
+    /// The logical `midi` resource id this node referenced, retained as
+    /// [`sample_id`](Self::sample_id) is.
+    pub midi_id: Option<String>,
     /// The logical `voice` instrument-resource id this node referenced, retained for the
     /// same save round-trip as [`sample_id`](Self::sample_id). `None` unless the node declared a
     /// `voice` slot and named an id.
@@ -168,6 +171,7 @@ impl Graph {
             value_overrides: Vec::new(),
             constant_overrides: Vec::new(),
             sample_id: None,
+            midi_id: None,
             voice_id: None,
         })
     }
@@ -323,6 +327,7 @@ impl Graph {
                 value_overrides: n.value_overrides.clone(),
                 constant_overrides: n.constant_overrides.clone(),
                 sample_id: n.sample_id.clone(),
+                midi_id: n.midi_id.clone(),
                 voice_id: n.voice_id.clone(),
             });
             remap.insert(key, fresh);
@@ -432,6 +437,7 @@ mod tests {
             value_overrides: vec![],
             constant_overrides: vec![],
             sample_id: None,
+            midi_id: None,
             voice_id: None,
         })
     }

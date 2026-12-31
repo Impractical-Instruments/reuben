@@ -190,6 +190,9 @@ pub struct AddInstrumentNode {
     /// Optional `sample` resource id (sample-player operators only).
     #[serde(default)]
     pub sample: Option<String>,
+    /// Optional `midi` resource id (MIDI file operators only).
+    #[serde(default)]
+    pub midi: Option<String>,
     /// Optional `voice` resource id (Voicer only).
     #[serde(default)]
     pub voice: Option<String>,
@@ -246,6 +249,9 @@ pub struct ReplaceInstrumentNode {
     /// A new `sample` resource id (sample-player operators only).
     #[serde(default)]
     pub sample: Option<String>,
+    /// A new `midi` resource id (MIDI file operators only).
+    #[serde(default)]
+    pub midi: Option<String>,
     /// A new `voice` resource id (Voicer only).
     #[serde(default)]
     pub voice: Option<String>,

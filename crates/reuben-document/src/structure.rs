@@ -155,7 +155,7 @@ pub fn read(
     registry: &Registry,
     resolver: &dyn ResourceResolver,
 ) -> Structure {
-    let mut report = validate_doc_with(doc, registry, resolver, |w| sample_readers(doc, w));
+    let mut report = validate_doc_with(doc, registry, resolver, |w| file_readers(doc, w));
     let mut children = Children {
         doc,
         registry,
@@ -474,12 +474,16 @@ impl Children<'_> {
     }
 }
 
-/// `w` as a diagnostic on each node of `doc` reading the sample it failed to resolve, or as the
+/// `w` as a diagnostic on each node of `doc` reading the sample or MIDI file it failed to resolve, or as the
 /// loader's own when it is no such failure or no node reads it.
-fn sample_readers(doc: &NormalizedDoc, w: &LoadWarning) -> Vec<Diag> {
+fn file_readers(doc: &NormalizedDoc, w: &LoadWarning) -> Vec<Diag> {
     if let LoadWarning::ResolveFailed { slot, id, .. } = w {
         let readers: Vec<Diag> = (doc.nodes.iter())
-            .filter(|n| *slot == "sample" && n.sample.as_ref() == Some(id))
+            .filter(|n| match *slot {
+                "sample" => n.sample.as_ref() == Some(id),
+                "midi" => n.midi.as_ref() == Some(id),
+                _ => false,
+            })
             .map(|n| Diag {
                 node: Some(n.address.clone()),
                 port: None,

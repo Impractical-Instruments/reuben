@@ -33,7 +33,7 @@ pub trait Operator: Send {
     fn spawn(&self) -> Box<dyn Operator>;
 
     /// Receive decoded resources after construction. Default no-op;
-    /// only resource-bearing operators (the sample player) override it.
+    /// only resource-bearing operators (the sample player, the MIDI file ops) override it.
     fn bind_resources(&mut self, store: &Arc<ResourceStore>, refs: &ResolvedRefs) {}
 }
 ```
@@ -93,7 +93,8 @@ and event outputs (append-only) need nothing.
 - **`bind_resources(store, refs)`** — the two-phase-init hook for operators depending on
   **external decoded data**. The
   loader resolves+decodes the document's `resources` table into a shared `ResourceStore` and calls
-  this hook on each node declaring a resource slot. Default no-op. `sample.rs` is the template.
+  this hook on each node declaring a resource slot. Default no-op. `sample.rs` is the template for decoded
+  audio, `midi_part.rs` for a parsed MIDI file.
 
 State that must persist across blocks lives on the struct (e.g. an oscillator's phase). Hold an
 accumulating phase in `f64` so it doesn't drift over a long session (see `lfo.rs`).
@@ -312,7 +313,7 @@ never hand-writes symbol/index handling.
    - `set(IN_X, v)` — a held control (scalar / enum / `Harmony`) or a constant audio-in (sticky/ZOH).
    - `push(IN_X, frame, note)` — a transient `Note` event at a global frame.
    - `drive(IN_X, &buf)` — a time-varying audio-in.
-   - `bind("slot", sample_buffer)` — a decoded resource.
+   - `bind("slot", sample_buffer)`, `bind_midi("slot", midi_file)` — a decoded resource.
    - `render(n)` then `output(OUT_X)` / `emits()` — run `n` frames (as real 128-frame blocks,
      threading state) and read a Buffer output / the emitted Messages. `spawn()` gives a driver over
      a fresh `Operator::spawn` copy.

@@ -775,3 +775,45 @@ fn a_pattern_nested_in_a_moved_subpatch_is_reported_by_its_flattened_address() {
     assert!(about("/k0/seq/dice"), "{:#?}", result.notes);
     assert!(!about("/plain"), "{:#?}", result.notes);
 }
+
+#[test]
+fn a_midi_file_moves_with_the_node_reading_it() {
+    let doc = json!({
+        "format_version": 4, "instrument": "host",
+        "resources": { "song": "a.mid" },
+        "nodes": [
+            { "type": "midi_player", "address": "/p", "midi": "song" },
+            { "type": "output", "address": "/out", "inputs": { "audio": { "from": "/p.phase" } } }
+        ],
+        "interface": { "outputs": { "main": { "from": "/out.audio" } } }
+    });
+    let mut r = MemoryResolver::new();
+    r.insert_bytes(
+        "a.mid",
+        *include_bytes!("../../../../../instruments/midi/midi-song.mid"),
+    )
+    .insert_text(HOST, doc.to_string());
+    let before = render(&r.resolve_text(HOST).unwrap(), &r);
+    assert!(
+        before.iter().flatten().any(|s| *s != 0.0),
+        "the player runs"
+    );
+    let result = encapsulate_instrument_nodes(
+        HOST,
+        &["/p".to_string()],
+        "player.json",
+        "player",
+        Some("/sub"),
+        &Registry::builtin(),
+        &r,
+    )
+    .expect("the verb runs");
+    assert!(result.written, "{result:#?}");
+    let child: Value = serde_json::from_str(&r.resolve_text("player.json").unwrap()).unwrap();
+    assert_eq!(child["resources"], json!({ "song": "a.mid" }));
+    assert_eq!(child["nodes"][0]["midi"], "song");
+    assert_eq!(
+        bits(&before),
+        bits(&render(&r.resolve_text(HOST).unwrap(), &r))
+    );
+}

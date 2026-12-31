@@ -73,6 +73,7 @@ jobs:
               - 'crates/reuben-mcp/**'
               - 'crates/reuben-guide/**'
               - 'crates/reuben-pattern/**'
+              - 'crates/reuben-midi-file/**'
               - 'crates/reuben-codegen-check/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -102,8 +103,8 @@ jobs:
               - *workspace
             # The bare-metal cross build, and deliberately NARROWER than *workspace rather than
             # riding it. The packages cross-built are reuben-core, reuben-api's render half,
-            # reuben-pattern and reuben-codegen-check, so only those and the crates below them can
-            # move this outcome. reuben-document and instruments/ are here for reuben-codegen-check
+            # reuben-pattern, reuben-midi-file and reuben-codegen-check, so only those and the crates
+            # below them can move this outcome. reuben-document and instruments/ are here for reuben-codegen-check
             # alone: its build script runs the codegen over the library on the host, and the source
             # that generates is what the target compiles. reuben-native and reuben-mcp sit above the
             # window and reach the bare-metal target by no path at all. .cargo/config.toml is here
@@ -115,6 +116,7 @@ jobs:
               - 'crates/reuben-macros/**'
               - 'crates/reuben-contract/**'
               - 'crates/reuben-pattern/**'
+              - 'crates/reuben-midi-file/**'
               - 'crates/reuben-document/**'
               - 'crates/reuben-codegen-check/**'
               - 'instruments/**'
@@ -125,8 +127,8 @@ jobs:
               - '.github/workflows/ci.yml'
               - '.github/actions/setup-rust/**'
             # Deliberately NARROWER than *workspace: the benches build `reuben-document` and its
-            # build closure (reuben-core, reuben-macros, reuben-contract, reuben-pattern), plus
-            # reuben-codegen-check and the reuben-api its build script generates through, and
+            # build closure (reuben-core, reuben-macros, reuben-contract, reuben-pattern,
+            # reuben-midi-file), plus reuben-codegen-check and the reuben-api its build script generates through, and
             # nothing above them, so a change to reuben-native, reuben-mcp or reuben-guide cannot
             # move an Ir count.
             # A crate joining that closure must join this list (perf-gate.sh's SRC says the same).
@@ -139,6 +141,7 @@ jobs:
               - 'crates/reuben-core/**'
               - 'crates/reuben-document/**'
               - 'crates/reuben-pattern/**'
+              - 'crates/reuben-midi-file/**'
               - 'crates/reuben-api/**'
               - 'crates/reuben-codegen-check/**'
               - 'Cargo.toml'
@@ -498,7 +501,7 @@ jobs:
           {
             echo "### bare-metal build (thumbv7em-none-eabihf)"
             echo
-            echo "Proves \`reuben-core\`, \`reuben-api\`'s render half, \`reuben-pattern\` and the generated graph of every library instrument (\`reuben-codegen-check\`) **compile** with no \`std\` available."
+            echo "Proves \`reuben-core\`, \`reuben-api\`'s render half, \`reuben-pattern\`, \`reuben-midi-file\` and the generated graph of every library instrument (\`reuben-codegen-check\`) **compile** with no \`std\` available."
             echo
             echo "- It cannot run tests: there is no host on the target."
             echo "- It cannot prove correctness there: Cortex-M7 is a different float environment."
@@ -519,6 +522,11 @@ jobs:
       # has to build wherever `reuben-core` does.
       - name: Cross-build reuben-pattern
         run: cargo build -p reuben-pattern --target thumbv7em-none-eabihf --release
+
+      # The MIDI file reader: generated graphs parse their files where they are built, and the MIDI
+      # Operators' Render side walks the result.
+      - name: Cross-build reuben-midi-file
+        run: cargo build -p reuben-midi-file --target thumbv7em-none-eabihf --release
 
       # The codegen's output, compiled the way a firmware crate compiles it: its build script
       # generates every library instrument's graph on the host, and the library that includes them
@@ -596,6 +604,9 @@ jobs:
       - name: Clippy reuben-pattern (cross target)
         run: cargo clippy -p reuben-pattern --target thumbv7em-none-eabihf --release -- -D warnings
 
+      - name: Clippy reuben-midi-file (cross target)
+        run: cargo clippy -p reuben-midi-file --target thumbv7em-none-eabihf --release -- -D warnings
+
       - name: Clippy reuben-codegen-check (cross target)
         run: cargo clippy -p reuben-codegen-check --target thumbv7em-none-eabihf --release -- -D warnings
 
@@ -626,6 +637,8 @@ jobs:
             echo "    cargo clippy -p reuben-api --no-default-features --features render --target thumbv7em-none-eabihf --release -- -D warnings"
             echo "    cargo build  -p reuben-pattern --target thumbv7em-none-eabihf --release"
             echo "    cargo clippy -p reuben-pattern --target thumbv7em-none-eabihf --release -- -D warnings"
+            echo "    cargo build  -p reuben-midi-file --target thumbv7em-none-eabihf --release"
+            echo "    cargo clippy -p reuben-midi-file --target thumbv7em-none-eabihf --release -- -D warnings"
             echo "    cargo build  -p reuben-codegen-check --target thumbv7em-none-eabihf --release"
             echo "    cargo clippy -p reuben-codegen-check --target thumbv7em-none-eabihf --release -- -D warnings"
           } | tee -a "$GITHUB_STEP_SUMMARY"

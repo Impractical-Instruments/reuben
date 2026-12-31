@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 
 use std::path::{Component, Path, PathBuf};
 
-use crate::resources::Resources;
+use crate::resources::{Resources, MAX_MIDI_BYTES};
 use crate::surface::SurfaceKind;
 use reuben_core::resources::SampleBuffer;
 use reuben_document::resources::{Created, ResolveError};
@@ -206,6 +206,23 @@ impl Resources for FsResolver {
         let path = self.locate(source);
         std::fs::read_to_string(&path)
             .map_err(|e| ResolveError::NotFound(format!("{}: {e}", path.display())))
+    }
+
+    /// Read a MIDI file, relative to the base dir like a sample. Its size is checked before any of
+    /// it is read.
+    fn read_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        self.check_samples(source)?;
+        let path = self.base_dir.join(source);
+        let not_found = |e| ResolveError::NotFound(format!("{}: {e}", path.display()));
+        let len = std::fs::metadata(&path).map_err(not_found)?.len();
+        if len > MAX_MIDI_BYTES as u64 {
+            return Err(ResolveError::Decode(format!(
+                "{}: larger than {} MiB, the most read",
+                path.display(),
+                MAX_MIDI_BYTES >> 20
+            )));
+        }
+        std::fs::read(&path).map_err(not_found)
     }
 
     /// Write JSON text back to a document path — the write half of the seam, resolving
@@ -487,6 +504,27 @@ mod tests {
             resolver.real_source(&via),
             real.join("new/a.json").display().to_string()
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_midi_file_is_read_whole_unless_it_is_missing_or_too_large() {
+        let dir = std::env::temp_dir().join(format!("reuben_read_bytes_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.mid"), b"MThd").unwrap();
+        let huge = std::fs::File::create(dir.join("huge.mid")).unwrap();
+        huge.set_len(MAX_MIDI_BYTES as u64 + 1).unwrap();
+        let resolver = FsResolver::new(&dir).stat_only();
+        assert_eq!(resolver.read_bytes("a.mid").unwrap(), b"MThd");
+        let not_found =
+            |source| matches!(resolver.read_bytes(source), Err(ResolveError::NotFound(_)));
+        assert!(not_found("b.mid"));
+        assert!(not_found("."), "a directory is no file");
+        assert!(matches!(
+            resolver.read_bytes("huge.mid"),
+            Err(ResolveError::Decode(why)) if why.contains("8 MiB")
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

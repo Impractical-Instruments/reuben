@@ -102,6 +102,8 @@ micro_bench_ops! {
     max => "max_f32_signal",
     max_value => "max_f32_value",
     max_i32_value => "max_i32_value",
+    midi_part => "midi_part",
+    midi_player => "midi_player",
     min => "min_f32_signal",
     min_value => "min_f32_value",
     min_i32_value => "min_i32_value",

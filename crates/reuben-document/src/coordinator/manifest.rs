@@ -497,9 +497,9 @@ fn walk_document(
 }
 
 /// One node's instantiate-time fingerprint: its normalized `config` block, plus the
-/// content identity of what it resolved at Instantiate — a `sample`'s decoded bytes, a `voice`'s
-/// hosted document (recursively). Runtime `inputs` are deliberately excluded: they are diffed
-/// per latch in [`Manifest::diff`], so a param edit leaves the node a survivor.
+/// content identity of what it resolved at Instantiate — a `sample`'s decoded bytes, a `midi`
+/// file's bytes, a `voice`'s hosted document (recursively). Runtime `inputs` are deliberately
+/// excluded: they are diffed per latch in [`Manifest::diff`], so a param edit leaves the node a survivor.
 fn node_fingerprint(
     doc: &NormalizedDoc,
     node: &NodeDoc,
@@ -523,6 +523,14 @@ fn node_fingerprint(
         if let Some(id) = &node.sample {
             h.tag(b"sample");
             h.write_u64(sample_identity(doc, id, referrer, resolver));
+        }
+    }
+
+    // A MIDI file's identity is its bytes, for the same reason.
+    if descriptor.has_resource("midi") {
+        if let Some(id) = &node.midi {
+            h.tag(b"midi");
+            h.write_u64(midi_identity(doc, id, referrer, resolver));
         }
     }
 
@@ -555,6 +563,27 @@ fn sample_identity(
     };
     match resolver.resolve(&canon) {
         Ok(buffer) => buffer_identity(&buffer),
+        Err(_) => UNRESOLVED_FAILED,
+    }
+}
+
+/// The content identity of a `midi` resource: the file's bytes, with [`sample_identity`]'s
+/// sentinels for one that is missing or unreadable.
+fn midi_identity(
+    doc: &NormalizedDoc,
+    id: &str,
+    referrer: Option<&str>,
+    resolver: &dyn ResourceResolver,
+) -> u64 {
+    let ResourceSource::Canonical(canon) = doc.source_of(id, resolver, referrer) else {
+        return UNRESOLVED_MISSING;
+    };
+    match resolver.resolve_bytes(&canon) {
+        Ok(bytes) => {
+            let mut h = Fnv::new();
+            h.tagged(b"file", &bytes);
+            h.finish()
+        }
         Err(_) => UNRESOLVED_FAILED,
     }
 }
@@ -629,7 +658,7 @@ fn bound_child(
 }
 
 /// The content identity of a parsed document: the canonical (re-serialized) JSON less its
-/// editor-only `layout`, plus each node's resolved sample/voice/patch content, recursively.
+/// editor-only `layout`, plus each node's resolved sample/midi/voice/patch content, recursively.
 /// Re-serializing through [`NormalizedDoc`] makes the identity insensitive to source-text
 /// formatting (matching [`crate::content_hash`]). The resolved content is read through `child`'s
 /// own bindings, so a bound source's bytes count rather than the default's.
@@ -650,6 +679,12 @@ fn doc_content_identity(
             if let Some(id) = &node.sample {
                 h.tag(b"s");
                 h.write_u64(sample_identity(child, id, Some(canon), resolver));
+            }
+        }
+        if descriptor.has_resource("midi") {
+            if let Some(id) = &node.midi {
+                h.tag(b"m");
+                h.write_u64(midi_identity(child, id, Some(canon), resolver));
             }
         }
         if descriptor.has_resource("voice") {
@@ -920,6 +955,31 @@ mod tests {
             fingerprint(&y, "/samp"),
             "changed resolved sample bytes must change the fingerprint"
         );
+    }
+
+    #[test]
+    fn a_midi_files_bytes_are_in_the_fingerprint_of_what_reads_it() {
+        const DOC: &str = r#"{ "format_version": 4, "instrument": "m",
+            "resources": { "song": "a.mid" },
+            "nodes": [ { "type": "midi_player", "address": "/p", "midi": "song" } ] }"#;
+        const HOST: &str = r#"{ "format_version": 4, "instrument": "h",
+            "resources": { "v": "m.json" },
+            "nodes": [ { "type": "voicer", "address": "/v", "voice": "v" } ] }"#;
+        let song = include_bytes!("../../../../instruments/midi/midi-song.mid");
+        let mut louder = song.to_vec();
+        // The last note on's velocity: its note off, 5 bytes, and the end of track, 5, follow it.
+        let velocity = louder.len() - 11;
+        louder[velocity] += 1;
+        let at = |bytes: &[u8], doc: &str, address: &str| {
+            let mut r = MemoryResolver::new();
+            r.insert_bytes("a.mid", bytes).insert_text("m.json", DOC);
+            fingerprint(&manifest_for(doc, &r), address)
+        };
+        assert_eq!(at(song, DOC, "/p"), at(song, DOC, "/p"));
+        assert_ne!(at(song, DOC, "/p"), at(&louder, DOC, "/p"));
+        // Inside a hosted voice, it is the Voicer's to notice.
+        assert_eq!(at(song, HOST, "/v"), at(song, HOST, "/v"));
+        assert_ne!(at(song, HOST, "/v"), at(&louder, HOST, "/v"));
     }
 
     #[test]

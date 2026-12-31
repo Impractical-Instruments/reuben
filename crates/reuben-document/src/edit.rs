@@ -1107,6 +1107,7 @@ pub fn add_instrument_node(
     config: BTreeMap<String, Value>,
     description: Option<&str>,
     sample: Option<&str>,
+    midi: Option<&str>,
     voice: Option<&str>,
     patch: Option<&str>,
     bind: BTreeMap<String, String>,
@@ -1122,6 +1123,7 @@ pub fn add_instrument_node(
             config,
             description,
             sample,
+            midi,
             voice,
             patch,
             bind,
@@ -1138,6 +1140,7 @@ fn add_instrument_node_apply(
     config: BTreeMap<String, Value>,
     description: Option<&str>,
     sample: Option<&str>,
+    midi: Option<&str>,
     voice: Option<&str>,
     patch: Option<&str>,
     bind: BTreeMap<String, String>,
@@ -1163,6 +1166,7 @@ fn add_instrument_node_apply(
         config: config_map,
         inputs: input_map,
         sample: sample.map(str::to_string),
+        midi: midi.map(str::to_string),
         voice: voice.map(str::to_string),
         patch: patch.map(str::to_string),
         bind,
@@ -1364,11 +1368,12 @@ fn moved_seed_note(from: &str, to: &str) -> String {
 }
 
 /// The resource slots a node reads through, in the order the document spells them.
-const RESOURCE_SLOTS: [&str; 3] = ["sample", "voice", "patch"];
+const RESOURCE_SLOTS: [&str; 4] = ["sample", "midi", "voice", "patch"];
 
 fn resource_slot<'a>(node: &'a mut NodeDoc, slot: &str) -> &'a mut Option<String> {
     match slot {
         "sample" => &mut node.sample,
+        "midi" => &mut node.midi,
         "voice" => &mut node.voice,
         "patch" => &mut node.patch,
         other => unreachable!("`{other}` is not one of RESOURCE_SLOTS"),
@@ -1399,7 +1404,7 @@ fn refused(wires: &WirePorts, from: &str, to: &WireTarget) -> Option<String> {
 /// unknown type declares nothing to drop against; the validation reports the type.
 fn drop_undeclared(
     node: &mut NodeDoc,
-    given: [Option<&str>; 3],
+    given: [Option<&str>; RESOURCE_SLOTS.len()],
     registry: &Registry,
 ) -> Vec<String> {
     let mut notes = Vec::new();
@@ -1637,9 +1642,9 @@ fn keep_interface_outputs(
     notes
 }
 
-/// Replace a node's operator `type`, the resource it reads through `sample`, `voice` or `patch`,
-/// or both, keeping its address and every connection the new node can still take: a wire survives
-/// only where the new node has a port of the same name that the loader's type rule still lets the
+/// Replace a node's operator `type`, the resource it reads through `sample`, `midi`, `voice` or
+/// `patch`, or both, keeping its address and every connection the new node can still take: a wire
+/// survives only where the new node has a port of the same name that the loader's type rule still lets the
 /// wire reach. Every wire severed, every literal input and constant the new type does not declare,
 /// every carried-over resource reference it cannot read, and every `bind` key a new child does not
 /// declare is dropped and reported in `notes` — never refused, so the edit is one call however much
@@ -1651,6 +1656,7 @@ pub fn replace_instrument_node(
     address: &str,
     type_name: Option<&str>,
     sample: Option<&str>,
+    midi: Option<&str>,
     voice: Option<&str>,
     patch: Option<&str>,
     registry: &Registry,
@@ -1658,7 +1664,7 @@ pub fn replace_instrument_node(
 ) -> Result<EditResult, EditError> {
     edit_existing(source, registry, resolver, |doc| {
         replace_instrument_node_apply(
-            doc, registry, resolver, address, type_name, sample, voice, patch,
+            doc, registry, resolver, address, type_name, sample, midi, voice, patch,
         )
     })
 }
@@ -1671,6 +1677,7 @@ fn replace_instrument_node_apply(
     address: &str,
     type_name: Option<&str>,
     sample: Option<&str>,
+    midi: Option<&str>,
     voice: Option<&str>,
     patch: Option<&str>,
 ) -> Result<Applied, EditError> {
@@ -1679,11 +1686,11 @@ fn replace_instrument_node_apply(
          operators, so there is no operator type or resource reference here to replace."
             .to_string()
     })?;
-    let given = [sample, voice, patch];
+    let given = [sample, midi, voice, patch];
     if type_name.is_none() && given.iter().all(Option::is_none) {
         return Err(EditError::Target(format!(
-            "name what replaces `{address}`'s: a `type`, or a `sample`, `voice` or `patch` \
-             resource id"
+            "name what replaces `{address}`'s: a `type`, or a `sample`, `midi`, `voice` or \
+             `patch` resource id"
         )));
     }
     for id in given.into_iter().flatten() {

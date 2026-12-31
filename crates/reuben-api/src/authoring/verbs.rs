@@ -338,10 +338,10 @@ pub fn library_index_line(source: &str, resources: &dyn Resources) -> Result<Str
         .map_err(Refusal::new)
 }
 
-/// Generate the Rust source that builds `source`'s graph, its samples decoded for the source to
-/// embed — the codegen behind the `reuben codegen` subcommand and [`crate::codegen`]'s build-script
-/// entry point. `stem` names the file the caller writes the source to; the sample files it writes
-/// beside it are named after it.
+/// Generate the Rust source that builds `source`'s graph, its samples decoded and its MIDI files
+/// kept as they are for the source to embed — the codegen behind the `reuben codegen` subcommand
+/// and [`crate::codegen`]'s build-script entry point. `stem` names the file the caller writes the source to; the files it embeds, written
+/// beside it, are named after it.
 ///
 /// Not a roster verb: no door serves it to a caller. What it makes is source for a build, and every
 /// resource it names is resolved now — one that does not resolve is a refusal rather than the
@@ -452,6 +452,7 @@ pub fn add_instrument_node(
             args.config.clone(),
             args.description.as_deref(),
             args.sample.as_deref(),
+            args.midi.as_deref(),
             args.voice.as_deref(),
             args.patch.as_deref(),
             args.bind.clone(),
@@ -527,6 +528,7 @@ pub fn replace_instrument_node(
             &args.address,
             args.type_name.as_deref(),
             args.sample.as_deref(),
+            args.midi.as_deref(),
             args.voice.as_deref(),
             args.patch.as_deref(),
             reg,
@@ -1034,6 +1036,7 @@ pub(crate) fn batch_op(step: &BatchStep) -> Result<core_edit::BatchOp, String> {
             config: a.config,
             description: a.description,
             sample: a.sample,
+            midi: a.midi,
             voice: a.voice,
             patch: a.patch,
             bind: a.bind,
@@ -1047,6 +1050,7 @@ pub(crate) fn batch_op(step: &BatchStep) -> Result<core_edit::BatchOp, String> {
             address: a.address,
             type_name: a.type_name,
             sample: a.sample,
+            midi: a.midi,
             voice: a.voice,
             patch: a.patch,
         },
@@ -2912,6 +2916,27 @@ mod tests {
         at.sort();
         assert_eq!(at, [(Some("/a"), None), (Some("/b"), None)]);
         assert!(doc.report.warnings[0].message.contains("take.wav"));
+    }
+
+    #[test]
+    fn a_midi_file_that_does_not_resolve_is_a_warning_on_each_node_reading_it() {
+        let store = MemoryStore::with(
+            "inst.json",
+            r#"{ "format_version": 4, "instrument": "s",
+                 "resources": { "song": "song.mid" },
+                 "nodes": [
+                   { "type": "midi_player", "address": "/a", "midi": "song" },
+                   { "type": "midi_part", "address": "/b", "midi": "song" }
+                 ] }"#,
+        );
+        let doc = read("inst.json", &store);
+        assert!(doc.report.ok, "{:?}", doc.report);
+        let mut at: Vec<_> = (doc.report.warnings.iter())
+            .map(|d| d.node.as_deref())
+            .collect();
+        at.sort();
+        assert_eq!(at, [Some("/a"), Some("/b")]);
+        assert!(doc.report.warnings[0].message.contains("song.mid"));
     }
 
     #[test]

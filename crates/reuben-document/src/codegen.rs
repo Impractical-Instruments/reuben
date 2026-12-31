@@ -2,22 +2,23 @@
 //!
 //! [`generate`] loads a document the way [`load_instrument`](crate::format::load_instrument) does
 //! and writes out the graph that load built, so a crate that compiles the source builds the same
-//! [`Graph`](reuben_core::Graph) without parsing anything: the parse moves to build time, and the crate links
-//! `reuben-core` and nothing above it — no serde, no loader, no resource seam.
+//! [`Graph`](reuben_core::Graph) without parsing a document: that moves to build time, and the
+//! crate links `reuben-core` and nothing above it — no serde, no loader, no resource seam.
 //!
 //! What the source keeps is what the Plan reads: the flattened topology (every `subpatch` already
 //! spliced in, under its prefixed addresses), every node's operator, constants and values set at
 //! load, the master taps, and the `interface` boundary — so every node-input and interface-pipe
 //! address the loaded instrument answers to, the generated one answers to the same way. Resources
-//! are resolved now: a sample is decoded and handed back as a [`SampleFile`] the source embeds with
-//! `include_bytes!`, a voice patch becomes a function of its own. Descriptions, docs and surface
-//! meta never reach a graph, so they are not in the source either.
+//! are resolved now: a sample is decoded and handed back as an [`EmbeddedFile`] the source embeds
+//! with `include_bytes!`, a MIDI file is handed back as it is and parsed where the graph is built,
+//! and a voice patch becomes a function of its own. Descriptions, docs and surface meta never
+//! reach a graph, so they are not in the source either.
 //!
 //! The source names `::reuben_core` and nothing else, so the crate compiling it depends on
 //! `reuben-core` directly. It is a set of items — `pub fn build()` plus private helpers — meant to
 //! be `include!`d into a module of its own, one module per instrument.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
@@ -29,25 +30,26 @@ use reuben_core::plan::PortKind;
 use reuben_core::registry::{builtin_rust_path, Registry};
 use reuben_core::resources::SampleBuffer;
 
-use crate::format::{load_captured, Bound, LoadErrors, LoadWarning, Loaded};
+use crate::format::{load_captured, Bound, LoadErrors, LoadWarning, Loaded, MidiSource};
 use crate::resources::ResourceResolver;
 
-/// The output of [`generate`]: the source, the sample payloads it embeds, and the load's warnings.
+/// The output of [`generate`]: the source, the files it embeds, and the load's warnings.
 pub struct Generated {
     /// Rust source: items to `include!` into a module, `pub fn build() -> reuben_core::Graph`
     /// among them.
     pub source: String,
-    /// The decoded samples the source embeds, each to be written beside the source file under its
-    /// [`name`](SampleFile::name) — `include_bytes!` resolves it relative to the source.
-    pub samples: Vec<SampleFile>,
+    /// The files the source embeds, a decoded sample or a MIDI file each, to be written beside the
+    /// source file under its [`name`](EmbeddedFile::name) — `include_bytes!` resolves it relative
+    /// to the source.
+    pub files: Vec<EmbeddedFile>,
     /// What the load warned about that does not stop the graph being generated (an unwired pipe,
     /// a deprecated form). A warning that a resource did not resolve is a [`CodegenError`] instead.
     pub warnings: Vec<LoadWarning>,
 }
 
-/// One decoded sample, as the bytes the generated source embeds: every channel in turn, each a run
-/// of little-endian `f32` frames.
-pub struct SampleFile {
+/// One file the generated source embeds. A sample's is its decoded frames: every channel in turn,
+/// each a run of little-endian `f32`s. A MIDI file's is the `.mid` itself.
+pub struct EmbeddedFile {
     pub name: String,
     pub bytes: Vec<u8>,
 }
@@ -87,7 +89,7 @@ impl std::error::Error for CodegenError {}
 
 /// Generate the Rust source that builds `json`'s graph, resolving its resources through `resolver`
 /// as [`load_instrument`](crate::format::load_instrument) would. `stem` names the source file the
-/// caller writes, and prefixes the sample files beside it.
+/// caller writes, and prefixes the files beside it.
 pub fn generate(
     json: &str,
     resolver: &dyn ResourceResolver,
@@ -109,6 +111,7 @@ pub fn generate(
         graphs: Vec::new(),
         bodies: BTreeMap::new(),
         samples: Vec::new(),
+        midi: Vec::new(),
     };
     let top = emitter.graph(&loaded)?;
 
@@ -129,7 +132,7 @@ pub fn generate(
     for graph in &emitter.graphs {
         writeln!(source, "\n{graph}").unwrap();
     }
-    let mut samples = Vec::new();
+    let mut files = Vec::new();
     for (i, (buffer, _)) in emitter.samples.iter().enumerate() {
         let file = format!("{stem}.sample{i}.f32");
         writeln!(
@@ -140,18 +143,32 @@ pub fn generate(
             f32_lit(buffer.sample_rate()),
         )
         .unwrap();
-        samples.push(SampleFile {
+        files.push(EmbeddedFile {
             name: file,
             bytes: planar_bytes(buffer),
         });
     }
-    if !samples.is_empty() {
+    if !files.is_empty() {
         source.push_str(PLANAR);
+    }
+    for (i, midi) in emitter.midi.iter().enumerate() {
+        let file = format!("{stem}.midi{i}.mid");
+        let midi_file = core("midi_file::MidiFile");
+        writeln!(
+            source,
+            "\nfn midi_{i}() -> {midi_file} {{\n    \
+             {midi_file}::parse(include_bytes!({file:?})).expect(\"it parsed when this was generated\")\n}}",
+        )
+        .unwrap();
+        files.push(EmbeddedFile {
+            name: file,
+            bytes: midi.bytes.clone(),
+        });
     }
 
     Ok(Generated {
         source,
-        samples,
+        files,
         warnings: loaded.warnings,
     })
 }
@@ -202,6 +219,8 @@ struct Emitter<'a> {
     /// Each distinct decoded buffer the source embeds (by allocation, which the load shares per
     /// source), with the name of the function that rebuilds it.
     samples: Vec<(Arc<SampleBuffer>, String)>,
+    /// Each distinct MIDI file, likewise.
+    midi: Vec<Arc<MidiSource>>,
 }
 
 /// The fully qualified path of a reuben-core item, as the source spells it.
@@ -217,6 +236,7 @@ impl Emitter<'_> {
         let mut vars: BTreeMap<NodeKey, String> = BTreeMap::new();
         let mut descriptors: BTreeMap<&'static str, String> = BTreeMap::new();
         let mut sample_vars: BTreeMap<usize, String> = BTreeMap::new();
+        let mut midi_vars: BTreeSet<usize> = BTreeSet::new();
         writeln!(b, "    let mut g = {}::new();", core("Graph")).unwrap();
 
         for (i, (key, node)) in graph.nodes.iter().enumerate() {
@@ -329,6 +349,22 @@ impl Emitter<'_> {
                         "    {{\n        let mut store = {resources}::ResourceStore::new();\n        \
                          let mut refs = {resources}::ResolvedRefs::new();\n        \
                          refs.set(\"sample\", store.insert({id:?}, {arc}::clone(&{local})));\n        \
+                         g.nodes[{var}].op.bind_resources(&{arc}::new(store), &refs);\n    }}"
+                    )
+                    .unwrap();
+                }
+                Some(Bound::Midi(midi)) => {
+                    let i = self.midi(midi);
+                    let resources = core("resources");
+                    let arc = core("__alloc::Arc");
+                    if midi_vars.insert(i) {
+                        writeln!(b, "    let m{i} = {arc}::new(midi_{i}());").unwrap();
+                    }
+                    writeln!(
+                        b,
+                        "    {{\n        let mut store = {resources}::ResourceStore::new();\n        \
+                         let mut refs = {resources}::ResolvedRefs::new();\n        \
+                         refs.set_midi(\"midi\", store.insert_midi({arc}::clone(&m{i})));\n        \
                          g.nodes[{var}].op.bind_resources(&{arc}::new(store), &refs);\n    }}"
                     )
                     .unwrap();
@@ -446,6 +482,15 @@ impl Emitter<'_> {
         let file = format!("{}.sample{i}.f32", self.stem);
         self.samples.push((Arc::clone(buffer), file));
         i
+    }
+
+    /// The index of `midi`'s `midi_<i>` function, written the first time it is asked for.
+    fn midi(&mut self, midi: &Arc<MidiSource>) -> usize {
+        if let Some(i) = self.midi.iter().position(|m| Arc::ptr_eq(m, midi)) {
+            return i;
+        }
+        self.midi.push(Arc::clone(midi));
+        self.midi.len() - 1
     }
 }
 
@@ -650,7 +695,7 @@ mod tests {
             s.contains("g.interface.inputs.insert(::core::convert::Into::into(\"notes\")"),
             "{s}"
         );
-        assert!(g.samples.is_empty());
+        assert!(g.files.is_empty());
     }
 
     #[test]
@@ -717,9 +762,9 @@ mod tests {
             SampleBuffer::new(vec![vec![0.5, -0.25], vec![1.0, 0.0]], 44_100.0),
         );
         let g = generate(doc, &r, "kit").expect("generates");
-        assert_eq!(g.samples.len(), 1);
-        assert_eq!(g.samples[0].name, "kit.sample0.f32");
-        let (frames, _) = g.samples[0].bytes.as_chunks::<4>();
+        assert_eq!(g.files.len(), 1);
+        assert_eq!(g.files[0].name, "kit.sample0.f32");
+        let (frames, _) = g.files[0].bytes.as_chunks::<4>();
         let floats: Vec<AudioSample> = frames.iter().map(|&f| f32::from_le_bytes(f)).collect();
         assert_eq!(floats, [0.5, -0.25, 1.0, 0.0], "channel by channel");
         assert!(
@@ -728,6 +773,42 @@ mod tests {
             "{}",
             g.source
         );
+    }
+
+    #[test]
+    fn a_midi_file_is_embedded_once_as_its_own_bytes() {
+        const SONG: &[u8] = include_bytes!("../../../instruments/midi/midi-song.mid");
+        let doc = r#"{"format_version":4,"instrument":"s","resources":{"song":"a.mid"},
+            "nodes":[{"type":"midi_player","address":"/p","midi":"song"},
+                     {"type":"midi_part","address":"/m","midi":"song"}]}"#;
+        let mut r = MemoryResolver::new();
+        r.insert_bytes("a.mid", SONG);
+        let g = generate(doc, &r, "tune").expect("generates");
+        assert_eq!(g.files.len(), 1);
+        assert_eq!(g.files[0].name, "tune.midi0.mid");
+        assert!(g.files[0].bytes == SONG);
+        for (text, times) in [
+            ("parse(include_bytes!(\"tune.midi0.mid\"))", 1),
+            ("Arc::new(midi_0())", 1),
+            ("refs.set_midi(\"midi\"", 2),
+        ] {
+            assert_eq!(
+                g.source.matches(text).count(),
+                times,
+                "{text}: {}",
+                g.source
+            );
+        }
+    }
+
+    #[test]
+    fn a_midi_file_that_does_not_parse_is_refused() {
+        let doc = r#"{"format_version":4,"instrument":"s","resources":{"song":"a.mid"},
+            "nodes":[{"type":"midi_player","address":"/p","midi":"song"}]}"#;
+        let mut r = MemoryResolver::new();
+        r.insert_bytes("a.mid", *b"MThd");
+        let err = generate(doc, &r, "tune").err().expect("refused");
+        assert!(matches!(err, CodegenError::Unresolved(_)), "{err}");
     }
 
     #[test]

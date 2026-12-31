@@ -1176,6 +1176,100 @@ fn the_densest_pattern_touches_no_heap_from_a_cold_start() {
     }
 }
 
+/// [`LibraryDir`], with `song` as every MIDI file.
+struct Song {
+    song: Vec<u8>,
+}
+
+impl ResourceResolver for Song {
+    fn has_mixer_surface(&self, _source: &str) -> bool {
+        false
+    }
+    fn resolve(&self, source: &str) -> Result<SampleBuffer, ResolveError> {
+        LibraryDir.resolve(source)
+    }
+    fn resolve_text(&self, source: &str) -> Result<String, ResolveError> {
+        LibraryDir.resolve_text(source)
+    }
+    fn resolve_bytes(&self, _source: &str) -> Result<Vec<u8>, ResolveError> {
+        Ok(self.song.clone())
+    }
+    /// A voice patch's own references are beside it.
+    fn canonical(&self, source: &str, referrer: Option<&str>) -> String {
+        match referrer.and_then(|r| r.rsplit_once('/')) {
+            Some((dir, _)) => format!("{dir}/{source}"),
+            None => source.to_string(),
+        }
+    }
+}
+
+/// A format 0 file of 40 beats, a tempo change on each. Every beat strikes 100 keys of channel 1
+/// that sound for a beat and a half, so each strike finds the held-notes list part full.
+fn dense_song() -> Vec<u8> {
+    let mut events: Vec<(u32, Vec<u8>)> = Vec::new();
+    for beat in 0..40u32 {
+        events.push((beat * 96, vec![0xFF, 0x51, 3, 1, beat as u8, 0]));
+        for key in 0..100 {
+            events.push((beat * 96, vec![0x90, key, 100]));
+            events.push((beat * 96 + 144, vec![0x80, key, 0]));
+        }
+    }
+    events.sort_by_key(|(tick, _)| *tick);
+    let mut track = Vec::new();
+    let mut at = 0;
+    for (tick, bytes) in events {
+        let delta = tick - at;
+        track.extend([(delta >> 7) as u8 | 0x80, delta as u8 & 0x7F]);
+        track.extend(bytes);
+        at = tick;
+    }
+    let mut file = b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk".to_vec();
+    file.extend((track.len() as u32).to_be_bytes());
+    file.extend(track);
+    file
+}
+
+/// The MIDI Operators from a fresh install's first block, playing a file dense enough to overflow
+/// a Part's held-notes list, through its loop point, and restarted mid-beat: nothing on the render
+/// thread touches the heap, and nothing is left to parse there. The busiest block, the restart's,
+/// has about 200 events, under the 256 the render scratch is sized for; a file dense enough to
+/// pass that grows it on the render thread, which this does not cover.
+#[test]
+fn a_dense_midi_file_touches_no_heap_from_a_cold_start() {
+    let doc = include_str!("../../../instruments/midi-song.json");
+    for block in [128, 256] {
+        let (_coord, side, warnings) = reuben_document::coordinator::Coordinator::install_initial(
+            doc,
+            Registry::builtin(),
+            Box::new(Song { song: dense_song() }),
+            AudioConfig::new(48_000.0, block),
+        )
+        .expect("the library instrument installs");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let mut slot = reuben_core::coordinator::RenderSlot::new(side);
+        let mut out = vec![0.0f32; block * slot.channels()];
+        let restart = [Arg::F32(60.0), Arg::F32(1.0)];
+        assert_counter_is_live();
+        let mut peak = 0.0f32;
+        let mut dropped = 0;
+        // Six seconds: the song is about three.
+        let blocks = 6 * 48_000 / block;
+        let c = measure(|| {
+            for i in 0..blocks {
+                if i == blocks / 5 {
+                    slot.queue_osc("/restart/in", &restart);
+                }
+                slot.fill(&mut out);
+                peak = out.iter().fold(peak, |p, s| p.max(s.abs()));
+                dropped += slot.take_operator_counts().midi_part_notes_dropped;
+            }
+        });
+        assert_eq!((c.allocs, c.frees), (0, 0), "block {block}");
+        assert!(peak > 0.0, "block {block}: the song played");
+        assert!(dropped > 0, "block {block}: the held list overflowed");
+    }
+}
+
 /// The `pattern` Operator over a long run: cycle queries, note-ons and note-offs, evictions from
 /// a full held-notes list, and new patterns sent mid-cycle that swap in at the next cycle start.
 /// None of it allocates or frees on the render thread; every pattern let go of is freed off it.

@@ -910,6 +910,7 @@ fn add_node_at_an_address_breaking_the_rule_is_refused() {
             None,
             None,
             None,
+            None,
             BTreeMap::new(),
             &registry,
             resolver,
@@ -1129,6 +1130,7 @@ fn add_node_lands_fully_formed_with_a_wire() {
         None,
         None,
         None,
+        None,
         BTreeMap::new(),
         &registry,
         &resolver,
@@ -1195,6 +1197,7 @@ fn add_node_writes_a_subpatch_binding() {
         None,
         None,
         None,
+        None,
         Some("voice"),
         bind,
         &registry,
@@ -1219,6 +1222,7 @@ fn add_node_binding_a_key_the_child_lacks_is_refused_unwritten() {
         "subpatch",
         BTreeMap::new(),
         BTreeMap::new(),
+        None,
         None,
         None,
         None,
@@ -1249,6 +1253,7 @@ fn add_node_at_a_taken_address_is_rejected() {
         "gain",
         BTreeMap::new(),
         BTreeMap::new(),
+        None,
         None,
         None,
         None,
@@ -1580,6 +1585,7 @@ fn a_node_reads_another_resource_through_its_slot() {
         Some("snare"),
         None,
         None,
+        None,
         &registry,
         &resolver,
     )
@@ -1589,6 +1595,57 @@ fn a_node_reads_another_resource_through_its_slot() {
 
     let removed = remove_instrument_resource(SRC, "kick", &registry, &resolver).expect("it exists");
     assert!(removed.written, "nothing reads `kick` now");
+}
+
+#[test]
+fn a_node_reads_a_midi_file_through_its_slot_and_drops_it_with_its_type() {
+    let registry = Registry::builtin();
+    let song = include_bytes!("../../../../instruments/midi/midi-song.mid");
+    let mut resolver = resolver_with(
+        &json!({
+            "format_version": 4, "instrument": "test",
+            "resources": { "one": "one.mid", "two": "two.mid" }, "nodes": []
+        })
+        .to_string(),
+    );
+    resolver
+        .insert_bytes("one.mid", *song)
+        .insert_bytes("two.mid", *song);
+    let added = add_instrument_node(
+        SRC,
+        "/part",
+        "midi_part",
+        BTreeMap::new(),
+        BTreeMap::new(),
+        None,
+        None,
+        Some("one"),
+        None,
+        None,
+        BTreeMap::new(),
+        &registry,
+        &resolver,
+    )
+    .expect("the id exists");
+    assert!(added.written, "{:?}", added.report);
+    assert_eq!(readback(&resolver)["nodes"][0]["midi"], json!("one"));
+
+    let replace = |type_name, midi| {
+        replace_instrument_node(
+            SRC, "/part", type_name, None, midi, None, None, &registry, &resolver,
+        )
+        .expect("the node and the id exist")
+    };
+    assert!(replace(None, Some("two")).written);
+    assert_eq!(readback(&resolver)["nodes"][0]["midi"], json!("two"));
+    let retyped = replace(Some("oscillator"), None);
+    assert!(retyped.written, "{:?}", retyped.report);
+    assert!(
+        retyped.notes.iter().any(|n| n.contains("two")),
+        "{:?}",
+        retyped.notes
+    );
+    assert_eq!(readback(&resolver)["nodes"][0].get("midi"), None);
 }
 
 #[test]
@@ -1620,6 +1677,7 @@ fn a_subpatch_reads_another_document_through_its_patch_slot() {
         None,
         None,
         None,
+        None,
         Some("high"),
         &registry,
         &resolver,
@@ -1634,6 +1692,7 @@ fn a_subpatch_reads_another_document_through_its_patch_slot() {
     let dark = replace_instrument_node(
         SRC,
         "/p",
+        None,
         None,
         None,
         None,
@@ -1663,6 +1722,7 @@ fn a_node_resource_names_an_id_the_table_has_on_a_node_that_exists() {
             Some(id),
             None,
             None,
+            None,
             &registry,
             &resolver,
         );
@@ -1675,6 +1735,7 @@ fn a_node_resource_names_an_id_the_table_has_on_a_node_that_exists() {
     let wrong = replace_instrument_node(
         SRC,
         "/hit",
+        None,
         None,
         None,
         None,
@@ -1699,6 +1760,7 @@ fn retype(
         SRC,
         address,
         Some(type_name),
+        None,
         None,
         None,
         None,
@@ -1828,6 +1890,7 @@ fn replace_drops_a_bind_key_the_new_child_does_not_declare() {
         None,
         None,
         None,
+        None,
         Some("high"),
         &Registry::builtin(),
         &resolver,
@@ -1946,6 +2009,7 @@ fn replace_repoints_a_resource_reference_alone() {
         Some("snare"),
         None,
         None,
+        None,
         &Registry::builtin(),
         &resolver,
     )
@@ -1982,6 +2046,7 @@ fn replace_judges_a_subpatch_by_the_face_of_its_new_child() {
     let replaced = replace_instrument_node(
         SRC,
         "/p",
+        None,
         None,
         None,
         None,
@@ -2051,6 +2116,7 @@ fn replace_judges_a_voicer_by_the_inputs_its_new_voice_forwards() {
         "/v",
         None,
         None,
+        None,
         Some("plain"),
         None,
         &Registry::builtin(),
@@ -2111,8 +2177,9 @@ fn replace_refuses_what_it_cannot_try() {
     let registry = Registry::builtin();
     let resolver = resolver_with(&seed_with_pipe());
     let before = readback(&resolver);
-    let nothing =
-        replace_instrument_node(SRC, "/amp", None, None, None, None, &registry, &resolver);
+    let nothing = replace_instrument_node(
+        SRC, "/amp", None, None, None, None, None, &registry, &resolver,
+    );
     assert!(
         matches!(&nothing, Err(EditError::Target(why)) if why.contains("`type`")),
         "{nothing:?}"
@@ -2122,6 +2189,7 @@ fn replace_refuses_what_it_cannot_try() {
         "/amp",
         None,
         Some("ghost"),
+        None,
         None,
         None,
         &registry,
@@ -4481,6 +4549,7 @@ impl ResourceResolver for Counting {
 
 fn add_oscillator(address: &str) -> BatchOp {
     BatchOp::AddInstrumentNode {
+        midi: None,
         address: address.into(),
         type_name: "oscillator".into(),
         inputs: BTreeMap::new(),
@@ -4680,6 +4749,7 @@ fn a_batch_reusing_a_moved_patterns_address_advises_only_the_moved_one() {
     let registry = Registry::builtin();
     let resolver = Counting::with(&seed_with_pattern(json!("[100|200]*8 500?"), json!({})));
     let mut readd = BatchOp::AddInstrumentNode {
+        midi: None,
         address: "/drums".into(),
         type_name: "pattern".into(),
         inputs: BTreeMap::from([("pat".to_string(), json!("[1|2] 3?"))]),

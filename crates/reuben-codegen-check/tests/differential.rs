@@ -49,6 +49,9 @@ impl ResourceResolver for Fs {
     fn resolve_text(&self, source: &str) -> Result<String, ResolveError> {
         self.0.read_text(source)
     }
+    fn resolve_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        self.0.read_bytes(source)
+    }
     fn canonical(&self, source: &str, referrer: Option<&str>) -> String {
         self.0.canonical(source, referrer)
     }

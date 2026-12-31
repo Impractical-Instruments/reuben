@@ -241,6 +241,10 @@ impl<R: Resources> Resources for DocumentHistory<R> {
         self.inner.read_text(source)
     }
 
+    fn read_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        self.inner.read_bytes(source)
+    }
+
     fn write_text(&self, source: &str, text: &str) -> Result<(), ResolveError> {
         // Hashed before the write: normalizing resolves through the store, and the hash a caller
         // was given for this text was minted against the store as it stood then.

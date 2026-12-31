@@ -51,6 +51,8 @@ pub mod limiter;
 pub mod m2s;
 pub mod map;
 pub mod max;
+pub mod midi_part;
+pub mod midi_player;
 pub mod min;
 pub mod mix;
 pub mod modulo;
@@ -113,6 +115,8 @@ crate::operator_census! {
     m2s::{M2s},
     map::*,
     max::*,
+    midi_part::{MidiPart},
+    midi_player::{MidiPlayer},
     min::*,
     mix::*,
     modulo::*,

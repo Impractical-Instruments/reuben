@@ -97,7 +97,7 @@ enum Command {
     },
     /// Generate the Rust source that builds an instrument's graph — the source a firmware crate's
     /// `build.rs` generates with `reuben_api::codegen::build_script`, here for inspection. Prints
-    /// the source; with `--out-dir`, writes it and the samples it embeds there instead. Every
+    /// the source; with `--out-dir`, writes it and the files it embeds there instead. Every
     /// resource is resolved now, and one that does not resolve fails the command. A build-time
     /// tool, not an engine operation: it reads the files `build.rs` would read, and asks no server.
     Codegen {
@@ -533,11 +533,11 @@ fn cmd_codegen(path: &Path, out_dir: Option<&Path>) -> ExitCode {
                 for w in &generated.warnings {
                     eprintln!("warning: {w}");
                 }
-                if !generated.samples.is_empty() {
+                if !generated.files.is_empty() {
                     eprintln!(
-                        "note: the source embeds {} sample file(s) it expects beside it; \
+                        "note: the source embeds {} file(s) it expects beside it; \
                          `--out-dir` writes them",
-                        generated.samples.len()
+                        generated.files.len()
                     );
                 }
                 print!("{}", generated.source);
@@ -555,8 +555,8 @@ fn cmd_codegen(path: &Path, out_dir: Option<&Path>) -> ExitCode {
                 eprintln!("warning: {w}");
             }
             println!("wrote {}", written.source.display());
-            for sample in &written.samples {
-                println!("wrote {}", sample.display());
+            for file in &written.files {
+                println!("wrote {}", file.display());
             }
             ExitCode::SUCCESS
         }
