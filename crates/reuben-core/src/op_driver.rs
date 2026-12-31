@@ -481,6 +481,23 @@ mod tests {
         );
     }
 
+    /// An undriven Signal input filled by a short render must hold its value across the whole of
+    /// a longer block later.
+    #[test]
+    fn an_undriven_signal_input_holds_its_value_in_a_longer_later_render() {
+        use crate::operators::add::add_f32_signal::{self, AddF32Signal};
+
+        let mut d = OpDriver::for_type(AddF32Signal::new(), 48_000.0);
+        d.set(add_f32_signal::IN_A, 1.0_f32);
+        d.set(add_f32_signal::IN_B, 2.0_f32);
+        d.render(16);
+        d.render(BLOCK_SIZE);
+        assert!(
+            d.output(add_f32_signal::OUT_OUT).iter().all(|&s| s == 3.0),
+            "both held inputs read their values past the first render's length"
+        );
+    }
+
     /// The loader-built interface pipe through the real engine substrate: a signal
     /// `Pipe` driven with a known buffer reproduces it verbatim — the single-node face of the
     /// P3 injection seam. `Pipe` is deliberately unregistered, so the registry smoke test
