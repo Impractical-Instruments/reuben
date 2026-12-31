@@ -73,41 +73,16 @@ fn fingerprint(served: &[u8]) -> u64 {
     hasher.finish()
 }
 
-/// The sources `now` asked for and was not served that take away something `before` served: the
-/// same source, or one `now` does not name whose place it takes, as `replaces(old, new, kind)`
-/// answers.
-pub(crate) fn lost_samples(
-    before: &Samples,
-    now: &Samples,
-    replaces: impl Fn(&str, &str, Kind) -> bool,
-) -> BTreeSet<String> {
+/// The sources one set of documents was not served `now` that it was `before`, by the name `now`
+/// asks for each: a reference to a file gone from a library root names a path beside its document.
+pub(crate) fn lost_samples(before: &Samples, now: &Samples) -> BTreeSet<String> {
+    let moved =
+        (before.iter()).any(|(asked, served)| *served != UNREAD && !now.contains_key(asked));
     now.iter()
         .filter(|(_, served)| **served == UNREAD)
-        .filter(|(asked, _)| match before.get(asked) {
-            Some(served) => *served != UNREAD,
-            None => before.iter().any(|(old, served)| {
-                *served != UNREAD
-                    && old.1 == asked.1
-                    && !now.contains_key(old)
-                    && replaces(&old.0, &asked.0, asked.1)
-            }),
-        })
+        .filter(|(asked, _)| before.get(asked).map_or(moved, |served| *served != UNREAD))
         .map(|((source, _), _)| source.clone())
         .collect()
-}
-
-/// Whether one reference in one of `documents` could name both `old` and `new`: `new` beside the
-/// document, where a reference to a file no library root has leads, and `old` in a root.
-pub(crate) fn same_reference(old: &str, new: &str, documents: &BTreeSet<String>) -> bool {
-    let separator = ['/', '\\'];
-    documents.iter().any(|document| {
-        let directory = document
-            .rfind(separator)
-            .map_or("", |end| &document[..=end]);
-        (new.strip_prefix(directory))
-            .and_then(|reference| old.strip_suffix(reference))
-            .is_some_and(|root| root.ends_with(separator))
-    })
 }
 
 /// A buffer's content, so a sample saved twice within one tick of its file time is a change.
@@ -544,43 +519,23 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_sample_is_one_that_takes_away_what_was_served() {
+    fn a_lost_sample_is_one_that_was_served() {
         let reads = |samples: &[(&str, u64)]| -> Samples {
             (samples.iter())
                 .map(|(source, served)| ((source.to_string(), Kind::Sample), *served))
                 .collect()
         };
         let before = reads(&[("torn", 5), ("same", 5), ("lib/hit", 5), ("never", UNREAD)]);
-        let after = reads(&[
+        let mut after = reads(&[
             ("torn", UNREAD),
             ("same", 5),
             ("never", UNREAD),
-            ("new", UNREAD),
             ("hit", UNREAD),
         ]);
-        let lost = |gone: bool| {
-            lost_samples(&before, &after, |old, new, _| {
-                gone && (old, new) == ("lib/hit", "hit")
-            })
-        };
-        assert_eq!(lost(false), BTreeSet::from(["torn".to_string()]));
-        assert_eq!(
-            lost(true),
-            BTreeSet::from(["hit".to_string(), "torn".to_string()])
-        );
-    }
-
-    #[test]
-    fn one_reference_names_a_root_file_and_the_place_beside_its_document() {
-        let documents =
-            BTreeSet::from(["/proj/top.json".to_string(), "/proj/v/a.json".to_string()]);
-        let same = |old, new| same_reference(old, new, &documents);
-        assert!(same("/lib/hit.wav", "/proj/hit.wav"));
-        assert!(same("/lib/kicks/01.wav", "/proj/kicks/01.wav"));
-        assert!(same("/lib/hit.wav", "/proj/v/hit.wav"));
-        assert!(!same("/proj/kicks/01.wav", "/proj/snares/01.wav"));
-        assert!(!same("/lib/a_hit.wav", "/proj/hit.wav"));
-        assert!(!same("/lib/old.wav", "/proj/new.wav"));
+        let named = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        assert_eq!(lost_samples(&before, &after), named(&["hit", "torn"]));
+        after.insert(("lib/hit".to_string(), Kind::Sample), 5);
+        assert_eq!(lost_samples(&before, &after), named(&["torn"]));
     }
 
     #[test]

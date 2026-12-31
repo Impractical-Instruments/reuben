@@ -129,6 +129,7 @@ struct Served {
     state: ChannelState,
     slot: RenderSlot,
     host: Arc<Host>,
+    store: Staged<Box<dyn Resources + Send + Sync>>,
     on_decode: OnDecode,
     /// The time given to the last file written, so each write moves it whatever the filesystem's
     /// clock resolves.
@@ -166,7 +167,7 @@ impl Served {
         let state = ChannelState::new(
             coordinator,
             Arc::clone(&host) as Arc<dyn EngineHost>,
-            Arc::new(DocumentHistory::new(store)),
+            Arc::new(DocumentHistory::new(store.clone())),
         )
         .with_nothing_open();
         Self {
@@ -174,6 +175,7 @@ impl Served {
             state,
             slot: RenderSlot::new(side),
             host,
+            store,
             on_decode,
             written: SystemTime::now(),
         }
@@ -335,6 +337,39 @@ fn an_unchanged_reload_of_the_initial_document_is_none() {
     assert!(outside(&s.reload()));
 }
 
+/// The host opens its audio device between building the engine and serving it.
+#[test]
+fn a_sample_changed_while_the_engine_starts_reloads() {
+    let mut s = Served::new("starts");
+    s.write_wav("hit.wav", 0.25);
+    s.write("top.json", SAMPLER.as_bytes());
+    let mut start = |change: bool| {
+        let log = s.store.record_reads();
+        let (coordinator, side, _) = reuben_api::engine::install_initial(
+            SAMPLER,
+            s.store.clone(),
+            AudioConfig::new(RATE as f32, BLOCK),
+        )
+        .unwrap();
+        let reads = log.finish();
+        if change {
+            s.write_wav("hit.wav", 0.5);
+        }
+        s.state = ChannelState::new(
+            coordinator,
+            Arc::clone(&s.host) as Arc<dyn EngineHost>,
+            Arc::new(DocumentHistory::new(s.store.clone())),
+        )
+        .with_installed_source(Some(s.path("top.json")))
+        .with_installed_reads(reads);
+        s.slot = RenderSlot::new(side);
+        s.reload()
+    };
+    assert_eq!(start(false), None);
+    let event = start(true);
+    assert!(outside(&event), "{event:?}");
+}
+
 #[test]
 fn a_missing_sample_that_appears_reloads() {
     let mut s = Served::new("appears");
@@ -461,6 +496,46 @@ fn a_reload_that_names_a_missing_sample_plays_without_it() {
     std::fs::remove_file(s.path("kicks/01.wav")).unwrap();
     s.write("top.json", kick.replace("kicks", "snares").as_bytes());
     assert!(outside(&s.reload()), "another of the same file name");
+}
+
+/// An edit saved while a playing sample is missing goes live without it, as one made through the
+/// engine does: only a reload with nothing else to play waits for the sample.
+#[test]
+fn an_outside_edit_goes_live_while_a_playing_sample_is_missing() {
+    let mut s = Served::new("edited_lost");
+    s.write_wav("hit.wav", 0.25);
+    s.write("top.json", SAMPLER.as_bytes());
+    s.open("top.json");
+    std::fs::remove_file(s.path("hit.wav")).unwrap();
+    assert!(lost(&s.reload(), "hit.wav"));
+    s.write(
+        "top.json",
+        SAMPLER
+            .replace("\"/play\"", "\"/hit\"")
+            .replace("/play.", "/hit.")
+            .as_bytes(),
+    );
+    assert!(outside(&s.reload()));
+    s.write_wav("hit.wav", 0.25);
+    assert!(outside(&s.reload()));
+    assert!(s.peak() > 0.0);
+}
+
+/// A nested document gone from a library root is asked for beside its document instead. The root's
+/// is still the one whose return mends the reload.
+#[test]
+fn what_plays_is_watched_after_a_failed_reload() {
+    let mut s = Served::new("root_doc");
+    std::fs::create_dir_all(s.dir.join("lib")).unwrap();
+    s.write("lib/v.json", wide(1).replace("out0", "out").as_bytes());
+    s.write("top.json", NESTS.as_bytes());
+    s.open("top.json");
+    s.write("v.json", b"{ not json");
+    std::fs::remove_file(s.path("lib/v.json")).unwrap();
+    assert!(matches!(s.reload(), Some(Event::Invalid { .. })));
+    let watched = s.state.watched();
+    assert!(watched.contains(&s.path("lib/v.json")), "{watched:?}");
+    assert!(watched.contains(&s.path("v.json")), "{watched:?}");
 }
 
 /// File times can be coarser than two saves are apart.

@@ -541,11 +541,7 @@ fn move_open_instrument(
 fn replace_tree(state: &ChannelState, mut tree: Tree) -> Result<Tree, Poisoned> {
     let mut open = state.tree_cell()?;
     tree.samples = open.samples.clone();
-    for (source, text) in &mut tree.texts {
-        if let Some(plays) = open.texts.get(source) {
-            *text = *plays;
-        }
-    }
+    tree.keep(&open.texts, &open.samples);
     Ok(core::mem::replace(&mut *open, tree))
 }
 

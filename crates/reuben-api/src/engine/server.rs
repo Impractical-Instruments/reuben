@@ -63,7 +63,7 @@ use reuben_document::format::LoadWarning;
 
 use crate::authoring::{Diag, DocumentHistory, Report};
 use crate::resources::Resources;
-use crate::staged::{lost_samples, same_reference, Kind, Reads, Samples, Staged};
+use crate::staged::{lost_samples, Reads, Samples, Staged};
 use crate::surface::SurfaceKind;
 
 use super::channel::Transport;
@@ -434,8 +434,8 @@ impl ChannelState {
     /// - It plans and differs: it goes live and [`Event::Changed`] by [`ChangedBy::Outside`] is
     ///   published and returned.
     /// - It does not load or plan, or the host does not
-    ///   [accept](EngineHost::accepts) it, or a sample or MIDI file that plays can no longer be
-    ///   read (one caught half written, or removed): what played keeps playing, and [`Event::Invalid`] is published
+    ///   [accept](EngineHost::accepts) it, or no document changed and a sample or MIDI file that
+    ///   plays can no longer be read (one caught half written, or removed): what played keeps playing, and [`Event::Invalid`] is published
     ///   and returned, once per distinct set of errors. While the open instrument already did not
     ///   load, the documents it now reaches become the ones an edit may touch.
     /// - It plans while nothing plays because it did not load before: it goes live as above.
@@ -468,34 +468,28 @@ impl ChannelState {
         };
         let (prepared, tree) = prepare_recording(self, &coordinator, &text, &origin);
         // Let go before the host is asked: it may look at the tree.
-        let (same_files, lost) = {
+        let (same_documents, same_samples, lost) = {
             let Ok(playing) = self.tree_cell() else {
                 return Ok(None);
             };
             (
-                playing.texts == tree.texts && playing.samples == tree.samples,
-                match self.is_silent() {
-                    true => BTreeSet::new(),
-                    false => lost_samples(&playing.samples, &tree.samples, |old, new, kind| {
-                        same_reference(old, new, &tree.sources)
-                            && match kind {
-                                Kind::Sample => self.store.check_samples(old).is_err(),
-                                Kind::Midi => self.store.read_bytes(old).is_err(),
-                            }
-                    }),
-                },
+                !self.is_silent() && playing.texts == tree.texts,
+                playing.samples == tree.samples,
+                lost_samples(&playing.samples, &tree.samples),
             )
         };
         let mut unchanged = false;
         let prepared = prepared.and_then(|prepared| {
-            unchanged = !self.is_silent()
-                && same_files
-                && prepared.content_hash() == coordinator.installed_hash();
-            match (unchanged, lost.is_empty()) {
+            let same_documents =
+                same_documents && prepared.content_hash() == coordinator.installed_hash();
+            unchanged = same_documents && same_samples;
+            if unchanged {
                 // Nothing would commit, so there is nothing to ask.
-                (true, _) => Ok(prepared),
-                (false, true) => accepted(self, prepared),
-                (false, false) => Err(unread(&lost, prepared.warnings())),
+                Ok(prepared)
+            } else if same_documents && !lost.is_empty() {
+                Err(unread(&lost, prepared.warnings()))
+            } else {
+                accepted(self, prepared)
             }
         });
         let prepared = match prepared {
@@ -507,12 +501,9 @@ impl ChannelState {
                 match self.is_silent() {
                     true => *playing = tree,
                     false => {
-                        let mut asked = tree.watched();
-                        if !lost.is_empty() {
-                            // Its place in a library root is not one this load asked for.
-                            asked.extend(playing.samples.keys().map(|(source, _)| source.clone()));
-                        }
-                        playing.unplayed = Some(asked);
+                        // With what plays: a file gone from a library root is asked for beside
+                        // its document instead, and its return to the root is what mends this.
+                        playing.unplayed = Some(&tree.watched() | &playing.watched());
                     }
                 }
                 drop(playing);
@@ -673,6 +664,17 @@ impl ChannelState {
         };
         self.tree = Arc::new(Mutex::new(tree));
         self.installed_source = Arc::new(Mutex::new(source));
+        self
+    }
+
+    /// Take `reads`, recorded around the build of the initial engine, for what it plays. Without
+    /// this, a file that changes between that build and
+    /// [`with_installed_source`](Self::with_installed_source), which comes first, is taken for one
+    /// that already plays.
+    pub fn with_installed_reads(self, reads: Reads) -> Self {
+        if let Ok(mut tree) = self.tree_cell() {
+            tree.keep(&reads.texts, &reads.samples);
+        }
         self
     }
 
@@ -1243,6 +1245,16 @@ struct Tree {
 }
 
 impl Tree {
+    /// Take the files this names that also are in `texts` or `samples` to be as they are there.
+    fn keep(&mut self, texts: &BTreeMap<String, u64>, samples: &Samples) {
+        for (source, text) in &mut self.texts {
+            *text = texts.get(source).copied().unwrap_or(*text);
+        }
+        for (asked, sample) in &mut self.samples {
+            *sample = samples.get(asked).copied().unwrap_or(*sample);
+        }
+    }
+
     /// `reads` from a load of the document at canonical source `top`.
     fn new(mut reads: Reads, top: String) -> Self {
         reads.texts.remove(&top);
