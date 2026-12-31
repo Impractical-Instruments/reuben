@@ -14,6 +14,7 @@ use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use std::sync::{Mutex, MutexGuard};
+use std::thread::ThreadId;
 
 use reuben_core::midi_file::MidiFile;
 
@@ -28,7 +29,9 @@ struct Shared<S> {
     reads: Arc<ReadSlot>,
 }
 
-type ReadSlot = Mutex<Option<Reads>>;
+/// The thread that records, and what it read: a load runs on one thread, and what another reads
+/// meanwhile, to list a library, is not the load's.
+type ReadSlot = Mutex<Option<(ThreadId, Reads)>>;
 
 /// One staged write.
 struct Pending {
@@ -119,8 +122,9 @@ impl<S> Clone for Staged<S> {
     }
 }
 
-/// Recording of every canonical source a [`Staged`] was asked to read since
-/// [`Staged::record_reads`], and what it served. Dropping it without [`finish`](Self::finish) stops the recording.
+/// Recording of every canonical source a [`Staged`] was asked to read, on the thread that called
+/// [`Staged::record_reads`] and since it did, and what it served. Dropping it without
+/// [`finish`](Self::finish) stops the recording.
 pub struct ReadLog {
     reads: Arc<ReadSlot>,
 }
@@ -128,7 +132,8 @@ pub struct ReadLog {
 impl ReadLog {
     /// Stop recording and return what was read.
     pub fn finish(self) -> Reads {
-        lock(&self.reads).take().unwrap_or_default()
+        let recorded = lock(&self.reads).take();
+        recorded.map(|(_, reads)| reads).unwrap_or_default()
     }
 }
 
@@ -197,9 +202,17 @@ impl<S: Resources> Staged<S> {
     /// Start recording the canonical source of every read served, to learn which files a load
     /// reached.
     pub fn record_reads(&self) -> ReadLog {
-        *lock(&self.shared.reads) = Some(Reads::default());
+        *lock(&self.shared.reads) = Some((std::thread::current().id(), Reads::default()));
         ReadLog {
             reads: Arc::clone(&self.shared.reads),
+        }
+    }
+
+    /// `log` of the recording this thread makes, if it makes one.
+    fn recorded<T>(&self, log: impl FnOnce(&mut Reads) -> T) -> Option<T> {
+        match lock(&self.shared.reads).as_mut() {
+            Some((thread, reads)) if *thread == std::thread::current().id() => Some(log(reads)),
+            _ => None,
         }
     }
 
@@ -216,10 +229,8 @@ impl<S: Resources> Staged<S> {
     /// source that failed is identified as nothing, so the next load replaces it.
     fn agrees(&self, source: &str, kind: Kind, served: u64) -> bool {
         let key = (self.key(source), kind);
-        match lock(&self.shared.reads).as_mut() {
-            Some(log) => *log.samples.entry(key).or_insert(served) == served,
-            None => true,
-        }
+        self.recorded(|log| *log.samples.entry(key).or_insert(served) == served)
+            .unwrap_or(true)
     }
 }
 
@@ -233,7 +244,7 @@ impl<S: Resources> Resources for Staged<S> {
         let served = match &read {
             // A program streaming a WAV out counts its audio in the header only at the end.
             Ok(buffer) if buffer.frame_count() == 0 => UNREAD,
-            Ok(_) if lock(&self.shared.reads).is_none() => return read,
+            Ok(_) if self.recorded(|_| ()).is_none() => return read,
             Ok(buffer) => audio_fingerprint(buffer),
             Err(_) => UNREAD,
         };
@@ -272,10 +283,10 @@ impl<S: Resources> Resources for Staged<S> {
             Some(text) => Ok(text),
             None => self.shared.inner.read_text(&key),
         };
-        if let Some(log) = lock(&self.shared.reads).as_mut() {
+        self.recorded(|log| {
             let served = (text.as_deref()).map_or(UNREAD, |text| fingerprint(text.as_bytes()));
             log.texts.insert(key, served);
-        }
+        });
         text
     }
 
@@ -431,6 +442,18 @@ mod tests {
         assert_ne!(seen.texts["a"], seen.texts["b"]);
         staged.read_text("a").unwrap();
         assert!(lock(&staged.shared.reads).is_none());
+    }
+
+    /// A library listing reads documents while another thread loads an instrument.
+    #[test]
+    fn reads_of_another_thread_are_not_recorded() {
+        let staged = Staged::new(Map::with(&[("a", "1"), ("b", "2")]));
+        let log = staged.record_reads();
+        staged.read_text("a").unwrap();
+        std::thread::scope(|threads| {
+            threads.spawn(|| staged.read_text("b").unwrap());
+        });
+        assert_eq!(log.finish().texts.keys().collect::<Vec<_>>(), ["a"]);
     }
 
     #[test]
