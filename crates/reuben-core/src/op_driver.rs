@@ -148,7 +148,7 @@ impl OpDriver {
             node.materialize_clean.remove(k);
         }
         node.varying[port] = true;
-        node.sourced[port] = true;
+        node.feeds[port] = crate::operator::Feed::Source;
         self.driven.retain(|(driven, _, _)| *driven != port);
         self.driven.push((port, bi, samples.to_vec()));
         self

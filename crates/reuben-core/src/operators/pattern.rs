@@ -108,7 +108,7 @@ use crate::prepare::{PrepareError, Prepared};
 use crate::vocab::pitch::{Note, Pitch};
 use crate::vocab::PatternMode;
 
-use super::clock_wait::ClockWait;
+use super::clock_wait::{beat_phase, ClockWait};
 
 crate::operator_contract!(Pattern {
     type_name: "pattern",
@@ -149,10 +149,6 @@ pub fn address_seed(address: &str) -> i32 {
         .fold(OFFSET, |h, b| (h ^ u64::from(b)).wrapping_mul(PRIME));
     (hash >> 32) as u32 as i32
 }
-
-/// The largest f32 below `1.0`, the ceiling on a `phase` read: a Clock never emits more, and a
-/// phase of `1.0` from another source would otherwise equal the next beat's start.
-const PHASE_CEIL: f32 = 1.0 - f32::EPSILON / 2.0;
 
 /// A position in cycles: the integer cycle and the fraction through it, in [0, 1). Ordered
 /// cycle-first, so a position in a later cycle compares greater whatever the fractions, and two
@@ -449,7 +445,8 @@ impl Operator for Pattern {
             self.release_all(io, 0);
             seek = true;
         }
-        if (self.wait).rewired(io.has_source(IN_PHASE) || io.has_source(IN_BEAT)) {
+        let (phase_feed, beat_feed) = (io.feed(IN_PHASE), io.feed(IN_BEAT));
+        if self.wait.rewired(phase_feed, beat_feed) {
             self.release_all(io, 0);
             self.prev = None;
             self.cached_cycle = None;
@@ -461,17 +458,9 @@ impl Operator for Pattern {
         let base = f64::from(beat.rem_euclid(bpc));
         let per_cycle = f64::from(bpc);
         let phase = io.read(IN_PHASE);
-        let phase_at = |f: usize| {
-            let p = phase.get(f).copied().unwrap_or(0.0);
-            // NaN fails `>=` and reads as 0, where `clamp` would pass it through.
-            if p >= 0.0 {
-                p.min(PHASE_CEIL)
-            } else {
-                0.0
-            }
-        };
-        for f in self.wait.plays_from(beat, n, phase_at)..n {
-            let p = phase_at(f);
+        let first = (self.wait).plays_from((phase_feed, phase), (beat_feed, beat), n);
+        for f in first..n {
+            let p = beat_phase(phase.get(f).copied().unwrap_or(0.0));
             let pos = Pos {
                 cycle,
                 frac: (base + f64::from(p)) / per_cycle,
@@ -521,7 +510,6 @@ impl Operator for Pattern {
 
     fn on_transplant(&mut self) {
         self.announce = true;
-        self.wait.on_transplant();
     }
 }
 

@@ -62,7 +62,7 @@ use crate::operator::{Io, Operator};
 use crate::resources::{ResolvedRefs, ResourceStore};
 use crate::vocab::pitch::{Note, Pitch};
 
-use super::clock_wait::ClockWait;
+use super::clock_wait::{beat_phase, ClockWait};
 
 crate::operator_contract!(MidiPart {
     inputs:    { phase: f32_buffer,
@@ -77,9 +77,6 @@ crate::operator_contract!(MidiPart {
 
 /// Notes sounding at once: every key of a channel. The most voices a Voicer has is 32.
 pub const HELD_CAP: usize = 128;
-
-/// The largest f32 below `1.0`, the ceiling on a `phase` read, as in `pattern`.
-const PHASE_CEIL: f32 = 1.0 - f32::EPSILON / 2.0;
 
 struct Held {
     release: Position,
@@ -145,27 +142,17 @@ impl Operator for MidiPart {
         let keys = a.min(b)..=a.max(b);
         let phases = io.read(IN_PHASE);
         let mut dropped = 0;
-        if wait.rewired(io.has_source(IN_PHASE) || io.has_source(IN_BEAT)) {
+        let (phase_feed, beat_feed) = (io.feed(IN_PHASE), io.feed(IN_BEAT));
+        if wait.rewired(phase_feed, beat_feed) {
             while let Some(h) = held.pop() {
                 emit(io, 0, h.key, 0.0);
             }
             *prev = None;
         }
-        let phase_at = |f: usize| {
-            let phase = phases.get(f).copied().unwrap_or(0.0);
-            // NaN fails `>=` and reads as 0, where `clamp` would pass it through.
-            if phase >= 0.0 {
-                phase.min(PHASE_CEIL)
-            } else {
-                0.0
-            }
-        };
         let n = io.frames();
-        for f in wait.plays_from(beat, n, phase_at)..n {
-            let pos = Position {
-                beat,
-                phase: phase_at(f),
-            };
+        for f in wait.plays_from((phase_feed, phases), (beat_feed, beat), n)..n {
+            let phase = beat_phase(phases.get(f).copied().unwrap_or(0.0));
+            let pos = Position { beat, phase };
             let jumped = prev.is_none_or(|prev| pos < prev || beat > prev.beat.saturating_add(1));
             *prev = Some(pos);
             if jumped {
@@ -221,10 +208,6 @@ impl Operator for MidiPart {
     fn bind_resources(&mut self, store: &Arc<ResourceStore>, refs: &ResolvedRefs) {
         self.file = refs.midi("midi").map(|id| Arc::clone(store.midi(id)));
         self.prev = None;
-    }
-
-    fn on_transplant(&mut self) {
-        self.wait.on_transplant();
     }
 }
 

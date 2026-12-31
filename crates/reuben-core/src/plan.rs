@@ -28,7 +28,7 @@ use crate::config::AudioConfig;
 use crate::descriptor::{Descriptor, Port, PortType};
 use crate::graph::{Connection, Graph, NodeKey};
 use crate::message::{Arg, Message};
-use crate::operator::Operator;
+use crate::operator::{Feed, Operator};
 use crate::prepare::{PrepareError, Preparer};
 use crate::probe::ProbeSlots;
 use crate::render::Target;
@@ -266,11 +266,10 @@ pub struct PlanNode {
     /// Per input port: `true` where a wire or a dissolved interface pipe feeds it. Its value is
     /// its feeder's, so routing drops a message addressed to it.
     pub wired: Vec<bool>,
-    /// Per input port: `true` where something can drive it, which [`crate::operator::Io::has_source`]
-    /// reports: an Operator's output, however many interface pipes stand between, or an interface
-    /// input of this Plan's own, which its host drives. Unlike [`wired`](Self::wired), `false`
-    /// behind the interface input of a nested patch that nothing outside it feeds.
-    pub sourced: Vec<bool>,
+    /// Per input port: what gives it its value, seen through any interface pipes between, which
+    /// [`crate::operator::Io::feed`] reports. Unlike [`wired`](Self::wired), an input behind the
+    /// interface input of a nested patch that nothing outside it feeds is at rest.
+    pub feeds: Vec<Feed>,
 }
 
 /// One outbound (OSC-out) sink: a node whose emitted Messages leave the
@@ -447,6 +446,9 @@ pub struct Plan {
     /// a shared slice — [`PlanNode::op`] stays `pub(crate)`, so reading a node's identity cannot
     /// become reaching its operator box.
     pub(crate) nodes: Vec<PlanNode>,
+    /// Every wire out of a rendered interface pipe, as `(pipe, node, port)`: a pipe comes before
+    /// what reads it, a pipe behind it included.
+    pipe_feeds: Vec<(usize, usize, usize)>,
     /// Total number of edge buffers in the arena.
     pub num_buffers: usize,
     /// Length `num_buffers`: `true` at each arena slot that is a materialize **scratch** buffer.
@@ -1010,18 +1012,11 @@ impl Plan {
         let mut free: Vec<usize> = Vec::new();
         let mut out_buffers: SecondaryMap<NodeKey, Vec<Option<usize>>> = SecondaryMap::new();
 
-        // Inputs this patch's host drives: its own interface inputs, dissolved or rendered.
-        let host_driven: BTreeSet<(NodeKey, usize)> = (dissolved.iter())
-            .filter(|d| d.own_input)
-            .map(|d| (d.consumer, d.consumer_port))
-            .chain(graph.interface.inputs.values().copied())
-            .collect();
-        // The rendered pipes nothing drives: a wire from one is no source. Complete for every
-        // node's feeders when the node is built, since nodes are built in execution order.
-        let mut idle_pipes: SecondaryMap<NodeKey, ()> = SecondaryMap::new();
+        // Every wire out of a rendered pipe, as `(pipe, node, port)` by consumer in execution order.
+        let mut pipe_feeds: Vec<(usize, usize, usize)> = Vec::new();
 
         // 2. Build PlanNodes in execution order.
-        let mut nodes = Vec::with_capacity(order.len());
+        let mut nodes: Vec<PlanNode> = Vec::with_capacity(order.len());
         // Arena slots that are materialize scratch; Render skips them in its per-block
         // clear so held inputs persist. Collected as buffers are assigned below.
         let mut scratch_buffers: Vec<usize> = Vec::new();
@@ -1030,7 +1025,7 @@ impl Plan {
             let overrides = &graph.nodes[*key].value_overrides;
             let n_inputs = descriptor.inputs.len();
 
-            let mut sourced: Vec<bool> = Vec::with_capacity(n_inputs);
+            let mut feeds: Vec<Feed> = Vec::with_capacity(n_inputs);
             // The unified held latch per input port: seeded from each input's default or
             // an author override; `Copy`-normalized; carried across blocks.
             let latch: Vec<Arg> = descriptor
@@ -1039,21 +1034,24 @@ impl Plan {
                 .enumerate()
                 .map(|(port, p)| {
                     let feeder = adj.feeder(*key, port);
-                    sourced.push(match feeder {
-                        Some((src, _)) => !idle_pipes.contains_key(src),
-                        None => host_driven.contains(&(*key, port)),
-                    });
-                    seed_latch(p, port, overrides, feeder.is_some()).map_err(|e| {
+                    let seed = seed_latch(p, port, overrides, feeder.is_some()).map_err(|e| {
                         PlanError::Prepare {
                             failures: vec![prepare_failure(&graph.nodes[*key].address, p, e)],
                         }
-                    })
+                    })?;
+                    feeds.push(match feeder {
+                        Some((src, _)) => {
+                            let src = index_of[src];
+                            if is_pipe(&nodes[src]) {
+                                pipe_feeds.push((src, i, port));
+                            }
+                            Feed::Source
+                        }
+                        None => Feed::resting(&seed),
+                    });
+                    Ok(seed)
                 })
                 .collect::<Result<_, _>>()?;
-
-            if descriptor.type_name == "pipe" && !sourced.contains(&true) {
-                idle_pipes.insert(*key, ());
-            }
 
             // Input buffer wiring: a Buffer input wired to a Buffer source shares its
             // arena buffer (zero-copy); a Buffer input wired to a scalar source materializes a
@@ -1185,7 +1183,7 @@ impl Plan {
                 out_targets,
                 probe,
                 wired: vec![false; n_inputs],
-                sourced,
+                feeds,
             });
 
             // Every buffer whose last reader was this node returns to the free list, for a
@@ -1301,6 +1299,17 @@ impl Plan {
             })
             .collect();
 
+        // The patch's own interface inputs, dissolved or rendered, are its host's to drive.
+        let own = (dissolved.iter())
+            .filter(|d| d.own_input)
+            .map(|d| (d.consumer, d.consumer_port))
+            .chain(graph.interface.inputs.values().copied());
+        for (key, port) in own {
+            if let Some(feed) = nodes[index_of[key]].feeds.get_mut(port) {
+                *feed = Feed::Source;
+            }
+        }
+
         // Dissolved pipes' addresses, re-keyed from NodeKey to execution index now that the
         // order is fixed. The consumer key is always live: chain dissolution re-pointed any
         // alias whose consumer was itself dissolved.
@@ -1329,9 +1338,10 @@ impl Plan {
             }
         }
 
-        Ok(Plan {
+        let mut plan = Plan {
             config,
             nodes,
+            pipe_feeds,
             num_buffers: next_buffer,
             materialize_scratch_mask,
             output_taps,
@@ -1346,7 +1356,80 @@ impl Plan {
             dropped_unprepared: 0,
             operator_counts: Default::default(),
             prepared_routes,
-        })
+        };
+        plan.settle();
+        Ok(plan)
+    }
+
+    /// Take what every input at rest holds now as where it rests, and bring each input behind an
+    /// idle rendered pipe to that pipe's value: what the pipe is about to announce, or announced
+    /// to an earlier Plan's node. For a Plan that has not rendered. RT-safe: a bounded loop over
+    /// numbers.
+    fn settle(&mut self) {
+        for n in &mut self.nodes {
+            for (feed, latch) in n.feeds.iter_mut().zip(&n.latch) {
+                if let Feed::Rest(_) = feed {
+                    *feed = Feed::resting(latch);
+                }
+            }
+        }
+        self.spread_feeds();
+        for &(_, node, port) in &self.pipe_feeds {
+            let n = &mut self.nodes[node];
+            if let Feed::Rest(at) = n.feeds[port] {
+                let landed = land(n, port, &number(at));
+                if let (Some(landed), true) = (landed, is_numeric_arg(&n.latch[port])) {
+                    n.latch[port] = landed;
+                }
+            }
+        }
+    }
+
+    /// Give each input behind a rendered pipe the pipe's own feed.
+    fn spread_feeds(&mut self) {
+        for &(pipe, node, port) in &self.pipe_feeds {
+            let feed = self.nodes[pipe].feeds[0];
+            let n = &mut self.nodes[node];
+            n.feeds[port] = landed_feed(n, port, feed);
+        }
+    }
+
+    /// Put the interface inputs at `targets` at rest where they are. For a host that never sends
+    /// to them, before the first render.
+    pub(crate) fn rest_inputs(&mut self, targets: impl Iterator<Item = Target>) {
+        for target in targets {
+            let (node, port) = self.consumer(target);
+            self.nodes[node].feeds[port] = Feed::Rest(0.0);
+        }
+        self.settle();
+    }
+
+    /// Set what feeds the interface input at `target`, as its host sees it. RT-safe.
+    pub(crate) fn feed_input(&mut self, target: Target, feed: Feed) {
+        let feed = match (target, feed) {
+            (Target::Alias(i), Feed::Rest(at)) => {
+                match crate::render::held_arg(&self.input_aliases[i].port, &number(at)) {
+                    Some(arg) => Feed::resting(&arg),
+                    None => feed,
+                }
+            }
+            _ => feed,
+        };
+        let (node, port) = self.consumer(target);
+        let n = &mut self.nodes[node];
+        n.feeds[port] = landed_feed(n, port, feed);
+        self.spread_feeds();
+    }
+
+    /// The node input a message to `target` lands on.
+    fn consumer(&self, target: Target) -> (usize, usize) {
+        match target {
+            Target::Port { node, port } => (node, port),
+            Target::Alias(i) => {
+                let a = &self.input_aliases[i];
+                (a.node, a.dst_port)
+            }
+        }
     }
 
     /// The arena buffer index of a Signal `interface` output, or `None` if there is no
@@ -1448,6 +1531,9 @@ impl Plan {
                 }
                 LiveCarry::Interface { from: at, to } => self.carry_interface(from, at, to),
             }
+        }
+        if !carries.is_empty() {
+            self.settle();
         }
     }
 
@@ -1639,6 +1725,38 @@ fn numeric_arg(p: &Port, v: f32) -> Arg {
             Arg::I32(meta.as_ref().map(|m| m.clamp(i)).unwrap_or(i))
         }
         _ => Arg::F32(p.meta.as_ref().map(|m| m.clamp(v)).unwrap_or(v)),
+    }
+}
+
+fn is_pipe(n: &PlanNode) -> bool {
+    n.descriptor.type_name == "pipe"
+}
+
+/// `v` as an [`Arg`] that converts back to it exactly: an integer keeps every digit an `f32` has
+/// no room for.
+fn number(v: f64) -> Arg {
+    let i = v as i32;
+    if f64::from(i) == v {
+        Arg::I32(i)
+    } else {
+        Arg::F32(v as f32)
+    }
+}
+
+/// A number arriving at `n`'s input `port`, as the input holds it.
+fn land(n: &PlanNode, port: usize, arg: &Arg) -> Option<Arg> {
+    match n.input_kinds[port] {
+        PortKind::Signal => arg.as_f32().map(Arg::F32),
+        PortKind::Value => crate::render::held_arg(&n.descriptor.inputs[port], arg),
+        PortKind::Event => None,
+    }
+}
+
+/// `feed` as `n`'s input `port` has it.
+fn landed_feed(n: &PlanNode, port: usize, feed: Feed) -> Feed {
+    match feed {
+        Feed::Rest(at) => land(n, port, &number(at)).map_or(feed, |arg| Feed::resting(&arg)),
+        _ => feed,
     }
 }
 

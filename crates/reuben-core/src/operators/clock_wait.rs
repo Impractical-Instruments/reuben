@@ -1,71 +1,76 @@
 //! Waiting for a clock, for an Operator that plays notes from a `phase` and `beat` position.
 //!
-//! With neither input fed ([`Io::has_source`](crate::operator::Io::has_source)) the position rests
-//! where it is, so a note starting exactly there would never be released. Such an Operator waits: it
-//! holds no notes and plays none until a message moves the position. From then on it reads the
-//! position as it would a stopped clock's.
+//! With neither input fed by a [source](Feed::Source) the position rests where it is, so a note
+//! starting exactly there would never be released. Such an Operator waits: it holds no notes and
+//! plays none until a message moves the position off [where it rests](Feed::Rest). From then on it
+//! reads the position as it would a stopped clock's.
 //!
-//! An interface input counts as feeding it when it belongs to the Instrument or voice patch being
-//! played, whose host may send to it. One of a nested patch counts only when something outside
-//! feeds it.
-//!
-//! The position it rests on is the one it first reads while waiting, and again after each Swap: an
-//! edit to the document's `beat` moves nothing. So a message moves it only by changing the value,
-//! and one that lands on the very first frame is where it rests.
+//! Each Swap sets anew where the position rests, so an edit to the document's `beat` moves nothing,
+//! and neither does a message that repeats the value held.
 
-/// Whether the Operator follows its position or waits. Starts out waiting.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum ClockWait {
-    /// An input is fed.
-    Clocked,
-    /// Neither is, at this `(beat, phase)`; `None` until a frame reads it.
-    Waiting(Option<(i32, f32)>),
-    /// Neither is, and a message has moved the position.
-    Moved,
-}
+use crate::operator::Feed;
 
-impl Default for ClockWait {
-    fn default() -> Self {
-        Self::Waiting(None)
+/// The largest f32 below `1.0`, the ceiling on a `phase` read: a Clock never emits more, and a
+/// phase of `1.0` from another source would otherwise equal the next beat's start.
+const PHASE_CEIL: f32 = 1.0 - f32::EPSILON / 2.0;
+
+/// A `phase` sample as a position within its beat, in [0, 1).
+#[inline]
+pub(crate) fn beat_phase(sample: f32) -> f32 {
+    // NaN fails `>=` and reads as 0, where `clamp` would pass it through.
+    if sample >= 0.0 {
+        sample.min(PHASE_CEIL)
+    } else {
+        0.0
     }
 }
 
+/// Whether the Operator follows its position or waits. Starts out waiting.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum ClockWait {
+    /// An input has a source.
+    Clocked,
+    /// Neither has, and the position is where it rests.
+    #[default]
+    Waiting,
+    /// Neither has, and a message has moved the position.
+    Moved,
+}
+
 impl ClockWait {
-    /// Take this call's wiring. `true` when it has changed: the Operator then releases every held
-    /// note and forgets its position, so that it locates at the next frame it plays.
-    pub fn rewired(&mut self, clocked: bool) -> bool {
-        if clocked == matches!(self, Self::Clocked) {
+    /// Take what feeds the inputs this call. `true` when a clock has come or gone: the Operator then
+    /// releases every held note and forgets its position, so that it locates at the next frame it
+    /// plays.
+    pub fn rewired(&mut self, phase: Feed, beat: Feed) -> bool {
+        let clocked = phase == Feed::Source || beat == Feed::Source;
+        if clocked == (*self == Self::Clocked) {
             return false;
         }
         *self = if clocked {
             Self::Clocked
         } else {
-            Self::default()
+            Self::Waiting
         };
         true
     }
 
-    /// The first of this call's `frames` the Operator plays from: 0 unless it waits, and `frames`
-    /// while the position stays where it rests. `phase` reads the phase at a frame, never NaN.
-    pub fn plays_from(&mut self, beat: i32, frames: usize, phase: impl Fn(usize) -> f32) -> usize {
-        let Self::Waiting(rest) = self else {
+    /// The first frame of this call the Operator plays from: 0 unless it waits, and all of them
+    /// while the position stays where it rests. Each input comes with its feed.
+    pub fn plays_from(&mut self, phase: (Feed, &[f32]), beat: (Feed, i32), frames: usize) -> usize {
+        if *self != Self::Waiting {
             return 0;
-        };
-        for f in 0..frames {
-            let at = (beat, phase(f));
-            if *rest.get_or_insert(at) != at {
-                *self = Self::Moved;
-                return f;
+        }
+        let first = match (phase.0, beat.0) {
+            (Feed::Rest(p), Feed::Rest(b)) if f64::from(beat.1) == b => {
+                let rest = beat_phase(p as f32);
+                (phase.1.iter().take(frames)).position(|p| beat_phase(*p) != rest)
             }
+            _ => Some(0),
+        };
+        if first.is_some() {
+            *self = Self::Moved;
         }
-        frames
-    }
-
-    /// For [`Operator::on_transplant`](crate::operator::Operator::on_transplant).
-    pub fn on_transplant(&mut self) {
-        if let Self::Waiting(rest) = self {
-            *rest = None;
-        }
+        first.unwrap_or(frames)
     }
 }
 
@@ -110,6 +115,8 @@ mod tests {
         Clock,
         Phase,
         Beat,
+        /// Nothing, a Clock running beside it.
+        Unwired,
         /// A `midi_player` with no file, which holds position 0.
         Stopped,
         /// Both through interface inputs of a nested patch, a Clock feeding those.
@@ -123,6 +130,7 @@ mod tests {
         Interface,
     }
 
+    /// `player` under `feed`, `beat` the document's value for whatever a message to `beat` reaches.
     fn graph(player: Player, feed: Feed, beat: i32) -> Graph {
         use Feed::*;
         let mut g = Graph::new();
@@ -168,7 +176,7 @@ mod tests {
 
         let clk = matches!(
             feed,
-            Clock | Phase | Beat | Stopped | NestedClock | NestedSharedClock
+            Clock | Unwired | Phase | Beat | Stopped | NestedClock | NestedSharedClock
         )
         .then(|| {
             if feed == Stopped {
@@ -193,6 +201,9 @@ mod tests {
                     desc.outputs[0].ty = desc.inputs[0].ty.clone();
                 }
                 let pipe = g.add_boxed(name, Box::new(Pipe::new(kind)), Arc::new(desc));
+                if kind == PortKind::Value {
+                    g.set_value(pipe, "in", &Arg::I32(beat));
+                }
                 g.connect(pipe, 0usize, node, input);
                 if matches!(feed, NestedShared | NestedSharedClock) {
                     let other = g.add(
@@ -219,10 +230,10 @@ mod tests {
                 g.connect(clk, out_beat, b, 0usize);
             }
         } else if let Some((clk, out_phase, out_beat)) = clk {
-            if feed != Beat {
+            if !matches!(feed, Beat | Unwired) {
                 g.connect(clk, out_phase, node, phase);
             }
-            if feed != Phase {
+            if !matches!(feed, Phase | Unwired) {
                 g.connect(clk, out_beat, node, beat_in);
             }
         }
@@ -259,12 +270,18 @@ mod tests {
 
         /// Swap in the same player under another feed, every node with a namesake surviving.
         fn swap(&mut self, feed: Feed, beat: i32) {
+            self.swap_keeping(feed, beat, |_| true);
+        }
+
+        /// [`swap`](Self::swap), only the nodes at addresses `keep` admits surviving.
+        fn swap_keeping(&mut self, feed: Feed, beat: i32, keep: fn(&str) -> bool) {
             let mut plan = Plan::instantiate(
                 graph(self.player, feed, beat),
                 AudioConfig::new(SR, self.block),
             )
             .expect("instantiates");
             let pairs: Vec<(usize, usize)> = (plan.nodes.iter().enumerate())
+                .filter(|(_, n)| keep(&n.address))
                 .filter_map(|(new, n)| {
                     let old = self
                         .plan
@@ -458,16 +475,85 @@ mod tests {
     #[test]
     fn an_edit_to_the_position_it_rests_on_is_not_a_move() {
         for player in PLAYERS {
-            let mut r = Rig::new(player, Feed::None);
-            r.run_to(1024, &[]);
-            r.swap(Feed::None, 2);
-            let at = r.at;
-            let sends = [(at + 500, "/play/beat", beat(1))];
-            assert_eq!(
-                r.run_to(at + 1024, &sends),
-                [(at + 500, 1, true)],
-                "{player:?}: silent as when opened, until a message"
-            );
+            for (feed, to) in [
+                (Feed::None, "/play/beat"),
+                (Feed::Nested, "/beat/in"),
+                (Feed::NestedShared, "/beat/in"),
+            ] {
+                // The player new behind a surviving pipe is not told the pipe's value again.
+                for keep in [|_: &str| true, |a: &str| a != "/play"] {
+                    let mut r = Rig::new(player, feed);
+                    r.run_to(1024, &[]);
+                    r.swap_keeping(feed, 2, keep);
+                    r.run_to(1024 + BLOCK, &[]);
+                    r.swap_keeping(feed, 2, keep);
+                    let at = r.at;
+                    let sends = [(at + 500, to, beat(1))];
+                    assert_eq!(
+                        r.run_to(at + 1024, &sends),
+                        [(at + 500, 1, true)],
+                        "{player:?} {feed:?}: silent as when opened, until a message"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_in_the_first_block_moves_it() {
+        for player in PLAYERS {
+            for (feed, to) in [
+                (Feed::None, "/play/beat"),
+                (Feed::Nested, "/beat/in"),
+                (Feed::NestedShared, "/beat/in"),
+            ] {
+                for block in [1, 64, 128, 1000] {
+                    for f in [0, block / 2] {
+                        let case = alloc::format!("{player:?} {feed:?} frame {f} of {block}");
+                        // From 1, so a pipe's own first announcement is a change of its own.
+                        let mut r = Rig::of(player, graph(player, feed, 1), block);
+                        let got = r.run_to(2000, &[(f, to, beat(2))]);
+                        assert_eq!(got, [(f, 2, true)], "loaded: {case}");
+
+                        let mut r = Rig::of(player, graph(player, feed, 1), block);
+                        r.run_to(2000, &[]);
+                        r.swap(feed, 1);
+                        let at = r.at + f;
+                        let got = r.run_to(at + 2000, &[(at, to, beat(2))]);
+                        assert_eq!(got, [(at, 2, true)], "swapped: {case}");
+
+                        let mut r = Rig::of(player, graph(player, Feed::Clock, 0), block);
+                        r.run_to(2000, &[]);
+                        r.swap(feed, 1);
+                        let (cut, at) = (r.at, r.at + f);
+                        let got = r.run_to(at + 2000, &[(at, to, beat(2))]);
+                        assert_eq!(got, [(cut, 0, false), (at, 2, true)], "unclocked: {case}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_clock_that_ran_on_meanwhile_is_rejoined_where_it_is() {
+        for player in PLAYERS {
+            for block in [1, 64, 128, 1000, 4096] {
+                // Back on beat 2 exactly where a block starts there, else a little after.
+                let (cut, back) = (BEAT / 2, 2 * BEAT);
+                let mut r = Rig::of(player, graph(player, Feed::Clock, 0), block);
+                assert_eq!(r.run_to(cut, &[]), [(0, 0, true)]);
+                r.swap(Feed::Unwired, 0);
+                let cut = r.at;
+                assert_eq!(r.run_to(back, &[]), [(cut, 0, false)], "{player:?} {block}");
+                r.swap(Feed::Clock, 0);
+                let mut want = vec![(3 * BEAT, 3, true)];
+                if r.at == back {
+                    want.splice(0..0, [(back, 2, true), (3 * BEAT, 2, false)]);
+                }
+                let mut got = r.run_to(3 * BEAT + 1, &[]);
+                got.retain(|e| e.0 <= 3 * BEAT);
+                assert_eq!(got, want, "{player:?} in blocks of {block}");
+            }
         }
     }
 }

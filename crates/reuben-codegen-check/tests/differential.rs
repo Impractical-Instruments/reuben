@@ -94,7 +94,12 @@ fn fingerprint(plan: &Plan) -> String {
         )
         .unwrap();
         writeln!(f, "  targets {:?}", n.out_targets).unwrap();
-        writeln!(f, "  probe {:?} wired {:?}", n.probe, n.wired).unwrap();
+        writeln!(
+            f,
+            "  probe {:?} wired {:?} feeds {:?}",
+            n.probe, n.wired, n.feeds
+        )
+        .unwrap();
     }
     for t in &plan.output_taps {
         writeln!(f, "tap {:?} {:?}", t.channel, t.buffer).unwrap();
