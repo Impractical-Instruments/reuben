@@ -65,8 +65,8 @@ pub struct Node {
     pub ports: Ports,
     /// The interface of the document this node references through `voice` or `patch`, when it
     /// loaded. For a `subpatch` it is `ports` again; for a Voicer it is the voice patch's whole
-    /// interface, of which only the forwarded inputs are in `ports`: the Voicer drives `freq`/`gate`
-    /// per voice, and a Signal input keeps its default.
+    /// interface, of which only the forwarded inputs are in `ports`: the Voicer drives
+    /// `freq`/`gate`/`velocity` per voice, and a Signal input keeps its default.
     pub child: Option<Ports>,
 }
 

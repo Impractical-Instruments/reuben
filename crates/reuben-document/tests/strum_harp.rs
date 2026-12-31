@@ -124,3 +124,53 @@ fn every_string_speaks_at_a_comparable_level() {
         "strings must speak at a comparable level (within ~10 dB): {peaks:?}"
     );
 }
+
+/// One second of the harp after a single pluck at `velocity`.
+fn pluck(velocity: f32) -> Vec<f32> {
+    let mut plan = harp();
+    let mut r = Renderer::new(&plan);
+    let mut buf = vec![0.0f32; CFG.block_size];
+    // The strum op latches its first position without plucking; the second crosses one boundary.
+    let park = [
+        Message::new("/strummer/velocity", Arg::F32(velocity), 0),
+        Message::new("/strum/in", Arg::F32(0.05), 0),
+    ];
+    r.render_block(&mut plan, &park, &mut buf);
+    let cross = [Message::new("/strum/in", Arg::F32(0.2), 0)];
+    let mut out = Vec::new();
+    for b in 0..188 {
+        let messages: &[Message] = if b == 0 { &cross } else { &[] };
+        r.render_block(&mut plan, messages, &mut buf);
+        out.extend_from_slice(&buf);
+    }
+    out
+}
+
+fn rms(x: &[f32]) -> f32 {
+    (x.iter().map(|s| s * s).sum::<f32>() / x.len() as f32).sqrt()
+}
+
+/// The RMS of `x`'s sample-to-sample differences over its own: higher for more high-frequency
+/// content, whatever the level.
+fn brightness(x: &[f32]) -> f32 {
+    let steps: Vec<f32> = x.windows(2).map(|w| w[1] - w[0]).collect();
+    rms(&steps) / rms(x)
+}
+
+#[test]
+fn a_soft_pluck_is_quieter_and_darker_than_a_hard_one() {
+    let (soft, hard) = (pluck(0.25), pluck(1.0));
+    let ratio = rms(&soft) / rms(&hard);
+    assert!(
+        (0.1..0.7).contains(&ratio),
+        "a 0.25 pluck lands clearly below a 1.0 one and still speaks: {ratio}"
+    );
+    assert!(
+        brightness(&soft) < 0.8 * brightness(&hard),
+        "a soft pluck is darker: {} vs {}",
+        brightness(&soft),
+        brightness(&hard)
+    );
+    // The softest pluck still strikes: the voice keeps its gate above the resonator's threshold.
+    assert!(rms(&pluck(0.01)) > 0.05 * rms(&hard));
+}

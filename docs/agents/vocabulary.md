@@ -52,6 +52,7 @@ Unsatisfiable ask → apply the nearest achievable move and state the gap plainl
 - Gentleness words (mellow, smooth, dreamy, lush) → envelope attack up, saturator drive down, reverb mix up slightly.
 - Distance words (distant, cavernous ↔ close, intimate) → reverb mix and room up ↔ down.
 - Motion words (wobbly, shimmery, vibrato, pulsing) → lfo rate and depth.
+- Chorus / flanger words (chorus, flanger, jet, swirling) → the chorus operator: chorus is delay about 15 ms, feedback 0; flanger is delay about 1 ms, depth about 0.8, feedback about 0.7 (negative for a hollower tone).
 - Register words (higher, lower, an octave up / down) → transpose amount ±12, or harmony root.
 - Energy words (energetic, frantic ↔ chill, laid-back) → clock tempo, then the busier / sparser family.
 - Width words (wider, stereo ↔ narrower, mono) → pan spread apart ↔ together, granulator spray up ↔ down. No single width seat exists — move per voice and say so.

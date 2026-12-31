@@ -122,7 +122,8 @@ crate::operator_contract!(Filter {
 
 // An operator with an instantiate-time Constant declares it in `constants:` (the Voicer):
 crate::operator_contract!(Voicer {
-    inputs:  { notes: note, harmony: harmony },
+    inputs:  { notes: note, harmony: harmony, voice_mode: enum(VoiceMode),
+               glide_time: f32 { 0.0..=10.0, default 0.0, "s", exp }, glide_when: enum(GlideWhen) },
     outputs: { audio: f32_buffer },
     constants: { voices: i32 { 1..=32, default 8 } },          // instantiate-time config — rebuilds the graph if changed
     resources: { voice },                                      // an instrument-resource slot (the voice sub-patch)
@@ -258,9 +259,9 @@ Other notes:
 - **Polyphony** is not a per-operator concern: there is no Lane fan-out. The **Voicer** is
   a single-Voice operator that hosts N voice sub-patches — a voice is a standalone Instrument
   (instrument-resource, declared `resources: { voice }`) with an `interface { inputs, outputs }`
-  boundary (`freq`/`gate` in, `audio`/`active` out). The loader builds the patch **once** and copies
+  boundary (`freq`/`gate`/`velocity` in, `audio`/`active` out). The loader builds the patch **once** and copies
   it to `voices` independent graphs, then `bind_voices` them; the Voicer instantiates each into its
-  own sub-`Plan` at `on_instantiate`, drives per-voice `freq`/`gate`, and sums their audio. See
+  own sub-`Plan` at `on_instantiate`, drives per-voice `freq`/`gate`/`velocity`, and sums their audio. See
   `voicer.rs` and `instruments/voices/*.json`.
 
 ### Enum over the wire: symbol primary, index fallback

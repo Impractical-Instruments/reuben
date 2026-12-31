@@ -1422,6 +1422,66 @@ fn a_clocks_first_sync_touches_no_heap() {
     assert_eq!((c.allocs, c.frees), (0, 3));
 }
 
+/// A chorus sweeping its longest line with feedback, from a fresh Engine's first block, touches no
+/// heap: the line is allocated at instantiate.
+#[test]
+fn a_chorus_touches_no_heap_from_a_cold_start() {
+    const DOC: &str = r#"{ "format_version": 3, "instrument": "chorus",
+        "interface": { "outputs": { "out": { "from": "/chorus.audio" } } },
+        "nodes": [
+          { "type": "oscillator", "address": "/osc" },
+          { "type": "chorus", "address": "/chorus",
+            "inputs": { "audio": { "from": "/osc.audio" }, "rate": 20, "delay": 50,
+                        "depth": 1, "feedback": 0.9 } } ] }"#;
+    let cfg = AudioConfig::new(48_000.0, 64);
+    let graph = load_instrument(DOC, &Registry::builtin(), &InstrumentsDir)
+        .expect("load")
+        .graph;
+    let mut e = Engine::new(Plan::instantiate(graph, cfg).expect("instantiate"));
+    let mut out = vec![0.0f32; cfg.block_size * e.channels()];
+    assert_counter_is_live();
+    let c = measure(|| {
+        for _ in 0..200 {
+            e.fill(&mut out);
+        }
+    });
+    assert_eq!((c.allocs, c.frees), (0, 0));
+    assert!(out.iter().any(|&s| s != 0.0), "the chorus sounds");
+}
+
+/// Every swept control of a chorus takes an `m2s`, and following them per sample touches no heap.
+#[test]
+fn a_chorus_with_modulated_controls_touches_no_heap() {
+    const DOC: &str = r#"{ "format_version": 3, "instrument": "chorus-swept",
+        "interface": { "outputs": { "out": { "from": "/chorus.audio" } } },
+        "nodes": [
+          { "type": "oscillator", "address": "/osc" },
+          { "type": "m2s", "address": "/delay", "inputs": { "in": 5 } },
+          { "type": "m2s", "address": "/depth", "inputs": { "in": 0.5 } },
+          { "type": "m2s", "address": "/feedback", "inputs": { "in": 0.6 } },
+          { "type": "m2s", "address": "/mix", "inputs": { "in": 1 } },
+          { "type": "chorus", "address": "/chorus",
+            "inputs": { "audio": { "from": "/osc.audio" },
+                        "delay": { "from": "/delay.out" },
+                        "depth": { "from": "/depth.out" },
+                        "feedback": { "from": "/feedback.out" },
+                        "mix": { "from": "/mix.out" } } } ] }"#;
+    let cfg = AudioConfig::new(48_000.0, 64);
+    let graph = load_instrument(DOC, &Registry::builtin(), &InstrumentsDir)
+        .expect("load")
+        .graph;
+    let mut e = Engine::new(Plan::instantiate(graph, cfg).expect("instantiate"));
+    let mut out = vec![0.0f32; cfg.block_size * e.channels()];
+    assert_counter_is_live();
+    let c = measure(|| {
+        for _ in 0..200 {
+            e.fill(&mut out);
+        }
+    });
+    assert_eq!((c.allocs, c.frees), (0, 0));
+    assert!(out.iter().any(|&s| s != 0.0), "the chorus sounds");
+}
+
 /// `chord` from a fresh install: its first chord, and more roots held at once than it tracks,
 /// touch no heap. The roots past what it tracks evict the oldest, so none of them hangs.
 #[test]
@@ -1451,6 +1511,36 @@ fn chord_holds_and_overflows_its_roots_without_the_heap() {
     // `queue` drops each Message's address `String` once it resolves it: the caller's allocation.
     assert_eq!((c.allocs, c.frees), (0, 20));
     assert!(peak > 0.0, "the chords played");
+}
+
+/// The longest `phaser` chain, sweeping with feedback, touches no heap.
+#[test]
+fn a_sweeping_phaser_touches_no_heap() {
+    const DOC: &str = r#"{ "format_version": 3, "instrument": "swirl",
+        "interface": { "outputs": { "out": { "from": "/swirl.audio" } } },
+        "nodes": [
+          { "type": "oscillator", "address": "/osc" },
+          { "type": "lfo", "address": "/wobble",
+            "inputs": { "center": 0.5, "depth": 0.4 } },
+          { "type": "phaser", "address": "/swirl", "config": { "stages": 12 },
+            "inputs": { "audio": { "from": "/osc.audio" }, "rate": 7.0,
+                        "depth": { "from": "/wobble.out" }, "feedback": 0.9 } } ] }"#;
+    let cfg = AudioConfig::new(48_000.0, 64);
+    let graph = load_instrument(DOC, &Registry::builtin(), &InstrumentsDir)
+        .expect("load")
+        .graph;
+    let mut e = Engine::new(Plan::instantiate(graph, cfg).expect("instantiate"));
+    let mut out = vec![0.0f32; cfg.block_size * e.channels()];
+    let mut peak = 0.0f32;
+    assert_counter_is_live();
+    let c = measure(|| {
+        for _ in 0..100 {
+            e.fill(&mut out);
+            peak = out.iter().fold(peak, |p, s| p.max(s.abs()));
+        }
+    });
+    assert_eq!((c.allocs, c.frees), (0, 0));
+    assert!(peak > 0.0, "the phaser played");
 }
 
 /// `stutter` and `tape_stop` opening, repeating or halting, closing and reopening mid-fade, with
@@ -1684,6 +1774,117 @@ fn voicer_hosting_a_wide_voice_renders_allocation_free() {
         (0, 0),
         "note-bearing"
     );
+}
+
+/// A voice that declares `velocity` gets a third driven input. Its first note-bearing block touches no
+/// heap, nor, once warm, do bursts of notes at one frame and at many.
+#[test]
+fn driving_a_voices_velocity_touches_no_heap() {
+    const HOST: &str = r#"{
+        "format_version": 3,
+        "instrument": "velocity-host",
+        "resources": { "v": "voices/strum-harp-voice.json" },
+        "interface": { "outputs": { "out": { "from": "/voicer.audio" } } },
+        "nodes": [ { "type": "voicer", "address": "/voicer", "voice": "v", "config": { "voices": 4 } } ]
+    }"#;
+    let cfg = AudioConfig::new(48_000.0, 128);
+    let graph = load_instrument(HOST, &Registry::builtin(), &RepoInstruments)
+        .expect("load")
+        .graph;
+    let mut plan = Plan::instantiate(graph, cfg).expect("instantiate");
+    let mut r = Renderer::new(&plan);
+    let mut out = vec![0.0f32; cfg.block_size];
+    let chord = |velocity: f32, spread: usize| -> Vec<Message> {
+        (0..4)
+            .map(|i| {
+                let pitch = Pitch::Absolute(60.0 + 4.0 * i as f32);
+                // A different velocity each, and 0 for the note-offs.
+                let note = Note::new(pitch, velocity * (i + 1) as f32 / 4.0);
+                Message::new("/voicer/notes", note, i * spread)
+            })
+            .collect()
+    };
+    let at_once = [chord(1.0, 0), chord(0.0, 0)];
+
+    assert_counter_is_live();
+    let first = measure(|| r.render_block(&mut plan, &at_once[0], &mut out));
+    assert_eq!((first.allocs, first.frees), (0, 0), "the first block");
+    r.render_block(&mut plan, &at_once[1], &mut out);
+    assert!(out.iter().any(|&s| s != 0.0), "the voices sound");
+
+    let spread = [chord(1.0, 17), chord(0.0, 17)];
+    for (label, bursts) in [("one frame", &at_once), ("many frames", &spread)] {
+        let allocs = burst_allocs(&mut plan, &mut r, &mut out, bursts);
+        assert_eq!(allocs, 0, "notes at {label}");
+    }
+}
+
+/// A line restarting its envelope at eight distinct frames of its very first block, over a glide
+/// stepping through every one, into a voice that forwards `freq` through Value nodes and a fan-out:
+/// from a cold start, nothing touches the heap. Nor does a full held-note memory, or a mode change.
+#[test]
+fn a_gliding_mono_line_touches_no_heap_from_a_cold_start() {
+    const VOICE: &str = r#"{ "format_version": 3, "instrument": "line-voice",
+        "interface": {
+          "inputs": {
+            "freq": { "type": "f32", "default": 440.0, "min": 20.0, "max": 20000.0 },
+            "gate": { "type": "f32", "default": 0.0, "min": 0.0, "max": 1.0 },
+            "velocity": { "type": "f32", "default": 1.0, "min": 0.0, "max": 1.0 } },
+          "outputs": { "audio": { "from": "/lvl.out" }, "active": { "from": "/env.active" } } },
+        "nodes": [
+          { "type": "mul_f32_value", "address": "/fifth",
+            "inputs": { "a": { "from": "/freq" }, "b": 1.5 } },
+          { "type": "add_f32_value", "address": "/both",
+            "inputs": { "a": { "from": "/freq" }, "b": { "from": "/fifth.out" } } },
+          { "type": "oscillator", "address": "/osc", "inputs": { "freq": { "from": "/fifth.out" } } },
+          { "type": "filter", "address": "/filter",
+            "inputs": { "audio": { "from": "/osc" }, "cutoff": { "from": "/both.out" } } },
+          { "type": "envelope", "address": "/env", "inputs": { "gate": { "from": "/gate" } } },
+          { "type": "mul_f32_signal", "address": "/vca",
+            "inputs": { "a": { "from": "/filter" }, "b": { "from": "/env.cv" } } },
+          { "type": "mul_f32_signal", "address": "/lvl",
+            "inputs": { "a": { "from": "/vca" }, "b": { "from": "/velocity" } } } ] }"#;
+    const HOST: &str = r#"{ "format_version": 3, "instrument": "line-host",
+        "resources": { "v": "voice" },
+        "interface": { "outputs": { "out": { "from": "/voicer.audio" } } },
+        "nodes": [ { "type": "voicer", "address": "/voicer", "voice": "v", "config": { "voices": 2 },
+                     "inputs": { "voice_mode": "Mono", "glide_time": 0.5 } } ] }"#;
+    let cfg = AudioConfig::new(48_000.0, 1024);
+    let graph = load_instrument(HOST, &Registry::builtin(), &OneDoc(VOICE.into()))
+        .expect("load")
+        .graph;
+    let mut plan = Plan::instantiate(graph, cfg).expect("instantiate");
+    let mut r = Renderer::new(&plan);
+    let mut out = vec![0.0f32; cfg.block_size];
+    let note = |pitch: usize, velocity: f32, at: usize| {
+        let note = Note::new(Pitch::Absolute(40.0 + pitch as f32), velocity);
+        Message::new("/voicer/notes", note, at)
+    };
+    let mode = |name: &str| {
+        [Message::new(
+            "/voicer/voice_mode",
+            Arg::Str(name.into()),
+            500,
+        )]
+    };
+    let distinct: Vec<Message> = (0..8).map(|i| note(i, 0.8, 100 * i + 50)).collect();
+    // Past the held-note memory, all at one frame.
+    let full: Vec<Message> = (8..60).map(|i| note(i, 0.5, 0)).collect();
+    let blocks = [
+        &distinct[..],
+        &[],
+        &full,
+        &mode("Legato"),
+        &mode("Poly"),
+        &[],
+    ];
+
+    assert_counter_is_live();
+    for (i, messages) in blocks.into_iter().enumerate() {
+        let c = measure(|| r.render_block(&mut plan, messages, &mut out));
+        assert_eq!((c.allocs, c.frees), (0, 0), "block {i}");
+        assert!(out.iter().any(|&s| s != 0.0), "block {i} sounds");
+    }
 }
 
 /// A Swap from a narrow Plan to one holding a `wide` node installs a Renderer whose scratch was

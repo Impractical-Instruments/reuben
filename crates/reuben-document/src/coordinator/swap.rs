@@ -1855,6 +1855,65 @@ mod tests {
         );
     }
 
+    // ---- Voicer: a line's held notes and glide are the operator's own state ----
+
+    /// The Hz a one-voice line sounds after a Swap from `inputs` to `edited` partway through a
+    /// glide from A3 up to A4: right away, and once A4 is released at the glide's end.
+    fn line_hz_after_swap(inputs: &str, edited: &str) -> [f32; 2] {
+        const VOICE: &str = r#"{ "format_version": 3, "instrument": "hz",
+            "interface": { "inputs": { "freq": { "type": "f32", "default": 0.0 } },
+                           "outputs": { "audio": { "from": "/abs.out" } } },
+            "nodes": [ { "type": "abs_f32_signal", "address": "/abs",
+                         "inputs": { "x": { "from": "/freq" } } } ] }"#;
+        let doc = |inputs: &str| {
+            format!(
+                r#"{{ "format_version": 3, "instrument": "top", "resources": {{ "v": "voice" }},
+                     "interface": {{ "outputs": {{ "out": {{ "from": "/v.audio" }} }} }},
+                     "nodes": [ {{ "type": "voicer", "address": "/v", "voice": "v",
+                                   "config": {{ "voices": 1 }}, "inputs": {{ {inputs} }} }} ] }}"#
+            )
+        };
+        let mut lib = MemoryResolver::new();
+        lib.insert_text("voice", VOICE);
+        let (mut coord, side, _w) =
+            Coordinator::install_initial(&doc(inputs), Registry::builtin(), Box::new(lib), cfg())
+                .expect("initial install");
+        let mut rig = RenderRig::new(side);
+        rig.queue_osc("/v/notes", &[Arg::F32(57.0), Arg::F32(1.0)]);
+        rig.render_peak(1_024);
+        rig.queue_osc("/v/notes", &[Arg::F32(69.0), Arg::F32(1.0)]);
+        rig.render_peak(12_000);
+        let report = coord.swap_document(&doc(edited));
+        assert!(report.report.ok, "{:?}", report.report);
+        rig.poll_install();
+        coord.try_reclaim();
+        let gliding = rig.render_peak(256);
+        rig.render_peak(48_000);
+        assert_eq!(rig.render_peak(256), 440.0, "the glide lands");
+        rig.queue_osc("/v/notes", &[Arg::F32(69.0), Arg::F32(0.0)]);
+        // At `glide_time` 0.5 this return is a glide too; let it land.
+        rig.render_peak(48_000);
+        [gliding, rig.render_peak(256)]
+    }
+
+    #[test]
+    fn a_line_keeps_its_glide_and_held_notes_through_a_swap() {
+        let line = r#""voice_mode": "Legato", "glide_time": 0.5"#;
+        for edited in [
+            // An unrelated edit's reinstall, and edits to the line's own inputs.
+            line,
+            r#""voice_mode": "Legato", "glide_time": 0.1"#,
+            r#""voice_mode": "Mono", "glide_time": 0.5, "glide_when": "Overlap""#,
+        ] {
+            let [gliding, returned] = line_hz_after_swap(line, edited);
+            assert!(
+                gliding > 300.0 && gliding < 330.0,
+                "half an octave up from 220: {gliding} ({edited})"
+            );
+            assert_eq!(returned, 220.0, "{edited}");
+        }
+    }
+
     // ---- Sample player: re-resolving a same-path sample to different bytes resets it ----
 
     /// A resolver whose one sample's bytes can be flipped between installs, at the same path — the

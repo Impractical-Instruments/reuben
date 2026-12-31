@@ -1,7 +1,7 @@
 {
   "format_version": 3,
   "instrument": "strum-harp-voice",
-  "doc": "Voice patch for strum-harp.json. One monophonic plucked-string voice: a held freq tunes the modal resonator's fundamental, a held gate fires its internal mallet (the resonator's own attack + decay ring, no separate envelope/VCA needed). No `active` output: the voice pool falls back to keying liveness on `gate`, and because a stolen voice reuses the same resonator instance (not a fresh spawn), its ring simply continues underneath a re-trigger rather than cutting off. NO filter here — the brightness Good Button drives a single master filter on the summed mix (host post-mix). interface: freq/gate in, audio out.",
+  "doc": "Voice patch for strum-harp.json. One monophonic plucked-string voice: a held freq tunes the modal resonator's fundamental, a held gate fires its internal mallet (the resonator's own attack + decay ring, no separate envelope/VCA needed). No `active` output: the voice pool falls back to keying liveness on `gate`, and because a stolen voice reuses the same resonator instance (not a fresh spawn), its ring simply continues underneath a re-trigger rather than cutting off. NO filter here — the brightness Good Button drives a single master filter on the summed mix (host post-mix). A soft pluck is quieter and darker: `velocity` scales the strike and its brightness, never the resonator's output, so re-plucking a string leaves its old ring at its own level. interface: freq/gate/velocity in, audio out.",
   "interface": {
     "inputs": {
       "freq": {
@@ -17,6 +17,12 @@
         "default": 0.0,
         "min": 0.0,
         "max": 1.0
+      },
+      "velocity": {
+        "type": "f32",
+        "default": 1.0,
+        "min": 0.0,
+        "max": 1.0
       }
     },
     "outputs": {
@@ -27,15 +33,55 @@
   },
   "nodes": [
     {
+      "type": "map_f32_value",
+      "address": "/strike_level",
+      "doc": "velocity [0,1] -> strike level [0.51,1]. The resonator strikes only on a gate above 0.5, so the softest pluck stays just over it; full velocity is exactly 1.",
+      "inputs": {
+        "in": {
+          "from": "/velocity"
+        },
+        "out_max": 1.0,
+        "out_min": 0.51
+      }
+    },
+    {
+      "type": "mul_f32_value",
+      "address": "/strike",
+      "doc": "The voice's gate (a, 1 or 0) at the strike level (b).",
+      "inputs": {
+        "a": {
+          "from": "/gate"
+        },
+        "b": {
+          "from": "/strike_level"
+        }
+      }
+    },
+    {
+      "type": "map_f32_value",
+      "address": "/strike_tone",
+      "doc": "velocity [0,1] -> resonator brightness [0.1,0.5]: a soft pluck excites fewer upper partials. Full velocity is the operator's default 0.5.",
+      "inputs": {
+        "in": {
+          "from": "/velocity"
+        },
+        "out_max": 0.5,
+        "out_min": 0.1
+      }
+    },
+    {
       "type": "resonator",
       "address": "/res",
-      "doc": "Plucked string: tuned by the voice's freq, pinged by the voice's gate (rising edge fires the internal mallet — no external `in` excitation wired). Macro controls (structure/brightness/damping/position) are left at their operator defaults, which read as a mildly-stretched, moderately-bright, moderately-long ring plucked near the string's end.",
+      "doc": "Plucked string: tuned by the voice's freq, pinged by /strike (a rising edge fires the internal mallet at the edge's level — no external `in` excitation wired). brightness follows velocity through /strike_tone; structure/damping/position are left at their operator defaults, which read as a mildly-stretched, moderately-long ring plucked near the string's end.",
       "inputs": {
+        "brightness": {
+          "from": "/strike_tone"
+        },
         "freq": {
           "from": "/freq"
         },
         "gate": {
-          "from": "/gate"
+          "from": "/strike"
         }
       }
     },

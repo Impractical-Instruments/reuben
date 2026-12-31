@@ -12,6 +12,7 @@ ceil_f32_value
 channel
 channel_strip
 chord
+chorus
 clamp_f32_signal
 clamp_f32_value
 clamp_i32_value
@@ -63,6 +64,7 @@ output
 overhead
 pan
 pattern
+phaser
 pitch2freq
 plucked_string
 power_f32_signal
