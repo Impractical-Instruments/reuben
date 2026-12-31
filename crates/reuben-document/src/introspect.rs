@@ -1090,6 +1090,21 @@ mod tests {
         ("granulator", "gain"),
         ("compressor", "makeup"),
         ("envelope", "sustain"),
+        ("reverb", "room"),
+        ("reverb", "damp"),
+        ("reverb", "mix"),
+        ("delay", "time"),
+        ("delay", "feedback"),
+        ("delay", "mix"),
+        ("djfilter", "resonance"),
+        ("resonator", "freq"),
+        ("resonator", "structure"),
+        ("resonator", "brightness"),
+        ("resonator", "damping"),
+        ("resonator", "position"),
+        ("plucked_string", "freq"),
+        ("plucked_string", "brightness"),
+        ("plucked_string", "damping"),
     ];
 
     #[test]

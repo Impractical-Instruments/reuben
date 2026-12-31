@@ -32,8 +32,12 @@
 //!   (`|sin(π·n·pos)|`), the classic struck-string/plate timbral shaper.
 //!
 //! Turning `structure` or `freq` moves partials across the top of the audible range, where the bank
-//! drops them (at 0.45 of the sample rate) and takes them up again. With `brightness` near 1 each
-//! leaves or enters as a faint high tick, at most about -50 dBFS; darker, it is not heard.
+//! drops them (at 0.45 of the sample rate) and takes them up again, each with a faint high tick. At
+//! worst, `brightness` 1 and the shortest ring under a full-scale input, that is about -50 dBFS; at
+//! the default `brightness` it is under -100.
+//!
+//! A moving control carries the ring over, so no speed or depth of movement can pump it up. A lone
+//! step does not: it leaves the ring louder or quieter, by where in its cycle it lands.
 //!
 //! - input 0: `in` (`Buffer`) — external excitation; unwired it materializes to silence.
 //! - input 1: `freq` (`Buffer`, Hz) — resonant fundamental (default 220).
