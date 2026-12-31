@@ -220,7 +220,7 @@ pub struct PlanNode {
     /// their frame.
     pub materialize: Vec<(usize, usize)>,
     /// Per `materialize` entry (same index): `true` once the scratch buffer holds the latch
-    /// uniformly across the block, so a held-unchanged input can skip its refill.
+    /// uniformly across its whole length, so a held-unchanged input can skip its refill.
     /// Carried across blocks. Starts `false` so the first block fills.
     pub materialize_clean: Vec<bool>,
     /// Per `materialize` entry (same index): `true` when the input master wrote device audio

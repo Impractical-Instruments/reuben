@@ -1278,7 +1278,9 @@ fn process_node(
         );
         if !changed {
             if !node.materialize_clean[k] {
-                target[..block_size].fill(node.latch[port].as_f32().unwrap_or(0.0));
+                // The whole buffer, not this call's `block_size`: a hosted Plan is also rendered
+                // in shorter calls, and a later longer one reads a clean buffer as it stands.
+                target.fill(node.latch[port].as_f32().unwrap_or(0.0));
                 node.materialize_clean[k] = true;
             }
             node.varying[port] = false;
