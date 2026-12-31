@@ -3,14 +3,19 @@
 //! A pure EG: it emits the ADSR contour as **linear CV** in `[0, 1]` and does **not** apply itself
 //! as a VCA — route `cv` through a curve op (e.g. `power`) and into a `mul` against the audio.
 //!
-//! All inputs are Value ports, each owning its unwired default and read held (the engine
+//! `gate` and the times are Value ports, each owning its unwired default and read held (the engine
 //! block-slices at each change). `gate` is edge-detected at the slice's frame 0 (the change frame),
 //! so the A/R trigger stays sample-accurate; an unwired gate reads 0.
+//!
+//! `sustain` is a Signal, followed every sample: while a note holds it is the output, so an `m2s` in
+//! front of it moves the level without a step. The decay heads for the sustain of the moment, at the
+//! slope that covers the whole fall in `decay` seconds, so one falling faster than that is caught up
+//! with later. The attack and the release do not read it.
 //!
 //! - input 0: `gate` — > 0.5 means held; the rising/falling edge triggers A/R.
 //! - input 1: `attack` — attack time in seconds.
 //! - input 2: `decay` — decay time in seconds.
-//! - input 3: `sustain` — sustain level 0..1.
+//! - input 3: `sustain` (`Buffer`) — sustain level 0..1.
 //! - input 4: `release` — release time in seconds.
 //! - output 0: `cv` (`Buffer`) — the ADSR level contour, linear `[0, 1]`.
 //! - output 1: `active` (`Float`) — a held gate: `1.0` from the note-on through the whole release
@@ -29,7 +34,7 @@ crate::operator_contract!(Envelope {
     inputs:  { gate:    f32 { 0.0..=1.0, default 0.0, "", lin },
                attack:  f32 { 0.001..=5.0, default 0.01, "s", exp },
                decay:   f32 { 0.001..=5.0, default 0.1,  "s", exp },
-               sustain: f32 { 0.0..=1.0,   default 0.7,  "",  lin },
+               sustain: f32_buffer { 0.0..=1.0,   default 0.7,  "",  lin },
                release: f32 { 0.001..=5.0, default 0.2,  "s", exp } },
     outputs: { cv:     f32_buffer,
                active: f32 { 0.0..=1.0, default 0.0, "active", lin } },
@@ -73,58 +78,18 @@ impl Envelope {
     pub fn new() -> Self {
         Self::default()
     }
-}
 
-/// Convert a time in seconds into a per-sample linear increment that traverses a
-/// unit distance. A non-positive time collapses to "instant" (one sample).
-fn per_sample_step(seconds: f32, sample_rate: f32) -> f32 {
-    let samples = seconds * sample_rate;
-    if samples <= 1.0 {
-        1.0
-    } else {
-        1.0 / samples
-    }
-}
-
-impl Operator for Envelope {
-    fn descriptor() -> Descriptor {
-        Self::contract()
-    }
-
-    fn process(&mut self, io: &mut Io) {
-        let n = io.frames();
-        let sample_rate = io.sample_rate();
-
-        // ADSR times are `Float` inputs, read once at block rate as the held (ZOH) value via
-        // `io.read` (each handle carrying its declared default) — the shape is block-rate, exactly
-        // as the old params were.
-        let sustain = io.read(IN_SUSTAIN).clamp(0.0, 1.0);
-        let attack_step = per_sample_step(io.read(IN_ATTACK), sample_rate);
-        let decay_step = per_sample_step(io.read(IN_DECAY), sample_rate) * (1.0 - sustain);
-        // Base per-sample rate that would span the full [0,1] range in `release` seconds. The
-        // actual Release decrement is this scaled by the level at the note-off edge (below), so
-        // release lasts `release` seconds from wherever the level is — never frozen at sustain=0.
-        let release_rate = per_sample_step(io.read(IN_RELEASE), sample_rate);
-
-        // `gate` is a held Value: the engine block-slices at every gate change, so this
-        // call sees one constant level — read it once and detect the edge against the flag held
-        // across the previous slice. The slice's frame 0 *is* the change frame (block-absolute), so
-        // the A/R trigger is sample-accurate. An unwired gate reads 0 (gate-off).
-        let gate_on = io.read(IN_GATE) > 0.5;
-        if gate_on && !self.held {
-            self.stage = Stage::Attack;
-        } else if !gate_on && self.held {
-            self.stage = Stage::Release;
-            // Lock the release slope to the current level: fall to 0 over `release` seconds
-            // from here. For a note held to sustain this equals the old sustain-scaled rate;
-            // for sustain=0 or a release mid-decay it still terminates instead of sticking.
-            self.release_step = self.level * release_rate;
-        }
-        self.held = gate_on;
-
-        // The CV contour itself is a continuous Signal (`cv` stays `f32_buffer`): advance it
-        // per-sample across the whole (sub)block.
-        for i in 0..n {
+    /// Advance the contour across the (sub)block. Generic over where `sustain` comes from, so a held
+    /// one pays nothing per sample.
+    #[inline(always)]
+    fn contour(
+        &mut self,
+        io: &mut Io,
+        attack_step: f32,
+        decay_rate: f32,
+        sustain: impl Fn(usize) -> f32,
+    ) {
+        for i in 0..io.frames() {
             match self.stage {
                 Stage::Idle => {
                     self.level = 0.0;
@@ -137,14 +102,15 @@ impl Operator for Envelope {
                     }
                 }
                 Stage::Decay => {
-                    self.level -= decay_step;
+                    let sustain = sustain(i);
+                    self.level -= decay_rate * (1.0 - sustain);
                     if self.level <= sustain {
                         self.level = sustain;
                         self.stage = Stage::Sustain;
                     }
                 }
                 Stage::Sustain => {
-                    self.level = sustain;
+                    self.level = sustain(i);
                 }
                 Stage::Release => {
                     self.level -= self.release_step;
@@ -166,6 +132,70 @@ impl Operator for Envelope {
                     .set(i, if now_active { 1.0 } else { 0.0 });
                 self.active = now_active;
             }
+        }
+    }
+}
+
+/// Convert a time in seconds into a per-sample linear increment that traverses a
+/// unit distance. A non-positive time collapses to "instant" (one sample).
+fn per_sample_step(seconds: f32, sample_rate: f32) -> f32 {
+    let samples = seconds * sample_rate;
+    if samples <= 1.0 {
+        1.0
+    } else {
+        1.0 / samples
+    }
+}
+
+/// `x` clamped to 0..1; a NaN is 0, so it cannot stick in the level.
+#[inline]
+fn unit(x: f32) -> f32 {
+    if x > 0.0 {
+        x.min(1.0)
+    } else {
+        0.0
+    }
+}
+
+impl Operator for Envelope {
+    fn descriptor() -> Descriptor {
+        Self::contract()
+    }
+
+    fn process(&mut self, io: &mut Io) {
+        let sample_rate = io.sample_rate();
+
+        // The times are held, constant for this slice; `sustain` is read per sample below.
+        let sustain = io.read(IN_SUSTAIN);
+        let attack_step = per_sample_step(io.read(IN_ATTACK), sample_rate);
+        let decay_rate = per_sample_step(io.read(IN_DECAY), sample_rate);
+        // Base per-sample rate that would span the full [0,1] range in `release` seconds. The
+        // actual Release decrement is this scaled by the level at the note-off edge (below), so
+        // release lasts `release` seconds from wherever the level is — never frozen at sustain=0.
+        let release_rate = per_sample_step(io.read(IN_RELEASE), sample_rate);
+
+        // `gate` is a held Value: the engine block-slices at every gate change, so this
+        // call sees one constant level — read it once and detect the edge against the flag held
+        // across the previous slice. The slice's frame 0 *is* the change frame (block-absolute), so
+        // the A/R trigger is sample-accurate. An unwired gate reads 0 (gate-off).
+        let gate_on = io.read(IN_GATE) > 0.5;
+        if gate_on && !self.held {
+            self.stage = Stage::Attack;
+        } else if !gate_on && self.held {
+            self.stage = Stage::Release;
+            // Lock the release slope to the current level: fall to 0 over `release` seconds
+            // from here. For a note held to sustain this equals the old sustain-scaled rate;
+            // for sustain=0 or a release mid-decay it still terminates instead of sticking.
+            self.release_step = self.level * release_rate;
+        }
+        self.held = gate_on;
+
+        if io.varying(IN_SUSTAIN) {
+            self.contour(io, attack_step, decay_rate, |i| unit(sustain[i]));
+        } else {
+            // The buffer is uniform, so sample 0 is the held value.
+            let sustain = unit(sustain.first().copied().unwrap_or(0.0));
+            self.contour(io, attack_step, decay_rate, |_| sustain);
         }
     }
 
@@ -490,5 +520,136 @@ mod tests {
 
         assert_abs_diff_eq!(out[n - 1], 1.0, epsilon = 1e-4);
         assert!(out.iter().all(|&s| (0.0..=1.0 + 1e-6).contains(&s)));
+    }
+
+    /// Attack, decay and release of the sustain tests: 480, 960 and 1920 samples.
+    const TIMES: [f32; 3] = [0.01, 0.02, 0.04];
+    /// Note-off of the sustain tests.
+    const OFF: usize = 9_000;
+    const FRAMES: usize = 12_000;
+
+    /// A note held to `OFF`, with `sustain` fed as a buffer in renders of the given lengths.
+    fn fed(sustain: &[f32], lens: &[usize]) -> Vec<f32> {
+        let mut d = OpDriver::for_type(Envelope::new(), SR);
+        d.set(IN_ATTACK, TIMES[0])
+            .set(IN_DECAY, TIMES[1])
+            .set(IN_RELEASE, TIMES[2]);
+        let mut out = Vec::new();
+        for &len in lens {
+            let at = out.len();
+            d.set(IN_GATE, if at < OFF { 1.0 } else { 0.0 });
+            d.drive(IN_SUSTAIN, &sustain[at..at + len]);
+            out.extend_from_slice(d.render(len).output(OUT_CV));
+        }
+        out
+    }
+
+    /// The same note with `sustain` held, then sent each `(frame, value)` as a message.
+    fn sent(sustain: f32, then: &[(usize, f32)]) -> Vec<f32> {
+        let mut d = OpDriver::for_type(Envelope::new(), SR);
+        d.set(IN_ATTACK, TIMES[0])
+            .set(IN_DECAY, TIMES[1])
+            .set(IN_RELEASE, TIMES[2])
+            .set(IN_SUSTAIN, sustain)
+            .push(IN_GATE, 0, 1.0)
+            .push(IN_GATE, OFF, 0.0);
+        for &(at, v) in then {
+            d.push(IN_SUSTAIN, at, v);
+        }
+        d.render(FRAMES).output(OUT_CV).to_vec()
+    }
+
+    fn bits(v: &[f32]) -> Vec<u32> {
+        v.iter().map(|x| x.to_bits()).collect()
+    }
+
+    #[test]
+    fn a_held_sustain_matches_a_constant_buffer() {
+        for s in [0.0, 0.37, 1.0] {
+            let out = fed(&[s; FRAMES], &[OFF, FRAMES - OFF]);
+            assert_eq!(bits(&sent(s, &[])), bits(&out), "{s}");
+        }
+    }
+
+    #[test]
+    fn a_sustain_message_lands_on_its_frame_in_every_stage() {
+        // Inside the attack, the decay, the sustain and the release.
+        for at in [101, 701, 5_001, OFF + 501] {
+            let mut stepped = vec![0.7; FRAMES];
+            stepped[at..].fill(0.2);
+            let out = sent(0.7, &[(at, 0.2)]);
+            assert_eq!(
+                bits(&out),
+                bits(&fed(&stepped, &[OFF, FRAMES - OFF])),
+                "{at}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sustain_change_acts_by_stage() {
+        let plain = sent(0.7, &[]);
+        // The attack never reads it: only what follows the peak differs.
+        let attack = sent(0.7, &[(100, 0.2)]);
+        let peak = plain.iter().position(|&s| s == 1.0).expect("a peak");
+        assert_eq!(attack[..=peak], plain[..=peak]);
+        assert_abs_diff_eq!(attack[OFF - 1], 0.2);
+        // The decay turns onto the new slope from where it is.
+        let decay = sent(0.7, &[(700, 0.2)]);
+        assert_eq!(decay[..700], plain[..700]);
+        let slope = per_sample_step(TIMES[1], SR) * (1.0 - 0.2);
+        assert_abs_diff_eq!(decay[699] - decay[700], slope, epsilon = 1e-6);
+        assert_abs_diff_eq!(decay[OFF - 1], 0.2);
+        // The sustain is the level itself.
+        let hold = sent(0.7, &[(5_000, 0.2)]);
+        assert_eq!((hold[4_999], hold[5_000]), (0.7, 0.2));
+        // The release fell from the level at note-off, whatever the sustain does then.
+        assert_eq!(bits(&sent(0.7, &[(OFF + 500, 0.2)])), bits(&plain));
+    }
+
+    #[test]
+    fn a_sustain_ramp_is_followed_every_sample_without_a_step() {
+        // Over the full range within each stage in turn, then across the whole note.
+        let steepest_slope = per_sample_step(TIMES[0], SR);
+        for (start, len) in [(0, 480), (480, 900), (3_000, 5_000), (OFF, 1_500), (0, OFF)] {
+            for (from, to) in [(0.0, 1.0), (1.0, 0.0)] {
+                let sustain: Vec<f32> = (0..FRAMES)
+                    .map(|i| {
+                        let t = (i as f32 - start as f32) / len as f32;
+                        from + (to - from) * t.clamp(0.0, 1.0)
+                    })
+                    .collect();
+                let out = fed(&sustain, &[OFF, FRAMES - OFF]);
+                let split = [1, 7, 129, 1_000, OFF - 1_137, 300, FRAMES - OFF - 300];
+                assert_eq!(bits(&out), bits(&fed(&sustain, &split)), "split");
+                // By then the decay has caught up with the slowest fall.
+                assert_eq!(
+                    out[2_500..OFF],
+                    sustain[2_500..OFF],
+                    "{from}: {start}+{len}"
+                );
+                let limit = (steepest_slope + 1.0 / len as f32) * 1.01;
+                for i in 1..FRAMES {
+                    let step = (out[i] - out[i - 1]).abs();
+                    assert!(
+                        step <= limit,
+                        "{from} to {to} over {start}+{len}, {i}: {step}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_wild_sustain_is_clamped_and_leaves_the_level_finite() {
+        for (wild, level) in [(f32::NAN, 0.0), (-3.0, 0.0), (f32::INFINITY, 1.0)] {
+            // Wild through the decay and part of the hold, then well-behaved.
+            let mut sustain = vec![wild; FRAMES];
+            sustain[4_000..].fill(0.5);
+            let out = fed(&sustain, &[OFF, FRAMES - OFF]);
+            assert_eq!(out[3_999], level, "{wild}");
+            assert_eq!(out[OFF - 1], 0.5, "{wild}");
+            assert_eq!(out[FRAMES - 1], 0.0, "{wild}");
+        }
     }
 }

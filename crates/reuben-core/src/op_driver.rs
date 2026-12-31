@@ -279,6 +279,196 @@ impl OpDriver {
     }
 }
 
+/// A Signal control and how to sound the operator it belongs to.
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) struct SignalControl<'a> {
+    /// A fresh driver, every other input set.
+    pub make: &'a dyn Fn() -> OpDriver,
+    /// The Signal input that sounds it, and what to feed it, for an operator that needs one.
+    pub audio: Option<(usize, &'a [AudioSample])>,
+    pub port: usize,
+    pub range: (f32, f32),
+}
+
+#[cfg(test)]
+impl SignalControl<'_> {
+    const FRAMES: usize = 24_000;
+
+    /// Render `control` as a buffer, in renders of the given lengths.
+    pub fn fed(&self, control: BlockView<'_>, lens: &[usize]) -> Vec<AudioSample> {
+        let mut d = (self.make)();
+        let mut out = Vec::new();
+        for &len in lens {
+            let r = out.len()..out.len() + len;
+            if let Some((port, audio)) = self.audio {
+                d.drive(port, &audio[r.clone()]);
+            }
+            d.drive(self.port, &control[r]);
+            out.extend_from_slice(d.render(len).output(0usize));
+        }
+        out
+    }
+
+    /// Render with the control held at `value`, then sent `then` as a message.
+    fn held(&self, value: f32, then: Option<(usize, f32)>) -> Vec<AudioSample> {
+        let mut d = (self.make)();
+        if let Some((port, audio)) = self.audio {
+            d.drive(port, audio);
+        }
+        d.set(self.port, value);
+        if let Some((at, value)) = then {
+            d.push(self.port, at, value);
+        }
+        d.render(Self::FRAMES).output(0usize).to_vec()
+    }
+
+    /// A held value renders as a constant buffer does.
+    fn holds(&self) {
+        let (min, max) = self.range;
+        for v in [min, min + 0.3 * (max - min), max] {
+            let (held, fed) = (
+                self.held(v, None),
+                self.fed(&[v; Self::FRAMES], &[Self::FRAMES]),
+            );
+            assert_eq!(first_difference(&held, &fed), None, "held at {v}");
+        }
+    }
+
+    /// `control` as a buffer, checked not to depend on where the blocks fall.
+    fn fed_any_split(&self, control: BlockView<'_>) -> Vec<AudioSample> {
+        let n = Self::FRAMES;
+        let out = self.fed(control, &[n]);
+        let split = self.fed(control, &[1, 7, 129, 1_000, n - 1_137]);
+        assert_eq!(
+            first_difference(&out, &split),
+            None,
+            "the output depends on where the blocks fall"
+        );
+        out
+    }
+
+    /// A held value renders as a constant buffer does, and a smooth sweep over the whole range,
+    /// each way, under a full-scale 100 Hz tone, neither steps the output nor depends on where the
+    /// blocks fall. `ceiling_db` is the [`roughness`] the sweep may have; the same sweep taken in
+    /// 128-frame stairs must be over it, or the check could not see a step.
+    pub fn sweeps_without_a_step(&self, ceiling_db: f32) {
+        let n = Self::FRAMES;
+        let smooth = |t: f32| 0.5 - 0.5 * (core::f32::consts::PI * t.clamp(0.0, 1.0)).cos();
+        let tone: Vec<AudioSample> = (0..n)
+            .map(|i| {
+                let phase = core::f64::consts::TAU * 100.0 * i as f64 / 48_000.0;
+                phase.sin() as f32 * smooth(i as f32 / 4_800.0)
+            })
+            .collect();
+        let sounded = SignalControl {
+            audio: self.audio.map(|(port, _)| (port, &tone[..])),
+            ..*self
+        };
+        sounded.holds();
+        let (min, max) = self.range;
+        for (from, to) in [(min, max), (max, min)] {
+            // A range that spans decades is swept as a pitch or a cutoff is, by ratio.
+            let at = |i: usize| {
+                let t = smooth((i as f32 - 6_000.0) / 16_000.0);
+                if min > 0.0 && max / min > 10.0 {
+                    (from * (to / from).powf(t)).clamp(min, max)
+                } else {
+                    from + (to - from) * t
+                }
+            };
+            let sweep: Vec<AudioSample> = (0..n).map(at).collect();
+            let stairs: Vec<AudioSample> = (0..n).map(|i| at(i - i % 128)).collect();
+            let out = sounded.fed_any_split(&sweep);
+            assert!(out.iter().all(|x| x.is_finite()));
+            let swept = roughness(&out[6_000..]);
+            let stepped = roughness(&sounded.fed(&stairs, &[n])[6_000..]);
+            assert!(
+                swept <= ceiling_db && stepped > ceiling_db,
+                "{from} to {to}: {swept:.1} dB smooth, {stepped:.1} dB in stairs"
+            );
+        }
+    }
+}
+
+/// The first sample whose bits differ.
+#[cfg(test)]
+fn first_difference(a: BlockView<'_>, b: BlockView<'_>) -> Option<usize> {
+    assert_eq!(a.len(), b.len());
+    a.iter()
+        .zip(b)
+        .position(|(a, b)| a.to_bits() != b.to_bits())
+}
+
+/// The peak of `x` through a steep high-pass, in dB: its sixth difference over 64, which is unity
+/// at Nyquist and about -200 dB at 500 Hz, so what is left of a low tone is its steps and corners.
+#[cfg(test)]
+pub(crate) fn roughness(x: BlockView<'_>) -> f32 {
+    let mut v: Vec<f64> = x.iter().map(|&x| x as f64).collect();
+    for _ in 0..6 {
+        v = v.windows(2).map(|w| w[1] - w[0]).collect();
+    }
+    let peak = v.iter().fold(0.0f64, |m, x| m.max(x.abs())) / 64.0;
+    20.0 * peak.max(1e-12).log10() as f32
+}
+
+/// A Signal control that scales an operator's whole output, for [`check`](GainControl::check).
+#[cfg(test)]
+pub(crate) struct GainControl<'a> {
+    pub control: SignalControl<'a>,
+    /// The linear gain at a control value.
+    pub law: fn(f32) -> f32,
+    /// The control value `law` maps to 1.
+    pub unity: f32,
+}
+
+#[cfg(test)]
+impl GainControl<'_> {
+    /// A held value renders as a constant buffer does, a message lands on its frame, and a ramp
+    /// over the whole range scales each sample by that sample's own value, however the blocks fall
+    /// and without a step.
+    pub fn check(&self) {
+        let control = &self.control;
+        let n = SignalControl::FRAMES;
+        let (min, max) = control.range;
+        control.holds();
+        const AT: usize = 1_037;
+        let mut step = vec![self.unity; n];
+        step[AT..].fill(max);
+        let sent = control.held(self.unity, Some((AT, max)));
+        assert_eq!(
+            first_difference(&sent, &control.fed(&step, &[n])),
+            None,
+            "a message at frame {AT}"
+        );
+
+        let unity = control.held(self.unity, None);
+        let steepest =
+            |v: BlockView<'_>| v.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()));
+        let peak = unity.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        assert!(peak > 0.1, "the operator must sound to be measured");
+        for (from, to) in [(min, max), (max, min)] {
+            let ramp: Vec<AudioSample> = (0..n)
+                .map(|i| from + (to - from) * i as f32 / (n - 1) as f32)
+                .collect();
+            let out = control.fed_any_split(&ramp);
+            let gain: Vec<AudioSample> = ramp.iter().map(|&v| (self.law)(v)).collect();
+            let loudest = gain.iter().fold(0.0f32, |m, x| m.max(*x));
+            for i in 0..n {
+                let want = gain[i] * unity[i];
+                assert!(
+                    (out[i] - want).abs() <= 1e-5 * loudest * peak,
+                    "sample {i} of {from} to {to}: {} vs {want}",
+                    out[i]
+                );
+            }
+            // What the sound's own slope and the ramp's can add up to.
+            let limit = (steepest(&unity) * loudest + steepest(&gain) * peak) * 1.01;
+            assert!(steepest(&out) <= limit, "{from} to {to} steps the output");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

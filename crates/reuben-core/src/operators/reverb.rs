@@ -3,14 +3,15 @@
 //!
 //! Mono in, mono out.
 //!
-//! `room`/`damp`/`mix` are Value inputs, each owning its unwired default;
-//! `io.read(IN_ROOM)` reads the latched value.
+//! `room`/`damp`/`mix` are Signals, followed every sample, so an `m2s` in front of one moves it
+//! without a step. Held, they are read once a block. The combs' and allpasses' lengths are fixed, so
+//! `room` changes how long the tail rings and never its pitch.
 //!
-//! - input 0: `audio` (`Float`)
-//! - input 1: `room` (`Float`) — room size / tail length (0..1).
-//! - input 2: `damp` (`Float`) — high-frequency damping (0..1).
-//! - input 3: `mix` (`Float`) — dry/wet (0..1).
-//! - output 0: `audio` (`Float`) — dry+wet mix.
+//! - input 0: `audio` (`Buffer`)
+//! - input 1: `room` (`Buffer`) — room size / tail length (0..1).
+//! - input 2: `damp` (`Buffer`) — high-frequency damping (0..1).
+//! - input 3: `mix` (`Buffer`) — dry/wet (0..1).
+//! - output 0: `audio` (`Buffer`) — dry+wet mix.
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -19,14 +20,15 @@ use num_traits::Float;
 
 use crate::descriptor::Descriptor;
 use crate::dsp::denormal::snap_to_zero;
+use crate::dsp::range::in_range;
 use crate::operator::{Io, Operator};
 
 // Single-source contract: one declaration -> IN_/OUT_ consts + Descriptor, no drift.
 crate::operator_contract!(Reverb {
     inputs:  { audio: f32_buffer,
-               room: f32 { 0.0..=1.0, default 0.5, "", lin },
-               damp: f32 { 0.0..=1.0, default 0.5, "", lin },
-               mix:  f32 { 0.0..=1.0, default 0.3, "", lin } },
+               room: f32_buffer { 0.0..=1.0, default 0.5, "", lin },
+               damp: f32_buffer { 0.0..=1.0, default 0.5, "", lin },
+               mix:  f32_buffer { 0.0..=1.0, default 0.3, "", lin } },
     outputs: { audio: f32_buffer },
 });
 
@@ -37,6 +39,23 @@ const ALLPASS_TUNING: [usize; 4] = [556, 441, 341, 225];
 
 /// Fixed input gain that keeps the comb bank well-conditioned.
 const FIXED_GAIN: f32 = 0.015;
+const ALLPASS_FEEDBACK: f32 = 0.5;
+
+/// Samples taken through the combs before the allpasses get them. Nothing feeds back from one to the
+/// other, so the length is free: long enough to be worth a loop each, short enough for the stack.
+const STRETCH: usize = 64;
+
+/// `room` through the standard Freeverb mapping.
+#[inline]
+fn comb_feedback(room: f32) -> f32 {
+    in_range(room, 0.0, 1.0) * 0.28 + 0.7
+}
+
+/// `damp` through the standard Freeverb mapping.
+#[inline]
+fn comb_damp(damp: f32) -> f32 {
+    in_range(damp, 0.0, 1.0) * 0.4
+}
 
 /// One delay line, as long as its delay.
 #[derive(Default)]
@@ -51,6 +70,23 @@ impl Line {
             buffer: vec![0.0; len],
             pos: 0,
         }
+    }
+
+    /// Samples left before the position wraps: at least 1.
+    fn before_wrap(&self) -> usize {
+        self.buffer.len() - self.pos
+    }
+
+    /// The next `len` samples, oldest first, to read and then overwrite. `len` is at most
+    /// [`before_wrap`](Line::before_wrap).
+    fn take(&mut self, len: usize) -> &mut [f32] {
+        let at = self.pos;
+        self.pos = if at + len >= self.buffer.len() {
+            0
+        } else {
+            at + len
+        };
+        &mut self.buffer[at..at + len]
     }
 
     /// The oldest sample, to read and then overwrite with the newest.
@@ -76,20 +112,35 @@ struct Combs {
 }
 
 impl Combs {
-    /// One sample through every comb, summed.
-    #[inline]
-    fn process(&mut self, input: f32, feedback: f32, damp: f32) -> f32 {
-        let slots = self.lines.each_mut().map(Line::next);
-        let outputs = slots.each_ref().map(|slot| **slot);
-        // One-pole lowpass on the feedback signal (high-frequency damping). Its state is all that
-        // feeds back into a line, so the snap here keeps the lines out of the denormals too.
-        for (store, output) in self.stores.iter_mut().zip(outputs) {
-            *store = snap_to_zero(output * (1.0 - damp) + *store * damp);
+    /// `input` through every comb, summed into `wet`. `coeffs` gives each sample's feedback and
+    /// damping; it is generic so that held ones cost the loop nothing.
+    fn run(&mut self, input: &[f32], wet: &mut [f32], coeffs: impl Fn(usize) -> (f32, f32)) {
+        let mut at = 0;
+        while at < input.len() {
+            // As far as every line goes without wrapping, so the loop below has no wrap in it.
+            let left = self.lines.iter().map(Line::before_wrap).min();
+            let len = left.unwrap_or(1).min(input.len() - at);
+            let input = &input[at..at + len];
+            let wet = &mut wet[at..at + len];
+            let mut slots = self.lines.each_mut().map(|line| line.take(len));
+            let mut stores = self.stores;
+            for i in 0..len {
+                let (feedback, damp) = coeffs(at + i);
+                let outputs = slots.each_ref().map(|slot| slot[i]);
+                // One-pole lowpass on the feedback signal (high-frequency damping). Its state is
+                // all that feeds back into a line, so the snap here keeps the lines out of the
+                // denormals too.
+                for (store, output) in stores.iter_mut().zip(outputs) {
+                    *store = snap_to_zero(output * (1.0 - damp) + *store * damp);
+                }
+                for (slot, store) in slots.iter_mut().zip(stores) {
+                    slot[i] = input[i] + store * feedback;
+                }
+                wet[i] = outputs.iter().fold(0.0, |sum, output| sum + output);
+            }
+            self.stores = stores;
+            at += len;
         }
-        for (slot, store) in slots.into_iter().zip(self.stores) {
-            *slot = input + store * feedback;
-        }
-        outputs.iter().fold(0.0, |sum, output| sum + output)
     }
 }
 
@@ -151,34 +202,40 @@ impl Operator for Reverb {
             self.sized_rate = sample_rate;
         }
 
-        // `room`/`damp`/`mix` are `Float` inputs — read the latched block-rate value.
-        let room = io.read(IN_ROOM).clamp(0.0, 1.0);
-        let damp = io.read(IN_DAMP).clamp(0.0, 1.0);
-        let mix = io.read(IN_MIX).clamp(0.0, 1.0);
+        let room = &io.read(IN_ROOM)[..n];
+        let damp = &io.read(IN_DAMP)[..n];
+        let mix = &io.read(IN_MIX)[..n];
+        let moves = io.varying(IN_ROOM) || io.varying(IN_DAMP);
 
-        // Standard Freeverb parameter mappings.
-        let roomsize = room * 0.28 + 0.7; // comb feedback
-        let damp_coeff = damp * 0.4;
-        let allpass_feedback = 0.5;
-        let wet = mix;
-        let dry = 1.0 - mix;
-
-        // Flat locals for the block loop.
-        let audio = io.read(IN_AUDIO);
-        let out = io.write(OUT_AUDIO);
-        for i in 0..n {
-            let dry_in = audio[i];
-            let input = snap_to_zero(dry_in * FIXED_GAIN);
-
-            // 8 parallel comb filters summed.
-            let mut wet_sig = self.combs.process(input, roomsize, damp_coeff);
-
-            // 4 series allpass filters.
-            for ap in &mut self.allpasses {
-                wet_sig = ap.process(wet_sig, allpass_feedback);
+        let audio = &io.read(IN_AUDIO)[..n];
+        let out = &mut io.write(OUT_AUDIO)[..n];
+        for start in (0..n).step_by(STRETCH) {
+            let r = start..n.min(start + STRETCH);
+            let (audio, out) = (&audio[r.clone()], &mut out[r.clone()]);
+            let mut wet = [0.0f32; STRETCH];
+            let wet = &mut wet[..audio.len()];
+            let mut input = [0.0f32; STRETCH];
+            let input = &mut input[..audio.len()];
+            for (input, &dry) in input.iter_mut().zip(audio) {
+                *input = snap_to_zero(dry * FIXED_GAIN);
             }
-
-            out[i] = dry_in * dry + wet_sig * wet;
+            if moves {
+                let (room, damp) = (&room[r.clone()], &damp[r.clone()]);
+                self.combs
+                    .run(input, wet, |i| (comb_feedback(room[i]), comb_damp(damp[i])));
+            } else {
+                let held = (comb_feedback(room[0]), comb_damp(damp[0]));
+                self.combs.run(input, wet, |_| held);
+            }
+            for ap in &mut self.allpasses {
+                for x in wet.iter_mut() {
+                    *x = ap.process(*x, ALLPASS_FEEDBACK);
+                }
+            }
+            for (i, (out, &dry)) in out.iter_mut().zip(audio).enumerate() {
+                let mix = in_range(mix[r.start + i], 0.0, 1.0);
+                *out = dry * (1.0 - mix) + wet[i] * mix;
+            }
         }
     }
 
@@ -190,11 +247,10 @@ impl Operator for Reverb {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::op_driver::OpDriver;
+    use crate::op_driver::{OpDriver, SignalControl};
 
     /// Run `input` through a fresh Reverb at the given room/damp/mix through the real engine and
-    /// return the output. `room`/`damp`/`mix` are held `Float` controls (`set` once, read via
-    /// `io.read`); `audio` is a time-varying Buffer input (`drive`d block by block). The comb /
+    /// return the output. `room`/`damp`/`mix` are held (`set` once); `audio` is driven block by block. The comb /
     /// allpass state threads across the real 128-frame blocks, so the tail builds continuously.
     fn render(input: &[f32], sample_rate: f32, room: f32, damp: f32, mix: f32) -> Vec<f32> {
         OpDriver::for_type(Reverb::new(), sample_rate)
@@ -367,6 +423,13 @@ mod tests {
         }
     }
 
+    fn decaying(op: &Reverb) -> Vec<f32> {
+        let combs = op.combs.lines.iter().map(|line| &line.buffer);
+        let allpasses = op.allpasses.iter().map(|ap| &ap.line.buffer);
+        let lines = combs.chain(allpasses).flatten().copied();
+        lines.chain(op.combs.stores).collect()
+    }
+
     #[test]
     fn a_tail_ends_at_zero() {
         crate::dsp::denormal::tail::Tail {
@@ -374,15 +437,59 @@ mod tests {
             set: |d: &mut OpDriver| {
                 d.set(IN_ROOM, 0.0);
             },
-            audio: crate::operator::PortIndex::index(&IN_AUDIO),
-            state: |op: &Reverb| {
-                let combs = op.combs.lines.iter().map(|line| &line.buffer);
-                let allpasses = op.allpasses.iter().map(|ap| &ap.line.buffer);
-                let lines = combs.chain(allpasses).flatten().copied();
-                lines.chain(op.combs.stores).collect()
-            },
+            audio: IN_AUDIO.index(),
+            state: decaying,
             secs: 5,
         }
         .check_linear();
+    }
+
+    #[test]
+    fn a_tail_ends_at_zero_while_the_controls_move() {
+        crate::dsp::denormal::tail::Tail {
+            make: Reverb::new,
+            set: |_: &mut OpDriver| {},
+            audio: IN_AUDIO.index(),
+            state: decaying,
+            secs: 5,
+        }
+        .dies_while_controls_move(&[
+            (IN_ROOM.index(), 0.0, 0.4),
+            (IN_DAMP.index(), 0.0, 1.0),
+            (IN_MIX.index(), 0.0, 1.0),
+        ]);
+    }
+
+    #[test]
+    fn every_control_is_followed_without_a_step() {
+        for (port, ceiling_db) in [
+            (IN_ROOM.index(), -130.0),
+            (IN_DAMP.index(), -140.0),
+            (IN_MIX.index(), -130.0),
+        ] {
+            SignalControl {
+                make: &|| OpDriver::for_type(Reverb::new(), 48_000.0),
+                audio: Some((IN_AUDIO.index(), &[])),
+                port,
+                range: (0.0, 1.0),
+            }
+            .sweeps_without_a_step(ceiling_db);
+        }
+    }
+
+    #[test]
+    fn a_wild_control_is_clamped() {
+        let input = impulse(9_600);
+        for (wild, value) in [(-3.0, 0.0), (7.0, 1.0), (f32::NAN, 0.0)] {
+            let out = OpDriver::for_type(Reverb::new(), 48_000.0)
+                .drive(IN_AUDIO, &input)
+                .drive(IN_ROOM, &vec![wild; input.len()])
+                .drive(IN_DAMP, &vec![wild; input.len()])
+                .drive(IN_MIX, &vec![wild; input.len()])
+                .render(input.len())
+                .output(OUT_AUDIO)
+                .to_vec();
+            assert_eq!(out, render(&input, 48_000.0, value, value, value), "{wild}");
+        }
     }
 }

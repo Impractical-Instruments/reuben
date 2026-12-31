@@ -9,4 +9,5 @@
 
 pub mod crossfade;
 pub mod denormal;
+pub mod range;
 pub mod svf;

@@ -2088,3 +2088,97 @@ fn a_swept_bitcrush_is_allocation_free() {
     assert_eq!((swept.allocs, swept.frees), (0, 0));
     assert!(out.iter().any(|&s| s != 0.0), "the crushed tone sounds");
 }
+
+/// Every control an `lfo`, `m2s` or `envelope` moves per sample, moving at once.
+#[test]
+fn modulated_level_controls_touch_no_heap() {
+    const DOC: &str = r#"{ "instrument": "moving", "resources": { "vox": "vox" },
+        "nodes": [
+        { "type": "clock", "address": "/clock", "inputs": { "tempo": 300 } },
+        { "type": "envelope", "address": "/env", "inputs": { "gate": { "from": "/clock.gate" } } },
+        { "type": "m2s", "address": "/smooth", "inputs": { "in": 0.6 } },
+        { "type": "lfo", "address": "/lfo", "inputs": {
+            "rate": 3, "depth": { "from": "/env.cv" }, "center": { "from": "/smooth" } } },
+        { "type": "sample", "address": "/hit", "sample": "vox", "inputs": {
+            "gate": { "from": "/clock.gate" }, "loop": 1, "gain": { "from": "/lfo" } } },
+        { "type": "granulator", "address": "/cloud", "sample": "vox", "inputs": {
+            "gain": { "from": "/lfo" } } },
+        { "type": "add_f32_signal", "address": "/both", "inputs": {
+            "a": { "from": "/hit" }, "b": { "from": "/cloud" } } },
+        { "type": "saturator", "address": "/sat", "inputs": {
+            "audio": { "from": "/both" }, "level": { "from": "/lfo" } } },
+        { "type": "compressor", "address": "/comp", "inputs": {
+            "audio": { "from": "/sat" }, "makeup": { "from": "/lfo" } } } ],
+        "outputs": [ { "node": "/comp", "port": "audio" } ] }"#;
+    let cfg = AudioConfig::new(48_000.0, 128);
+    let tone = (0..48_000).map(|i| (i as f32 * 0.05).sin()).collect();
+    let mut resolver = reuben_document::MemoryResolver::new();
+    resolver.insert_sample("vox", SampleBuffer::new(vec![tone], 48_000.0));
+    let graph = load_instrument(DOC, &Registry::builtin(), &resolver)
+        .expect("load")
+        .graph;
+    let mut plan = Plan::instantiate(graph, cfg).expect("instantiate");
+    let mut r = Renderer::new(&plan);
+    let mut out = vec![0.0f32; cfg.block_size];
+    r.render_block(&mut plan, &[], &mut out);
+    assert_counter_is_live();
+
+    let mut peak = 0.0f32;
+    let moving = measure(|| {
+        for _ in 0..400 {
+            r.render_block(&mut plan, &[], &mut out);
+            peak = out.iter().fold(peak, |m, s| m.max(s.abs()));
+        }
+    });
+    assert_eq!((moving.allocs, moving.frees), (0, 0));
+    assert!(peak > 0.01, "the chain sounds: {peak}");
+}
+
+/// Every control of the ringing and echoing Operators that an `lfo` moves per sample, all moving at
+/// once, with the strings struck as they move.
+#[test]
+fn modulated_rings_and_echoes_touch_no_heap() {
+    const DOC: &str = r#"{ "instrument": "moving",
+        "nodes": [
+        { "type": "clock", "address": "/clock", "inputs": { "tempo": 300 } },
+        { "type": "lfo", "address": "/unit", "inputs": { "rate": 3, "depth": 0.5, "center": 0.5 } },
+        { "type": "lfo", "address": "/hz", "inputs": { "rate": 5, "depth": 300, "center": 400 } },
+        { "type": "resonator", "address": "/bank", "inputs": {
+            "gate": { "from": "/clock.gate" }, "freq": { "from": "/hz" },
+            "structure": { "from": "/unit" }, "brightness": { "from": "/unit" },
+            "damping": { "from": "/unit" }, "position": { "from": "/unit" } } },
+        { "type": "plucked_string", "address": "/string", "inputs": {
+            "gate": { "from": "/clock.gate" }, "freq": { "from": "/hz" },
+            "brightness": { "from": "/unit" }, "damping": { "from": "/unit" } } },
+        { "type": "add_f32_signal", "address": "/both", "inputs": {
+            "a": { "from": "/bank" }, "b": { "from": "/string" } } },
+        { "type": "djfilter", "address": "/filter", "inputs": {
+            "audio": { "from": "/both" }, "position": 0.2, "resonance": { "from": "/unit" } } },
+        { "type": "delay", "address": "/echo", "inputs": {
+            "audio": { "from": "/filter" }, "time": { "from": "/unit" },
+            "feedback": { "from": "/unit" }, "mix": { "from": "/unit" } } },
+        { "type": "reverb", "address": "/hall", "inputs": {
+            "audio": { "from": "/echo" }, "room": { "from": "/unit" },
+            "damp": { "from": "/unit" }, "mix": { "from": "/unit" } } } ],
+        "outputs": [ { "node": "/hall", "port": "audio" } ] }"#;
+    let cfg = AudioConfig::new(48_000.0, 128);
+    let resolver = reuben_document::MemoryResolver::new();
+    let graph = load_instrument(DOC, &Registry::builtin(), &resolver)
+        .expect("load")
+        .graph;
+    let mut plan = Plan::instantiate(graph, cfg).expect("instantiate");
+    let mut r = Renderer::new(&plan);
+    let mut out = vec![0.0f32; cfg.block_size];
+    r.render_block(&mut plan, &[], &mut out);
+    assert_counter_is_live();
+
+    let mut peak = 0.0f32;
+    let moving = measure(|| {
+        for _ in 0..400 {
+            r.render_block(&mut plan, &[], &mut out);
+            peak = out.iter().fold(peak, |m, s| m.max(s.abs()));
+        }
+    });
+    assert_eq!((moving.allocs, moving.frees), (0, 0));
+    assert!(peak > 0.01, "the chain sounds: {peak}");
+}

@@ -8,9 +8,9 @@
 //! the voice's `freq`/`gate` Signals. Polyphony and steal-oldest come for free from the Voicer
 //! hosting one sub-patch per voice.
 //!
-//! All inputs are Value ports, each owning its unwired default so `/sample/root 60` needs
-//! no upstream node; each is read held (the engine block-slices at changes), with `gate` edge-detected
-//! at the change frame.
+//! Every input owns its unwired default, so `/sample/root 60` needs no upstream node. `gain` is a
+//! Signal, followed every sample; the rest are Value ports, read held (the engine block-slices at
+//! changes), with `gate` edge-detected at the change frame.
 //!
 //! - input 0: `freq` — pitch in Hz; the playback rate is `freq / hz(root)` times the file/engine
 //!   sample-rate ratio. A non-positive `freq` (the unwired default 0) → plays at `root` pitch,
@@ -18,7 +18,7 @@
 //! - input 1: `gate` — a **rising edge** fires the sample from `start`; each rising edge retriggers.
 //!   With `loop` off the hit plays to the buffer end ignoring release; with `loop` on, see below.
 //! - input 2: `root` (MIDI) — the pitch at which the sample plays at its natural rate.
-//! - input 3: `gain` (linear) — output scale.
+//! - input 3: `gain` (`Buffer`, linear) — output scale.
 //! - input 4: `start` (normalized 0..1) — playback start offset into the buffer.
 //! - input 5: `channel` (`i32`) — `-1` downmixes (averages) all channels; `≥0` picks that channel.
 //!   A structural selector (the `-1` sentinel + a channel index), so `i32`, not an `Enum`.
@@ -54,6 +54,7 @@ use core::f32::consts::FRAC_PI_2;
 use num_traits::Float;
 
 use crate::descriptor::Descriptor;
+use crate::dsp::range::in_range;
 use crate::operator::{Io, Operator};
 use crate::resources::{ResolvedRefs, ResourceStore, SampleId};
 
@@ -63,7 +64,7 @@ crate::operator_contract!(SamplePlayer {
     inputs:    { freq:       f32 { 0.0..=20000.0, default 0.0, "Hz", lin },
                  gate:       f32 { 0.0..=1.0,     default 0.0, "",   lin },
                  root:       f32 { 0.0..=127.0, default 60.0, "MIDI", lin },
-                 gain:       f32 { 0.0..=4.0,   default 1.0,  "",     lin },
+                 gain:       f32_buffer { 0.0..=4.0,   default 1.0,  "",     lin },
                  start:      f32 { 0.0..=1.0,   default 0.0,  "",     lin },
                  channel:    i32 { -1..=31, default -1 },
                  loop:       f32 { 0.0..=1.0,   default 0.0,  "",     lin },
@@ -72,6 +73,11 @@ crate::operator_contract!(SamplePlayer {
     outputs:   { audio: f32_buffer },
     resources: { sample },
 });
+
+/// The ends of the `gain` range. A wire into a Signal input is not clamped on the way, as a message
+/// is.
+const GAIN_MIN: f32 = 0.0;
+const GAIN_MAX: f32 = 4.0;
 
 /// Length of the wrap crossfade, in seconds of *source* audio. Ten milliseconds is past the
 /// point where a waveform step reads as a click and short enough that the shortened period is
@@ -254,7 +260,7 @@ impl Operator for SamplePlayer {
                     }
                 }
                 if end > i {
-                    for out_sample in out[i..end].iter_mut() {
+                    for (out_sample, &gain) in out[i..end].iter_mut().zip(&gain[i..end]) {
                         *out_sample = if playing {
                             let base = Float::floor(playhead);
                             let idx = base as usize;
@@ -265,7 +271,7 @@ impl Operator for SamplePlayer {
                                 let frac = (playhead - base) as f32;
                                 let v = interp(&store, id, channel, chans, frames, idx, frac);
                                 playhead += rate;
-                                v * gain
+                                v * in_range(gain, GAIN_MIN, GAIN_MAX)
                             }
                         } else {
                             0.0
@@ -338,7 +344,7 @@ impl Operator for SamplePlayer {
                     None => v,
                 };
                 playhead += rate;
-                v * gain
+                v * in_range(gain[i], GAIN_MIN, GAIN_MAX)
             };
             if release_left > 0 {
                 s *= release_left as f32 / release_len;
@@ -424,7 +430,7 @@ fn interp(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::op_driver::OpDriver;
+    use crate::op_driver::{GainControl, OpDriver, SignalControl};
 
     const SR: f32 = 48_000.0;
 
@@ -861,5 +867,48 @@ mod tests {
         set_loop(&mut b, 1.0, 0.5, 1.0);
         let out = run(&mut b, 4, &[1.0; 4], None, ROOT_A4);
         assert_eq!(out, vec![0.0, 1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn gain_is_followed_every_sample() {
+        let tone: Vec<f32> = (0..24_000)
+            .map(|i| (core::f32::consts::TAU * 100.0 * i as f32 / SR).sin())
+            .collect();
+        // One-shot, then looping a short region, so the ramp crosses the wrap's crossfade too.
+        for looping in [0.0, 1.0] {
+            GainControl {
+                control: SignalControl {
+                    make: &|| {
+                        let mut d = bound(mono(&tone));
+                        d.set(IN_GATE, 1.0);
+                        set_loop(&mut d, looping, 0.1, 0.2);
+                        d
+                    },
+                    audio: None,
+                    port: IN_GAIN.index(),
+                    range: (0.0, 4.0),
+                },
+                law: |gain| gain,
+                unity: 1.0,
+            }
+            .check();
+        }
+    }
+
+    #[test]
+    fn a_wild_gain_is_clamped() {
+        let tone: Vec<f32> = (0..4_800).map(|i| (i as f32 * 0.05).sin()).collect();
+        for looping in [0.0, 1.0] {
+            let fed = |gain: f32| {
+                let mut d = bound(mono(&tone));
+                d.set(IN_GATE, 1.0);
+                set_loop(&mut d, looping, 0.1, 0.2);
+                let d = d.drive(IN_GAIN, &[gain; 2_048]).render(2_048);
+                d.output(OUT_AUDIO).to_vec()
+            };
+            for (wild, gain) in [(-3.0, 0.0), (90.0, 4.0), (f32::NAN, 0.0)] {
+                assert_eq!(fed(wild), fed(gain), "{wild}");
+            }
+        }
     }
 }

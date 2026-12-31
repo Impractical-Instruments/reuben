@@ -14,15 +14,16 @@
 //! (per-grain start jitter) draws from a seeded inline xorshift32 so renders stay deterministic
 //! deterministically; `spawn` resets it to a fixed seed, like [`noise`](super::noise).
 //!
-//! Signal inputs latch **per grain at its spawn frame** — modulating `position`/`pitch`/`grain_size`
-//! with an LFO sweeps the cloud, each new grain capturing the value live at its birth.
+//! `position`/`pitch`/`grain_size` latch **per grain at its spawn frame** — modulating one
+//! with an LFO sweeps the cloud, each new grain capturing the value live at its birth. `gain` scales
+//! the summed cloud, so it is followed every sample.
 //!
 //! - input 0: `position` (signal, 0..1) — normalized scrub point into the buffer.
 //! - input 1: `grain_size` (signal, ms) — each grain's length.
 //! - input 2: `pitch` (signal, semitones) — grain transpose; rate = `2^(pitch/12)` × file/engine SR fold.
 //! - input 3: `density` (Hz) — grains spawned per second (spawn interval = `sample_rate / density`).
 //! - input 4: `spray` (ms) — max ± random jitter applied to each grain's start position.
-//! - input 5: `gain` (linear) — output scale.
+//! - input 5: `gain` (signal, linear) — output scale.
 //! - input 6: `channel` (`i32`) — `-1` downmixes (averages) all channels; `≥0` picks that channel.
 //! - input 7: `window` ([`GrainWindow`]) — the grain amplitude envelope (Hann/Triangle/Tukey/Rect).
 //! - output 0: `audio` (`Buffer`) — the summed grain cloud.
@@ -32,6 +33,7 @@ use alloc::sync::Arc;
 use num_traits::Float;
 
 use crate::descriptor::Descriptor;
+use crate::dsp::range::in_range;
 use crate::operator::{Io, Operator};
 use crate::resources::{ResolvedRefs, ResourceStore, SampleId};
 use crate::vocab::GrainWindow;
@@ -39,7 +41,8 @@ use crate::vocab::GrainWindow;
 // Single-source contract: one declaration -> IN_/OUT_/C_ consts + Descriptor, no drift.
 // `position`/`grain_size`/`pitch` are signal controls with scalar defaults (like the
 // oscillator's `freq`): knob-set or unwired they materialize from the default, yet an LFO
-// Signal wires straight in and is latched per grain. `density`/`spray`/`gain` are held f32 Values;
+// Signal wires straight in and is latched per grain. `gain` is a signal control too, read per
+// sample. `density`/`spray` are held f32 Values;
 // `channel` is a held `i32` (the `-1` downmix sentinel + a channel index); `window` references the
 // shared `GrainWindow` vocab enum.
 crate::operator_contract!(Granulator {
@@ -49,12 +52,17 @@ crate::operator_contract!(Granulator {
               pitch: f32_buffer { -24.0..=24.0, default 0.0, "st", lin },
               density: f32 { 1.0..=200.0, default 20.0, "Hz", exp },
               spray: f32 { 0.0..=1000.0, default 0.0, "ms", lin },
-              gain: f32 { 0.0..=4.0, default 1.0, "", lin },
+              gain: f32_buffer { 0.0..=4.0, default 1.0, "", lin },
               channel: i32 { -1..=31, default -1 },
               window: enum(GrainWindow) },
     outputs: { audio: f32_buffer },
     resources: { sample },
 });
+
+/// The ends of the `gain` range. A wire into a Signal input is not clamped on the way, as a message
+/// is.
+const GAIN_MIN: f32 = 0.0;
+const GAIN_MAX: f32 = 4.0;
 
 /// Maximum concurrent grains the internal pool holds. A would-be spawn with no free slot is skipped,
 /// so density caps here rather than allocating on the hot path. 32 covers generous density×size
@@ -138,7 +146,6 @@ impl Operator for Granulator {
         // Block-rate held controls: read once at the top.
         let density = io.read(IN_DENSITY).clamp(1.0, 200.0);
         let spray_ms = io.read(IN_SPRAY).max(0.0);
-        let gain = io.read(IN_GAIN);
         let channel = io.read(IN_CHANNEL);
         let window = io.read(IN_WINDOW);
 
@@ -166,11 +173,13 @@ impl Operator for Granulator {
         // Spray is a duration; convert to source frames (the playhead's units).
         let spray_frames = (spray_ms as f64 / 1000.0) * store.sample_rate(id) as f64;
 
-        // Signal controls are read per grain at its spawn frame. These slices borrow the arena, not
-        // `io`, so they stay valid alongside the mutable `out` borrow below (the oscillator pattern).
+        // `gain` is read per sample, the other signal controls per grain at its spawn frame. These
+        // slices borrow the arena, not `io`, so they stay valid alongside the mutable `out` borrow
+        // below (the oscillator pattern).
         let position = io.read(IN_POSITION);
         let grain_size = io.read(IN_GRAIN_SIZE);
         let pitch = io.read(IN_PITCH);
+        let gain = io.read(IN_GAIN);
 
         let mut spawn_counter = self.spawn_counter;
         let out = io.write(OUT_AUDIO);
@@ -224,7 +233,7 @@ impl Operator for Granulator {
                     g.active = false;
                 }
             }
-            *slot = s * gain;
+            *slot = s * in_range(gain[i], GAIN_MIN, GAIN_MAX);
         }
 
         self.spawn_counter = spawn_counter;
@@ -316,7 +325,7 @@ fn interp(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::op_driver::OpDriver;
+    use crate::op_driver::{GainControl, OpDriver, SignalControl};
     use crate::resources::SampleBuffer;
 
     const SR: f32 = 48_000.0;
@@ -541,5 +550,40 @@ mod tests {
             out.iter().any(|&s| s != 0.0),
             "a dense cloud must make sound"
         );
+    }
+
+    #[test]
+    fn gain_is_followed_every_sample() {
+        let tone: Vec<f32> = (0..24_000)
+            .map(|i| (core::f32::consts::TAU * 100.0 * i as f32 / SR).sin())
+            .collect();
+        GainControl {
+            control: SignalControl {
+                make: &|| {
+                    let mut d = bound(mono(&tone));
+                    d.set(IN_POSITION, 0.2);
+                    d
+                },
+                audio: None,
+                port: IN_GAIN.index(),
+                range: (0.0, 4.0),
+            },
+            law: |gain| gain,
+            unity: 1.0,
+        }
+        .check();
+    }
+
+    #[test]
+    fn a_wild_gain_is_clamped() {
+        let tone: Vec<f32> = (0..48_000).map(|i| (i as f32 * 0.05).sin()).collect();
+        let fed = |gain: f32| {
+            let mut d = bound(mono(&tone));
+            let d = d.drive(IN_GAIN, &[gain; 2_048]).render(2_048);
+            d.output(OUT_AUDIO).to_vec()
+        };
+        for (wild, gain) in [(-3.0, 0.0), (90.0, 4.0), (f32::NAN, 0.0)] {
+            assert_eq!(fed(wild), fed(gain), "{wild}");
+        }
     }
 }

@@ -223,7 +223,7 @@ fn migration_produces_exactly_the_native_v2_document() {
 }
 
 // A nested effect: the child's boundary — an audio input, a swept tone control with
-// a child literal and v1 *presentational* min/max, a Value mix control — spelled v1 (targets)
+// a child literal and v1 *presentational* min/max, a swept mix control — spelled v1 (targets)
 // and v2 (pipes). The v1 `tone` narrowing (200..8000) was display-only: the engine enforced the
 // inner cutoff's 20..20000, so the native-v2 equivalent declares the inner range — the migrated
 // pipe's engine-enforced range must not clamp harder than v1 did.
@@ -252,7 +252,7 @@ const SPACE_V2: &str = r#"{
       "in": { "type": "f32_buffer" },
       "tone": { "type": "f32_buffer", "default": 4000, "min": 20, "max": 20000,
                 "curve": "exp", "unit": "Hz", "label": "Tone" },
-      "space": { "type": "f32", "default": 0.35, "min": 0, "max": 1 }
+      "space": { "type": "f32_buffer", "default": 0.35, "min": 0, "max": 1 }
     },
     "outputs": { "out": { "from": "/verb.audio" } }
   },

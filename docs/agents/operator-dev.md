@@ -368,6 +368,14 @@ directly on the code you write here:
     boundary. `debug_assert!` is fine (it vanishes in release); plain in-bounds indexing
     (`buf[i]` for `i < n`) is fine. `unsafe` on the hot path is a last resort that requires
     a committed benchmark proving it.
+- **Clamp a Signal control yourself.** The engine clamps a message, and a wire into an `f32` input,
+  to the port's range, but not a wire into an `f32_buffer` one: an `lfo` can take it anywhere, NaN
+  included. [`dsp::range::in_range`](../../crates/reuben-core/src/dsp/range.rs) clamps, and turns a
+  NaN into the bottom of the range, before it can get into state that feeds back.
+- **A moving control must not feed the state.** Where a control sets the coefficients of a loop, check
+  that sweeping it as an `lfo` would, at rates that keep step with the ring, leaves the ring dying
+  away: a loop that is stable at every held setting can still grow without limit between them.
+  `resonator.rs` shows carrying a mode's amplitude and phase through each change.
 - **State that feeds back ends at exact zero.** A decaying state otherwise reaches the denormal
   floats, which many CPUs handle tens of times slower, and it can stay there: the Operator then
   costs far more on silence than while playing. Pass such state through

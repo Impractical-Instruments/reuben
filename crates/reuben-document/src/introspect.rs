@@ -1081,6 +1081,52 @@ mod tests {
         assert!(report.ok, "{:?}", report.errors);
     }
 
+    /// The controls that follow a Signal per sample, so `m2s` can smooth them.
+    const MODULATED: &[(&str, &str)] = &[
+        ("lfo", "depth"),
+        ("lfo", "center"),
+        ("saturator", "level"),
+        ("sample", "gain"),
+        ("granulator", "gain"),
+        ("compressor", "makeup"),
+        ("envelope", "sustain"),
+        ("reverb", "room"),
+        ("reverb", "damp"),
+        ("reverb", "mix"),
+        ("delay", "time"),
+        ("delay", "feedback"),
+        ("delay", "mix"),
+        ("djfilter", "resonance"),
+        ("resonator", "freq"),
+        ("resonator", "structure"),
+        ("resonator", "brightness"),
+        ("resonator", "damping"),
+        ("resonator", "position"),
+        ("plucked_string", "freq"),
+        ("plucked_string", "brightness"),
+        ("plucked_string", "damping"),
+    ];
+
+    #[test]
+    fn a_smoother_an_lfo_and_an_envelope_wire_into_each_modulated_control() {
+        for (kind, input) in MODULATED {
+            for (source, out) in [("m2s", "out"), ("lfo", "out"), ("envelope", "cv")] {
+                let doc = format!(
+                    r#"{{"format_version":3,"instrument":"t","nodes":[
+                    {{"type":"{source}","address":"/src"}},
+                    {{"type":"{kind}","address":"/dst","inputs":{{
+                        "{input}":{{"from":"/src.{out}"}}}}}}]}}"#
+                );
+                let report = validate(&doc, &Registry::builtin(), &MemoryResolver::new());
+                assert!(
+                    report.ok,
+                    "{source} into {kind}.{input}: {:?}",
+                    report.errors
+                );
+            }
+        }
+    }
+
     #[test]
     fn validate_rejects_a_cycle_that_loads_cleanly() {
         // Two maps feeding each other: every port/kind is legal, so `load` accepts it — only the
@@ -1263,11 +1309,11 @@ mod tests {
     fn describe_speaks_the_glossary_for_the_two_numeric_forms() {
         // A held `f32` is a Value, a dense `f32_buffer` is a Signal — `describe` must
         // not collapse both into `"signal"`. The envelope has both:
-        // its gate/ADSR inputs are held Values, its `cv` output a per-sample Signal.
+        // its gate and its times are held Values, its `cv` output a per-sample Signal.
         let ops = describe(&Registry::builtin(), Some("envelope")).expect("describe envelope");
         let env = &ops[0];
 
-        for held in ["gate", "attack", "decay", "sustain", "release"] {
+        for held in ["gate", "attack", "decay", "release"] {
             let p = env.inputs.iter().find(|p| p.name == held).expect(held);
             assert_eq!(p.kind, "value", "envelope.{held} is a held f32 Value");
         }

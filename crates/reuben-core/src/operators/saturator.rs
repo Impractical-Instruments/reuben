@@ -11,9 +11,9 @@
 //! offset, so a one-pole ~5 Hz DC blocker sits after the shaper; its transient overshoot means
 //! output peaks can briefly exceed ±level by ~15% worst-case.
 //!
-//! `drive`/`warmth` are Signal inputs with scalar defaults: knob-set they materialize
-//! as held buffers, or an LFO/envelope wires straight in for audio-rate modulation. `level` is a
-//! held output trim after the shaper.
+//! `drive`/`warmth`/`level` are Signal inputs with scalar defaults: knob-set they materialize
+//! as held buffers, or an LFO/envelope wires straight in for audio-rate modulation, each followed
+//! every sample. `level` is an output trim after the shaper.
 //!
 //! - input 0: `audio` — the signal to saturate.
 //! - input 1: `drive` (x, exp) — pre-gain into the tanh shaper; clamped to its declared range so
@@ -27,6 +27,7 @@ use num_traits::Float;
 
 use crate::descriptor::Descriptor;
 use crate::dsp::denormal::{snap_to_zero, SnapClock};
+use crate::dsp::range::in_range;
 use crate::operator::{Io, Operator};
 
 // Single-source contract: one declaration -> IN_/OUT_/C_ consts + Descriptor, no drift.
@@ -34,7 +35,7 @@ crate::operator_contract!(Saturator {
     inputs: { audio: f32_buffer,
               drive: f32_buffer { 1.0..=30.0, default 2.5, "x", exp },
               warmth: f32_buffer { 0.0..=1.0, default 0.4, "", lin },
-              level: f32 { 0.0..=2.0, default 1.0, "x", lin } },
+              level: f32_buffer { 0.0..=2.0, default 1.0, "x", lin } },
     outputs: { audio: f32_buffer },
 });
 
@@ -88,13 +89,13 @@ impl Operator for Saturator {
         } else {
             0.0
         };
-        let level = io.read(IN_LEVEL).clamp(LEVEL_MIN, LEVEL_MAX);
 
         // Flat locals for the block loop. All are exactly `n`
         // frames (buffer-presence invariant).
         let audio = &io.read(IN_AUDIO)[..n];
         let drive = &io.read(IN_DRIVE)[..n];
         let warmth = &io.read(IN_WARMTH)[..n];
+        let level = &io.read(IN_LEVEL)[..n];
         let out = &mut io.write(OUT_AUDIO)[..n];
 
         // The normalization `1/tanh(d)` is change-cached like the filter's coefficients: a held
@@ -120,7 +121,7 @@ impl Operator for Saturator {
             let y = v - *x1 + r * *y1;
             *x1 = v;
             *y1 = y;
-            out[i] = level * y;
+            out[i] = in_range(level[i], LEVEL_MIN, LEVEL_MAX) * y;
         };
         self.snap
             .run(n, &mut state, step, |(_, y1)| *y1 = snap_to_zero(*y1));
@@ -135,7 +136,7 @@ impl Operator for Saturator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::op_driver::OpDriver;
+    use crate::op_driver::{GainControl, OpDriver, SignalControl};
 
     const SR: f32 = 48_000.0;
     /// Test fundamental: 100 Hz is exactly 480 samples at 48 kHz, so analysis windows hold a
@@ -356,6 +357,40 @@ mod tests {
                 s.abs() < 1e-6,
                 "spawned voice must start silent, got {s} at {i}"
             );
+        }
+    }
+
+    #[test]
+    fn level_is_followed_every_sample() {
+        let input = sine(24_000, F0, 1.0);
+        GainControl {
+            control: SignalControl {
+                make: &|| OpDriver::for_type(Saturator::new(), SR),
+                audio: Some((IN_AUDIO.index(), &input)),
+                port: IN_LEVEL.index(),
+                range: (LEVEL_MIN, LEVEL_MAX),
+            },
+            law: |level| level,
+            unity: 1.0,
+        }
+        .check();
+    }
+
+    #[test]
+    fn a_wild_level_is_clamped() {
+        let input = sine(512, F0, 1.0);
+        for (wild, level) in [
+            (-5.0, LEVEL_MIN),
+            (f32::NAN, LEVEL_MIN),
+            (f32::INFINITY, LEVEL_MAX),
+        ] {
+            let out = OpDriver::for_type(Saturator::new(), SR)
+                .drive(IN_AUDIO, &input)
+                .drive(IN_LEVEL, &[wild; 512])
+                .render(512)
+                .output(OUT_AUDIO)
+                .to_vec();
+            assert_eq!(out, run(&input, 2.5, 0.4, level), "{wild}");
         }
     }
 

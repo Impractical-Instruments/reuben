@@ -239,6 +239,54 @@ pub(crate) mod tail {
             }
         }
 
+        /// With each of `controls` sweeping its range, as an LFO would drive it, the state still
+        /// reaches zero, is never denormal at the end of a block, and does not depend on the block
+        /// splits.
+        pub(crate) fn dies_while_controls_move(&self, controls: &[(usize, f32, f32)]) {
+            let input = self.burst_then_silence();
+            // Each at its own rate, so they do not move together.
+            let moving = |k: usize, (_, min, max): (usize, f32, f32)| -> Vec<f32> {
+                let rate = 3.0 + 2.1 * k as f32;
+                (0..input.len())
+                    .map(|i| {
+                        let phase = core::f32::consts::TAU * rate * i as f32 / SR as f32;
+                        min + (max - min) * (0.5 + 0.5 * phase.sin())
+                    })
+                    .collect()
+            };
+            let moving: Vec<_> = controls
+                .iter()
+                .enumerate()
+                .map(|(k, &c)| (c.0, moving(k, c)))
+                .collect();
+            let render = |splits: &[usize]| {
+                let (mut d, op) = self.driver();
+                let mut out = Vec::new();
+                let mut splits = splits.iter().cycle();
+                while out.len() < input.len() {
+                    let at = out.len();
+                    let end = input.len().min(at + splits.next().unwrap());
+                    d.drive(self.audio, &input[at..end]);
+                    for (port, values) in &moving {
+                        d.drive(*port, &values[at..end]);
+                    }
+                    d.render(end - at);
+                    out.extend_from_slice(&d.outputs()[0]);
+                    let state = (self.state)(&op.lock().unwrap());
+                    let denormal = state.into_iter().find(|x| x.is_subnormal());
+                    assert_eq!(denormal, None, "in the state at frame {end}");
+                }
+                let left = (self.state)(&op.lock().unwrap());
+                assert!(left.iter().all(|&x| x == 0.0), "the state is not zero");
+                out
+            };
+            let whole = render(&[128]);
+            assert!(whole.iter().all(|x| x.is_finite()));
+            let split = render(&SPLITS);
+            let differs = (0..input.len()).find(|&i| whole[i].to_bits() != split[i].to_bits());
+            assert_eq!(differs, None, "first sample that differs");
+        }
+
         pub(crate) fn check_linear(&self) {
             self.check();
             self.leaves_the_sound_alone();
