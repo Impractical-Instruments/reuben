@@ -1683,6 +1683,74 @@ fn driving_a_voices_velocity_touches_no_heap() {
     }
 }
 
+/// A line restarting its envelope at eight distinct frames of its very first block, over a glide
+/// stepping through every one, into a voice that forwards `freq` through Value nodes and a fan-out:
+/// from a cold start, nothing touches the heap. Nor does a full held-note memory, or a mode change.
+#[test]
+fn a_gliding_mono_line_touches_no_heap_from_a_cold_start() {
+    const VOICE: &str = r#"{ "format_version": 3, "instrument": "line-voice",
+        "interface": {
+          "inputs": {
+            "freq": { "type": "f32", "default": 440.0, "min": 20.0, "max": 20000.0 },
+            "gate": { "type": "f32", "default": 0.0, "min": 0.0, "max": 1.0 },
+            "velocity": { "type": "f32", "default": 1.0, "min": 0.0, "max": 1.0 } },
+          "outputs": { "audio": { "from": "/lvl.out" }, "active": { "from": "/env.active" } } },
+        "nodes": [
+          { "type": "mul_f32_value", "address": "/fifth",
+            "inputs": { "a": { "from": "/freq" }, "b": 1.5 } },
+          { "type": "add_f32_value", "address": "/both",
+            "inputs": { "a": { "from": "/freq" }, "b": { "from": "/fifth.out" } } },
+          { "type": "oscillator", "address": "/osc", "inputs": { "freq": { "from": "/fifth.out" } } },
+          { "type": "filter", "address": "/filter",
+            "inputs": { "audio": { "from": "/osc" }, "cutoff": { "from": "/both.out" } } },
+          { "type": "envelope", "address": "/env", "inputs": { "gate": { "from": "/gate" } } },
+          { "type": "mul_f32_signal", "address": "/vca",
+            "inputs": { "a": { "from": "/filter" }, "b": { "from": "/env.cv" } } },
+          { "type": "mul_f32_signal", "address": "/lvl",
+            "inputs": { "a": { "from": "/vca" }, "b": { "from": "/velocity" } } } ] }"#;
+    const HOST: &str = r#"{ "format_version": 3, "instrument": "line-host",
+        "resources": { "v": "voice" },
+        "interface": { "outputs": { "out": { "from": "/voicer.audio" } } },
+        "nodes": [ { "type": "voicer", "address": "/voicer", "voice": "v", "config": { "voices": 2 },
+                     "inputs": { "voice_mode": "Mono", "glide_time": 0.5 } } ] }"#;
+    let cfg = AudioConfig::new(48_000.0, 1024);
+    let graph = load_instrument(HOST, &Registry::builtin(), &OneDoc(VOICE.into()))
+        .expect("load")
+        .graph;
+    let mut plan = Plan::instantiate(graph, cfg).expect("instantiate");
+    let mut r = Renderer::new(&plan);
+    let mut out = vec![0.0f32; cfg.block_size];
+    let note = |pitch: usize, velocity: f32, at: usize| {
+        let note = Note::new(Pitch::Absolute(40.0 + pitch as f32), velocity);
+        Message::new("/voicer/notes", note, at)
+    };
+    let mode = |name: &str| {
+        [Message::new(
+            "/voicer/voice_mode",
+            Arg::Str(name.into()),
+            500,
+        )]
+    };
+    let distinct: Vec<Message> = (0..8).map(|i| note(i, 0.8, 100 * i + 50)).collect();
+    // Past the held-note memory, all at one frame.
+    let full: Vec<Message> = (8..60).map(|i| note(i, 0.5, 0)).collect();
+    let blocks = [
+        &distinct[..],
+        &[],
+        &full,
+        &mode("Legato"),
+        &mode("Poly"),
+        &[],
+    ];
+
+    assert_counter_is_live();
+    for (i, messages) in blocks.into_iter().enumerate() {
+        let c = measure(|| r.render_block(&mut plan, messages, &mut out));
+        assert_eq!((c.allocs, c.frees), (0, 0), "block {i}");
+        assert!(out.iter().any(|&s| s != 0.0), "block {i} sounds");
+    }
+}
+
 /// A Swap from a narrow Plan to one holding a `wide` node installs a Renderer whose scratch was
 /// reserved off the render thread, so the blocks across the install touch no heap.
 #[test]

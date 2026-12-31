@@ -139,6 +139,61 @@ impl RenderScratch {
             seg_starts: Vec::with_capacity(max_inputs + 1),
         }
     }
+
+    /// [`new`](Self::new), with room for the changes a hosting operator drives into `plan` at
+    /// distinct frames: up to `count` of them per block at each [`Target`]. A node a change reaches
+    /// may emit once at its frame, so the room follows the wires on from there, up to a change at
+    /// every frame.
+    pub(crate) fn driven(plan: &Plan, targets: &[(Option<Target>, usize)]) -> Self {
+        let mut scratch = Self::new(plan);
+        // Per node, the driven changes reaching its Signal, Value and Event inputs.
+        let mut reached = vec![[0usize; 3]; plan.nodes.len()];
+        let bucket = |node: usize, port: usize| match plan.nodes[node].input_kinds[port] {
+            PortKind::Signal => 0,
+            PortKind::Value => 1,
+            PortKind::Event => 2,
+        };
+        for &(target, count) in targets {
+            let (node, port) = match target {
+                Some(Target::Port { node, port }) => (node, port),
+                Some(Target::Alias(i)) => {
+                    let alias = &plan.input_aliases[i];
+                    (alias.node, alias.dst_port)
+                }
+                None => continue,
+            };
+            reached[node][bucket(node, port)] += count;
+        }
+        // Execution order: a node's feeders are settled before it is reached.
+        let mut emits = 0;
+        for i in 0..plan.nodes.len() {
+            let changes = reached[i].iter().sum::<usize>().min(plan.config.block_size);
+            if changes == 0 {
+                continue;
+            }
+            // An emission no wire takes still passes through the pool.
+            let outputs = &plan.nodes[i].descriptor.outputs;
+            emits += changes * outputs.iter().filter(|p| !p.ty.is_buffer()).count();
+            for wires in &plan.nodes[i].out_targets {
+                for &(node, port) in wires {
+                    reached[node][bucket(node, port)] += changes;
+                }
+            }
+        }
+        for (route, [signal, value, event]) in scratch.routes.iter_mut().zip(&reached) {
+            let grow = |capacity: usize, by: usize| if by > 0 { capacity + by } else { 0 };
+            let writes = &mut route.materialize_writes;
+            writes.reserve_exact(grow(writes.capacity(), *signal));
+            route
+                .held
+                .reserve_exact(grow(route.held.capacity(), *value));
+            route
+                .events
+                .reserve_exact(grow(route.events.capacity(), *event));
+        }
+        scratch.emitted.reserve_exact(EMIT_POOL_CAP + emits);
+        scratch
+    }
 }
 
 /// Owns the edge-buffer arena and drives Render for a single Plan.

@@ -122,7 +122,8 @@ crate::operator_contract!(Filter {
 
 // An operator with an instantiate-time Constant declares it in `constants:` (the Voicer):
 crate::operator_contract!(Voicer {
-    inputs:  { notes: note, harmony: harmony },
+    inputs:  { notes: note, harmony: harmony, voice_mode: enum(VoiceMode),
+               glide_time: f32 { 0.0..=10.0, default 0.0, "s", exp }, glide_when: enum(GlideWhen) },
     outputs: { audio: f32_buffer },
     constants: { voices: i32 { 1..=32, default 8 } },          // instantiate-time config — rebuilds the graph if changed
     resources: { voice },                                      // an instrument-resource slot (the voice sub-patch)
