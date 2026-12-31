@@ -4,8 +4,8 @@
 //! single [`Svf::tick`] yields the lowpass, bandpass, and highpass taps together
 //! ([`SvfTaps`]); callers pick the tap(s) they need and LLVM dead-codes the rest.
 //!
-//! The one shared SVF — `filter` and `djfilter` both embed it. [`SvfCoeffs`] precomputes
-//! from (cutoff, resonance, sample rate) outside the sample loop; [`Svf`] is a tiny `Copy`
+//! The one shared SVF. [`SvfCoeffs`] precomputes from (cutoff, resonance, sample rate), or
+//! from the raw `(g, k)` pair, outside the sample loop; [`Svf`] is a tiny `Copy`
 //! value threaded through the block in registers ([`crate::dsp`]).
 
 use num_traits::Float;
@@ -30,6 +30,15 @@ impl SvfCoeffs {
         let cutoff = cutoff.clamp(20.0, 0.45 * sample_rate);
         let k = (2.0 - 1.9 * resonance.clamp(0.0, 1.0)).max(0.1);
         let g = Float::tan(core::f32::consts::PI * cutoff / sample_rate);
+        Self::from_g_k(g, k)
+    }
+
+    /// Coefficients from the integrator gain `g = tan(π·f/sr)` and the damping `k = 1/Q`,
+    /// unclamped: `g > 0` and `k > 0` give a stable filter, and the caller guarantees both. For
+    /// responses that shift `g` or `k` away from [`SvfCoeffs::new`]'s mapping (`eq`'s bell and
+    /// shelves).
+    #[inline]
+    pub fn from_g_k(g: f32, k: f32) -> Self {
         let a1 = 1.0 / (1.0 + g * (g + k));
         let a2 = g * a1;
         let a3 = g * a2;
@@ -204,6 +213,29 @@ mod tests {
                 b[i].to_bits(),
                 "block 2 diverged at {i}"
             );
+        }
+    }
+
+    #[test]
+    fn new_is_bit_identical_to_its_closed_form() {
+        // `filter`, `djfilter` and the compressor's key render through `new`: its arithmetic is
+        // pinned to the bit, whatever it is factored into.
+        for sr in [8_000.0f32, 44_100.0, 48_000.0, 192_000.0] {
+            for cutoff in [-1.0f32, 20.0, 333.3, 1_000.0, 12_345.6, 1.0e6] {
+                for resonance in [-1.0f32, 0.0, 0.3, 0.7, 1.0, 2.0] {
+                    let f = cutoff.clamp(20.0, 0.45 * sr);
+                    let k = (2.0 - 1.9 * resonance.clamp(0.0, 1.0)).max(0.1);
+                    let g = Float::tan(core::f32::consts::PI * f / sr);
+                    let a1 = 1.0 / (1.0 + g * (g + k));
+                    let (a2, a3) = (g * a1, g * (g * a1));
+                    let c = SvfCoeffs::new(cutoff, resonance, sr);
+                    assert_eq!(
+                        [c.k, c.a1, c.a2, c.a3].map(f32::to_bits),
+                        [k, a1, a2, a3].map(f32::to_bits),
+                        "{cutoff} Hz, {resonance}, {sr} Hz"
+                    );
+                }
+            }
         }
     }
 

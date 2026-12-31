@@ -59,4 +59,5 @@ Unsatisfiable ask → apply the nearest achievable move and state the gap plainl
 - Mood words beyond the table (moody, ominous, mysterious) → the minor-mode family (see sadder), plus filter cutoff down slightly.
 - Material words (clickier, woodier, metallic) → resonator structure, brightness, and damping, when a resonator is in the voice.
 - Swing words (swung, shuffled, groovy) → no direct seat today; the nearest is stepping euclid rotation off the grid — apply it and state the gap.
+- Tone-region complaints (muddy, boomy, boxy, harsh, nasal), when an eq is in the voice → cut its gain a few dB with freq on the region: boomy near 100 Hz, muddy near 300 Hz, boxy or nasal near 1 kHz, harsh near 3 kHz.
 - Nothing fits → name what the document lacks and offer the nearest table move rather than refusing.

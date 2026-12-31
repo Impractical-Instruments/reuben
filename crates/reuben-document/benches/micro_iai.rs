@@ -84,6 +84,7 @@ micro_bench_ops! {
     div_i32_value => "div_i32_value",
     djfilter => "djfilter",
     envelope => "envelope",
+    eq => "eq",
     euclid => "euclid",
     filter => "filter",
     floor_to_i32 => "floor_f32_i32_value",

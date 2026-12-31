@@ -55,6 +55,18 @@ pub enum FilterMode {
     Bp,
 }
 
+/// The response of one `eq` band (the eq's `mode`). A shared *vocab* enum (`Arg::Enum`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, reuben_macros::ArgValue)]
+pub enum EqMode {
+    /// A peak or dip around `freq`.
+    #[default]
+    Bell,
+    /// Everything below `freq` raised or lowered.
+    LowShelf,
+    /// Everything above `freq` raised or lowered.
+    HighShelf,
+}
+
 /// An oscillator's waveform (the oscillator's `waveform`). A shared *vocab* enum
 /// (`Arg::Enum`): the band-limited shape generated each sample. `Sine` is the default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, reuben_macros::ArgValue)]
@@ -142,6 +154,7 @@ type PipeableEnum = (
 const PIPEABLE_ENUMS: &[PipeableEnum] = &[
     ("GateMode", GateMode::enum_meta),
     ("FilterMode", FilterMode::enum_meta),
+    ("EqMode", EqMode::enum_meta),
     ("Waveform", Waveform::enum_meta),
     ("GrainWindow", GrainWindow::enum_meta),
     ("M2sMode", M2sMode::enum_meta),
