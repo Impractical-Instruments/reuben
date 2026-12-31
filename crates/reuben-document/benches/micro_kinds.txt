@@ -34,6 +34,7 @@ granulator
 harmony
 integrate_f32_signal
 lfo
+limiter
 m2s
 map_f32_signal
 map_f32_value

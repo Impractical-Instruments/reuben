@@ -7898,14 +7898,15 @@ mod tests {
                 ],
             },
             ConstRow {
-                // The longest slice, in seconds: 0.01..=8.
+                // The limiter's delay in ms: an `F32Meta`-bounded 0..=20.
                 kind: LiteralPort::F32Control,
-                witness: ("stutter", "max_length"),
+                witness: ("limiter", "lookahead"),
                 literals: &[
                     ("0.5", Owed::Accepted),
+                    ("3", Owed::Accepted),
                     ("100", Owed::Accepted),
                     ("\"long\"", Owed::WrongForm),
-                    ("\"0.5\"", Owed::WrongForm),
+                    ("\"3\"", Owed::WrongForm),
                 ],
             },
         ];

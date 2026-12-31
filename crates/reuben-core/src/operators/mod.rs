@@ -49,6 +49,7 @@ pub mod granulator;
 pub mod harmony;
 pub mod integrate;
 pub mod lfo;
+pub mod limiter;
 pub mod m2s;
 pub mod map;
 pub mod max;
@@ -111,6 +112,7 @@ crate::operator_census! {
     harmony::{HarmonyOp},
     integrate::{IntegrateF32Signal},
     lfo::{Lfo},
+    limiter::{Limiter},
     m2s::{M2s},
     map::*,
     max::*,

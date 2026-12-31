@@ -347,11 +347,12 @@ data path. The boundary is precise: **a value is a `Constant` iff changing it wo
 graph.** The canonical case is the Voicer's `voices` — it sets the voice-pool size, hence how many
 voice sub-patches are instantiated, so it can't be a runtime value. `pattern`'s `seed` is another:
 what its `?` and `|` draw from, derived from the node's address when unset. Renaming or
-encapsulating a drawing `pattern` reports the `seed` that keeps its choices. `stutter`'s
-`max_length` and `tape_stop`'s `max_stop` size the buffer that records their input, in seconds (2
-unless set): `length` or `stop` above it plays as if set to it. A `Constant` is
-declared with the contract's **`constant: <param>`** keyword and lives in the patch's
-`config` block, not `inputs`.
+encapsulating a drawing `pattern` reports the `seed` that keeps its choices. `limiter`'s `lookahead`
+(ms, default 2) sizes its delay line, so its output is that much late: harmless at the end of a
+master, but on one part it shifts that part against the rest. `stutter`'s `max_length` and
+`tape_stop`'s `max_stop` size the buffer that records their input, in seconds (2 unless set):
+`length` or `stop` above it plays as if set to it. A `Constant` is declared with the
+contract's **`constant: <param>`** keyword and lives in the patch's `config` block, not `inputs`.
 
 **`Arg` type does not decide `Constant`-vs-`Input`.** `mode` (Lp/Hp/Bp) and `waveform` (Sine/Saw)
 are enums, but changing them rebuilds nothing — only which coefficients run — so they are **runtime
