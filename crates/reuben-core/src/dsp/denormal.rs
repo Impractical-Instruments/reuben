@@ -168,16 +168,23 @@ pub(crate) mod tail {
             input
         }
 
-        /// The state reaches exact zero, and stays there.
-        pub(crate) fn reaches_zero(&self) {
+        /// After a burst of noise at `level` the state reaches exact zero and stays there, without
+        /// being denormal at the end of any block on the way.
+        pub(crate) fn reaches_zero(&self, level: f32) {
             let (mut d, op) = self.driver();
             let state = || (self.state)(&op.lock().unwrap());
-            d.drive(self.audio, &noise(SR / 4)).render(SR / 4);
+            let burst: Vec<f32> = noise(SR / 4).iter().map(|x| x * level).collect();
+            d.drive(self.audio, &burst).render(SR / 4);
             assert!(
-                state().iter().any(|x| x.abs() > 1e-3),
+                state().iter().any(|x| x.abs() > 1e-3 * level),
                 "the signal is in the state"
             );
-            d.drive(self.audio, &[]).render(self.secs * SR);
+            d.drive(self.audio, &[]);
+            for block in 0..self.secs * SR / 37 {
+                d.render(37);
+                let denormal = state().into_iter().find(|x| x.is_subnormal());
+                assert_eq!(denormal, None, "in the state after {block} silent blocks");
+            }
             for _ in 0..3 {
                 let left: Vec<f32> = state().into_iter().filter(|&x| x != 0.0).collect();
                 assert!(
@@ -238,7 +245,7 @@ pub(crate) mod tail {
         }
 
         pub(crate) fn check(&self) {
-            self.reaches_zero();
+            self.reaches_zero(1.0);
             self.shuts_out_tiny_input();
             self.ignores_block_splits();
         }
