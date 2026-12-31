@@ -19,6 +19,7 @@
 //! once: its note-on goes out when the first chord claims it, its note-off when the last lets
 //! go, so the Voicer never doubles a pitch. Past twelve held roots, a press first releases the
 //! least recently pressed root's tones, so no tone hangs and nothing grows on the render thread.
+//! A Swap that takes away what feeds `set` releases every held root.
 //! Emits one note stream, upstream of the Voicer that fans it out to voices.
 //!
 //! - input 0: `set` (`Note`) — a degree note; velocity > 0 = note-on, else note-off. The degree
@@ -71,6 +72,8 @@ pub struct Chord {
     /// This (sub)block's `set` events `(frame, delivery index, root, on?)`, cleared per call. Holds
     /// a full control queue of them; a denser emitted burst grows it once and the capacity is kept.
     events: Vec<(usize, usize, i32, bool)>,
+    /// What fed `set` is gone: the next `process` releases every held root before its events.
+    source_lost: bool,
 }
 
 impl Default for Chord {
@@ -78,6 +81,7 @@ impl Default for Chord {
         Self {
             held: SmallVec::new(),
             events: Vec::with_capacity(PENDING_CAP),
+            source_lost: false,
         }
     }
 }
@@ -143,6 +147,12 @@ impl Operator for Chord {
         // stack scratch. Keying on the delivery index keeps same-frame events in delivery order.
         self.events.sort_unstable_by_key(|e| (e.0, e.1));
 
+        if core::mem::take(&mut self.source_lost) {
+            while let Some(h) = self.held.pop() {
+                Self::release(io, 0, &self.held, &h);
+            }
+        }
+
         for k in 0..self.events.len() {
             let (frame, _, root, on) = self.events[k];
             if on {
@@ -181,6 +191,10 @@ impl Operator for Chord {
 
     fn spawn(&self) -> Box<dyn Operator> {
         Box::new(Self::new())
+    }
+
+    fn on_source_lost(&mut self, input: usize) {
+        self.source_lost |= input == IN_SET.index();
     }
 }
 
@@ -572,5 +586,31 @@ mod tests {
         b.set(IN_SIZE, 3.0)
             .push(IN_SET, 0, Note::new(Pitch::Degree(0), 0.0));
         assert!(b.render(128).emits().is_empty(), "spawn resets held roots");
+    }
+
+    #[test]
+    fn a_lost_source_releases_every_held_root_before_the_next_press() {
+        let mut d = OpDriver::for_type(Chord::new(), SR);
+        d.push(IN_SET, 0, Note::new(Pitch::Degree(0), 1.0));
+        d.push(IN_SET, 0, Note::new(Pitch::Degree(2), 1.0));
+        d.render(128);
+        d.on_source_lost(IN_SET);
+        // The same pushes again: a new source pressing the held roots at the first frame it can.
+        let emits = d.render(128).emits().to_vec();
+        let (offs, ons) = emits.split_at(4);
+        let velocity = |e: &Emit| match &e.arg {
+            Arg::Note(n) => n.velocity,
+            other => panic!("expected a Note, got {other:?}"),
+        };
+        // Roots 0 and 2 share degrees 2 and 4, each sounded once and so released once.
+        for (notes, level) in [(offs, 0.0), (ons, 1.0)] {
+            let mut degrees: Vec<i32> = notes.iter().map(deg).collect();
+            degrees.sort_unstable();
+            assert_eq!(degrees, vec![0, 2, 4, 6]);
+            assert!(notes.iter().all(|e| velocity(e) == level && e.frame == 0));
+        }
+        d.on_source_lost(IN_SIZE);
+        // Pressed again with its roots still held, it re-sounds only the tones they do not share.
+        assert_eq!(d.render(128).emits().len(), 4, "only `set` holds notes");
     }
 }

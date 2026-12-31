@@ -5,5 +5,7 @@
 pub mod manifest;
 pub mod swap;
 
-pub use manifest::{build_manifest, Manifest, NodeIdentity, Relocate, WiredLatch};
+pub use manifest::{
+    build_manifest, EventInput, EventSource, Manifest, NodeIdentity, Relocate, WiredLatch,
+};
 pub use swap::{Coordinator, PreparedSwap, RETIRE_QUEUE_CAPACITY};

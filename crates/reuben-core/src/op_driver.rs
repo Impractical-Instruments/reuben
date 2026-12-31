@@ -251,6 +251,13 @@ impl OpDriver {
         self
     }
 
+    /// Invoke the operator's [`Operator::on_source_lost`] hook, as a Swap does when what fed
+    /// `port` is gone.
+    pub fn on_source_lost(&mut self, port: impl PortIndex) -> &mut Self {
+        self.plan.nodes[0].op.on_source_lost(port.index());
+        self
+    }
+
     /// A driver over a fresh [`Operator::spawn`] of this one: carries resource bindings forward (the
     /// op's spawn clones them) while resetting playback state. Configure it independently.
     pub fn spawn(&self) -> OpDriver {

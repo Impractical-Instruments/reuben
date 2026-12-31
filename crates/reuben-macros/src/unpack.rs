@@ -125,6 +125,11 @@ impl UnpackInput {
                         #process
                     }
 
+                    // `held` is what `process` writes at frame 0, so this lands before any event.
+                    fn on_source_lost(&mut self, _input: usize) {
+                        self.held = self.held.released();
+                    }
+
                     fn spawn(&self) -> ::reuben_core::__alloc::Box<dyn Operator> {
                         ::reuben_core::__alloc::Box::new(Self::new())
                     }

@@ -131,6 +131,13 @@ impl Line {
         self.rise = None;
     }
 
+    /// Forget every held note, after its voices were released. The gate falls at the start of the
+    /// next [`play`](Self::play); a slide runs on, as it does through a note-off.
+    pub fn forget(&mut self) {
+        self.held.clear();
+        self.rise = None;
+    }
+
     /// Remember a note, forgetting the oldest when the memory is full.
     fn push(&mut self, pitch: Pitch, velocity: f32) {
         if self.held.len() == HELD_CAP {
@@ -179,6 +186,12 @@ impl Line {
         settings: &Settings,
         changes: &mut Vec<Change>,
     ) {
+        // The gate is high over a released lead only after `forget`. A note at frame 0 drops it
+        // itself, to restart the envelope.
+        if self.gate && !pool.voices[self.lead].on && events.first().is_none_or(|e| e.0 > 0) {
+            self.gate = false;
+            changes.push(self.change(0, &pool.voices[self.lead], &settings.harmony));
+        }
         let mut rest = events;
         while let Some(&(frame, ..)) = rest.first() {
             let count = rest.iter().take_while(|e| e.0 == frame).count();

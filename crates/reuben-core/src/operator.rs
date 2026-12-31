@@ -786,6 +786,19 @@ pub trait Operator: Send {
     /// **RT-safe:** runs at the render-callback top inside the transplant loop, so it
     /// must not allocate — resetting a small dedup baseline (an `Option`) is the intended shape.
     fn on_transplant(&mut self) {}
+
+    /// Called on a **surviving** operator box, after [`Operator::on_transplant`], for each of its
+    /// Event inputs that lost a source across a Swap: what fed `input` was removed, rebuilt or
+    /// unwired, so the note-offs it owed never arrive. A source behind Operators that pass notes
+    /// on counts as this input's own. An operator that remembers notes from `input` ends them all,
+    /// as if each one's note-off came at the start of its next `process`, before any event there:
+    /// a source the same Swap wired in can send at that frame. Default no-op; an input that only
+    /// triggers has nothing to end.
+    ///
+    /// **RT-safe:** runs at the render-callback top, so it must not allocate or free. There is no
+    /// [`Io`] here; setting a flag that `process` takes is the intended shape. A second Swap can
+    /// install before that `process`, so the flag must survive one.
+    fn on_source_lost(&mut self, _input: usize) {}
 }
 
 #[cfg(test)]

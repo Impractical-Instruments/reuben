@@ -258,6 +258,12 @@ impl Engine {
         self.plan.transplant_survivors(&mut retiring.plan, pairs);
     }
 
+    /// Tell the transplanted survivors which of their Event inputs lost a source; see
+    /// `Plan::notify_lost_sources`. Call after [`Engine::transplant_survivors`].
+    pub fn notify_lost_sources(&mut self, lost: &[(usize, usize)]) {
+        self.plan.notify_lost_sources(lost);
+    }
+
     /// Carry live input values from a `retiring` Engine into this (freshly built) one. Each place
     /// may appear at most once per side; see `Plan::carry_live_values`.
     pub fn carry_live_values(&mut self, retiring: &mut Engine, carries: &[crate::plan::LiveCarry]) {
