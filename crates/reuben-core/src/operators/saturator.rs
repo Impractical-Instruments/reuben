@@ -26,6 +26,7 @@ use alloc::boxed::Box;
 use num_traits::Float;
 
 use crate::descriptor::Descriptor;
+use crate::dsp::denormal::{snap_to_zero, SnapClock};
 use crate::operator::{Io, Operator};
 
 // Single-source contract: one declaration -> IN_/OUT_/C_ consts + Descriptor, no drift.
@@ -71,6 +72,7 @@ pub struct Saturator {
     /// Per-voice charge — reset on `spawn`.
     dc_x1: f32,
     dc_y1: f32,
+    snap: SnapClock,
 }
 
 impl Saturator {
@@ -97,11 +99,11 @@ impl Operator for Saturator {
 
         // Flat locals for the block loop. All are exactly `n`
         // frames (buffer-presence invariant).
-        let audio = io.read(IN_AUDIO);
-        let drive = io.read(IN_DRIVE);
-        let warmth = io.read(IN_WARMTH);
-        let level = io.read(IN_LEVEL);
-        let out = io.write(OUT_AUDIO);
+        let audio = &io.read(IN_AUDIO)[..n];
+        let drive = &io.read(IN_DRIVE)[..n];
+        let warmth = &io.read(IN_WARMTH)[..n];
+        let level = &io.read(IN_LEVEL)[..n];
+        let out = &mut io.write(OUT_AUDIO)[..n];
 
         // The normalization `1/tanh(d)` is change-cached like the filter's coefficients: a held
         // drive costs one `tanh` per block, an audio-rate sweep recomputes per sample. The NaN
@@ -109,8 +111,8 @@ impl Operator for Saturator {
         // range so a wild wired signal can't zero the normalization denominator.
         let mut last_drive = f32::NAN;
         let (mut d, mut inv) = (1.0f32, 1.0f32);
-        let (mut x1, mut y1) = (self.dc_x1, self.dc_y1);
-        for i in 0..n {
+        let mut state = (self.dc_x1, self.dc_y1);
+        let step = |(x1, y1): &mut (f32, f32), i: usize| {
             if drive[i] != last_drive {
                 last_drive = drive[i];
                 d = drive[i].clamp(DRIVE_MIN, DRIVE_MAX);
@@ -118,18 +120,19 @@ impl Operator for Saturator {
             }
             let w = warmth[i].clamp(WARMTH_MIN, WARMTH_MAX);
             // Peak-normalized tanh drive: full-scale peaks stay near ±1 at any drive.
-            let s = Float::tanh(d * audio[i]) * inv;
+            let s = Float::tanh(d * snap_to_zero(audio[i])) * inv;
             // Even-harmonic warmth on the *shaped* signal (see module docs): monotonic for any
             // input because `s` is tanh-bounded, strongest at gentle drive.
             let v = s + 0.5 * w * s * s;
             // DC blocker drains the offset the s² term introduces.
-            let y = v - x1 + r * y1;
-            x1 = v;
-            y1 = y;
+            let y = v - *x1 + r * *y1;
+            *x1 = v;
+            *y1 = y;
             out[i] = trim(level[i]) * y;
-        }
-        self.dc_x1 = x1;
-        self.dc_y1 = y1;
+        };
+        self.snap
+            .run(n, &mut state, step, |(_, y1)| *y1 = snap_to_zero(*y1));
+        (self.dc_x1, self.dc_y1) = state;
     }
 
     fn spawn(&self) -> Box<dyn Operator> {
@@ -394,5 +397,17 @@ mod tests {
                 .to_vec();
             assert_eq!(out, run(&input, 2.5, 0.4, level), "{wild}");
         }
+    }
+
+    #[test]
+    fn a_tail_ends_at_zero() {
+        crate::dsp::denormal::tail::Tail {
+            make: Saturator::new,
+            set: |_: &mut OpDriver| {},
+            audio: crate::operator::PortIndex::index(&IN_AUDIO),
+            state: |op: &Saturator| vec![op.dc_x1, op.dc_y1],
+            secs: 3,
+        }
+        .check();
     }
 }

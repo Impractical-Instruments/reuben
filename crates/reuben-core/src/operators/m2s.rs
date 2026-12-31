@@ -30,6 +30,7 @@ use alloc::boxed::Box;
 use num_traits::Float;
 
 use crate::descriptor::Descriptor;
+use crate::dsp::denormal::{is_tiny, snap_to_zero, SnapClock};
 use crate::operator::{Io, Operator};
 use crate::vocab::M2sMode;
 
@@ -54,6 +55,7 @@ pub struct M2s {
     glide_left: u32,
     /// Whether `cur`/`target` have been seeded from the first target yet.
     initialized: bool,
+    snap: SnapClock,
 }
 
 impl M2s {
@@ -90,7 +92,7 @@ impl Operator for M2s {
         // one constant target — read it once. A mid-block retarget arrives as the next slice's frame
         // 0 (the change frame), so the move stays sample-accurate. The smoothing itself runs
         // per-sample below toward that held target. This read ends before the per-sample output write.
-        let t = io.read(IN_IN);
+        let t = snap_to_zero(io.read(IN_IN));
         if !initialized {
             cur = t;
             target = t;
@@ -106,27 +108,34 @@ impl Operator for M2s {
             }
         }
 
-        for i in 0..n {
+        let out = io.write(OUT_OUT);
+        let step = |cur: &mut f32, i: usize| {
             match mode {
                 M2sMode::Slew => {
-                    if cur < target {
-                        cur = (cur + slew_step).min(target);
+                    if *cur < target {
+                        *cur = (*cur + slew_step).min(target);
                     } else {
-                        cur = (cur - slew_step).max(target);
+                        *cur = (*cur - slew_step).max(target);
                     }
                 }
-                M2sMode::Smooth => cur += (target - cur) * smooth_coeff,
+                M2sMode::Smooth => *cur += (target - *cur) * smooth_coeff,
                 M2sMode::Glide => {
                     if glide_left > 0 {
-                        cur += glide_inc;
+                        *cur += glide_inc;
                         glide_left -= 1;
                     } else {
-                        cur = target;
+                        *cur = target;
                     }
                 }
             }
-            io.write(OUT_OUT)[i] = cur;
-        }
+            out[i] = *cur;
+        };
+        self.snap.run(n, &mut cur, step, |cur| {
+            // An approach to zero would otherwise go on through the denormals; the others arrive.
+            if mode == M2sMode::Smooth && is_tiny(target - *cur) {
+                *cur = target;
+            }
+        });
 
         self.cur = cur;
         self.target = target;
@@ -247,5 +256,40 @@ mod tests {
         // Fresh spawn re-seeds from its first target (7.0), not where `m` ended (1.0).
         let out = run(M2sMode::Slew, 1000.0, 0.05, 7.0, 8, &mut m2);
         assert!(out.iter().all(|&s| (s - 7.0).abs() < 1e-3));
+    }
+
+    /// Smoothing towards zero reaches it, and a target too small to matter counts as zero.
+    #[test]
+    fn a_smoothed_fall_ends_at_zero() {
+        for target in [0.0, 1e-39, -9e-16] {
+            let render = |splits: &[usize]| {
+                let mut d = OpDriver::for_type(M2s::new(), SR);
+                d.set(IN_TIME, 0.01).set(IN_IN, 1.0).render(100);
+                d.set(IN_IN, target);
+                let mut out = Vec::new();
+                for &n in splits.iter().cycle() {
+                    d.render(n);
+                    out.extend_from_slice(d.output(OUT_OUT));
+                    if out.len() >= 48_000 {
+                        return out;
+                    }
+                }
+                out
+            };
+            let whole = render(&[128]);
+            let split = render(&[1, 37, 101, 5]);
+            assert_eq!(whole[47_000..48_000], [0.0; 1_000], "towards {target:e}");
+            assert!(whole
+                .iter()
+                .zip(&split)
+                .all(|(a, b)| a.to_bits() == b.to_bits()));
+
+            let coeff = 1.0 - Float::exp(-1.0 / (0.01 * SR));
+            let mut exact = 1.0f32;
+            for (i, y) in whole.iter().enumerate() {
+                exact += (0.0 - exact) * coeff;
+                assert!((y - exact).abs() < 1e-14, "sample {i}: {y:e} for {exact:e}");
+            }
+        }
     }
 }

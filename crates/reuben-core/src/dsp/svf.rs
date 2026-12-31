@@ -10,6 +10,8 @@
 
 use num_traits::Float;
 
+use crate::dsp::denormal::{is_tiny, snap_to_zero};
+
 /// Precomputed TPT / zero-delay-feedback SVF coefficients for one (cutoff, resonance,
 /// sample rate) triple. Compute via [`SvfCoeffs::new`] whenever a control changes; reuse
 /// freely while controls hold (the mapping is pure, so caching is bit-identical).
@@ -56,6 +58,9 @@ pub struct SvfTaps {
     pub hp: f32,
 }
 
+/// Where [`Svf`] clears its first integrator.
+const IC1_FLOOR: f32 = 1e-20;
+
 /// SVF integrator state (`ic1eq`/`ic2eq`), continuous across blocks. `Default` is the
 /// quiescent filter (both integrators zero).
 ///
@@ -69,9 +74,15 @@ pub struct Svf {
 }
 
 impl Svf {
+    #[cfg(test)]
+    pub(crate) fn state(&self) -> Vec<f32> {
+        vec![self.ic1eq, self.ic2eq]
+    }
+
     /// Advance one sample against precomputed coefficients and return all three taps.
     #[inline]
     pub fn tick(&mut self, x: f32, c: SvfCoeffs) -> SvfTaps {
+        let x = snap_to_zero(x);
         let v3 = x - self.ic2eq;
         let v1 = c.a1 * self.ic1eq + c.a2 * v3;
         let v2 = self.ic2eq + c.a2 * self.ic1eq + c.a3 * v3;
@@ -103,11 +114,31 @@ impl Svf {
         self.ic2eq = 2.0 * v2 - self.ic2eq;
         v1
     }
+
+    /// Clears integrators that have decayed to nothing. Every user of an [`Svf`] calls this from a
+    /// [`SnapClock`](crate::dsp::denormal::SnapClock).
+    ///
+    /// Zeroing either one alone only takes energy out (`ic1eq² + ic2eq²` never grows on its own),
+    /// so it cannot set the filter ringing. `ic1eq` has the lower floor because it moves by about
+    /// `2g·ic2eq` a sample, and `g` is down to 1e-4 at a 20 Hz cutoff: under one shared floor it
+    /// would be held at zero while `ic2eq` was still well over it, and `ic2eq` would then stop
+    /// decaying. Nor does `ic2eq` need its own test while `ic1eq` is over the floor, which keeps it
+    /// out of the denormals.
+    #[inline]
+    pub fn settle(&mut self) {
+        if self.ic1eq.abs() < IC1_FLOOR {
+            self.ic1eq = 0.0;
+            if is_tiny(self.ic2eq) {
+                self.ic2eq = 0.0;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dsp::denormal::SnapClock;
 
     const SR: f32 = 48_000.0;
 
@@ -292,5 +323,102 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Both forms, across the coefficients the Operators reach, against the same arithmetic with no
+    /// snapping: the tail is the same to -200 dBFS and ends at exact zero.
+    #[test]
+    fn a_tail_ends_at_zero_and_is_otherwise_untouched() {
+        fn plain(svf: &mut Svf, x: f32, c: SvfCoeffs, transposed: bool) -> f32 {
+            let Svf { ic1eq, ic2eq } = *svf;
+            let (v1, v2) = if transposed {
+                (
+                    c.a1 * ic1eq + c.a2 * ic2eq + c.a3 * x,
+                    ic2eq - c.a2 * ic1eq - c.a3 * ic2eq + (c.a2 + c.k * c.a3) * x,
+                )
+            } else {
+                let v3 = x - ic2eq;
+                (c.a1 * ic1eq + c.a2 * v3, ic2eq + c.a2 * ic1eq + c.a3 * v3)
+            };
+            svf.ic1eq = 2.0 * v1 - ic1eq;
+            svf.ic2eq = 2.0 * v2 - ic2eq;
+            if transposed {
+                v1
+            } else {
+                v2
+            }
+        }
+        let burst = crate::dsp::denormal::tail::noise(2_000);
+        for sr in [8_000.0, 48_000.0, 192_000.0] {
+            // `g` down to a 20 Hz low shelf at +24 dB, `k` from the narrowest bell to the widest.
+            for hz in [10.0, 20.0, 200.0, 0.1 * sr, 0.45 * sr] {
+                for k in [0.014, 0.1, 1.0, 2.0, 40.0] {
+                    let g = (core::f32::consts::PI * hz / sr).tan();
+                    let c = SvfCoeffs::from_g_k(g, k);
+                    // What the slowest pole of the bilinear transform keeps per sample, and the
+                    // time that takes from full scale to the floor (35 nepers), with room to spare.
+                    let kept = if k < 2.0 {
+                        ((1.0 - g * k + g * g) / (1.0 + g * k + g * g)).sqrt()
+                    } else {
+                        let root = (k * k - 4.0).sqrt();
+                        let kept = |p: f32| ((1.0 - p) / (1.0 + p)).abs();
+                        kept(g * (k - root) / 2.0).max(kept(g * (k + root) / 2.0))
+                    };
+                    let longest = 3_000 + (-60.0 / kept.ln()) as usize;
+                    for transposed in [false, true] {
+                        let (mut svf, mut reference) = (Svf::default(), Svf::default());
+                        let mut clock = SnapClock::default();
+                        let mut zero_at = None;
+                        for i in 0..longest {
+                            let x = burst.get(i).copied().unwrap_or(0.0);
+                            let mut y = 0.0;
+                            let step = |svf: &mut Svf, _: usize| {
+                                y = if transposed {
+                                    svf.tick_transposed(0.0, x, c)
+                                } else {
+                                    svf.tick(x, c).lp
+                                }
+                            };
+                            clock.run(1, &mut svf, step, Svf::settle);
+                            let off = (y - plain(&mut reference, x, c, transposed)).abs();
+                            assert!(off < 1e-10, "sr {sr} hz {hz} k {k}: {off:e} off at {i}");
+                            if i >= burst.len() && svf.state() == [0.0, 0.0] {
+                                zero_at = Some(i);
+                                break;
+                            }
+                        }
+                        assert!(
+                            zero_at.is_some(),
+                            "sr {sr} hz {hz} k {k} transposed {transposed}: {svf:?} left"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A constant input parks the second integrator on it while the first dies away alone.
+    #[test]
+    fn a_constant_input_leaves_no_denormal_beside_it() {
+        let c = SvfCoeffs::new(100.0, 0.9, SR);
+        let (mut svf, mut clock) = (Svf::default(), SnapClock::default());
+        clock.run(
+            480_000,
+            &mut svf,
+            |svf, _| _ = svf.tick(0.5, c),
+            Svf::settle,
+        );
+        assert!(svf.ic2eq > 0.4);
+        assert!(svf.ic1eq == 0.0 || svf.ic1eq.is_normal(), "{:e}", svf.ic1eq);
+    }
+
+    #[test]
+    fn settling_keeps_a_nan() {
+        let mut svf = Svf {
+            ic1eq: f32::NAN,
+            ic2eq: 1e-20,
+        };
+        svf.settle();
+        assert!(svf.ic1eq.is_nan());
     }
 }
