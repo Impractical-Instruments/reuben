@@ -383,16 +383,13 @@ impl PluckedString {
             loss_y1 = (1.0 - p) * ap + p * loss_y1;
             let mut y = g * loss_y1 + g_in * x;
             if !(TINY..=f32::MAX).contains(&y.abs()) {
-                // The filters lose their state to an overflow only: they read the line, which a
-                // sample that is not finite never gets into.
-                if !loss_y1.is_finite() {
-                    (ap_x1, ap_y1, loss_y1) = (0.0, 0.0, 0.0);
-                }
+                core::hint::cold_path();
                 y = 0.0;
                 // The two filters decay within the loop, much faster than it does, so they would
                 // reach the denormals in every gap between the line's last samples. All of their
-                // state goes or none: part of it could feed the loop.
-                if is_tiny(d) && is_tiny(ap) {
+                // state goes or none: part of it could feed the loop. It also goes when it has
+                // overflowed, the one way it is not finite: nothing the line holds is.
+                if is_tiny(d) && is_tiny(ap) || !loss_y1.is_finite() {
                     (ap_x1, ap_y1, loss_y1) = (0.0, 0.0, 0.0);
                 }
             }

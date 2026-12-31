@@ -41,6 +41,33 @@ impl Oscillator {
             sine: shared_sine(),
         }
     }
+
+    /// `out` from `freq`, which `step` turns into the phase increment in turns, always finite.
+    #[inline(always)]
+    fn run(&mut self, is_saw: bool, freq: &[f32], out: &mut [f32], step: impl Fn(f32) -> f32) {
+        let mut phase = self.phase;
+        let sine = self.sine; // `&'static`, copied out so the loop doesn't hold a borrow of `self`
+        for (slot, &f) in out.iter_mut().zip(freq) {
+            let dt = step(f);
+
+            let sample = if is_saw {
+                // Naive saw in [-1, 1), with a polyBLEP correction at the wrap to reduce aliasing.
+                let v = 2.0 * phase - 1.0;
+                v - poly_blep(phase, dt)
+            } else {
+                // Sine by phase-indexed wavetable lookup (linear interpolation) — no per-sample
+                // trig. `phase` is kept in [0, 1) by the accumulator below, so it meets `lookup`'s
+                // contract every iteration.
+                sine.lookup(phase)
+            };
+            *slot = sample;
+
+            // Advance and wrap the phase accumulator (kept continuous across calls).
+            phase += dt;
+            phase -= Float::floor(phase);
+        }
+        self.phase = phase;
+    }
 }
 
 impl Default for Oscillator {
@@ -71,34 +98,16 @@ impl Operator for Oscillator {
         // The slice borrows the arena, not `io`, so it stays valid alongside the
         // mutable output borrow below.
         let freq = io.read(IN_FREQ);
-        let mut phase = self.phase;
-        let sine = self.sine; // `&'static`, copied out so the loop doesn't hold a borrow of `self`
         let out = &mut io.write(OUT_AUDIO)[..n];
-        for (slot, &f) in out.iter_mut().zip(freq) {
-            let dt = f * inv_sr; // phase increment in turns
-
-            let sample = if is_saw {
-                // Naive saw in [-1, 1), with a polyBLEP correction at the wrap to reduce aliasing.
-                let v = 2.0 * phase - 1.0;
-                v - poly_blep(phase, dt)
-            } else {
-                // Sine by phase-indexed wavetable lookup (linear interpolation) — no per-sample
-                // trig. `phase` is kept in [0, 1) by the accumulator below, so it meets `lookup`'s
-                // contract every iteration.
-                sine.lookup(phase)
-            };
-            *slot = sample;
-
-            // Advance and wrap the phase accumulator (kept continuous across calls).
-            let next = phase + dt;
-            let next = next - Float::floor(next);
-            // False only for a NaN, which is what a step that is not finite makes: the phase then
-            // stays where it was.
-            if next >= 0.0 {
-                phase = next;
-            }
+        // Asked of the whole block, which vectorizes: a test in the loop costs several times more.
+        if freq.iter().fold(true, |ok, f| ok & f.is_finite()) {
+            self.run(is_saw, freq, out, |f| f * inv_sr);
+        } else {
+            core::hint::cold_path();
+            // A sample that is not finite leaves the phase where it was.
+            let step = |f: f32| if f.is_finite() { f * inv_sr } else { 0.0 };
+            self.run(is_saw, freq, out, step);
         }
-        self.phase = phase;
     }
 
     fn spawn(&self) -> Box<dyn Operator> {

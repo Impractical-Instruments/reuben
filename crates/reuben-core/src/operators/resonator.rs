@@ -388,9 +388,9 @@ impl Resonator {
     /// Clears the modes that have rung out, and those that are not finite, which an infinity or an
     /// overflow on the input leaves behind.
     ///
-    /// Rung out only where both samples of a mode's state are under the floor: a slow mode takes a run of
-    /// small samples each time it crosses zero, and zeroing one of a pair whose other is not small
-    /// can speed the mode up, enough to keep it ringing near the floor for good.
+    /// Rung out is both samples of a mode's state under the floor: a slow mode takes a run of small
+    /// samples each time it crosses zero, and zeroing one of a pair whose other is not small can
+    /// speed the mode up, enough to keep it ringing near the floor for good.
     fn settle(&mut self) {
         for (y1, y2) in self.y1.iter_mut().zip(&mut self.y2) {
             let finite = y1.is_finite() && y2.is_finite();

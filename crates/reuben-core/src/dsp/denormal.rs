@@ -10,7 +10,7 @@
 //!
 //! State that feeds back also holds on to a NaN or an infinity, for good. [`snap_to_zero`] stops a
 //! NaN; [`snap_to_finite`] stops both, at a second compare; and an infinity that got in can be
-//! cleared on the [`SnapClock`] instead, at no cost to speak of.
+//! cleared on the [`SnapClock`] instead, at next to no cost.
 //!
 //! The CPU's own flush-to-zero mode is not an option: changing it is undefined behaviour in Rust,
 //! which assumes the default float environment.
