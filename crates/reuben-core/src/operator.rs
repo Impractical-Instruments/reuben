@@ -110,6 +110,8 @@ pub struct Io<'a, 'o> {
     /// input held its value unchanged this block, so a const-folding operator may reuse cached
     /// coefficients. Empty when unattached — `varying()` then conservatively reports `true`.
     varying: &'a [bool],
+    /// Per input, in input-port order: whether anything can drive it. Empty when unattached.
+    sourced: &'a [bool],
     /// Where a value this call lets go of goes instead of being dropped on the render thread;
     /// `None` when unattached, and the value is then dropped where it is let go of.
     retire: Option<&'a RetireQueue>,
@@ -133,6 +135,7 @@ impl<'a, 'o> Io<'a, 'o> {
             emit: None,
             frame_offset: 0,
             varying: &[],
+            sourced: &[],
             retire: None,
             counts: OperatorCounts::default(),
         }
@@ -204,6 +207,12 @@ impl<'a, 'o> Io<'a, 'o> {
         self
     }
 
+    /// Attach which inputs have a source, in input-port order; read by [`Io::has_source`].
+    pub(crate) fn with_sourced(mut self, sourced: &'a [bool]) -> Self {
+        self.sourced = sourced;
+        self
+    }
+
     /// Attach the emit sink and segment frame offset. Messages written via
     /// [`Io::write`] are collected into `buf` with `frame_offset` added.
     pub(crate) fn with_emit(mut self, buf: &'a mut Vec<Emit>, frame_offset: usize) -> Self {
@@ -228,6 +237,15 @@ impl<'a, 'o> Io<'a, 'o> {
     /// typed handle (or a bare index, for loops over computed ports).
     pub fn varying(&self, port: impl PortIndex) -> bool {
         self.varying.get(port.index()).copied().unwrap_or(true)
+    }
+
+    /// Whether anything can drive this input: a wire from an Operator, through any interface pipes
+    /// between, or an interface input of the Instrument (or voice patch) itself, whose host sends
+    /// to it. `false` for an input at rest on its document value or default, which only a message
+    /// to its own address can move, and when unattached. Fixed for the life of a Plan; a Swap can
+    /// change it under a surviving Operator.
+    pub fn has_source(&self, port: impl PortIndex) -> bool {
+        self.sourced.get(port.index()).copied().unwrap_or(false)
     }
 
     /// **Read an input through its typed handle**. The handle's [`form`] marker fixes

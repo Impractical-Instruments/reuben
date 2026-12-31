@@ -1,5 +1,6 @@
 //! A Swap that takes away what was playing a note ends the note: the surviving consumer releases
-//! it, and its release tail plays. A source that survives keeps its notes sounding.
+//! it, and its release tail plays. A source that survives keeps its notes sounding, unless what it
+//! loses is its own clock.
 
 mod rt_alloc;
 mod swap_rt_safe;
@@ -46,10 +47,18 @@ const PLUCKED_VOICE: &str = r#"{ "format_version": 3, "instrument": "plucked",
                            "sustain": 0.0 } },
              { "type": "abs_f32_value", "address": "/off" } ] }"#;
 
-/// A pattern whose phase nothing moves: it fires the step at cycle 0 and holds it.
-const PATTERN: &str = r#"{ "type": "pattern", "address": "/src", "inputs": { "pat": "0" } }"#;
+/// A pattern whose wired phase nothing moves: it fires the step at cycle 0 and holds it.
+const PATTERN: &str = r#"{ "type": "abs_f32_signal", "address": "/src_still" },
+    { "type": "pattern", "address": "/src",
+      "inputs": { "pat": "0", "phase": { "from": "/src_still.out" } } }"#;
 /// Another, holding a note of its own from its first frame.
-const OTHER: &str = r#"{ "type": "pattern", "address": "/other", "inputs": { "pat": "4" } }"#;
+const OTHER: &str = r#"{ "type": "abs_f32_signal", "address": "/other_still" },
+    { "type": "pattern", "address": "/other",
+      "inputs": { "pat": "4", "phase": { "from": "/other_still.out" } } }"#;
+/// As [`PATTERN`], a `midi_part`.
+const PART: &str = r#"{ "type": "abs_f32_signal", "address": "/src_still" },
+    { "type": "midi_part", "address": "/src", "midi": "song",
+      "inputs": { "phase": { "from": "/src_still.out" } } }"#;
 const SILENT: &str = r#"{ "type": "pattern", "address": "/other", "inputs": { "pat": "~" } }"#;
 
 /// `sources` beside a Voicer `/v` whose other inputs are `inputs`, under `interface` inputs.
@@ -92,7 +101,15 @@ struct Rig {
 
 impl Rig {
     fn new(doc: &str) -> Self {
+        Self::with(doc, &[])
+    }
+
+    /// [`Rig::new`], with more patches to reference.
+    fn with(doc: &str, patches: &[(&str, &str)]) -> Self {
         let mut files = MemoryResolver::new();
+        for (name, text) in patches {
+            files.insert_text(*name, *text);
+        }
         files.insert_text("voice", VOICE);
         files.insert_text("gate", GATE_VOICE);
         files.insert_text("plucked", PLUCKED_VOICE);
@@ -190,7 +207,7 @@ const SOURCES: [Source; 5] = [
         start: |_| (),
     },
     Source {
-        node: r#"{ "type": "midi_part", "address": "/src", "midi": "song" }"#,
+        node: PART,
         out: "/src.notes",
         start: |_| (),
     },
@@ -243,16 +260,16 @@ fn removing_unwiring_or_rewiring_any_note_source_releases_its_notes() {
 fn rebuilding_a_note_source_releases_its_notes() {
     // The rebuilt node plays nothing of its own, so what is left is the old one's note.
     let seeded = |pat: &str, seed: i32| {
-        let node = format!(
-            r#"{{ "type": "pattern", "address": "/src", "config": {{ "seed": {seed} }},
-                 "inputs": {{ "pat": "{pat}" }} }}"#
+        let node = PATTERN.replace(
+            r#""inputs": { "pat": "0""#,
+            &format!(r#""config": {{ "seed": {seed} }}, "inputs": {{ "pat": "{pat}""#),
         );
         doc(&[&node], &from("/src.notes"))
     };
     let part = |song: &str, channel: i32| {
-        let node = format!(
-            r#"{{ "type": "midi_part", "address": "/src", "midi": "song",
-                 "inputs": {{ "channel": {channel} }} }}"#
+        let node = PART.replace(
+            r#""inputs": { "#,
+            &format!(r#""inputs": {{ "channel": {channel}, "#),
         );
         doc(&[&node], &from("/src.notes")).replace("a.mid", song)
     };
@@ -592,5 +609,130 @@ fn releasing_orphaned_notes_at_an_install_touches_no_heap() {
         swap_rt_safe::assert_install_step_heap_neutral(&mut coord, &mut slot, BLOCK);
         slot.fill(&mut out);
         assert_eq!(out[out.len() - 1], 0.0, "{mode}: released");
+    }
+}
+
+/// [`PATTERN`] and [`PART`] with nothing wired to their positions.
+const UNCLOCKED: [(&str, &str); 2] = [
+    (
+        PATTERN,
+        r#"{ "type": "pattern", "address": "/src", "inputs": { "pat": "0" } }"#,
+    ),
+    (
+        PART,
+        r#"{ "type": "midi_part", "address": "/src", "midi": "song" }"#,
+    ),
+];
+
+#[test]
+fn a_note_player_losing_its_clock_releases_its_note_and_waits() {
+    let wired = from("/src.notes");
+    for (clocked, unclocked) in UNCLOCKED {
+        let mut rig = Rig::new(&doc(&[unclocked], &wired));
+        assert!(rig.render(TAIL).iter().all(|x| *x == 0.0), "{unclocked}");
+        rig.swap(&doc(&[clocked], &wired));
+        rig.assert_holds(0.5, "a clock wired in, its note exactly at its position");
+        rig.swap(&doc(&[unclocked], &wired));
+        rig.assert_releases(0.5, "the clock removed");
+        rig.assert_holds(0.0, "and nothing plays after");
+        rig.swap(&doc(&[clocked], &wired));
+        rig.assert_holds(0.5, "the clock wired back");
+
+        rig.swap(&doc(&[unclocked], &wired));
+        rig.assert_releases(0.5, "removed again");
+        rig.engine.queue_osc("/src/beat", &[Arg::I32(4)]);
+        rig.render(4 * BLOCK);
+        let sounds = if clocked == PATTERN { 0.5 } else { 0.0 };
+        rig.assert_holds(sounds, "moved to where only the pattern has an onset");
+        rig.swap(&doc(&[unclocked, SILENT], &wired));
+        rig.assert_holds(sounds, "a moved position outlasts an unrelated edit");
+    }
+}
+
+#[test]
+fn a_note_player_inside_a_subpatch_follows_the_clock_outside_it() {
+    let sub = |player: &str| {
+        let inner = player.replace(r#""/src_still.out""#, r#""/phase""#);
+        let inner = &inner[inner.find("/src_still").unwrap()..];
+        let inner = &inner[inner.find("},").unwrap() + 2..];
+        doc_with(
+            r#""phase": { "type": "f32_buffer", "default": 0.0 }"#,
+            &[inner],
+            "voice",
+            &from("/src.notes"),
+        )
+    };
+    let outer = |wire: &str| {
+        format!(
+            r#"{{ "format_version": 3, "instrument": "t", "resources": {{ "p": "sub" }},
+                 "interface": {{ "outputs": {{ "out": {{ "from": "/p.out" }} }} }},
+                 "nodes": [ {{ "type": "abs_f32_signal", "address": "/still" }},
+                   {{ "type": "subpatch", "address": "/p", "patch": "p",
+                      "inputs": {{ {wire} }} }} ] }}"#
+        )
+    };
+    let fed = outer(r#""phase": { "from": "/still.out" }"#);
+    for player in [PATTERN, PART] {
+        let mut rig = Rig::with(&outer(""), &[("sub", &sub(player))]);
+        assert!(rig.render(TAIL).iter().all(|x| *x == 0.0), "{player}");
+        rig.swap(&fed);
+        rig.assert_holds(0.5, "fed from outside");
+        rig.swap(&outer(""));
+        rig.assert_releases(0.5, "unwired outside");
+        rig.assert_holds(0.0, "and nothing plays after");
+    }
+}
+
+#[test]
+fn a_note_player_inside_a_voice_patch_waits_without_a_clock() {
+    // The voice's audio is its own envelope, gated by the notes its own player emits. With no
+    // `active` output all four voices sound.
+    let voice = |player: &str| {
+        format!(
+            r#"{{ "format_version": 3, "instrument": "voice", "resources": {{ "song": "a.mid" }},
+                 "interface": {{ "inputs": {{ "gate": {{ "type": "f32", "default": 0.0 }} }},
+                                 "outputs": {{ "audio": {{ "from": "/env.cv" }} }} }},
+                 "nodes": [ {player},
+                   {{ "type": "unpack_note", "address": "/u",
+                      "inputs": {{ "in": {{ "from": "/src.notes" }} }} }},
+                   {{ "type": "envelope", "address": "/env",
+                      "inputs": {{ "gate": {{ "from": "/u.velocity" }}, "attack": 0.001,
+                                   "decay": 0.001, "sustain": 0.5, "release": 0.1 }} }} ] }}"#
+        )
+    };
+    for (clocked, unclocked) in UNCLOCKED {
+        for (player, level) in [(clocked, 2.0), (unclocked, 0.0)] {
+            let text = voice(player);
+            let mut rig = Rig::with(&doc_with("", &[], "own", ""), &[("own", &text)]);
+            rig.note("/v/notes", Arg::F32(60.0), 1.0);
+            rig.render(4 * BLOCK);
+            assert_eq!(rig.level(), level, "{player}");
+        }
+    }
+}
+
+#[test]
+fn losing_and_regaining_a_clock_touches_no_heap() {
+    let wired = from("/src.notes");
+    for (clocked, unclocked) in UNCLOCKED {
+        let files = Rig::new(&doc(&[clocked], &wired)).files;
+        let (mut coord, side, _w) = Coordinator::install_initial(
+            &doc(&[clocked], &wired),
+            Registry::builtin(),
+            Box::new(files),
+            AudioConfig::new(48_000.0, BLOCK),
+        )
+        .expect("installs");
+        let mut slot = RenderSlot::new(side);
+        let mut out = vec![0.0f32; TAIL * slot.channels()];
+        slot.fill(&mut out);
+        for (next, level) in [(unclocked, 0.0), (clocked, 0.5)] {
+            swap_rt_safe::assert_counter_is_live();
+            let report = coord.swap_document(&doc(&[next], &wired));
+            assert!(report.report.ok, "{:?}", report.report);
+            swap_rt_safe::assert_install_step_heap_neutral(&mut coord, &mut slot, BLOCK);
+            slot.fill(&mut out);
+            assert_eq!(out[out.len() - 1], level, "{next}");
+        }
     }
 }

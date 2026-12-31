@@ -35,6 +35,11 @@
 //! a Part added while the song plays joins in time. At the loop point this also means that a note
 //! starting within the file's last fraction of a frame, where no frame lands on it, is not played.
 //!
+//! **No clock.** With neither `phase` nor `beat` fed the Part waits: it releases what it is sounding
+//! and plays nothing. A message that changes the position starts it, as a locate there, and from
+//! then on it reads the position as a stopped clock's. A clock wired in is a locate too. `clock_wait.rs`
+//! says what counts as fed.
+//!
 //! **Changing a filter** changes which notes fire from that frame on. A note already sounding keeps
 //! its release.
 //!
@@ -56,6 +61,8 @@ use crate::descriptor::Descriptor;
 use crate::operator::{Io, Operator};
 use crate::resources::{ResolvedRefs, ResourceStore};
 use crate::vocab::pitch::{Note, Pitch};
+
+use super::clock_wait::ClockWait;
 
 crate::operator_contract!(MidiPart {
     inputs:    { phase: f32_buffer,
@@ -88,6 +95,7 @@ pub struct MidiPart {
     held: Vec<Held>,
     /// The previous frame's position, `None` before the first frame.
     prev: Option<Position>,
+    wait: ClockWait,
 }
 
 impl Default for MidiPart {
@@ -103,6 +111,7 @@ impl MidiPart {
             cursor: 0,
             held: Vec::with_capacity(HELD_CAP),
             prev: None,
+            wait: ClockWait::default(),
         }
     }
 }
@@ -123,6 +132,7 @@ impl Operator for MidiPart {
             cursor,
             held,
             prev,
+            wait,
         } = self;
         let Some(file) = file.as_deref() else {
             return;
@@ -135,6 +145,12 @@ impl Operator for MidiPart {
         let keys = a.min(b)..=a.max(b);
         let phases = io.read(IN_PHASE);
         let mut dropped = 0;
+        if wait.rewired(io.has_source(IN_PHASE) || io.has_source(IN_BEAT)) {
+            while let Some(h) = held.pop() {
+                emit(io, 0, h.key, 0.0);
+            }
+            *prev = None;
+        }
         for f in 0..io.frames() {
             let phase = phases.get(f).copied().unwrap_or(0.0);
             // NaN fails `>=` and reads as 0, where `clamp` would pass it through.
@@ -143,6 +159,9 @@ impl Operator for MidiPart {
             } else {
                 0.0
             };
+            if wait.waits(beat, phase) {
+                continue;
+            }
             let pos = Position { beat, phase };
             let jumped = prev.is_none_or(|prev| pos < prev || beat > prev.beat.saturating_add(1));
             *prev = Some(pos);
@@ -199,6 +218,10 @@ impl Operator for MidiPart {
     fn bind_resources(&mut self, store: &Arc<ResourceStore>, refs: &ResolvedRefs) {
         self.file = refs.midi("midi").map(|id| Arc::clone(store.midi(id)));
         self.prev = None;
+    }
+
+    fn on_transplant(&mut self) {
+        self.wait.on_transplant();
     }
 }
 
@@ -505,6 +528,7 @@ mod tests {
         );
         let mut d = OpDriver::for_type(MidiPart::new(), SR);
         d.bind_midi("midi", file);
+        d.drive(IN_PHASE, &[0.0; 128]);
         let keys = |d: &OpDriver| -> Vec<(usize, f32)> {
             (d.emits().iter())
                 .map(|e| match e.arg {
@@ -517,7 +541,7 @@ mod tests {
                 .collect()
         };
         // Beat 1 exactly: its note plays, the one already under way does not.
-        d.set(IN_BEAT, 1).set(IN_PHASE, 0.0).render(128);
+        d.set(IN_BEAT, 1).render(128);
         assert_eq!(keys(&d), [(0, 62.0)]);
         // A position two beats on is a locate, and releases it.
         d.set(IN_BEAT, 3).render(128);

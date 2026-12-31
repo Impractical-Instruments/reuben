@@ -266,6 +266,11 @@ pub struct PlanNode {
     /// Per input port: `true` where a wire or a dissolved interface pipe feeds it. Its value is
     /// its feeder's, so routing drops a message addressed to it.
     pub wired: Vec<bool>,
+    /// Per input port: `true` where something can drive it, which [`crate::operator::Io::has_source`]
+    /// reports: an Operator's output, however many interface pipes stand between, or an interface
+    /// input of this Plan's own, which its host drives. Unlike [`wired`](Self::wired), `false`
+    /// behind the interface input of a nested patch that nothing outside it feeds.
+    pub sourced: Vec<bool>,
 }
 
 /// One outbound (OSC-out) sink: a node whose emitted Messages leave the
@@ -346,6 +351,8 @@ struct DissolvedPipe {
     consumer: NodeKey,
     consumer_port: usize,
     seed: Option<Arg>,
+    /// Whether it was an interface input of the played patch itself, not of one nested in it.
+    own_input: bool,
 }
 
 /// Where a Plan keeps an interface input's live value.
@@ -1003,6 +1010,16 @@ impl Plan {
         let mut free: Vec<usize> = Vec::new();
         let mut out_buffers: SecondaryMap<NodeKey, Vec<Option<usize>>> = SecondaryMap::new();
 
+        // Inputs this patch's host drives: its own interface inputs, dissolved or rendered.
+        let host_driven: BTreeSet<(NodeKey, usize)> = (dissolved.iter())
+            .filter(|d| d.own_input)
+            .map(|d| (d.consumer, d.consumer_port))
+            .chain(graph.interface.inputs.values().copied())
+            .collect();
+        // The rendered pipes nothing drives: a wire from one is no source. Complete for every
+        // node's feeders when the node is built, since nodes are built in execution order.
+        let mut idle_pipes: SecondaryMap<NodeKey, ()> = SecondaryMap::new();
+
         // 2. Build PlanNodes in execution order.
         let mut nodes = Vec::with_capacity(order.len());
         // Arena slots that are materialize scratch; Render skips them in its per-block
@@ -1121,6 +1138,17 @@ impl Plan {
                 })
                 .collect();
 
+            let sourced: Vec<bool> = (0..n_inputs)
+                .map(|port| {
+                    host_driven.contains(&(*key, port))
+                        || (adj.feeder(*key, port))
+                            .is_some_and(|(src, _)| !idle_pipes.contains_key(src))
+                })
+                .collect();
+            if descriptor.type_name == "pipe" && !sourced.contains(&true) {
+                idle_pipes.insert(*key, ());
+            }
+
             let node = graph.nodes.remove(*key).expect("key from topo order");
             let probe = probes.index_of(&node.address);
             // Config-dependent runtime state: the Voicer instantiates its bound voice
@@ -1157,6 +1185,7 @@ impl Plan {
                 out_targets,
                 probe,
                 wired: vec![false; n_inputs],
+                sourced,
             });
 
             // Every buffer whose last reader was this node returns to the free list, for a
@@ -1906,7 +1935,9 @@ fn dissolve_interface_pipes(graph: &mut Graph) -> Result<Vec<DissolvedPipe>, Pla
             fed_by_pipe.insert(dst, ());
         }
         graph.nodes.remove(key);
+        let declared = graph.interface.inputs.len();
         graph.interface.inputs.retain(|_, (k, _)| *k != key);
+        let own_input = graph.interface.inputs.len() < declared;
         // A chained alias (this pipe was another dissolved pipe's consumer) follows through to
         // this pipe's own consumer. (Its normalization keeps the outermost pipe's port — for
         // in-range values, the only case authored chains produce, the hops agree.)
@@ -1923,6 +1954,7 @@ fn dissolve_interface_pipes(graph: &mut Graph) -> Result<Vec<DissolvedPipe>, Pla
             consumer: dst,
             consumer_port: dst_port,
             seed: (feeder.is_none() && !fed_by_pipe.contains_key(key)).then_some(seed),
+            own_input,
         });
         // The moved aliases and this pipe's own now all name `dst`, so a later dissolve of `dst`
         // finds them together under one key.

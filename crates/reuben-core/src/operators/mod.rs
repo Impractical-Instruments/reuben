@@ -13,6 +13,8 @@
 // Modules that contribute no built-in operator, so they sit outside the census.
 // `pipe` is an operator but deliberately unregistered: pipes are loader-built from
 // `interface.inputs` and never named as document nodes.
+/// Waiting for a clock: the rule `pattern` and `midi_part` share.
+pub(crate) mod clock_wait;
 pub mod edge;
 /// Shared test helpers for the generated number operators.
 #[cfg(test)]

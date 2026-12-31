@@ -170,6 +170,8 @@ instrument in:
   the source feeding a note input (a `pattern` whose `seed` changed, a `midi_part` whose file did),
   the voices it left sounding are released and their tails play. A source the edit leaves alone
   keeps its notes, and so does a note held through an interface input that still feeds the voicer.
+- **A `pattern` or `midi_part` with no clock is silent.** With neither `phase` nor `beat` wired it
+  releases what it was playing and waits; wire a clock in and it plays from the clock's position.
 ## Doors and preconditions <!-- lanes: skills,mcp -->
 
 A checkout holds **two doors at once** — the CLI in the shell and the MCP sidecar — and they do
