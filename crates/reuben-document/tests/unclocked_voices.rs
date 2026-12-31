@@ -362,7 +362,7 @@ fn a_message_reaching_the_first_block_after_a_load_or_a_swap_is_heard() {
 fn telling_the_voices_what_feeds_them_touches_no_heap() {
     for player in PLAYERS {
         let inner = voice(player, BOTH, false);
-        let patches = [("voice", &*VOICER_VOICE), ("inner", &*inner)];
+        let patches = [("voice", VOICER_VOICE), ("inner", &*inner)];
         let mut rig = Rig::new(&doc(FED, ""), &patches);
         rig.level();
         for (inputs, level) in [("", 0.0), (FED, 1.0), (r#""beat": 4"#, 0.0)] {
