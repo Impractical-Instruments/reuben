@@ -141,7 +141,8 @@ impl Chorus {
 
             let x = audio[i];
             let fed = x + now.feedback * delayed;
-            // A NaN or infinity kept in the line would recirculate for good.
+            // Nothing non-finite, which would recirculate for good, and nothing on its way to the
+            // denormals.
             line[head] = if (TINY..=f32::MAX).contains(&fed.abs()) {
                 fed
             } else {

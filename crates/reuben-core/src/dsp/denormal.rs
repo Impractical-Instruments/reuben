@@ -3,11 +3,10 @@
 //! State that feeds back decays geometrically once its input goes silent, so it reaches the
 //! denormal floats (below about 1e-38), and many CPUs take tens of times longer over those. It
 //! can also stay there: at a few units of the smallest float, multiplying by anything above 0.5
-//! rounds back to where it was. An Operator with feedback therefore passes the state it keeps
-//! through [`snap_to_zero`].
+//! rounds back to where it was. An Operator with feedback therefore snaps the state it keeps:
+//! through [`snap_to_zero`] as each sample is written, or on a [`SnapClock`].
 //!
-//! The snap runs per sample, or on a count of samples that carries across blocks, never per block:
-//! otherwise the output would depend on where the blocks fall.
+//! Both go by samples, never by blocks: otherwise the output would depend on where the blocks fall.
 //!
 //! The CPU's own flush-to-zero mode is not an option: changing it is undefined behaviour in Rust,
 //! which assumes the default float environment.

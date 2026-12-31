@@ -309,7 +309,7 @@ impl Resonator {
     ///
     /// Only where both samples of a mode's state are under the floor: a slow mode takes a run of
     /// small samples each time it crosses zero, and zeroing one of a pair whose other is not small
-    /// can speed the mode up, which would keep it ringing at the floor for good.
+    /// can speed the mode up, enough to keep it ringing near the floor for good.
     fn settle(&mut self) {
         for (y1, y2) in self.y1.iter_mut().zip(&mut self.y2) {
             if is_tiny(*y1) && is_tiny(*y2) {
@@ -916,18 +916,15 @@ mod tests {
         .check_linear();
     }
 
-    /// A slow mode crosses zero in steps smaller than the floor: clearing one half of its state at a
-    /// time would feed it as fast as it decays.
+    /// At 187.5 Hz the checks fall on the same two points of every cycle, so clearing one half of the
+    /// state at a time feeds the mode as fast as it decays.
     #[test]
-    fn a_low_slow_mode_still_reaches_zero() {
-        for (sr, freq) in [(48_000.0, 20.0), (192_000.0, 20.0), (8_000.0, 3_000.0)] {
-            let mut op = Resonator::with_modes(1);
-            op.recompute(freq, 0.0, 1.0, 0.3, 1.0, sr);
-            op.y1[0] = 1e-9;
-            let mut snap = SnapClock::default();
-            let step = |op: &mut Resonator, _: usize| _ = op.bank_step::<false>(0.0, 0.0);
-            snap.run(5 * sr as usize, &mut op, step, Resonator::settle);
-            assert_eq!((op.y1[0], op.y2[0]), (0.0, 0.0), "{freq} Hz at {sr}");
-        }
+    fn a_slow_mode_still_reaches_zero() {
+        let mut op = Resonator::with_modes(1);
+        op.recompute(187.5, 0.0, 1.0, 1.0, 1.0, SR);
+        op.y1[0] = 1e-13;
+        let step = |op: &mut Resonator, _: usize| _ = op.bank_step::<false>(0.0, 0.0);
+        SnapClock::default().run(60 * SR as usize, &mut op, step, Resonator::settle);
+        assert_eq!((op.y1[0], op.y2[0]), (0.0, 0.0));
     }
 }

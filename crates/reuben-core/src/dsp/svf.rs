@@ -115,7 +115,8 @@ impl Svf {
         v1
     }
 
-    /// Clears integrators that have decayed to nothing.
+    /// Clears integrators that have decayed to nothing. Every user of an [`Svf`] calls this from a
+    /// [`SnapClock`](crate::dsp::denormal::SnapClock).
     ///
     /// Zeroing either one alone only takes energy out (`ic1eq² + ic2eq²` never grows on its own),
     /// so it cannot set the filter ringing. `ic1eq` has the lower floor because it moves by about
@@ -399,9 +400,14 @@ mod tests {
     /// A constant input parks the second integrator on it while the first dies away alone.
     #[test]
     fn a_constant_input_leaves_no_denormal_beside_it() {
-        let c = SvfCoeffs::new(1_000.0, 0.2, SR);
+        let c = SvfCoeffs::new(100.0, 0.9, SR);
         let (mut svf, mut clock) = (Svf::default(), SnapClock::default());
-        clock.run(96_000, &mut svf, |svf, _| _ = svf.tick(0.5, c), Svf::settle);
+        clock.run(
+            480_000,
+            &mut svf,
+            |svf, _| _ = svf.tick(0.5, c),
+            Svf::settle,
+        );
         assert!(svf.ic2eq > 0.4);
         assert!(svf.ic1eq == 0.0 || svf.ic1eq.is_normal(), "{:e}", svf.ic1eq);
     }
