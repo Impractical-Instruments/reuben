@@ -1151,7 +1151,13 @@ mod tests {
             for rate in [2, 5, 20, 110, 1_000] {
                 let half = SR as usize / rate / 2;
                 let freq: Vec<f32> = (0..6 * SR as usize)
-                    .map(|i| if i / half % 2 == 0 { min } else { max })
+                    .map(|i| {
+                        if (i / half).is_multiple_of(2) {
+                            min
+                        } else {
+                            max
+                        }
+                    })
                     .collect();
                 let top = peak(&plucked_hard(Some(&freq), &[48_000]));
                 assert!(
