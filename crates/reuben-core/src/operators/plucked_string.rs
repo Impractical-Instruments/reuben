@@ -1109,7 +1109,14 @@ mod tests {
                 break;
             }
             if edge == 0 {
-                d.set(IN_GATE, if out.len() % 6_000 == 0 { 1.0f32 } else { 0.0 });
+                d.set(
+                    IN_GATE,
+                    if out.len().is_multiple_of(6_000) {
+                        1.0f32
+                    } else {
+                        0.0
+                    },
+                );
             }
             if let Some(control) = control {
                 d.drive(IN_FREQ, &control[out.len()..out.len() + len]);
