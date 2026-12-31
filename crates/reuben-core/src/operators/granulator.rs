@@ -33,6 +33,7 @@ use alloc::sync::Arc;
 use num_traits::Float;
 
 use crate::descriptor::Descriptor;
+use crate::dsp::range::in_range;
 use crate::operator::{Io, Operator};
 use crate::resources::{ResolvedRefs, ResourceStore, SampleId};
 use crate::vocab::GrainWindow;
@@ -57,6 +58,11 @@ crate::operator_contract!(Granulator {
     outputs: { audio: f32_buffer },
     resources: { sample },
 });
+
+/// The ends of the `gain` range. A wire into a Signal input is not clamped on the way, as a message
+/// is.
+const GAIN_MIN: f32 = 0.0;
+const GAIN_MAX: f32 = 4.0;
 
 /// Maximum concurrent grains the internal pool holds. A would-be spawn with no free slot is skipped,
 /// so density caps here rather than allocating on the hot path. 32 covers generous density×size
@@ -226,7 +232,7 @@ impl Operator for Granulator {
                     g.active = false;
                 }
             }
-            *slot = s * gain[i];
+            *slot = s * in_range(gain[i], GAIN_MIN, GAIN_MAX);
         }
 
         self.spawn_counter = spawn_counter;
@@ -565,5 +571,18 @@ mod tests {
             unity: 1.0,
         }
         .check();
+    }
+
+    #[test]
+    fn a_wild_gain_is_clamped() {
+        let tone: Vec<f32> = (0..48_000).map(|i| (i as f32 * 0.05).sin()).collect();
+        let fed = |gain: f32| {
+            let mut d = bound(mono(&tone));
+            let d = d.drive(IN_GAIN, &[gain; 2_048]).render(2_048);
+            d.output(OUT_AUDIO).to_vec()
+        };
+        for (wild, gain) in [(-3.0, 0.0), (90.0, 4.0), (f32::NAN, 0.0)] {
+            assert_eq!(fed(wild), fed(gain), "{wild}");
+        }
     }
 }

@@ -22,6 +22,7 @@ use alloc::boxed::Box;
 use num_traits::Float;
 
 use crate::descriptor::Descriptor;
+use crate::dsp::range::in_range;
 use crate::operator::{Io, Operator};
 use crate::wavetable::{shared_sine, Wavetable};
 
@@ -32,6 +33,16 @@ crate::operator_contract!(Lfo {
                center: f32_buffer { -1000.0..=20_000.0, default 440.0, "",   lin } },
     outputs: { out: f32_buffer },
 });
+
+/// `depth` and `center`, each clamped to its range. A wire into a Signal input is not clamped on the
+/// way, as a message is.
+#[inline]
+fn swing(depth: f32, center: f32) -> (f32, f32) {
+    (
+        in_range(depth, 0.0, 1000.0),
+        in_range(center, -1000.0, 20_000.0),
+    )
+}
 
 pub struct Lfo {
     /// Phase in [0, 1), advanced per sample. Continuous across blocks / slices.
@@ -92,10 +103,12 @@ impl Operator for Lfo {
         let out = io.write(OUT_OUT);
         if varying {
             for ((s, &depth), &center) in out.iter_mut().zip(depth).zip(center) {
+                let (depth, center) = swing(depth, center);
                 *s = center + depth * tick();
             }
         } else if let (Some(&depth), Some(&center)) = (depth.first(), center.first()) {
             // Each buffer is uniform, so sample 0 is the held value.
+            let (depth, center) = swing(depth, center);
             for s in out {
                 *s = center + depth * tick();
             }
@@ -357,5 +370,24 @@ mod tests {
         let sent = d.render(n).output(OUT_OUT).to_vec();
         let fed = run_buffers(5.0, &step(10.0, 30.0), &step(440.0, 100.0), &[n]);
         assert_eq!(bits(&sent), bits(&fed));
+    }
+
+    #[test]
+    fn a_wild_depth_or_center_is_clamped() {
+        let fed = |depth: f32, center: f32| {
+            OpDriver::for_type(Lfo::new(), 48_000.0)
+                .drive(IN_DEPTH, &[depth; 512])
+                .drive(IN_CENTER, &[center; 512])
+                .render(512)
+                .output(OUT_OUT)
+                .to_vec()
+        };
+        for (wild, depth, center) in [
+            (-1e6, 0.0, -1_000.0),
+            (1e6, 1_000.0, 20_000.0),
+            (f32::NAN, 0.0, -1_000.0),
+        ] {
+            assert_eq!(fed(wild, wild), fed(depth, center), "{wild}");
+        }
     }
 }

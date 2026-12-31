@@ -54,6 +54,7 @@ use core::f32::consts::FRAC_PI_2;
 use num_traits::Float;
 
 use crate::descriptor::Descriptor;
+use crate::dsp::range::in_range;
 use crate::operator::{Io, Operator};
 use crate::resources::{ResolvedRefs, ResourceStore, SampleId};
 
@@ -72,6 +73,11 @@ crate::operator_contract!(SamplePlayer {
     outputs:   { audio: f32_buffer },
     resources: { sample },
 });
+
+/// The ends of the `gain` range. A wire into a Signal input is not clamped on the way, as a message
+/// is.
+const GAIN_MIN: f32 = 0.0;
+const GAIN_MAX: f32 = 4.0;
 
 /// Length of the wrap crossfade, in seconds of *source* audio. Ten milliseconds is past the
 /// point where a waveform step reads as a click and short enough that the shortened period is
@@ -265,7 +271,7 @@ impl Operator for SamplePlayer {
                                 let frac = (playhead - base) as f32;
                                 let v = interp(&store, id, channel, chans, frames, idx, frac);
                                 playhead += rate;
-                                v * gain
+                                v * in_range(gain, GAIN_MIN, GAIN_MAX)
                             }
                         } else {
                             0.0
@@ -338,7 +344,7 @@ impl Operator for SamplePlayer {
                     None => v,
                 };
                 playhead += rate;
-                v * gain[i]
+                v * in_range(gain[i], GAIN_MIN, GAIN_MAX)
             };
             if release_left > 0 {
                 s *= release_left as f32 / release_len;
@@ -886,6 +892,23 @@ mod tests {
                 unity: 1.0,
             }
             .check();
+        }
+    }
+
+    #[test]
+    fn a_wild_gain_is_clamped() {
+        let tone: Vec<f32> = (0..4_800).map(|i| (i as f32 * 0.05).sin()).collect();
+        for looping in [0.0, 1.0] {
+            let fed = |gain: f32| {
+                let mut d = bound(mono(&tone));
+                d.set(IN_GATE, 1.0);
+                set_loop(&mut d, looping, 0.1, 0.2);
+                let d = d.drive(IN_GAIN, &[gain; 2_048]).render(2_048);
+                d.output(OUT_AUDIO).to_vec()
+            };
+            for (wild, gain) in [(-3.0, 0.0), (90.0, 4.0), (f32::NAN, 0.0)] {
+                assert_eq!(fed(wild), fed(gain), "{wild}");
+            }
         }
     }
 }
