@@ -83,6 +83,26 @@ impl Svf {
             hp: x - c.k * v1 - v2,
         }
     }
+
+    /// One sample of the transposed filter: `(u_bp·s + u_lp) / (s² + k·s + 1)` in integrator units,
+    /// with `u_bp` and `u_lp` entering *ahead* of the two integrators and the response read off the
+    /// first one's state.
+    ///
+    /// Settled, `tick_transposed(b1·x, b0·x, ..)` equals `b1·bp + b0·lp` of [`Svf::tick`]. While
+    /// `b1`, `b0` or `c` move it does not: here nothing that moves multiplies the state on the way
+    /// out, so the output does not jump with a control. One `Svf` is ticked by one of the two
+    /// forms only: their states mean different things.
+    #[inline]
+    pub fn tick_transposed(&mut self, u_bp: f32, u_lp: f32, c: SvfCoeffs) -> f32 {
+        let held = self.ic2eq + u_bp;
+        let v1 = c.a1 * self.ic1eq + c.a2 * held + c.a3 * u_lp;
+        // `ic2 + g·(u_lp − v1)` with `v1` substituted out, so the two states do not wait on each
+        // other from sample to sample.
+        let v2 = self.ic2eq - c.a2 * self.ic1eq - c.a3 * held + (c.a2 + c.k * c.a3) * u_lp;
+        self.ic1eq = 2.0 * v1 - self.ic1eq;
+        self.ic2eq = 2.0 * v2 - self.ic2eq;
+        v1
+    }
 }
 
 #[cfg(test)]
@@ -213,6 +233,19 @@ mod tests {
                 b[i].to_bits(),
                 "block 2 diverged at {i}"
             );
+        }
+    }
+
+    #[test]
+    fn transposed_settles_to_the_same_response_as_the_taps() {
+        let (g, k) = (0.2f32, 0.5f32);
+        let c = SvfCoeffs::from_g_k(g, k);
+        let (mut taps, mut transposed) = (Svf::default(), Svf::default());
+        for (i, x) in sine(1_500.0, 4096).into_iter().enumerate() {
+            let t = taps.tick(x, c);
+            let want = 0.7 * t.bp - 1.3 * t.lp;
+            let got = transposed.tick_transposed(0.7 * x, -1.3 * x, c);
+            assert!((got - want).abs() < 1e-4, "at {i}: {got} vs {want}");
         }
     }
 

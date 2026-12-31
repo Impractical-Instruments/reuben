@@ -1,26 +1,37 @@
 //! eq — one equalizer band: a bell, a low shelf or a high shelf, with its gain in dB. Chain
 //! several for a full EQ.
 //!
-//! The band is the shared Cytomic/TPT state-variable filter (`dsp::svf`) with its three taps
-//! mixed, `out = m0·x + m1·bp + m2·lp`, after Andrew Simper, "Solving the continuous SVF
-//! equations using trapezoidal integration and equivalent currents" (Cytomic, 2013). With
-//! `A = 10^(gain/40)`, `g0 = tan(π·freq/sr)` and `S = s/g` the SVF's `lp` is `1/(S² + kS + 1)`
-//! and its `bp` is `S` over the same, which gives:
+//! The band is the shared Cytomic/TPT state-variable filter (`dsp::svf`), after Andrew Simper,
+//! "Solving the continuous SVF equations using trapezoidal integration and equivalent currents"
+//! (Cytomic, 2013), run transposed ([`Svf::tick_transposed`]): `out = m0·x + m·z`, where
+//! `z = (b1·S + b0) / D` of `x`, `D = S² + kS + 1` and `S = s/g`. With `A = 10^(gain/40)` and
+//! `g0 = tan(π·freq/sr)`:
 //!
-//! | mode | `g` | `k` | `m0` | `m1` | `m2` | response |
-//! |---|---|---|---|---|---|---|
-//! | Bell | `g0` | `1/(qA)` | 1 | `k(A² − 1)` | 0 | `(S² + kA²S + 1) / D` |
-//! | LowShelf | `g0/√A` | `1/q` | 1 | `k(A − 1)` | `A² − 1` | `(S² + kAS + A²) / D` |
-//! | HighShelf | `g0·√A` | `1/q` | `A²` | `kA(1 − A)` | `1 − A²` | `(A²S² + kAS + 1) / D` |
+//! | mode | `g` | `k` | `b1` | `b0` | `m0` | `m` | response |
+//! |---|---|---|---|---|---|---|---|
+//! | Bell | `g0` | `1/(qA)` | `k` | 0 | 1 | `A² − 1` | `(S² + kA²S + 1) / D` |
+//! | LowShelf | `g0/√A` | `1/q` | `k` | `A + 1` | 1 | `A − 1` | `(S² + kAS + A²) / D` |
+//! | HighShelf | `g0·√A` | `1/q` | `kA` | `A + 1` | `A²` | `1 − A` | `(A²S² + kAS + 1) / D` |
 //!
-//! `D = S² + kS + 1`. So the bell reaches `A²` (the set gain) at `freq` and 1 far from it; a shelf
-//! reaches `A²` on its own side, 1 on the other and `A` (half the gain in dB) at `freq`, and
-//! overshoots on the way when `q` is above 0.707. Every mode at `−gain` is the reciprocal of the
-//! same mode at `+gain`, so two bands in series cancel. At 0 dB `m1` and `m2` are exactly 0 and
-//! `m0` exactly 1: the input passes through.
+//! The bell reaches `A²` (the set gain) at `freq` and 1 far from it; a shelf reaches `A²` on its
+//! own side, 1 on the other and `A` (half the gain in dB) at `freq`, and overshoots on the way
+//! when `q` is above 0.707. Every mode at `−gain` is the reciprocal of the same mode at `+gain`,
+//! so two bands in series cancel. At 0 dB `m` is exactly 0 and `m0` exactly 1: the input passes
+//! through.
+//!
+//! Transposed, `q` and `freq` act ahead of the integrators, and only `gain` scales the state on
+//! the way out. Were `bp` mixed out with a weight `k = 1/q`, a `q` ramp near 0.1 would jump the
+//! output, since `k` moves there faster than the state follows.
 //!
 //! `freq`, `gain` and `q` are Signal inputs, followed per sample and never smoothed here: smooth a
-//! control upstream (`m2s`). `mode` is held and switches at once.
+//! control upstream (`m2s`). `mode` is held and switches at once. A ramp on `gain`, or on a shelf's
+//! `q`, changes the response about as sharply as the ramp itself does: a linear one leaves a
+//! corner where it starts and stops, and one from or to a `q` near 0.1 moves `1/q` almost at
+//! once. A one-pole ramp (`m2s` Smooth) softens both, except where it starts. At the most, a 50 ms
+//! `q` ramp over its whole range leaves a full-scale 100 Hz sine, at 12 dB of shelf, with -32 dBFS
+//! above 2 kHz on the low shelf and -36 dBFS on the high (about -28 and -31 for an ideal shelf
+//! with no state to settle); a bell, whose gain at `freq` does not depend on `q`, stays under
+//! -57 dBFS.
 //!
 //! `freq` is held inside 20 Hz..0.45·sr, `gain` and `q` inside their declared ranges, and a NaN
 //! control reads as its default. An input sample that is NaN or infinite, or that would drive the
@@ -73,13 +84,15 @@ fn root_a(gain: f32) -> f32 {
     Float::exp(held_in(gain, -24.0, 24.0, 0.0) * LN10_OVER_80)
 }
 
-/// One setting of the band: the SVF's coefficients and its tap mix.
+/// One setting of the band: `out = m0·x + m·z`, where `z` is the transposed SVF fed `b1·x` and
+/// `b0·x`.
 #[derive(Clone, Copy, Default)]
 struct Band {
     c: SvfCoeffs,
+    b1: f32,
+    b0: f32,
     m0: f32,
-    m1: f32,
-    m2: f32,
+    m: f32,
 }
 
 impl Band {
@@ -88,23 +101,24 @@ impl Band {
     fn new(mode: EqMode, g0: f32, root_a: f32, q: f32) -> Self {
         let q = held_in(q, 0.1, 18.0, 0.707);
         let a = root_a * root_a;
-        let (g, k, m0, m1_over_k, m2) = match mode {
-            EqMode::Bell => (g0, 1.0 / (q * a), 1.0, a * a - 1.0, 0.0),
-            EqMode::LowShelf => (g0 / root_a, 1.0 / q, 1.0, a - 1.0, a * a - 1.0),
-            EqMode::HighShelf => (g0 * root_a, 1.0 / q, a * a, a * (1.0 - a), 1.0 - a * a),
+        let (g, k, b1_over_k, b0, m0, m) = match mode {
+            EqMode::Bell => (g0, 1.0 / (q * a), 1.0, 0.0, 1.0, a * a - 1.0),
+            EqMode::LowShelf => (g0 / root_a, 1.0 / q, 1.0, a + 1.0, 1.0, a - 1.0),
+            EqMode::HighShelf => (g0 * root_a, 1.0 / q, a, a + 1.0, a * a, 1.0 - a),
         };
         Self {
             c: SvfCoeffs::from_g_k(g, k),
+            b1: k * b1_over_k,
+            b0,
             m0,
-            m1: k * m1_over_k,
-            m2,
+            m,
         }
     }
 
     #[inline]
     fn tick(self, svf: &mut Svf, x: f32) -> f32 {
-        let taps = svf.tick(x, self.c);
-        let y = self.m0 * x + self.m1 * taps.bp + self.m2 * taps.lp;
+        let z = svf.tick_transposed(self.b1 * x, self.b0 * x, self.c);
+        let y = self.m0 * x + self.m * z;
         // Every non-finite input or state reaches `y` (even `0 · inf` is NaN), so this one test
         // keeps it out of the state.
         if y.is_finite() {
@@ -188,6 +202,8 @@ impl Operator for EqBand {
 mod tests {
     use super::*;
     use crate::op_driver::OpDriver;
+    use crate::operators::m2s::{self, M2s};
+    use crate::vocab::M2sMode;
 
     const SR: f32 = 48_000.0;
     const MODES: [EqMode; 3] = [EqMode::Bell, EqMode::LowShelf, EqMode::HighShelf];
@@ -269,20 +285,29 @@ mod tests {
     }
 
     /// The analog prototype (R. Bristow-Johnson's "Audio EQ Cookbook" bell and shelves, with `q`
-    /// as the shelf's Q) at the bilinear transform's warped frequency: written apart from the
-    /// operator's tap mix, so it checks it.
-    fn analytic_db(sr: f64, mode: EqMode, freq: f64, gain: f64, q: f64, at: f64) -> f64 {
+    /// as the shelf's Q) at the bilinear transform's warped frequency, as `(re, im)`: written
+    /// apart from the operator's state-space form, so it checks it.
+    fn analytic(sr: f64, mode: EqMode, freq: f64, gain: f64, q: f64, at: f64) -> (f64, f64) {
         let w = (core::f64::consts::PI * at / sr).tan() / (core::f64::consts::PI * freq / sr).tan();
         let a = 10f64.powf(gain / 40.0);
-        // |c2·s² + c1·s + c0| at s = jw.
-        let mag = |c2: f64, c1: f64, c0: f64| (c0 - c2 * w * w).hypot(c1 * w);
         let ra = a.sqrt();
-        let h = match mode {
-            EqMode::Bell => mag(1.0, a / q, 1.0) / mag(1.0, 1.0 / (a * q), 1.0),
-            EqMode::LowShelf => a * mag(1.0, ra / q, a) / mag(a, ra / q, 1.0),
-            EqMode::HighShelf => a * mag(a, ra / q, 1.0) / mag(1.0, ra / q, a),
+        // `k·(c2·s² + c1·s + c0)` at s = jw.
+        let poly = |k: f64, c2: f64, c1: f64, c0: f64| (k * (c0 - c2 * w * w), k * c1 * w);
+        let (n, d) = match mode {
+            EqMode::Bell => (
+                poly(1.0, 1.0, a / q, 1.0),
+                poly(1.0, 1.0, 1.0 / (a * q), 1.0),
+            ),
+            EqMode::LowShelf => (poly(a, 1.0, ra / q, a), poly(1.0, a, ra / q, 1.0)),
+            EqMode::HighShelf => (poly(a, a, ra / q, 1.0), poly(1.0, 1.0, ra / q, a)),
         };
-        20.0 * h.log10()
+        let dd = d.0 * d.0 + d.1 * d.1;
+        ((n.0 * d.0 + n.1 * d.1) / dd, (n.1 * d.0 - n.0 * d.1) / dd)
+    }
+
+    fn analytic_db(sr: f64, mode: EqMode, freq: f64, gain: f64, q: f64, at: f64) -> f64 {
+        let (re, im) = analytic(sr, mode, freq, gain, q, at);
+        20.0 * re.hypot(im).log10()
     }
 
     #[test]
@@ -435,82 +460,167 @@ mod tests {
         }
     }
 
-    /// `from` to `to` over `n` samples after `n` held at `from`, then `n` held at `to`, moving
-    /// geometrically when `geometric`. Eased at both ends (a raised cosine), so the control has no
-    /// corner of its own for the measure to pick up.
-    fn ramp(from: f32, to: f32, n: usize, geometric: bool) -> Vec<f32> {
-        (0..3 * n)
-            .map(|i| {
-                let t = (i as f32 - n as f32).clamp(0.0, n as f32) / n as f32;
-                let t = 0.5 - 0.5 * (core::f32::consts::PI * t).cos();
-                if geometric {
-                    from * (to / from).powf(t)
-                } else {
-                    from + (to - from) * t
-                }
-            })
+    const AT: usize = 4_800;
+    const LEN: usize = 16_800;
+    const SINE: f32 = 100.0;
+    const SHAPES: [M2sMode; 3] = [M2sMode::Glide, M2sMode::Slew, M2sMode::Smooth];
+
+    /// The control `m2s` makes for a target that moves from `from` to `to` at sample `AT`, with
+    /// its ramp (`Glide`, `Slew`) or time constant (`Smooth`) at 50 ms.
+    fn m2s_ramp(shape: M2sMode, from: f32, to: f32) -> Vec<f32> {
+        let mut d = OpDriver::for_type(M2s::new(), SR);
+        d.set(m2s::IN_MODE, shape)
+            .set(m2s::IN_TIME, 0.05)
+            .set(m2s::IN_RATE, (to - from).abs() / 0.05)
+            .set(m2s::IN_IN, from);
+        let mut control = d.render(AT).output(m2s::OUT_OUT).to_vec();
+        d.set(m2s::IN_IN, to);
+        control.extend_from_slice(d.render(LEN - AT).output(m2s::OUT_OUT));
+        control
+    }
+
+    /// The peak, in dBFS, of what `y` holds above 2 kHz (a 4-pole Butterworth high-pass), once
+    /// the onset has passed. A 100 Hz sine leaves nothing there; a click does.
+    fn above_2k_db(y: &[f32]) -> f32 {
+        let g = (core::f32::consts::PI * 2_000.0 / SR).tan();
+        let stages = [1.847_759, 0.765_367].map(|k| SvfCoeffs::from_g_k(g, k));
+        let mut state = [Svf::default(); 2];
+        let mut peak = 0.0f32;
+        for (i, &x) in y.iter().enumerate() {
+            let x = state[0].tick(x, stages[0]).hp;
+            let x = state[1].tick(x, stages[1]).hp;
+            if i >= AT / 2 {
+                peak = peak.max(x.abs());
+            }
+        }
+        20.0 * peak.log10()
+    }
+
+    fn phased_sine(phase: usize) -> Vec<f32> {
+        let w = core::f32::consts::TAU * SINE / SR;
+        (0..LEN)
+            .map(|i| (w * i as f32 + phase as f32 * core::f32::consts::FRAC_PI_4).sin())
             .collect()
     }
 
-    /// The largest second difference: about `peak·ω²` for a sine, and the size of the jump for a
-    /// step.
-    fn roughness(y: &[f32]) -> f32 {
-        y.windows(3)
-            .skip(2_000)
-            .map(|w| (w[2] - 2.0 * w[1] + w[0]).abs())
-            .fold(0.0, f32::max)
+    /// The worst of [`above_2k_db`] over 8 sine phases of what `render` makes of the sine.
+    fn worst(render: impl Fn(usize) -> Vec<f32>) -> f32 {
+        (0..8)
+            .map(|phase| above_2k_db(&render(phase)))
+            .fold(f32::NEG_INFINITY, f32::max)
+    }
+
+    /// A shelf corner or bell center that puts the sine where the mode's gain reaches it.
+    fn on_the_sine(mode: EqMode) -> f32 {
+        match mode {
+            EqMode::Bell => SINE,
+            EqMode::LowShelf => 400.0,
+            EqMode::HighShelf => 40.0,
+        }
+    }
+
+    /// What a band with no state at all would make of the sine: its settled gain and phase,
+    /// following `gain` and `q` sample by sample. The control's own shape is all it can add.
+    fn ideal(mode: EqMode, gain: &[f32], q: &[f32]) -> f32 {
+        let response: Vec<(f32, f32)> = gain
+            .iter()
+            .zip(q)
+            .map(|(&gain, &q)| {
+                let (re, im) = analytic(
+                    SR as f64,
+                    mode,
+                    on_the_sine(mode) as f64,
+                    gain as f64,
+                    q as f64,
+                    SINE as f64,
+                );
+                (re as f32, im as f32)
+            })
+            .collect();
+        worst(|phase| {
+            let cos = phased_sine(phase + 2);
+            phased_sine(phase)
+                .iter()
+                .zip(&cos)
+                .zip(&response)
+                .map(|((s, c), (re, im))| re * s + im * c)
+                .collect()
+        })
     }
 
     #[test]
-    fn a_smooth_ramp_on_any_signal_control_does_not_click() {
-        const N: usize = 4_800;
-        const SINE: f32 = 100.0;
-        let input = sine(SINE, 3 * N);
-        let flat = |v: f32| vec![v; 3 * N];
-        let w = core::f32::consts::TAU * SINE / SR;
-        let check = |name: &str, out: Vec<f32>| {
-            let peak = out.iter().skip(2_000).fold(0.0f32, |p, x| p.max(x.abs()));
-            let limit = 1.5 * peak * w * w;
-            let got = roughness(&out);
-            assert!(got < limit, "{name}: {got} over {limit} (peak {peak})");
-        };
-        for (mode, freq) in [
-            (EqMode::Bell, 100.0),
-            (EqMode::LowShelf, 400.0),
-            (EqMode::HighShelf, 40.0),
-        ] {
-            let gain = ramp(-24.0, 24.0, N, false);
-            check(
-                &format!("{mode:?} gain"),
-                render_driven(&input, SR, mode, &flat(freq), &gain, &flat(0.707)),
-            );
-            let f = ramp(30.0, 3_000.0, N, true);
-            check(
-                &format!("{mode:?} freq"),
-                render_driven(&input, SR, mode, &f, &flat(12.0), &flat(0.707)),
-            );
-            let q = ramp(0.1, 18.0, N, true);
-            check(
-                &format!("{mode:?} q"),
-                render_driven(&input, SR, mode, &flat(freq), &flat(12.0), &q),
-            );
+    fn an_m2s_ramp_on_gain_or_q_does_not_click() {
+        for mode in MODES {
+            let freq = vec![on_the_sine(mode); LEN];
+            for shape in SHAPES {
+                let check = |name: &str, gain: Vec<f32>, q: Vec<f32>| {
+                    let got = worst(|phase| {
+                        render_driven(&phased_sine(phase), SR, mode, &freq, &gain, &q)
+                    });
+                    // No sharper than the control forces; under -55 dBFS is clean outright.
+                    let limit = (ideal(mode, &gain, &q) + 1.0).max(-55.0);
+                    assert!(
+                        got < limit,
+                        "{mode:?} {shape:?} {name}: {got} over {limit} dBFS"
+                    );
+                };
+                for (from, to) in [(18.0, 0.1), (0.1, 18.0), (18.0, 0.707), (0.707, 18.0)] {
+                    check(
+                        &format!("q {from} to {to}"),
+                        vec![12.0; LEN],
+                        m2s_ramp(shape, from, to),
+                    );
+                }
+                for (from, to) in [(-24.0, 24.0), (24.0, -24.0)] {
+                    check(
+                        &format!("gain {from} to {to}"),
+                        m2s_ramp(shape, from, to),
+                        vec![0.707; LEN],
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_m2s_ramp_on_freq_does_not_click() {
+        // The targets stay under 2 kHz, so a resonance ringing at `freq` is not taken for a click.
+        // At `q` 18 the sweep rings the sine itself, so its limit is looser.
+        let gain = vec![12.0; LEN];
+        for mode in MODES {
+            for shape in SHAPES {
+                for (from, to) in [(200.0, 1_000.0), (30.0, 1_000.0)] {
+                    for (from, to) in [(from, to), (to, from)] {
+                        let freq = m2s_ramp(shape, from, to);
+                        for (q, limit) in [(0.1, -55.0), (0.707, -55.0), (18.0, -33.0)] {
+                            let q = vec![q; LEN];
+                            let got = worst(|phase| {
+                                render_driven(&phased_sine(phase), SR, mode, &freq, &gain, &q)
+                            });
+                            assert!(
+                                got < limit,
+                                "{mode:?} {shape:?} freq {from} to {to}, q {}: {got} dBFS",
+                                q[0]
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
     #[test]
     fn a_scalar_set_steps_and_the_click_measure_sees_it() {
-        // The control for the test above: the same sine and measure, with the gain jumping at a
+        // The control for the tests above: the same sine and measure, with the gain jumping at a
         // crest.
-        let input = sine(100.0, 9_600);
-        let split = 4_920;
-        let mut d = driver(SR, EqMode::Bell, 100.0, 0.0, 0.707);
+        let input = phased_sine(0);
+        let split = 9_720;
+        let mut d = driver(SR, EqMode::Bell, SINE, 0.0, 0.707);
         d.drive(IN_AUDIO, &input[..split]);
         let mut out = d.render(split).output(OUT_AUDIO).to_vec();
         d.set(IN_GAIN, 24.0).drive(IN_AUDIO, &input[split..]);
-        out.extend_from_slice(d.render(input.len() - split).output(OUT_AUDIO));
-        let w = core::f32::consts::TAU * 100.0 / SR;
-        let at_the_jump = roughness(&out[split - 2_100..split + 2]);
-        assert!(at_the_jump > 10.0 * 16.0 * w * w, "{at_the_jump}");
+        out.extend_from_slice(d.render(LEN - split).output(OUT_AUDIO));
+        assert!(above_2k_db(&out) > -10.0, "{}", above_2k_db(&out));
     }
 
     #[test]
@@ -545,30 +655,35 @@ mod tests {
     }
 
     #[test]
-    fn stays_bounded_under_audio_rate_modulation() {
-        let n = 48_000;
-        let input = noise(n);
-        let lfo = |hz: f32, lo: f32, hi: f32| -> Vec<f32> {
+    fn audio_rate_modulation_cannot_keep_the_state_alive() {
+        // Square-wave jumps between two settings, the hardest drive a control can give, going on
+        // into silence: the state only ever loses energy, so the output dies away.
+        let (driven, n) = (24_000, 96_000);
+        let mut input = noise(driven);
+        input.resize(n, 0.0);
+        let square = |hz: f32, lo: f32, hi: f32| -> Vec<f32> {
             sine(hz, n)
                 .iter()
                 .map(|s| if *s >= 0.0 { hi } else { lo })
                 .collect()
         };
         for mode in MODES {
-            // Square-wave jumps between the range ends: the hardest drive a control can give.
-            let out = render_driven(
-                &input,
-                SR,
-                mode,
-                &lfo(997.0, 20.0, 20_000.0),
-                &lfo(1_499.0, -24.0, 24.0),
-                &lfo(701.0, 0.1, 18.0),
-            );
-            assert!(
-                out.iter().all(|x| x.is_finite() && x.abs() < 2_000.0),
-                "{mode:?}: peak {}",
-                out.iter().fold(0.0f32, |p, x| p.max(x.abs()))
-            );
+            for (freq_hz, gain_hz, q_hz) in [(997.0, 1_499.0, 701.0), (110.0, 0.0, 110.0)] {
+                let out = render_driven(
+                    &input,
+                    SR,
+                    mode,
+                    &square(freq_hz, 200.0, 20_000.0),
+                    &square(gain_hz, -24.0, 24.0),
+                    &square(q_hz, 0.1, 18.0),
+                );
+                let peak = |y: &[f32]| y.iter().fold(0.0f32, |p, x| p.max(x.abs()));
+                let (loud, tail) = (peak(&out[..driven]), peak(&out[n - 4_800..]));
+                assert!(
+                    out.iter().all(|x| x.is_finite()) && tail < 1e-4 * loud,
+                    "{mode:?} {freq_hz} Hz: peak {loud}, tail {tail}"
+                );
+            }
         }
     }
 

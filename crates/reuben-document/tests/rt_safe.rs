@@ -1393,7 +1393,6 @@ fn the_widest_operator_renders_without_the_heap() {
     assert_eq!((c.allocs, c.frees), (0, 0));
 }
 
-/// A Clock's first `sync`, from a fresh Engine's first block, touches no heap.
 #[test]
 fn an_eq_allocates_nothing_held_modulated_or_switching_mode() {
     let cfg = AudioConfig::new(48_000.0, 256);
@@ -1432,6 +1431,7 @@ fn an_eq_allocates_nothing_held_modulated_or_switching_mode() {
     }
 }
 
+/// A Clock's first `sync`, from a fresh Engine's first block, touches no heap.
 #[test]
 fn a_clocks_first_sync_touches_no_heap() {
     const DOC: &str = r#"{ "format_version": 3, "instrument": "sync",
