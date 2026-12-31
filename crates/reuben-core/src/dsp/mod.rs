@@ -7,4 +7,5 @@
 //! Components are **value-oriented**: state is a small `Copy` struct rather than a `&mut self`
 //! object, so a `process` loop can hold it in registers.
 
+pub mod crossfade;
 pub mod svf;

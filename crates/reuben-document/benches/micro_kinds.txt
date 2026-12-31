@@ -80,10 +80,12 @@ saturator
 sequencer
 snap
 strum
+stutter
 sub_f32_signal
 sub_f32_value
 sub_i32_value
 subpatch
+tape_stop
 transpose
 trunc_f32_i32_value
 trunc_f32_signal

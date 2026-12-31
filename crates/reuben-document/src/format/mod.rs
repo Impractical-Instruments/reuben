@@ -7885,17 +7885,30 @@ mod tests {
             literals: &'static [(&'static str, Owed)],
         }
 
-        const CONSTANTS: &[ConstRow] = &[ConstRow {
-            // The voicer's pool size: an `I32Meta`-bounded 1..=32.
-            kind: LiteralPort::I32Control,
-            witness: ("voicer", "voices"),
-            literals: &[
-                ("3", Owed::Accepted),
-                ("100", Owed::Accepted),
-                ("\"eight\"", Owed::WrongForm),
-                ("\"3\"", Owed::WrongForm),
-            ],
-        }];
+        const CONSTANTS: &[ConstRow] = &[
+            ConstRow {
+                // The voicer's pool size: an `I32Meta`-bounded 1..=32.
+                kind: LiteralPort::I32Control,
+                witness: ("voicer", "voices"),
+                literals: &[
+                    ("3", Owed::Accepted),
+                    ("100", Owed::Accepted),
+                    ("\"eight\"", Owed::WrongForm),
+                    ("\"3\"", Owed::WrongForm),
+                ],
+            },
+            ConstRow {
+                // The longest slice, in seconds: 0.01..=8.
+                kind: LiteralPort::F32Control,
+                witness: ("stutter", "max_length"),
+                literals: &[
+                    ("0.5", Owed::Accepted),
+                    ("100", Owed::Accepted),
+                    ("\"long\"", Owed::WrongForm),
+                    ("\"0.5\"", Owed::WrongForm),
+                ],
+            },
+        ];
 
         /// A resolver handing back one generated child document — the fixed-`&'static str`
         /// `PatchResolver` cannot carry a per-case child.
