@@ -1018,3 +1018,33 @@ fn a_surface_edit_after_a_failed_reload_watches_the_copy() {
     let event = s.state.reload();
     assert!(matches!(event, Some(Event::Invalid { .. })), "{event:?}");
 }
+
+/// A surface edit swaps nothing, so a nested document changed outside just before it is still a
+/// change to the reload after it.
+#[test]
+fn a_nested_change_before_a_surface_edit_still_reloads() {
+    let dirs = Dirs::new("nested_change");
+    let builtin = dirs.builtin().join("mic.json");
+    let s = Served::released(&dirs);
+    s.open(&builtin);
+    let before = s.peak();
+    let hat = dirs.builtin().join("voices/hat.json");
+    write(&hat, &HAT.replace("\"b\":0.5", "\"b\":0.25"));
+    let mic = MIC.replacen(
+        "\"interface\":{",
+        "\"interface\":{\"inputs\":{\"x\":{\"type\":\"f32\",\"default\":0,\"min\":0,\"max\":1}},",
+        1,
+    );
+    write(&builtin, &mic);
+    s.open(&builtin);
+    write(&hat, HAT);
+    let output = s.call(
+        "set_instrument_surface_control",
+        json!({"source": name(&builtin), "surface": "midi",
+               "control": {"bind": "x", "midi": {"kind": "cc", "channel": 1, "cc": 11}}}),
+    );
+    assert_eq!(output["written"], true, "{output}");
+    let event = s.state.reload();
+    assert!(matches!(event, Some(Event::Changed { .. })), "{event:?}");
+    assert!((s.peak() - before).abs() < 0.05, "{before}");
+}

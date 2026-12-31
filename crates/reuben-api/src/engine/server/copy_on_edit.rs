@@ -537,10 +537,15 @@ fn move_open_instrument(
 }
 
 /// Make `tree` the open instrument's, and return the one it had. A copy swaps nothing, so the
-/// samples stay the ones that play, not the files as they stand now.
+/// samples and the documents not copied stay the ones that play, not the files as they stand now.
 fn replace_tree(state: &ChannelState, mut tree: Tree) -> Result<Tree, Poisoned> {
     let mut open = state.tree_cell()?;
     tree.samples = open.samples.clone();
+    for (source, text) in &mut tree.texts {
+        if let Some(plays) = open.texts.get(source) {
+            *text = *plays;
+        }
+    }
     Ok(core::mem::replace(&mut *open, tree))
 }
 

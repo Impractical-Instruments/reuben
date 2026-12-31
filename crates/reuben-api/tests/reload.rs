@@ -443,6 +443,15 @@ fn a_reload_that_names_a_missing_sample_plays_without_it() {
     );
     assert!(outside(&s.reload()));
     assert_eq!(s.peak(), 0.0);
+
+    s.write("top.json", SAMPLER.as_bytes());
+    assert!(outside(&s.reload()));
+    std::fs::remove_file(s.path("hit.wav")).unwrap();
+    s.write(
+        "top.json",
+        SAMPLER.replace("hit.wav", "gone.wav").as_bytes(),
+    );
+    assert!(outside(&s.reload()), "the old one deleted with the edit");
 }
 
 #[cfg(unix)]

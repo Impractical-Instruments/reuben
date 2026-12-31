@@ -75,8 +75,8 @@ fn fingerprint(served: &[u8]) -> u64 {
 }
 
 /// The sources `now` asked for and was not served that take away something `before` served: the
-/// same source, or one `now` does not name because it is `gone`. A reference to a file in a library
-/// root names a path beside its document once that file is removed.
+/// same source, or one of the same file name that `now` does not name because it is `gone`. A
+/// reference to a file in a library root names a path beside its document once that file is removed.
 pub(crate) fn lost_samples(
     before: &Samples,
     now: &Samples,
@@ -89,15 +89,16 @@ pub(crate) fn lost_samples(
     if unserved.peek().is_none() {
         return BTreeSet::new();
     }
-    let gone: BTreeSet<Kind> = before
+    let file = |source: &str| source.rsplit(['/', '\\']).next().map(String::from);
+    let gone: BTreeSet<_> = before
         .iter()
         .filter(|(asked, served)| **served != UNREAD && !now.contains_key(asked) && gone(asked))
-        .map(|((_, kind), _)| *kind)
+        .map(|((source, kind), _)| (file(source), *kind))
         .collect();
     unserved
         .filter(|(asked, _)| match before.get(asked) {
             Some(served) => *served != UNREAD,
-            None => gone.contains(&asked.1),
+            None => gone.contains(&(file(&asked.0), asked.1)),
         })
         .map(|((source, _), _)| source.clone())
         .collect()
@@ -528,19 +529,19 @@ mod tests {
                 .map(|(source, served)| ((source.to_string(), Kind::Sample), *served))
                 .collect()
         };
-        let before = reads(&[("torn", 5), ("same", 5), ("dropped", 5), ("never", UNREAD)]);
+        let before = reads(&[("torn", 5), ("same", 5), ("lib/hit", 5), ("never", UNREAD)]);
         let after = reads(&[
             ("torn", UNREAD),
             ("same", 5),
             ("never", UNREAD),
             ("new", UNREAD),
+            ("hit", UNREAD),
         ]);
         let lost = |gone: bool| lost_samples(&before, &after, |_| gone);
         assert_eq!(lost(false), BTreeSet::from(["torn".to_string()]));
         assert_eq!(
             lost(true),
-            BTreeSet::from(["new".to_string(), "torn".to_string()]),
-            "`new` stands where `dropped` was"
+            BTreeSet::from(["hit".to_string(), "torn".to_string()])
         );
     }
 
