@@ -63,3 +63,36 @@ fn the_drain_answers_how_many_stale_messages_it_dropped_and_queues_the_rest() {
     );
     assert_eq!(drain_control(&mut control, &mut slot, |_| {}), 0);
 }
+
+/// A swap committed partway through a drain waits for the next callback, so a gesture drained
+/// after it renders on the live Engine rather than retiring with it.
+#[test]
+fn a_swap_committed_during_the_drain_waits_for_the_next_callback() {
+    let cfg = AudioConfig::new(48_000.0, 64);
+    let (mut coordinator, side, _) = install_initial(DOC, NoStore, cfg).unwrap();
+    let mut slot = RenderSlot::new(side);
+    let mut out = vec![0.0; cfg.block_size * slot.channels()];
+    let (mut producer, ring) = ring_pair(Arc::new(AtomicU64::new(0)));
+    let mut control = ControlDrain::new(vec![ring]);
+    for i in 0..2 {
+        let mut batch = producer.batch();
+        batch.push(Inbound::new("/fed/x".to_string(), vec![Arg::I32(i)]));
+        producer.push(batch).unwrap();
+    }
+
+    let mut shown = 0;
+    drain_control(&mut control, &mut slot, |_| {
+        if shown == 0 {
+            assert!(coordinator.swap_document(DOC).report.ok);
+        }
+        shown += 1;
+    });
+    assert_eq!(shown, 2, "the batch after the commit is not held");
+    slot.fill(&mut out);
+    assert!(!slot.is_ramping(), "this callback's fill leaves the swap");
+    assert_eq!(slot.take_dropped_wired_writes(), 2);
+
+    drain_control(&mut control, &mut slot, |_| {});
+    slot.fill(&mut out);
+    assert!(slot.is_ramping(), "the next callback begins it");
+}
