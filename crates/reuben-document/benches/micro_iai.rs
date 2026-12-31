@@ -124,6 +124,7 @@ micro_bench_ops! {
     overhead => "overhead",
     pan => "pan",
     pattern => "pattern",
+    phaser => "phaser",
     pitch2freq => "pitch2freq",
     plucked_string => "plucked_string",
     power => "power_f32_signal",

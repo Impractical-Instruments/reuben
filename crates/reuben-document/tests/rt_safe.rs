@@ -1513,6 +1513,36 @@ fn chord_holds_and_overflows_its_roots_without_the_heap() {
     assert!(peak > 0.0, "the chords played");
 }
 
+/// The longest `phaser` chain, sweeping with feedback, touches no heap.
+#[test]
+fn a_sweeping_phaser_touches_no_heap() {
+    const DOC: &str = r#"{ "format_version": 3, "instrument": "swirl",
+        "interface": { "outputs": { "out": { "from": "/swirl.audio" } } },
+        "nodes": [
+          { "type": "oscillator", "address": "/osc" },
+          { "type": "lfo", "address": "/wobble",
+            "inputs": { "center": 0.5, "depth": 0.4 } },
+          { "type": "phaser", "address": "/swirl", "config": { "stages": 12 },
+            "inputs": { "audio": { "from": "/osc.audio" }, "rate": 7.0,
+                        "depth": { "from": "/wobble.out" }, "feedback": 0.9 } } ] }"#;
+    let cfg = AudioConfig::new(48_000.0, 64);
+    let graph = load_instrument(DOC, &Registry::builtin(), &InstrumentsDir)
+        .expect("load")
+        .graph;
+    let mut e = Engine::new(Plan::instantiate(graph, cfg).expect("instantiate"));
+    let mut out = vec![0.0f32; cfg.block_size * e.channels()];
+    let mut peak = 0.0f32;
+    assert_counter_is_live();
+    let c = measure(|| {
+        for _ in 0..100 {
+            e.fill(&mut out);
+            peak = out.iter().fold(peak, |p, s| p.max(s.abs()));
+        }
+    });
+    assert_eq!((c.allocs, c.frees), (0, 0));
+    assert!(peak > 0.0, "the phaser played");
+}
+
 /// Held changes at many distinct frames to one node in one block, each to its own port so the
 /// node's routed-change bucket holds them: slicing the block at every frame touches no heap.
 #[test]
