@@ -1066,6 +1066,22 @@ mod tests {
     }
 
     #[test]
+    fn a_smoother_wires_into_each_moving_phaser_control() {
+        let doc = r#"{"format_version":3,"instrument":"t","nodes":[
+            {"type":"m2s","address":"/depth"},
+            {"type":"m2s","address":"/center","inputs":{"in":800.0}},
+            {"type":"m2s","address":"/feedback"},
+            {"type":"m2s","address":"/mix"},
+            {"type":"phaser","address":"/p","inputs":{
+                "depth":{"from":"/depth.out"},
+                "center":{"from":"/center.out"},
+                "feedback":{"from":"/feedback.out"},
+                "mix":{"from":"/mix.out"}}}]}"#;
+        let report = validate(doc, &Registry::builtin(), &MemoryResolver::new());
+        assert!(report.ok, "{:?}", report.errors);
+    }
+
+    #[test]
     fn validate_rejects_a_cycle_that_loads_cleanly() {
         // Two maps feeding each other: every port/kind is legal, so `load` accepts it — only the
         // plan's topological sort catches the loop. This is why validate instantiates a plan.

@@ -17,12 +17,16 @@
 //! the notches instead and lowers the level between them. The loop's one sample of delay moves the
 //! upper notches and leaves them shallower than the lower ones.
 //!
+//! `depth`, `center`, `feedback` and `mix` are Signals, followed sample by sample and not smoothed
+//! here: wire an `m2s`, `lfo` or `envelope` to move one without a step. A `rate` change needs no
+//! smoothing, as the phase accumulates.
+//!
 //! - input 0: `audio` (`Buffer`) — the signal to phase.
 //! - input 1: `rate` (Hz) — sweep frequency.
-//! - input 2: `depth` — sweep width; 1 is three octaves each side of `center`.
+//! - input 2: `depth` (`Buffer`) — sweep width; 1 is three octaves each side of `center`.
 //! - input 3: `center` (`Buffer`, Hz) — middle of the sweep.
-//! - input 4: `feedback` — -0.9..0.9.
-//! - input 5: `mix` — dry/wet; 0.5 gives the deepest notches.
+//! - input 4: `feedback` (`Buffer`) — -0.9..0.9.
+//! - input 5: `mix` (`Buffer`) — dry/wet; 0.5 gives the deepest notches.
 //! - input 6: `phase` — offset of this node's LFO, in cycles.
 //! - constant `stages` — 2 to 12, even; default 4.
 //! - output 0: `audio` (`Buffer`).
@@ -42,10 +46,10 @@ use crate::wavetable::{shared_sine, Wavetable};
 crate::operator_contract!(Phaser {
     inputs:  { audio:    f32_buffer,
                rate:     f32 { 0.01..=20.0,  default 0.5, "Hz", exp },
-               depth:    f32 { 0.0..=1.0,    default 0.5, "",   lin },
+               depth:    f32_buffer { 0.0..=1.0,  default 0.5, "", lin },
                center:   f32_buffer { 50.0..=10_000.0, default 800.0, "Hz", exp },
-               feedback: f32 { -0.9..=0.9,   default 0.0, "",   lin },
-               mix:      f32 { 0.0..=1.0,    default 0.5, "",   lin },
+               feedback: f32_buffer { -0.9..=0.9, default 0.0, "", lin },
+               mix:      f32_buffer { 0.0..=1.0,  default 0.5, "", lin },
                phase:    f32 { 0.0..=1.0,    default 0.0, "",   lin } },
     outputs: { audio: f32_buffer },
     constants: { stages: i32 { 2..=12, default 4 } },
@@ -169,13 +173,26 @@ impl Operator for Phaser {
         } else {
             0.0
         };
-        let reach = SWEEP_OCTAVES * bounded(io.read(IN_DEPTH), 0.0, 1.0);
         let offset = bounded(io.read(IN_PHASE), 0.0, 1.0) as f64;
-        let feedback = bounded(io.read(IN_FEEDBACK), -MAX_FEEDBACK, MAX_FEEDBACK);
-        let mix = bounded(io.read(IN_MIX), 0.0, 1.0);
+        let moving = io.varying(IN_DEPTH) || io.varying(IN_FEEDBACK) || io.varying(IN_MIX);
 
-        // At a notch the chain is -1, so the loop returns `-1 / (1 + feedback)`.
-        let wet = mix * (1.0 + feedback);
+        let depth = io.read(IN_DEPTH);
+        let feedback = io.read(IN_FEEDBACK);
+        let mix = io.read(IN_MIX);
+        // `(reach, feedback, mix, wet)` at sample `i`.
+        let controls = |i: usize| {
+            let feedback = bounded(feedback[i], -MAX_FEEDBACK, MAX_FEEDBACK);
+            let mix = bounded(mix[i], 0.0, 1.0);
+            (
+                SWEEP_OCTAVES * bounded(depth[i], 0.0, 1.0),
+                feedback,
+                mix,
+                // At a notch the chain is -1, so the loop returns `-1 / (1 + feedback)`.
+                mix * (1.0 + feedback),
+            )
+        };
+        // Held unchanged, every sample is the first.
+        let held = controls(0);
 
         let audio = io.read(IN_AUDIO);
         let center = io.read(IN_CENTER);
@@ -190,6 +207,7 @@ impl Operator for Phaser {
         let mut last_hz = f32::NAN;
         let mut k = Coeffs::default();
         for i in 0..n {
+            let (reach, feedback, mix, wet) = if moving { controls(i) } else { held };
             let turn = lfo + offset;
             let turn = (turn - Float::floor(turn)) as f32;
             // The cast can round up to 1.0, outside `lookup`'s [0, 1).
@@ -526,7 +544,7 @@ mod tests {
         let k = Knobs {
             rate: 5.0,
             depth: 1.0,
-            feedback: 0.95,
+            feedback: 0.9,
             mix: 0.0,
             ..Knobs::default()
         };
@@ -538,15 +556,21 @@ mod tests {
         let n = 4_000;
         let input = noise(n);
         let center: Vec<f32> = (0..n).map(|i| 200.0 + i as f32).collect();
+        let depth = ramp(0.1, 0.9, n);
+        let feedback = ramp(-0.8, 0.8, n);
+        let mix = ramp(0.2, 0.9, n);
         let k = Knobs {
             rate: 7.0,
-            depth: 0.9,
-            feedback: -0.8,
             phase: 0.3,
             ..Knobs::default()
         };
         let mut whole = driver(6, SR, k);
-        whole.drive(IN_CENTER, &center).drive(IN_AUDIO, &input);
+        whole
+            .drive(IN_CENTER, &center)
+            .drive(IN_DEPTH, &depth)
+            .drive(IN_FEEDBACK, &feedback)
+            .drive(IN_MIX, &mix)
+            .drive(IN_AUDIO, &input);
         let whole = whole.render(n).output(OUT_AUDIO).to_vec();
 
         let mut split = driver(6, SR, k);
@@ -559,6 +583,9 @@ mod tests {
             let end = (at + len).min(n);
             split
                 .drive(IN_CENTER, &center[at..end])
+                .drive(IN_DEPTH, &depth[at..end])
+                .drive(IN_FEEDBACK, &feedback[at..end])
+                .drive(IN_MIX, &mix[at..end])
                 .drive(IN_AUDIO, &input[at..end]);
             out.extend_from_slice(split.render(end - at).output(OUT_AUDIO));
         }
@@ -577,7 +604,7 @@ mod tests {
                 rate: 20.0,
                 depth: 1.0,
                 center: 10_000.0,
-                feedback: 0.95,
+                feedback: 0.9,
                 ..Knobs::default()
             };
             let out = render(12, sr, k, &noise(8_192));
@@ -597,6 +624,139 @@ mod tests {
             let out = render(4, SR, k, &input);
             assert!(out[101..].iter().all(|s| s.is_finite()), "{bad}");
             assert!(out[101..].iter().any(|s| s.abs() > 0.1), "{bad}");
+        }
+    }
+
+    fn ramp(from: f32, to: f32, n: usize) -> Vec<f32> {
+        (0..n)
+            .map(|i| from + (to - from) * i as f32 / (n - 1) as f32)
+            .collect()
+    }
+
+    /// The largest sample-to-sample step of a buffer.
+    fn steepest(b: &[f32]) -> f32 {
+        b.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()))
+    }
+
+    /// A full-scale 100 Hz sine.
+    fn low_tone(sr: f32, n: usize) -> Vec<f32> {
+        (0..n)
+            .map(|i| (core::f64::consts::TAU * 100.0 * i as f64 / sr as f64).sin() as f32)
+            .collect()
+    }
+
+    #[test]
+    fn a_ramped_control_moves_the_tone_without_a_step() {
+        // Near the tone, so the chain's phase there moves with every control.
+        let base = Knobs {
+            center: 200.0,
+            feedback: 0.4,
+            depth: 0.5,
+            phase: 0.25,
+            ..Knobs::default()
+        };
+        for sr in [48_000.0, 192_000.0] {
+            let n = (sr * 0.5) as usize;
+            let tone = low_tone(sr, n);
+            for (port, name, from, to) in [
+                (IN_DEPTH.index(), "depth", 0.0, 1.0),
+                (IN_FEEDBACK.index(), "feedback", -0.9, 0.9),
+                (IN_MIX.index(), "mix", 0.0, 1.0),
+            ] {
+                // The tone's own steepest step, held at either end of the ramp.
+                let steady = [from, to].into_iter().fold(0.0f32, |m, value| {
+                    let mut d = driver(4, sr, base);
+                    d.set(port, value).drive(IN_AUDIO, &tone);
+                    m.max(steepest(&d.render(n).output(OUT_AUDIO)[n / 2..]))
+                });
+                for (from, to) in [(from, to), (to, from)] {
+                    let moving = ramp(from, to, n);
+                    let mut d = driver(4, sr, base);
+                    d.drive(port, &moving).drive(IN_AUDIO, &tone);
+                    let out = d.render(n).output(OUT_AUDIO).to_vec();
+                    // Past the loop's onset, which is not the ramp's doing.
+                    let ratio = steepest(&out[n / 10..]) / steady;
+                    assert!(ratio < 1.5, "{name} {from} to {to} at {sr}: {ratio}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_control_renders_as_the_same_value_fed_as_a_buffer() {
+        let input = noise(4_096);
+        let k = Knobs {
+            rate: 5.0,
+            depth: 0.7,
+            center: 900.0,
+            feedback: -0.6,
+            mix: 0.8,
+            ..Knobs::default()
+        };
+        let constant = |v: f32| vec![v; input.len()];
+        let mut fed = driver(6, SR, k);
+        fed.drive(IN_DEPTH, &constant(k.depth))
+            .drive(IN_CENTER, &constant(k.center))
+            .drive(IN_FEEDBACK, &constant(k.feedback))
+            .drive(IN_MIX, &constant(k.mix))
+            .drive(IN_AUDIO, &input);
+        let fed = fed.render(input.len()).output(OUT_AUDIO).to_vec();
+        assert_eq!(render(6, SR, k, &input), fed);
+    }
+
+    #[test]
+    fn a_control_buffer_is_followed_from_the_sample_it_changes() {
+        // Not on a block boundary.
+        const AT: usize = 1_000;
+        let input = noise(2_048);
+        let k = Knobs {
+            center: 900.0,
+            depth: 0.5,
+            feedback: 0.4,
+            phase: 0.25,
+            ..Knobs::default()
+        };
+        let steady = render(4, SR, k, &input);
+        for (port, from, to) in [
+            (IN_DEPTH.index(), k.depth, 1.0),
+            (IN_FEEDBACK.index(), k.feedback, -0.9),
+            (IN_MIX.index(), k.mix, 1.0),
+        ] {
+            let mut moving = vec![from; input.len()];
+            moving[AT..].fill(to);
+            let mut d = driver(4, SR, k);
+            d.drive(port, &moving).drive(IN_AUDIO, &input);
+            let out = d.render(input.len()).output(OUT_AUDIO).to_vec();
+            assert_eq!(out[..AT], steady[..AT], "port {port}");
+            assert_ne!(out[AT], steady[AT], "port {port}");
+        }
+    }
+
+    #[test]
+    fn a_rate_change_does_not_jump_the_sweep() {
+        let slow = Knobs {
+            center: 200.0,
+            depth: 1.0,
+            phase: 0.25,
+            ..Knobs::default()
+        };
+        let fast = Knobs { rate: 20.0, ..slow };
+        for (from, to) in [(slow, fast), (fast, slow)] {
+            let n = 24_000;
+            let tone = low_tone(SR, 2 * n);
+            let mut d = driver(4, SR, from);
+            d.drive(IN_AUDIO, &tone[..n]);
+            let mut out = d.render(n).output(OUT_AUDIO).to_vec();
+            d.set(IN_RATE, to.rate).drive(IN_AUDIO, &tone[n..]);
+            // The driver sizes a materialized buffer to the block it first fills.
+            d.set(IN_DEPTH, to.depth)
+                .set(IN_CENTER, to.center)
+                .set(IN_FEEDBACK, to.feedback)
+                .set(IN_MIX, to.mix);
+            out.extend_from_slice(d.render(n).output(OUT_AUDIO));
+            // A 20 Hz sweep three octaves deep bends the tone, so measure around the change only.
+            let around = steepest(&out[n - 8..n + 8]);
+            assert!(around < 1.5 * steepest(&tone), "{around}");
         }
     }
 

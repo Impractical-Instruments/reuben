@@ -1460,9 +1460,11 @@ fn a_sweeping_phaser_touches_no_heap() {
         "interface": { "outputs": { "out": { "from": "/swirl.audio" } } },
         "nodes": [
           { "type": "oscillator", "address": "/osc" },
+          { "type": "lfo", "address": "/wobble",
+            "inputs": { "center": 0.5, "depth": 0.4 } },
           { "type": "phaser", "address": "/swirl", "config": { "stages": 12 },
-            "inputs": { "audio": { "from": "/osc.audio" }, "rate": 7.0, "depth": 1.0,
-                        "feedback": 0.9 } } ] }"#;
+            "inputs": { "audio": { "from": "/osc.audio" }, "rate": 7.0,
+                        "depth": { "from": "/wobble.out" }, "feedback": 0.9 } } ] }"#;
     let cfg = AudioConfig::new(48_000.0, 64);
     let graph = load_instrument(DOC, &Registry::builtin(), &InstrumentsDir)
         .expect("load")
