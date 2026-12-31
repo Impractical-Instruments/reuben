@@ -174,7 +174,8 @@ impl Operator for Granulator {
         let spray_frames = (spray_ms as f64 / 1000.0) * store.sample_rate(id) as f64;
 
         // `gain` is read per sample, the other signal controls per grain at its spawn frame. These
-        // slices borrow the arena, not `io`, so they stay valid alongside the mutable `out` borrow below (the oscillator pattern).
+        // slices borrow the arena, not `io`, so they stay valid alongside the mutable `out` borrow
+        // below (the oscillator pattern).
         let position = io.read(IN_POSITION);
         let grain_size = io.read(IN_GRAIN_SIZE);
         let pitch = io.read(IN_PITCH);

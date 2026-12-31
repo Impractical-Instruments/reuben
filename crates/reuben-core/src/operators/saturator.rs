@@ -27,6 +27,7 @@ use num_traits::Float;
 
 use crate::descriptor::Descriptor;
 use crate::dsp::denormal::{snap_to_zero, SnapClock};
+use crate::dsp::range::in_range;
 use crate::operator::{Io, Operator};
 
 // Single-source contract: one declaration -> IN_/OUT_/C_ consts + Descriptor, no drift.
@@ -57,14 +58,6 @@ const LEVEL_MAX: f32 = 2.0;
 /// Corner frequency of the post-shaper DC blocker — low enough to leave bass untouched, high
 /// enough to drain the warmth term's offset within tens of milliseconds.
 const DC_CORNER_HZ: f32 = 5.0;
-
-/// `level` clamped to its declared range; a NaN is silence.
-#[inline]
-fn trim(level: f32) -> f32 {
-    // Compares false for a NaN. Two selects, no branch: this runs every sample.
-    let level = if level > LEVEL_MIN { level } else { LEVEL_MIN };
-    level.min(LEVEL_MAX)
-}
 
 #[derive(Default)]
 pub struct Saturator {
@@ -128,7 +121,7 @@ impl Operator for Saturator {
             let y = v - *x1 + r * *y1;
             *x1 = v;
             *y1 = y;
-            out[i] = trim(level[i]) * y;
+            out[i] = in_range(level[i], LEVEL_MIN, LEVEL_MAX) * y;
         };
         self.snap
             .run(n, &mut state, step, |(_, y1)| *y1 = snap_to_zero(*y1));
