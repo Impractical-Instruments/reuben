@@ -36,7 +36,8 @@ pub fn resolve(
     let within = roots
         .iter()
         .find_map(|root| Some(base.strip_prefix(normalize(root)).ok()?.to_path_buf()))
-        .filter(|dir| !dir.as_os_str().is_empty());
+        // Nothing left is the root itself, searched below; a leading `..` is above a root spelled `.`.
+        .filter(|dir| matches!(dir.components().next(), Some(Component::Normal(_))));
     let in_dir = within
         .iter()
         .flat_map(|dir| roots.iter().map(move |root| root.join(dir)));
@@ -132,6 +133,15 @@ mod tests {
             });
             assert_eq!(found, Path::new("builtin/patches/b.json"), "{prefix}");
         }
+    }
+
+    #[test]
+    fn a_document_above_the_root_dot_is_not_under_it() {
+        let roots = [PathBuf::from("."), PathBuf::from("lib/builtin")];
+        let found = resolve("b.json", Path::new("../other"), &roots, &|path| {
+            path == Path::new("lib/other/b.json")
+        });
+        assert_eq!(found, Path::new("../other/b.json"));
     }
 
     #[test]
