@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use crate::resources::{Resources, MAX_MIDI_BYTES};
 use crate::sources::{normalize, resolve};
 use crate::surface::SurfaceKind;
-use crate::wav::decode_wav_bytes;
+use crate::wav::decode_wav_reader;
 use reuben_core::resources::SampleBuffer;
 use reuben_document::resources::{Created, ResolveError};
 
@@ -300,9 +300,21 @@ impl Resources for FsResolver {
             .and_then(|r| Path::new(r).parent())
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(&self.base_dir);
-        resolve(source, base, &self.roots, &|path| path.is_file())
-            .display()
-            .to_string()
+        // The roots are absolute, so a relative referrer is looked for under them as absolute. A
+        // source that stays beside it keeps the spelling it was given.
+        let found = resolve(
+            source,
+            &absolute(base.to_path_buf()),
+            &self.roots,
+            &|path| path.is_file(),
+        );
+        let sibling = normalize(&base.join(source));
+        let winner = if found == absolute(sibling.clone()) {
+            sibling
+        } else {
+            found
+        };
+        winner.display().to_string()
     }
 
     /// The longest existing ancestor of `source` resolved to the real path the filesystem knows it
@@ -352,11 +364,11 @@ impl Resources for FsResolver {
 }
 
 /// Decode a WAV file into a planar [`SampleBuffer`] at its native sample rate, as
-/// [`decode_wav_bytes`] does. A file that will not decode is named in the error.
+/// [`decode_wav_bytes`](crate::wav::decode_wav_bytes) does. A file that will not decode is named in the error.
 pub fn decode_wav(path: &Path) -> Result<SampleBuffer, ResolveError> {
-    let bytes = std::fs::read(path)
+    let file = std::fs::File::open(path)
         .map_err(|e| ResolveError::NotFound(format!("{}: {e}", path.display())))?;
-    decode_wav_bytes(&bytes).map_err(|e| match e {
+    decode_wav_reader(std::io::BufReader::new(file)).map_err(|e| match e {
         ResolveError::Decode(why) => ResolveError::Decode(format!("{}: {why}", path.display())),
         other => other,
     })
@@ -805,6 +817,30 @@ mod tests {
         assert_eq!(
             Path::new(&resolver.canonical("b.json", Some(&copy))),
             roots.builtin().join("voices/b.json")
+        );
+    }
+
+    /// A referrer spelled relative to the working directory finds the same library files as its
+    /// absolute spelling, and a source beside it keeps the relative spelling.
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_referrer_is_searched_for_under_the_roots() {
+        let roots = Roots::new("relative_referrer");
+        let b = roots.builtin().join("patches/b.json");
+        roots.touch(&b);
+        let climb: PathBuf = std::env::current_dir()
+            .unwrap()
+            .components()
+            .skip(1)
+            .map(|_| "..")
+            .collect();
+        let dir = climb.join(roots.user().strip_prefix("/").unwrap());
+        let referrer = dir.join("patches/a.json").display().to_string();
+        let resolver = roots.resolver();
+        assert_eq!(Path::new(&resolver.canonical("b.json", Some(&referrer))), b);
+        assert_eq!(
+            Path::new(&resolver.canonical("gone.json", Some("patches/a.json"))),
+            Path::new("patches/gone.json")
         );
     }
 

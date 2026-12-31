@@ -35,7 +35,7 @@ pub fn resolve(
     let base = normalize(base);
     let within = roots
         .iter()
-        .find_map(|root| base.strip_prefix(root).ok())
+        .find_map(|root| Some(base.strip_prefix(normalize(root)).ok()?.to_path_buf()))
         .filter(|dir| !dir.as_os_str().is_empty());
     let in_dir = within
         .iter()
@@ -55,7 +55,8 @@ pub(crate) fn normalize(p: &Path) -> PathBuf {
         match c {
             Component::CurDir => {}
             Component::ParentDir => {
-                if !out.pop() {
+                // A leading `..` is a step already taken above a relative start, not one to undo.
+                if out.ends_with("..") && !out.has_root() || !out.pop() {
                     out.push(c.as_os_str());
                 }
             }
@@ -122,11 +123,31 @@ mod tests {
     }
 
     #[test]
+    fn a_root_and_base_spelled_alike_match_however_they_are_spelled() {
+        for prefix in ["./", "x/../"] {
+            let root = |name| PathBuf::from(alloc::format!("{prefix}{name}"));
+            let base = root("user/patches");
+            let found = resolve("b.json", &base, &[root("user"), root("builtin")], &|path| {
+                path == Path::new("builtin/patches/b.json")
+            });
+            assert_eq!(found, Path::new("builtin/patches/b.json"), "{prefix}");
+        }
+    }
+
+    #[test]
     fn a_source_that_climbs_out_never_falls_back_to_a_root() {
         let files = ["user/x.json", "builtin/x.json"];
         assert_eq!(
             resolved("../x.json", "user/a/b", &files),
             Path::new("user/a/x.json")
+        );
+    }
+
+    #[test]
+    fn a_source_climbing_above_a_relative_base_keeps_every_step() {
+        assert_eq!(
+            resolved("../../../x.json", "user", &["user/x.json"]),
+            Path::new("../../x.json")
         );
     }
 

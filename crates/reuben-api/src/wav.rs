@@ -1,8 +1,10 @@
 //! WAV decode from bytes, for a host that reads its files some way other than `std::fs`.
 
+use alloc::format;
 use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
+use std::io::Read;
 
 use reuben_core::resources::SampleBuffer;
 use reuben_document::resources::ResolveError;
@@ -10,8 +12,13 @@ use reuben_document::resources::ResolveError;
 /// Decode a WAV file's bytes into a planar [`SampleBuffer`] at its native sample rate. Integer PCM
 /// is normalized to `[-1, 1)`; float PCM passes through.
 pub fn decode_wav_bytes(bytes: &[u8]) -> Result<SampleBuffer, ResolveError> {
+    decode_wav_reader(bytes)
+}
+
+/// [`decode_wav_bytes`] from a stream, reading no further than it has to.
+pub(crate) fn decode_wav_reader(wav: impl Read) -> Result<SampleBuffer, ResolveError> {
     let undecodable = |e: hound::Error| ResolveError::Decode(e.to_string());
-    let mut reader = hound::WavReader::new(bytes).map_err(undecodable)?;
+    let mut reader = hound::WavReader::new(wav).map_err(undecodable)?;
     let spec = reader.spec();
     let channels = spec.channels as usize;
     if channels == 0 {
@@ -28,6 +35,12 @@ pub fn decode_wav_bytes(bytes: &[u8]) -> Result<SampleBuffer, ResolveError> {
             }
         }
         hound::SampleFormat::Int => {
+            if !(1..=32).contains(&spec.bits_per_sample) {
+                return Err(ResolveError::Decode(format!(
+                    "{} bits per sample",
+                    spec.bits_per_sample
+                )));
+            }
             // Normalize by the full-scale magnitude for the bit depth.
             let scale = (1i64 << (spec.bits_per_sample - 1)) as f32;
             for (i, s) in reader.samples::<i32>().enumerate() {
@@ -85,6 +98,47 @@ mod tests {
                 whole.len()
             );
         }
+    }
+
+    /// The extensible header states the depth twice, and only one of the two is checked by `hound`.
+    #[test]
+    fn a_header_claiming_an_impossible_depth_is_a_decode_error() {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 44_100,
+            bits_per_sample: 24,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut bytes = Cursor::new(Vec::new());
+        let mut writer = hound::WavWriter::new(&mut bytes, spec).unwrap();
+        writer.write_sample(1).unwrap();
+        writer.finalize().unwrap();
+        let mut bytes = bytes.into_inner();
+        const VALID_BITS: usize = 38;
+        assert_eq!(bytes[VALID_BITS], 24);
+        assert!(decode_wav_bytes(&bytes).is_ok());
+        bytes[VALID_BITS] = 127;
+        assert!(matches!(
+            decode_wav_bytes(&bytes),
+            Err(ResolveError::Decode(_))
+        ));
+    }
+
+    #[test]
+    fn what_is_not_a_wav_is_refused_from_its_first_bytes() {
+        struct Counted(usize);
+        impl Read for Counted {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.0 += buf.len();
+                assert!(self.0 < 1024, "read on past the header");
+                buf.fill(0);
+                Ok(buf.len())
+            }
+        }
+        assert!(matches!(
+            decode_wav_reader(Counted(0)),
+            Err(ResolveError::Decode(_))
+        ));
     }
 
     #[cfg(feature = "fs-resolver")]
