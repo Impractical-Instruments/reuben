@@ -8497,7 +8497,7 @@ mod tests {
                         "interface":{"inputs":{"p":{"type":"FilterMod"}}},"nodes":[]}"#,
                     "interface pipe \"p\": unknown pipe type \"FilterMod\" — one of \
                      \"f32_buffer\", \"f32\", \"i32\", \"str\", \"note\", \"harmony\", \"pitch\", \
-                     \"GateMode\", \"FilterMode\", \"Waveform\", \"GrainWindow\", \"M2sMode\", \
+                     \"GateMode\", \"FilterMode\", \"EqMode\", \"Waveform\", \"GrainWindow\", \"M2sMode\", \
                      \"MapCurve\", \"PatternMode\", \"SnapDir\", \"SnapTarget\", \
                      \"VoiceMode\", \"GlideWhen\"",
                 ),

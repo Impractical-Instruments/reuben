@@ -26,6 +26,7 @@ div_f32_value
 div_i32_value
 djfilter
 envelope
+eq
 euclid
 filter
 floor_f32_i32_value

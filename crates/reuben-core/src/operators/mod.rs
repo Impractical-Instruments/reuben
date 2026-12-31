@@ -40,6 +40,7 @@ pub mod differentiate;
 pub mod div;
 pub mod djfilter;
 pub mod envelope;
+pub mod eq;
 pub mod euclid;
 pub mod filter;
 pub mod floor;
@@ -104,6 +105,7 @@ crate::operator_census! {
     div::*,
     djfilter::{Djfilter},
     envelope::{Envelope},
+    eq::{EqBand},
     euclid::{Euclid},
     filter::{Filter},
     floor::*,

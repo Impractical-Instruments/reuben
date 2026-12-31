@@ -4,8 +4,8 @@
 //! single [`Svf::tick`] yields the lowpass, bandpass, and highpass taps together
 //! ([`SvfTaps`]); callers pick the tap(s) they need and LLVM dead-codes the rest.
 //!
-//! The one shared SVF — `filter` and `djfilter` both embed it. [`SvfCoeffs`] precomputes
-//! from (cutoff, resonance, sample rate) outside the sample loop; [`Svf`] is a tiny `Copy`
+//! The one shared SVF. [`SvfCoeffs`] precomputes from (cutoff, resonance, sample rate), or
+//! from the raw `(g, k)` pair, outside the sample loop; [`Svf`] is a tiny `Copy`
 //! value threaded through the block in registers ([`crate::dsp`]).
 
 use num_traits::Float;
@@ -30,6 +30,15 @@ impl SvfCoeffs {
         let cutoff = cutoff.clamp(20.0, 0.45 * sample_rate);
         let k = (2.0 - 1.9 * resonance.clamp(0.0, 1.0)).max(0.1);
         let g = Float::tan(core::f32::consts::PI * cutoff / sample_rate);
+        Self::from_g_k(g, k)
+    }
+
+    /// Coefficients from the integrator gain `g = tan(π·f/sr)` and the damping `k = 1/Q`,
+    /// unclamped: `g > 0` and `k > 0` give a stable filter, and the caller guarantees both. For
+    /// responses that shift `g` or `k` away from [`SvfCoeffs::new`]'s mapping (`eq`'s bell and
+    /// shelves).
+    #[inline]
+    pub fn from_g_k(g: f32, k: f32) -> Self {
         let a1 = 1.0 / (1.0 + g * (g + k));
         let a2 = g * a1;
         let a3 = g * a2;
@@ -73,6 +82,26 @@ impl Svf {
             bp: v1,
             hp: x - c.k * v1 - v2,
         }
+    }
+
+    /// One sample of the transposed filter: `(u_bp·s + u_lp) / (s² + k·s + 1)` in integrator units,
+    /// with `u_bp` and `u_lp` entering *ahead* of the two integrators and the response read off the
+    /// first one's state.
+    ///
+    /// Settled, `tick_transposed(b1·x, b0·x, ..)` equals `b1·bp + b0·lp` of [`Svf::tick`]. While
+    /// `b1`, `b0` or `c` move it does not: here nothing that moves multiplies the state on the way
+    /// out, so the output does not jump with a control. One `Svf` is ticked by one of the two
+    /// forms only: their states mean different things.
+    #[inline]
+    pub fn tick_transposed(&mut self, u_bp: f32, u_lp: f32, c: SvfCoeffs) -> f32 {
+        let held = self.ic2eq + u_bp;
+        let v1 = c.a1 * self.ic1eq + c.a2 * held + c.a3 * u_lp;
+        // `ic2 + g·(u_lp − v1)` with `v1` substituted out, so the two states do not wait on each
+        // other from sample to sample.
+        let v2 = self.ic2eq - c.a2 * self.ic1eq - c.a3 * held + (c.a2 + c.k * c.a3) * u_lp;
+        self.ic1eq = 2.0 * v1 - self.ic1eq;
+        self.ic2eq = 2.0 * v2 - self.ic2eq;
+        v1
     }
 }
 
@@ -204,6 +233,42 @@ mod tests {
                 b[i].to_bits(),
                 "block 2 diverged at {i}"
             );
+        }
+    }
+
+    #[test]
+    fn transposed_settles_to_the_same_response_as_the_taps() {
+        let (g, k) = (0.2f32, 0.5f32);
+        let c = SvfCoeffs::from_g_k(g, k);
+        let (mut taps, mut transposed) = (Svf::default(), Svf::default());
+        for (i, x) in sine(1_500.0, 4096).into_iter().enumerate() {
+            let t = taps.tick(x, c);
+            let want = 0.7 * t.bp - 1.3 * t.lp;
+            let got = transposed.tick_transposed(0.7 * x, -1.3 * x, c);
+            assert!((got - want).abs() < 1e-4, "at {i}: {got} vs {want}");
+        }
+    }
+
+    #[test]
+    fn new_is_bit_identical_to_its_closed_form() {
+        // `filter`, `djfilter` and the compressor's key render through `new`: its arithmetic is
+        // pinned to the bit, whatever it is factored into.
+        for sr in [8_000.0f32, 44_100.0, 48_000.0, 192_000.0] {
+            for cutoff in [-1.0f32, 20.0, 333.3, 1_000.0, 12_345.6, 1.0e6] {
+                for resonance in [-1.0f32, 0.0, 0.3, 0.7, 1.0, 2.0] {
+                    let f = cutoff.clamp(20.0, 0.45 * sr);
+                    let k = (2.0 - 1.9 * resonance.clamp(0.0, 1.0)).max(0.1);
+                    let g = Float::tan(core::f32::consts::PI * f / sr);
+                    let a1 = 1.0 / (1.0 + g * (g + k));
+                    let (a2, a3) = (g * a1, g * (g * a1));
+                    let c = SvfCoeffs::new(cutoff, resonance, sr);
+                    assert_eq!(
+                        [c.k, c.a1, c.a2, c.a3].map(f32::to_bits),
+                        [k, a1, a2, a3].map(f32::to_bits),
+                        "{cutoff} Hz, {resonance}, {sr} Hz"
+                    );
+                }
+            }
         }
     }
 

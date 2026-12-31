@@ -25,7 +25,7 @@ use rt_alloc::{assert_counter_is_live, measure, Counting};
 use std::sync::Arc;
 
 use reuben_core::message::{Arg, Message};
-use reuben_core::operators::{Clock, Output, SamplePlayer};
+use reuben_core::operators::{Clock, EqBand, Lfo, Noise, Output, SamplePlayer};
 use reuben_core::plan::Plan;
 use reuben_core::probe::ProbeSlots;
 use reuben_core::render::Renderer;
@@ -1485,6 +1485,44 @@ fn the_widest_operator_renders_without_the_heap() {
         }
     });
     assert_eq!((c.allocs, c.frees), (0, 0));
+}
+
+#[test]
+fn an_eq_allocates_nothing_held_modulated_or_switching_mode() {
+    let cfg = AudioConfig::new(48_000.0, 256);
+    for modulated in [false, true] {
+        let mut g = Graph::new();
+        let noise = g.add("/noise", Noise::new());
+        let lfo = g.add("/lfo", Lfo::new());
+        let eq = g.add("/eq", EqBand::new());
+        let sink = g.add("/out", Output::new());
+        g.connect(noise, 0, eq, 0);
+        if modulated {
+            // `freq`, `gain` and `q`.
+            for port in 1..=3 {
+                g.connect(lfo, 0, eq, port);
+            }
+        }
+        g.connect(eq, 0, sink, 0);
+        g.tap_output(sink, 0);
+        let mut plan = Plan::instantiate(g, cfg).expect("instantiate eq rig");
+        let mut r = Renderer::new(&plan);
+        let mut out = vec![0.0f32; cfg.block_size];
+        let modes = [
+            [Message::new("/eq/mode", Arg::Enum(1), 7)],
+            [Message::new("/eq/mode", Arg::Enum(2), 7)],
+        ];
+        r.render_block(&mut plan, &modes[0], &mut out);
+
+        assert_counter_is_live();
+        let allocs = measure(|| {
+            for i in 0..200 {
+                r.render_block(&mut plan, &modes[i % 2], &mut out);
+            }
+        })
+        .allocs;
+        assert_eq!(allocs, 0, "modulated {modulated}: {allocs} allocation(s)");
+    }
 }
 
 /// A Clock's first `sync`, from a fresh Engine's first block, touches no heap.
