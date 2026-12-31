@@ -13,7 +13,7 @@ description = "Removable native layer for reuben: live audio (cpal) + OSC-in (UD
 # dial (`tcp`), the render pair `play` drives per block, and the reference filesystem resolver
 # (`FsResolver`, which brings `hound` with it) filling the server's resource seam. Both halves, so
 # the default feature set plus the resolver and the client transport.
-reuben-api = { path = "../reuben-api", features = ["fs-resolver", "tcp"] }
+reuben-api = { path = "../reuben-api", features = ["fs-resolver", "ingress", "tcp"] }
 # The verb names `call_tool` is addressed by. Only the names: the CLI advertises no roster.
 reuben-agent-tools = { path = "../reuben-agent-tools" }
 # Shared operator-contract spec types + validation, single-sourced with the macro.
@@ -37,7 +37,7 @@ libc.workspace = true
 [dev-dependencies]
 approx.workspace = true
 # The client transport, to dial the engine-channel server the tests bind.
-reuben-api = { path = "../reuben-api", features = ["fs-resolver", "tcp"] }
+reuben-api = { path = "../reuben-api", features = ["fs-resolver", "ingress", "tcp"] }
 # The pattern compiler, to check that every line of the example sets compiles for its input.
 reuben-pattern = { path = "../reuben-pattern" }
 
