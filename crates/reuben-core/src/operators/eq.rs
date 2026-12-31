@@ -49,6 +49,7 @@ use alloc::boxed::Box;
 use num_traits::Float;
 
 use crate::descriptor::Descriptor;
+use crate::dsp::denormal::{snap_to_zero, SnapClock};
 use crate::dsp::svf::{Svf, SvfCoeffs};
 use crate::operator::{Io, Operator};
 use crate::vocab::EqMode;
@@ -118,23 +119,34 @@ impl Band {
 
     #[inline]
     fn tick(self, svf: &mut Svf, x: f32) -> f32 {
+        let x = snap_to_zero(x);
         let z = svf.tick_transposed(self.b1 * x, self.b0 * x, self.c);
         let y = self.m0 * x + self.m * z;
         // Every non-finite input or state reaches `y` (even `0 · inf` is NaN), so this one test
         // keeps it out of the state.
-        if y.is_finite() {
-            y
-        } else {
+        if !y.is_finite() {
+            core::hint::cold_path();
             *svf = Svf::default();
-            0.0
+            return 0.0;
         }
+        y
     }
+}
+
+/// The band over a block it holds still for. Out of line: inlined beside the loop that recomputes
+/// the band, it runs short of registers and keeps some of the band on the stack.
+#[inline(never)]
+fn held_block(band: Band, svf: &mut Svf, snap: &mut SnapClock, audio: &[f32], out: &mut [f32]) {
+    let out = &mut out[..audio.len()];
+    let step = |svf: &mut Svf, i: usize| out[i] = band.tick(svf, audio[i]);
+    snap.run(audio.len(), svf, step, Svf::settle);
 }
 
 #[derive(Default)]
 pub struct EqBand {
     /// Integrator state, continuous across blocks.
     svf: Svf,
+    snap: SnapClock,
 }
 
 impl EqBand {
@@ -157,22 +169,20 @@ impl Operator for EqBand {
         let freq = io.read(IN_FREQ);
         let gain = io.read(IN_GAIN);
         let q = io.read(IN_Q);
-        let out = io.write(OUT_AUDIO);
+        let out = &mut io.write(OUT_AUDIO)[..audio.len()];
         let mut svf = self.svf;
 
         if held {
             // Nothing moved this block, so sample 0 is every sample.
             let band = Band::new(mode, prewarp(freq[0], sample_rate), root_a(gain[0]), q[0]);
-            for (y, &x) in out.iter_mut().zip(audio) {
-                *y = band.tick(&mut svf, x);
-            }
+            held_block(band, &mut svf, &mut self.snap, audio, out);
         } else {
             // The `tan` and the `exp` are each redone only when their own control moves. The NaN
             // seeds differ from anything, so sample 0 computes all of it.
             let (mut last_freq, mut last_gain, mut last_q) = (f32::NAN, f32::NAN, f32::NAN);
             let (mut g0, mut root) = (0.0, 1.0);
             let mut band = Band::default();
-            for i in 0..out.len() {
+            let step = |svf: &mut Svf, i: usize| {
                 let mut stale = q[i] != last_q;
                 if freq[i] != last_freq {
                     last_freq = freq[i];
@@ -188,8 +198,9 @@ impl Operator for EqBand {
                     last_q = q[i];
                     band = Band::new(mode, g0, root, last_q);
                 }
-                out[i] = band.tick(&mut svf, audio[i]);
-            }
+                out[i] = band.tick(svf, audio[i]);
+            };
+            self.snap.run(audio.len(), &mut svf, step, Svf::settle);
         }
         self.svf = svf;
     }
@@ -779,5 +790,21 @@ mod tests {
             spawned.render(512).output(OUT_AUDIO),
             render(&input, SR, EqMode::Bell, 100.0, 24.0, 18.0)
         );
+    }
+
+    #[test]
+    fn a_tail_ends_at_zero() {
+        crate::dsp::denormal::tail::Tail {
+            make: EqBand::new,
+            set: |d: &mut OpDriver| {
+                d.set(IN_FREQ, 300.0);
+                d.set(IN_GAIN, 12.0);
+                d.set(IN_Q, 4.0);
+            },
+            audio: crate::operator::PortIndex::index(&IN_AUDIO),
+            state: |op: &EqBand| op.svf.state(),
+            secs: 3,
+        }
+        .check_linear();
     }
 }

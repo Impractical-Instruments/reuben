@@ -31,6 +31,7 @@ use num_traits::Float;
 
 use crate::config::AudioConfig;
 use crate::descriptor::Descriptor;
+use crate::dsp::denormal::snap_to_zero;
 use crate::operator::{Io, Operator};
 use crate::plan::PlanError;
 
@@ -121,8 +122,8 @@ impl Operator for Delay {
 
         let len = self.buf.len();
         // Flat locals for the block loop.
-        let audio = io.read(IN_AUDIO);
-        let out = io.write(OUT_AUDIO);
+        let audio = &io.read(IN_AUDIO)[..n];
+        let out = &mut io.write(OUT_AUDIO)[..n];
         for i in 0..n {
             let x = audio[i];
 
@@ -135,7 +136,7 @@ impl Operator for Delay {
             let delayed = self.buf[i0] * (1.0 - frac) + self.buf[i1] * frac;
 
             // Feed input + feedback of the delayed signal into the line.
-            self.buf[self.head] = x + feedback * delayed;
+            self.buf[self.head] = snap_to_zero(x + feedback * delayed);
 
             // Dry/wet mix.
             out[i] = (1.0 - mix) * x + mix * delayed;
@@ -393,4 +394,19 @@ mod tests {
     // 4800, ~37 blocks in) and `feedback_produces_multiple_decaying_echoes` already prove the ring
     // buffer + head index thread continuously across them — there is no longer a "whole vs split"
     // path to compare, the engine owns the slicing.
+
+    #[test]
+    fn a_tail_ends_at_zero() {
+        crate::dsp::denormal::tail::Tail {
+            make: || Delay::with_max_time(0.02),
+            set: |d: &mut OpDriver| {
+                d.set(IN_TIME, 0.0123);
+                d.set(IN_FEEDBACK, 0.8);
+            },
+            audio: crate::operator::PortIndex::index(&IN_AUDIO),
+            state: |op: &Delay| op.buf.clone(),
+            secs: 5,
+        }
+        .check_linear();
+    }
 }

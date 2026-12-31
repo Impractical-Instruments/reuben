@@ -37,6 +37,7 @@ use num_traits::Float;
 
 use crate::config::AudioConfig;
 use crate::descriptor::Descriptor;
+use crate::dsp::denormal::{snap_to_zero, SnapClock};
 use crate::message::Arg;
 use crate::operator::{Io, Operator};
 use crate::plan::PlanError;
@@ -115,6 +116,7 @@ pub struct Phaser {
     z: [f32; MAX_STAGES],
     /// The chain's last output, fed back.
     last: f32,
+    snap: SnapClock,
     sine: &'static Wavetable,
 }
 
@@ -126,6 +128,7 @@ impl Phaser {
             lfo: 0.0,
             z: [0.0; MAX_STAGES],
             last: 0.0,
+            snap: SnapClock::default(),
             sine: shared_sine(),
         }
     }
@@ -200,13 +203,13 @@ impl Operator for Phaser {
 
         let sine = self.sine;
         let mut lfo = self.lfo;
-        let mut z = self.z;
-        let mut last = self.last;
-        let chain = &mut z[..self.stages.min(MAX_STAGES)];
+        let stages = self.stages.min(MAX_STAGES);
+        let mut state = (self.z, self.last);
         // Recomputed only when the swept frequency moves; NaN forces the first.
         let mut last_hz = f32::NAN;
         let mut k = Coeffs::default();
-        for i in 0..n {
+        let step = |(z, last): &mut ([f32; MAX_STAGES], f32), i: usize| {
+            let chain = &mut z[..stages];
             let (reach, feedback, mix, wet) = if moving { controls(i) } else { held };
             let turn = lfo + offset;
             let turn = (turn - Float::floor(turn)) as f32;
@@ -218,8 +221,8 @@ impl Operator for Phaser {
                 last_hz = hz;
             }
 
-            let x = audio[i];
-            let mut y = x + feedback * last;
+            let x = snap_to_zero(audio[i]);
+            let mut y = x + feedback * *last;
             for z in chain.iter_mut() {
                 let next = k.a * y + k.c * *z;
                 *z = k.c * y - k.a * *z;
@@ -230,15 +233,19 @@ impl Operator for Phaser {
                 chain.fill(0.0);
                 y = 0.0;
             }
-            last = y;
+            *last = y;
             out[i] = x * (1.0 - mix) + y * wet;
 
             lfo += dt;
             lfo -= Float::floor(lfo);
-        }
+        };
+        self.snap.run(n, &mut state, step, |(z, last)| {
+            for z in z.iter_mut().chain([last]) {
+                *z = snap_to_zero(*z);
+            }
+        });
         self.lfo = lfo;
-        self.z = z;
-        self.last = last;
+        (self.z, self.last) = state;
     }
 
     fn spawn(&self) -> Box<dyn Operator> {
@@ -806,5 +813,23 @@ mod tests {
         let out = copy.render(input.len()).output(OUT_AUDIO).to_vec();
         assert_eq!(out, render(12, SR, k, &input));
         assert_ne!(out, input);
+    }
+
+    #[test]
+    fn a_tail_ends_at_zero() {
+        crate::dsp::denormal::tail::Tail {
+            make: || {
+                let mut op = Phaser::new();
+                op.stages = 12;
+                op
+            },
+            set: |d: &mut OpDriver| {
+                d.set(IN_FEEDBACK, 0.8);
+            },
+            audio: crate::operator::PortIndex::index(&IN_AUDIO),
+            state: |op: &Phaser| [&op.z[..], &[op.last]].concat(),
+            secs: 4,
+        }
+        .check_linear();
     }
 }

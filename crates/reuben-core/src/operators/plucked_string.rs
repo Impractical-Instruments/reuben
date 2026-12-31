@@ -30,6 +30,7 @@ use num_traits::Float;
 
 use crate::config::AudioConfig;
 use crate::descriptor::Descriptor;
+use crate::dsp::denormal::is_tiny;
 use crate::operator::{Io, Operator};
 use crate::plan::PlanError;
 
@@ -358,15 +359,24 @@ impl Operator for PluckedString {
         let mut head = self.head;
         let (a, p, g, g_in) = (self.allpass, self.loss_pole, self.loop_gain, self.in_gain);
         let (mut ap_x1, mut ap_y1, mut loss_y1) = (self.ap_x1, self.ap_y1, self.loss_y1);
-        let audio = io.read(IN_IN);
-        let out = io.write(OUT_OUT);
+        let audio = &io.read(IN_IN)[..n];
+        let out = &mut io.write(OUT_OUT)[..n];
         for i in 0..n {
             let d = self.line[read];
             let ap = a * d + ap_x1 - a * ap_y1;
             ap_x1 = d;
             ap_y1 = ap;
             loss_y1 = (1.0 - p) * ap + p * loss_y1;
-            let y = g * loss_y1 + g_in * audio[i];
+            let mut y = g * loss_y1 + g_in * audio[i];
+            if is_tiny(y) {
+                y = 0.0;
+                // The two filters decay within the loop, much faster than it does, so they would
+                // reach the denormals in every gap between the line's last samples. All of their
+                // state goes or none: part of it could feed the loop.
+                if is_tiny(d) && is_tiny(ap) {
+                    (ap_x1, ap_y1, loss_y1) = (0.0, 0.0, 0.0);
+                }
+            }
             self.line[head] = y;
             out[i] = y;
             read += 1;
@@ -793,5 +803,35 @@ mod tests {
             .output(OUT_OUT)
             .to_vec();
         assert!(out.iter().all(|s| *s == 0.0));
+    }
+
+    #[test]
+    fn a_tail_ends_at_zero() {
+        crate::dsp::denormal::tail::Tail {
+            make: PluckedString::new,
+            set: |d: &mut OpDriver| {
+                d.set(IN_DAMPING, 0.2);
+            },
+            audio: crate::operator::PortIndex::index(&IN_IN),
+            state: |op: &PluckedString| [&op.line[..], &[op.ap_x1, op.ap_y1, op.loss_y1]].concat(),
+            secs: 4,
+        }
+        .check_linear();
+    }
+
+    /// What is slowest to leave the loop is its mean, and as that nears the floor the line empties
+    /// sample by sample: the loop's filters must not run down into the denormals between them.
+    #[test]
+    fn a_line_with_gaps_in_it_does_not_let_the_filters_go_denormal() {
+        crate::dsp::denormal::tail::Tail {
+            make: PluckedString::new,
+            set: |d: &mut OpDriver| {
+                d.set(IN_DAMPING, 0.3);
+            },
+            audio: crate::operator::PortIndex::index(&IN_IN),
+            state: |op: &PluckedString| vec![op.ap_x1, op.ap_y1, op.loss_y1],
+            secs: 12,
+        }
+        .reaches_zero(1e-9);
     }
 }

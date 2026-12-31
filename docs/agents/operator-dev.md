@@ -368,3 +368,16 @@ directly on the code you write here:
     boundary. `debug_assert!` is fine (it vanishes in release); plain in-bounds indexing
     (`buf[i]` for `i < n`) is fine. `unsafe` on the hot path is a last resort that requires
     a committed benchmark proving it.
+- **State that feeds back ends at exact zero.** A decaying state otherwise reaches the denormal
+  floats, which many CPUs handle tens of times slower, and it can stay there: the Operator then
+  costs far more on silence than while playing. Pass such state through
+  [`dsp::denormal`](../../crates/reuben-core/src/dsp/denormal.rs):
+  - `snap_to_zero` on each sample written to a delay line, and on the input before it reaches the
+    state, so a denormal input does not get in either.
+  - `SnapClock` to check the rest every 128th sample, where a check on every sample would show in
+    the perf gate. It counts samples across blocks. Never check once per block: the output would
+    depend on where the blocks fall. A new user of `Svf` calls `Svf::settle` from one.
+  - Where one mode of vibration spans two values (a two-pole resonator's last two outputs), clear
+    both together or neither: clearing one can feed the mode.
+  - Cover it with `dsp::denormal::tail`, which checks that the state reaches zero, that a tiny
+    input stays out of it, and that neither depends on the block splits.

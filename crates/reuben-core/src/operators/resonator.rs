@@ -47,6 +47,7 @@ use alloc::boxed::Box;
 use num_traits::Float;
 
 use crate::descriptor::Descriptor;
+use crate::dsp::denormal::{is_tiny, snap_to_zero, SnapClock};
 use crate::operator::{Io, Operator};
 
 // Single-source contract: one declaration -> IN_/OUT_ consts + Descriptor.
@@ -138,6 +139,7 @@ pub struct Resonator {
     burst_amp: f32,
     /// Whether `gate` was high on the previous block-slice (edge detection).
     prev_gate: bool,
+    snap: SnapClock,
 }
 
 impl Default for Resonator {
@@ -163,6 +165,7 @@ impl Default for Resonator {
             burst_len: 0,
             burst_amp: 0.0,
             prev_gate: false,
+            snap: SnapClock::default(),
         }
     }
 }
@@ -302,6 +305,20 @@ impl Resonator {
         acc
     }
 
+    /// Clears the modes that have rung out.
+    ///
+    /// Only where both samples of a mode's state are under the floor: a slow mode takes a run of
+    /// small samples each time it crosses zero, and zeroing one of a pair whose other is not small
+    /// can speed the mode up, enough to keep it ringing near the floor for good.
+    fn settle(&mut self) {
+        for (y1, y2) in self.y1.iter_mut().zip(&mut self.y2) {
+            if is_tiny(*y1) && is_tiny(*y2) {
+                *y1 = 0.0;
+                *y2 = 0.0;
+            }
+        }
+    }
+
     /// One sample of the internal mallet exciter (0 when idle). A brightness-filtered noise burst
     /// with a linear decay envelope, scaled by the trigger velocity.
     #[inline]
@@ -371,18 +388,21 @@ impl Operator for Resonator {
         // block-lifetime slice, so it coexists with the output's mutable borrow.
         let audio = io.read(IN_IN);
         let out = io.write(OUT_OUT);
-        for i in 0..n {
-            let x_in = audio[i];
-            let exc = self.exciter_step(lp_alpha);
+        let step = |bank: &mut Self, i: usize| {
+            let x_in = snap_to_zero(audio[i]);
+            let exc = bank.exciter_step(lp_alpha);
             // The two excitations enter through different per-mode gains (see `recompute`), so they
             // cannot be summed into one drive term. Idle mallet -> take the cheap bank.
             let acc = if exc != 0.0 {
-                self.bank_step::<true>(x_in, exc)
+                bank.bank_step::<true>(x_in, exc)
             } else {
-                self.bank_step::<false>(x_in, 0.0)
+                bank.bank_step::<false>(x_in, 0.0)
             };
             out[i] = acc * MASTER_GAIN;
-        }
+        };
+        let mut snap = self.snap;
+        snap.run(n, self, step, Self::settle);
+        self.snap = snap;
     }
 
     fn spawn(&self) -> Box<dyn Operator> {
@@ -880,5 +900,31 @@ mod tests {
             out.iter().all(|&s| s.abs() < 1e-6),
             "a spawned resonator must start silent (no inherited ring)"
         );
+    }
+
+    #[test]
+    fn a_tail_ends_at_zero() {
+        crate::dsp::denormal::tail::Tail {
+            make: Resonator::new,
+            set: |d: &mut OpDriver| {
+                d.set(IN_DAMPING, 0.2);
+            },
+            audio: crate::operator::PortIndex::index(&IN_IN),
+            state: |op: &Resonator| [op.y1, op.y2].concat(),
+            secs: 4,
+        }
+        .check_linear();
+    }
+
+    /// At 187.5 Hz the checks fall on the same two points of every cycle, so clearing one half of the
+    /// state at a time feeds the mode as fast as it decays.
+    #[test]
+    fn a_slow_mode_still_reaches_zero() {
+        let mut op = Resonator::with_modes(1);
+        op.recompute(187.5, 0.0, 1.0, 1.0, 1.0, SR);
+        op.y1[0] = 1e-13;
+        let step = |op: &mut Resonator, _: usize| _ = op.bank_step::<false>(0.0, 0.0);
+        SnapClock::default().run(60 * SR as usize, &mut op, step, Resonator::settle);
+        assert_eq!((op.y1[0], op.y2[0]), (0.0, 0.0));
     }
 }

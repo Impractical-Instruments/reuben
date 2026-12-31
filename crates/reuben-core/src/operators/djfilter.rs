@@ -33,6 +33,7 @@ use alloc::boxed::Box;
 use num_traits::Float;
 
 use crate::descriptor::Descriptor;
+use crate::dsp::denormal::SnapClock;
 use crate::dsp::svf::{Svf, SvfCoeffs};
 use crate::operator::{Io, Operator};
 
@@ -53,6 +54,7 @@ pub struct Djfilter {
     /// Shared SVF core (`dsp::svf`), continuous across calls / block slices. `process`
     /// copies it to a local, ticks that, and writes it back once per block.
     svf: Svf,
+    snap: SnapClock,
 }
 
 impl Djfilter {
@@ -110,11 +112,11 @@ impl Operator for Djfilter {
         let mut use_hp = false;
         let mut c = SvfCoeffs::default();
         // Flat locals for the block loop, SVF stored back once after it.
-        let position = io.read(IN_POSITION);
-        let audio = io.read(IN_AUDIO);
-        let out = io.write(OUT_AUDIO);
+        let position = &io.read(IN_POSITION)[..n];
+        let audio = &io.read(IN_AUDIO)[..n];
+        let out = &mut io.write(OUT_AUDIO)[..n];
         let mut svf = self.svf;
-        for i in 0..n {
+        let step = |svf: &mut Svf, i: usize| {
             let pos = position[i];
 
             if pos != last_pos {
@@ -126,7 +128,8 @@ impl Operator for Djfilter {
 
             let taps = svf.tick(audio[i], c);
             out[i] = if use_hp { taps.hp } else { taps.lp };
-        }
+        };
+        self.snap.run(n, &mut svf, step, Svf::settle);
         self.svf = svf;
     }
 
@@ -380,5 +383,19 @@ mod tests {
                 fresh[i]
             );
         }
+    }
+
+    #[test]
+    fn a_tail_ends_at_zero() {
+        crate::dsp::denormal::tail::Tail {
+            make: Djfilter::new,
+            set: |d: &mut OpDriver| {
+                d.set(IN_POSITION, 0.5);
+            },
+            audio: crate::operator::PortIndex::index(&IN_AUDIO),
+            state: |op: &Djfilter| op.svf.state(),
+            secs: 2,
+        }
+        .check_linear();
     }
 }

@@ -133,8 +133,9 @@ impl OpDriver {
     }
 
     /// Drive a time-varying audio-in: write `samples` into the input's scratch buffer per block.
-    /// Detaches the port from materialize (so `process_node` won't overwrite our data) and marks it
-    /// `varying`, so a const-folding op (the filter) takes its modulated path.
+    /// Replaces what an earlier `drive` set. Detaches the port from materialize (so `process_node`
+    /// won't overwrite our data) and marks it `varying`, so a const-folding op (the filter) takes
+    /// its modulated path.
     pub fn drive(&mut self, port: impl PortIndex, samples: BlockView<'_>) -> &mut Self {
         let port = port.index();
         let node = &mut self.plan.nodes[0];
@@ -147,6 +148,7 @@ impl OpDriver {
             node.materialize_clean.remove(k);
         }
         node.varying[port] = true;
+        self.driven.retain(|(driven, _, _)| *driven != port);
         self.driven.push((port, bi, samples.to_vec()));
         self
     }

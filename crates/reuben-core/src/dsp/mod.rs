@@ -8,4 +8,5 @@
 //! object, so a `process` loop can hold it in registers.
 
 pub mod crossfade;
+pub mod denormal;
 pub mod svf;
