@@ -271,7 +271,7 @@ pub struct IndexEntry {
     pub address: String,
     #[serde(rename = "type")]
     pub type_name: String,
-    /// The resource slot (`sample`/`voice`/`patch`) whose reference did not resolve this load —
+    /// The resource slot (`sample`/`midi`/`voice`/`patch`) whose reference did not resolve this load —
     /// the one decision-state marker the index carries. Reachability and silence stay `validate`
     /// warnings; the marker set is deliberately small and reviewed, because every marker is a
     /// per-node cost on the highest-frequency read.
@@ -365,7 +365,7 @@ impl OutEdge {
 /// A node's resource reference, and whether it resolved this load.
 #[derive(Debug, Clone, Serialize)]
 pub struct ResourceRef {
-    /// The descriptor slot the reference targets: `"sample"`, `"voice"` or `"patch"`.
+    /// The descriptor slot the reference targets: `"sample"`, `"midi"`, `"voice"` or `"patch"`.
     pub slot: String,
     pub id: String,
     /// The node making the reference — carried where the reference is listed away from its node
@@ -1060,7 +1060,9 @@ impl<'a> Projector<'a> {
             .collect();
         // At most one nesting reference per node in practice (a Voicer's `voice`, a subpatch's
         // `patch`); the first is the one whose face this node presents.
-        let nested = resources.iter().find(|r| r.slot != "sample");
+        let nested = resources
+            .iter()
+            .find(|r| matches!(&*r.slot, "voice" | "patch"));
         let (boundary, note) = if n.type_name == CHANNEL {
             self.channel_boundary_of(n, &slots)
         } else {
@@ -1289,6 +1291,10 @@ impl ResourceResolver for Rebased<'_> {
         self.inner.resolve_text(source)
     }
 
+    fn resolve_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        self.inner.resolve_bytes(source)
+    }
+
     fn write_text(&self, source: &str, text: &str) -> Result<(), ResolveError> {
         self.inner.write_text(source, text)
     }
@@ -1389,7 +1395,7 @@ fn uses(n: &NodeDoc) -> impl Iterator<Item = (&'static str, &String)> {
 /// — a genuinely nested one is the child's problem, surfaced when the child is projected, and the
 /// remaining warnings are `validate`'s business, not the projection's.
 ///
-/// The subtlety is which failures are "this document's". A `sample` that will not resolve is
+/// The subtlety is which failures are "this document's". A `sample` or `midi` that will not resolve is
 /// reported flat, but a `voice`/`patch` **source this document could not fetch at all** is wrapped
 /// in [`LoadWarning::Nested`] even though no child was ever read — the wrapper names a
 /// *referencing* node, not a nesting level. Skipping every `Nested` therefore reported a dangling
@@ -1610,6 +1616,7 @@ pub const FIELD_COVERAGE: &[(&str, &str)] = &[
     // ...and the wire branch, which is also what the reverse edges are inverted from.
     ("nodes[].inputs{}.from", "node-zoom"),
     ("nodes[].sample", "node-zoom, resources-view"),
+    ("nodes[].midi", "node-zoom, resources-view"),
     ("nodes[].voice", "node-zoom, resources-view"),
     ("nodes[].patch", "node-zoom, resources-view"),
     ("nodes[].bind{}", "node-zoom, resources-view"),

@@ -2475,6 +2475,7 @@ mod tests {
             pattern_queries_truncated: 7,
             pattern_atoms_skipped: 8,
             pattern_notes_evicted: 9,
+            midi_part_notes_dropped: 17,
             midi_received: 10,
             midi_unsupported: 11,
             midi_routed: 12,
@@ -2505,6 +2506,7 @@ mod tests {
         assert_eq!(s["pattern_queries_truncated"], serde_json::json!(7));
         assert_eq!(s["pattern_atoms_skipped"], serde_json::json!(8));
         assert_eq!(s["pattern_notes_evicted"], serde_json::json!(9));
+        assert_eq!(s["midi_part_notes_dropped"], serde_json::json!(17));
         assert_eq!(s["midi_received"], serde_json::json!(10));
         assert_eq!(s["midi_unsupported"], serde_json::json!(11));
         assert_eq!(s["midi_routed"], serde_json::json!(12));

@@ -59,6 +59,8 @@ pub const GET_ENGINE_DIAGNOSTICS: &str =
      mode. \
      pattern_notes_evicted (notes): sounding pattern notes cut short because too many were held \
      at once; shorten the notes or thin the overlap. \
+     midi_part_notes_dropped (notes): the same for the notes a midi_part plays from a MIDI file; \
+     split the file across more parts. \
      midi_received (messages): MIDI messages read from a device or injected by a client, \
      unsupported ones included and clock, active sensing and SysEx excepted; a throughput count, not a fault, expected to rise \
      while MIDI is played, and zero while playing means the engine hears no MIDI input, so check \
@@ -85,4 +87,5 @@ pub const OPEN_INSTRUMENT: &str =
 
 pub const LIST_INSTRUMENTS: &str =
     "List the names the engine offers: `what: \"instruments\"` for what `open_instrument` accepts \
-     and a `source` may name, `\"samples\"` for what a sample resource may reference.";
+     and a `source` may name, `\"samples\"` or `\"midi\"` for what a sample or midi \
+     resource may reference.";

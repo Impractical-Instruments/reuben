@@ -166,7 +166,7 @@ fn playing(actual: &str) -> String {
     }
 }
 
-/// List the instrument or sample names the engine offers.
+/// List the instrument, sample or MIDI file names the engine offers.
 pub fn list_instruments(
     args: &ListInstruments,
     channel: &Channel,
@@ -179,6 +179,8 @@ pub fn list_instruments(
         (ListWhat::Instruments, _) => "instruments",
         (ListWhat::Samples, 1) => "sample",
         (ListWhat::Samples, _) => "samples",
+        (ListWhat::Midi, 1) => "MIDI file",
+        (ListWhat::Midi, _) => "MIDI files",
     };
     let summary = format!("{} {kind} offered", names.len());
     Ok(Answer {
@@ -313,6 +315,7 @@ pub fn get_engine_diagnostics(channel: &Channel) -> Result<Answer<DiagnosticsRep
          retire_queue_dropped_full={} unprepared_writes_dropped={} \
          unaddressed_messages_dropped={} unfit_args_dropped={} \
          pattern_queries_truncated={} pattern_atoms_skipped={} pattern_notes_evicted={} \
+         midi_part_notes_dropped={} \
          midi_received={} midi_unsupported={} midi_routed={} midi_unmatched={} midi_devices_lost={}",
         report.output_xruns,
         report.input_ring_underruns,
@@ -328,6 +331,7 @@ pub fn get_engine_diagnostics(channel: &Channel) -> Result<Answer<DiagnosticsRep
         report.pattern_queries_truncated,
         report.pattern_atoms_skipped,
         report.pattern_notes_evicted,
+        report.midi_part_notes_dropped,
         report.midi_received,
         report.midi_unsupported,
         report.midi_routed,

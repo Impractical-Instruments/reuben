@@ -3520,6 +3520,7 @@ dependencies = [
  "once_cell",
  "reuben-contract",
  "reuben-macros",
+ "reuben-midi-file",
  "reuben-pattern",
  "slotmap",
  "smallvec",
@@ -3591,6 +3592,13 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "reuben-midi-file"
+version = "0.0.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]

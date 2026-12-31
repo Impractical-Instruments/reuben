@@ -97,6 +97,9 @@ pub mod tuning;
 pub mod vocab;
 pub mod wavetable;
 
+/// Standard MIDI Files: what the `midi` resource slot holds.
+pub use reuben_midi_file as midi_file;
+
 pub use config::AudioConfig;
 pub use descriptor::Descriptor;
 pub use engine::Engine;
@@ -126,7 +129,7 @@ pub use reuben_macros::ArgValue;
 pub(crate) use boundary::osc_form;
 pub(crate) use registry::{op_reg, operator_census};
 pub use render::{render_plan, RenderScratch, Renderer, SerialExecutor};
-pub use resources::{ResolvedRefs, ResourceStore, SampleBuffer, SampleId};
+pub use resources::{MidiId, ResolvedRefs, ResourceStore, SampleBuffer, SampleId};
 // The audio-rate data vocabulary lives in `signal` (the single naming site for the element type +
 // its owned/borrowed buffer forms). Adopted across the render spine; a raw `f32` buffer elsewhere
 // is caught by scripts/check_sample_alias.py.

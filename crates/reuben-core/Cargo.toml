@@ -27,6 +27,8 @@ reuben-macros = { path = "../reuben-macros" }
 reuben-contract = { path = "../reuben-contract" }
 # The mini-notation compiler and allocation-free cycle query the `pattern` Operator plays.
 reuben-pattern = { path = "../reuben-pattern" }
+# What a MIDI file parses to, and the exact clock over it: the MIDI Operators play both.
+reuben-midi-file = { path = "../reuben-midi-file" }
 
 # num-traits' `Float` backend, selected by TARGET rather than by a feature on this crate, because
 # the two targets want different implementations and neither one is right for both.

@@ -43,17 +43,17 @@ use crate::resources::{ResolveError, Resources, SampleBuffer};
 pub struct Written {
     /// The source file, `<out_dir>/<stem>.rs`.
     pub source: PathBuf,
-    /// The sample files written beside it.
-    pub samples: Vec<PathBuf>,
-    /// Every file the generation read: the document, each nested document, each sample. A build
-    /// that re-runs when one of these changes regenerates whenever the output could differ.
+    /// The sample and MIDI files written beside it.
+    pub files: Vec<PathBuf>,
+    /// Every file the generation read: the document, each nested document, sample and MIDI file.
+    /// A build that re-runs when one of these changes regenerates whenever the output could differ.
     pub read: Vec<PathBuf>,
     /// The load's warnings, each one line.
     pub warnings: Vec<String>,
 }
 
 /// Generate the graph of the document at `instrument` into `out_dir`: the source as `<stem>.rs`,
-/// each sample it embeds beside it.
+/// each file it embeds beside it.
 pub fn generate_into(instrument: &Path, out_dir: &Path, stem: &str) -> Result<Written, Refusal> {
     let source = instrument.display().to_string();
     let store = Recording {
@@ -67,11 +67,11 @@ pub fn generate_into(instrument: &Path, out_dir: &Path, stem: &str) -> Result<Wr
     };
     let path = out_dir.join(alloc::format!("{stem}.rs"));
     write(&path, generated.source.as_bytes())?;
-    let mut samples = Vec::new();
-    for sample in &generated.samples {
-        let path = out_dir.join(&sample.name);
-        write(&path, &sample.bytes)?;
-        samples.push(path);
+    let mut files = Vec::new();
+    for file in &generated.files {
+        let path = out_dir.join(&file.name);
+        write(&path, &file.bytes)?;
+        files.push(path);
     }
     let mut read: Vec<PathBuf> = (store.read.into_inner().into_iter())
         .map(PathBuf::from)
@@ -81,7 +81,7 @@ pub fn generate_into(instrument: &Path, out_dir: &Path, stem: &str) -> Result<Wr
     read.dedup();
     Ok(Written {
         source: path,
-        samples,
+        files,
         read,
         warnings: generated.warnings.iter().map(ToString::to_string).collect(),
     })
@@ -132,6 +132,11 @@ impl Resources for Recording {
         self.store.read_text(source)
     }
 
+    fn read_bytes(&self, source: &str) -> Result<Vec<u8>, ResolveError> {
+        self.read.borrow_mut().push(source.to_string());
+        self.store.read_bytes(source)
+    }
+
     fn canonical(&self, source: &str, referrer: Option<&str>) -> String {
         self.store.canonical(source, referrer)
     }
@@ -166,7 +171,7 @@ mod tests {
             source.contains("include_bytes!(\"cloud.sample0.f32\")"),
             "{source}"
         );
-        assert_eq!(written.samples, [out.0.join("cloud.sample0.f32")]);
+        assert_eq!(written.files, [out.0.join("cloud.sample0.f32")]);
         let named = |file: &str| written.read.iter().any(|p| p.ends_with(file));
         for file in [
             "granular-cloud.json",
@@ -175,6 +180,26 @@ mod tests {
         ] {
             assert!(named(file), "{file} not in {:?}", written.read);
         }
+    }
+
+    #[test]
+    fn a_midi_file_is_written_beside_the_source_and_named_as_read() {
+        let out = Scratch(
+            std::env::temp_dir().join(alloc::format!("reuben-codegen-midi-{}", std::process::id())),
+        );
+        std::fs::create_dir_all(&out.0).unwrap();
+        let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../instruments");
+        let written =
+            generate_into(&library.join("midi-song.json"), &out.0, "song").expect("writes");
+        assert_eq!(written.files, [out.0.join("song.midi0.mid")]);
+        assert!(
+            std::fs::read(&written.files[0]).unwrap()
+                == std::fs::read(library.join("midi/midi-song.mid")).unwrap()
+        );
+        assert!(written
+            .read
+            .iter()
+            .any(|p| p.ends_with("midi/midi-song.mid")));
     }
 
     #[test]

@@ -60,6 +60,6 @@ pub use reuben_document::format::FORMAT_VERSION;
 /// engine's constant is the one authority on it.
 pub use reuben_document::SCAFFOLD_DEFAULT_NAME;
 
-/// What [`codegen_instrument`] makes: Rust source, and the decoded samples it embeds. The engine's,
-/// re-exported: they cross no wire, and a build writes them straight to disk.
-pub use reuben_document::codegen::{Generated as GeneratedGraph, SampleFile};
+/// What [`codegen_instrument`] makes: Rust source, and the decoded samples and MIDI files it
+/// embeds. The engine's, re-exported: they cross no wire, and a build writes them straight to disk.
+pub use reuben_document::codegen::{EmbeddedFile, Generated as GeneratedGraph};

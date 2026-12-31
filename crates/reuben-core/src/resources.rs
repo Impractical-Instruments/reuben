@@ -1,15 +1,21 @@
-//! Resources — decoded audio, held in a central [`ResourceStore`] and read by pure
-//! `(id, channel, frame)` accessors.
+//! Resources — what a document's `resources` decode to, held in a central [`ResourceStore`]: audio,
+//! read by pure `(id, channel, frame)` accessors, and MIDI files, handed out whole.
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use reuben_midi_file::MidiFile;
+
 /// A handle to a decoded resource within a [`ResourceStore`]. `Copy`, cheap to carry on an
 /// operator and through [`Operator::spawn`](crate::operator::Operator::spawn).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SampleId(usize);
+
+/// A handle to a parsed MIDI file within a [`ResourceStore`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MidiId(usize);
 
 /// Decoded audio: **every** channel, stored planar, at the file's native sample rate
 /// Channels are kept (not downmixed) so a player can pick or mix them and so
@@ -78,6 +84,8 @@ pub struct ResourceStore {
     /// allocation instead of a deep copy per reference.
     buffers: Vec<Arc<SampleBuffer>>,
     by_id: BTreeMap<String, SampleId>,
+    /// Shared between stores as `buffers` are.
+    midi: Vec<Arc<MidiFile>>,
 }
 
 impl ResourceStore {
@@ -97,6 +105,19 @@ impl ResourceStore {
         self.buffers.push(buffer.into());
         self.by_id.insert(id.into(), sid);
         sid
+    }
+
+    /// Insert a parsed MIDI file, returning its handle.
+    pub fn insert_midi(&mut self, file: impl Into<Arc<MidiFile>>) -> MidiId {
+        let id = MidiId(self.midi.len());
+        self.midi.push(file.into());
+        id
+    }
+
+    /// The MIDI file `id` names. An Operator binds its own handle to the file rather than keeping
+    /// the store, so nothing is looked up while it plays.
+    pub fn midi(&self, id: MidiId) -> &Arc<MidiFile> {
+        &self.midi[id.0]
     }
 
     /// Resolve a logical id to its handle, if present.
@@ -136,6 +157,7 @@ impl ResourceStore {
 #[derive(Debug, Clone, Default)]
 pub struct ResolvedRefs {
     refs: BTreeMap<&'static str, SampleId>,
+    midi: BTreeMap<&'static str, MidiId>,
 }
 
 impl ResolvedRefs {
@@ -151,6 +173,16 @@ impl ResolvedRefs {
     /// The handle bound to `slot`, if any.
     pub fn get(&self, slot: &str) -> Option<SampleId> {
         self.refs.get(slot).copied()
+    }
+
+    /// Bind a parsed MIDI file's handle to a named slot.
+    pub fn set_midi(&mut self, slot: &'static str, id: MidiId) {
+        self.midi.insert(slot, id);
+    }
+
+    /// The MIDI file bound to `slot`, if any.
+    pub fn midi(&self, slot: &str) -> Option<MidiId> {
+        self.midi.get(slot).copied()
     }
 }
 

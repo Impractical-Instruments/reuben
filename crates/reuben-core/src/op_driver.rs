@@ -38,6 +38,7 @@ use crate::config::AudioConfig;
 use crate::descriptor::Descriptor;
 use crate::graph::Graph;
 use crate::message::{Arg, Emit, Message};
+use crate::midi_file::MidiFile;
 use crate::operator::{Operator, PortIndex};
 use crate::plan::Plan;
 use crate::render::Renderer;
@@ -158,6 +159,18 @@ impl OpDriver {
         let store = Arc::new(store);
         let mut refs = ResolvedRefs::new();
         refs.set(slot, id);
+        self.plan.nodes[0].op.bind_resources(&store, &refs);
+        self._store = Some(store);
+        self
+    }
+
+    /// Bind a parsed MIDI file to a resource `slot`, as [`bind`](Self::bind) does a sample.
+    pub fn bind_midi(&mut self, slot: &'static str, file: MidiFile) -> &mut Self {
+        let mut store = ResourceStore::new();
+        let id = store.insert_midi(file);
+        let store = Arc::new(store);
+        let mut refs = ResolvedRefs::new();
+        refs.set_midi(slot, id);
         self.plan.nodes[0].op.bind_resources(&store, &refs);
         self._store = Some(store);
         self
