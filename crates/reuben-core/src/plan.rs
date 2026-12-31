@@ -763,6 +763,14 @@ pub enum PlanError {
     /// `f32` or `i32` `active` passes. The loader refuses such a patch first, so only a hand-built
     /// graph reaches this.
     NonNumericActive { voicer: String, ty: String },
+    /// A node's Operator cannot be built with the value of its Constant `constant`: one inside
+    /// the declared range that the contract alone cannot rule out. Raised by
+    /// [`Operator::on_instantiate`].
+    Constant {
+        node: String,
+        constant: &'static str,
+        reason: String,
+    },
 }
 
 /// Why an input channel binding was refused ([`PlanError::InputChannel`]).

@@ -30,6 +30,7 @@ pub mod ceil;
 pub mod channel;
 pub mod channel_strip;
 pub mod chord;
+pub mod chorus;
 pub mod clamp;
 pub mod clock;
 pub mod compressor;
@@ -46,6 +47,7 @@ pub mod granulator;
 pub mod harmony;
 pub mod integrate;
 pub mod lfo;
+pub mod limiter;
 pub mod m2s;
 pub mod map;
 pub mod max;
@@ -60,6 +62,7 @@ pub mod oscillator;
 pub mod output;
 pub mod pan;
 pub mod pattern;
+pub mod phaser;
 pub mod pitch2freq;
 pub mod plucked_string;
 pub mod power;
@@ -89,6 +92,7 @@ crate::operator_census! {
     channel::{Channel},
     channel_strip::{ChannelStrip},
     chord::{Chord},
+    chorus::{Chorus},
     clamp::*,
     clock::{Clock},
     compressor::{Compressor},
@@ -105,6 +109,7 @@ crate::operator_census! {
     harmony::{HarmonyOp},
     integrate::{IntegrateF32Signal},
     lfo::{Lfo},
+    limiter::{Limiter},
     m2s::{M2s},
     map::*,
     max::*,
@@ -119,6 +124,7 @@ crate::operator_census! {
     output::{Output},
     pan::{Pan},
     pattern::{Pattern},
+    phaser::{Phaser},
     pitch2freq::{Pitch2Freq},
     plucked_string::{PluckedString},
     power::*,

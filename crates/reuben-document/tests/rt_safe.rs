@@ -1460,6 +1460,66 @@ fn a_clocks_first_sync_touches_no_heap() {
     assert_eq!((c.allocs, c.frees), (0, 3));
 }
 
+/// A chorus sweeping its longest line with feedback, from a fresh Engine's first block, touches no
+/// heap: the line is allocated at instantiate.
+#[test]
+fn a_chorus_touches_no_heap_from_a_cold_start() {
+    const DOC: &str = r#"{ "format_version": 3, "instrument": "chorus",
+        "interface": { "outputs": { "out": { "from": "/chorus.audio" } } },
+        "nodes": [
+          { "type": "oscillator", "address": "/osc" },
+          { "type": "chorus", "address": "/chorus",
+            "inputs": { "audio": { "from": "/osc.audio" }, "rate": 20, "delay": 50,
+                        "depth": 1, "feedback": 0.9 } } ] }"#;
+    let cfg = AudioConfig::new(48_000.0, 64);
+    let graph = load_instrument(DOC, &Registry::builtin(), &InstrumentsDir)
+        .expect("load")
+        .graph;
+    let mut e = Engine::new(Plan::instantiate(graph, cfg).expect("instantiate"));
+    let mut out = vec![0.0f32; cfg.block_size * e.channels()];
+    assert_counter_is_live();
+    let c = measure(|| {
+        for _ in 0..200 {
+            e.fill(&mut out);
+        }
+    });
+    assert_eq!((c.allocs, c.frees), (0, 0));
+    assert!(out.iter().any(|&s| s != 0.0), "the chorus sounds");
+}
+
+/// Every swept control of a chorus takes an `m2s`, and following them per sample touches no heap.
+#[test]
+fn a_chorus_with_modulated_controls_touches_no_heap() {
+    const DOC: &str = r#"{ "format_version": 3, "instrument": "chorus-swept",
+        "interface": { "outputs": { "out": { "from": "/chorus.audio" } } },
+        "nodes": [
+          { "type": "oscillator", "address": "/osc" },
+          { "type": "m2s", "address": "/delay", "inputs": { "in": 5 } },
+          { "type": "m2s", "address": "/depth", "inputs": { "in": 0.5 } },
+          { "type": "m2s", "address": "/feedback", "inputs": { "in": 0.6 } },
+          { "type": "m2s", "address": "/mix", "inputs": { "in": 1 } },
+          { "type": "chorus", "address": "/chorus",
+            "inputs": { "audio": { "from": "/osc.audio" },
+                        "delay": { "from": "/delay.out" },
+                        "depth": { "from": "/depth.out" },
+                        "feedback": { "from": "/feedback.out" },
+                        "mix": { "from": "/mix.out" } } } ] }"#;
+    let cfg = AudioConfig::new(48_000.0, 64);
+    let graph = load_instrument(DOC, &Registry::builtin(), &InstrumentsDir)
+        .expect("load")
+        .graph;
+    let mut e = Engine::new(Plan::instantiate(graph, cfg).expect("instantiate"));
+    let mut out = vec![0.0f32; cfg.block_size * e.channels()];
+    assert_counter_is_live();
+    let c = measure(|| {
+        for _ in 0..200 {
+            e.fill(&mut out);
+        }
+    });
+    assert_eq!((c.allocs, c.frees), (0, 0));
+    assert!(out.iter().any(|&s| s != 0.0), "the chorus sounds");
+}
+
 /// `chord` from a fresh install: its first chord, and more roots held at once than it tracks,
 /// touch no heap. The roots past what it tracks evict the oldest, so none of them hangs.
 #[test]
@@ -1489,6 +1549,36 @@ fn chord_holds_and_overflows_its_roots_without_the_heap() {
     // `queue` drops each Message's address `String` once it resolves it: the caller's allocation.
     assert_eq!((c.allocs, c.frees), (0, 20));
     assert!(peak > 0.0, "the chords played");
+}
+
+/// The longest `phaser` chain, sweeping with feedback, touches no heap.
+#[test]
+fn a_sweeping_phaser_touches_no_heap() {
+    const DOC: &str = r#"{ "format_version": 3, "instrument": "swirl",
+        "interface": { "outputs": { "out": { "from": "/swirl.audio" } } },
+        "nodes": [
+          { "type": "oscillator", "address": "/osc" },
+          { "type": "lfo", "address": "/wobble",
+            "inputs": { "center": 0.5, "depth": 0.4 } },
+          { "type": "phaser", "address": "/swirl", "config": { "stages": 12 },
+            "inputs": { "audio": { "from": "/osc.audio" }, "rate": 7.0,
+                        "depth": { "from": "/wobble.out" }, "feedback": 0.9 } } ] }"#;
+    let cfg = AudioConfig::new(48_000.0, 64);
+    let graph = load_instrument(DOC, &Registry::builtin(), &InstrumentsDir)
+        .expect("load")
+        .graph;
+    let mut e = Engine::new(Plan::instantiate(graph, cfg).expect("instantiate"));
+    let mut out = vec![0.0f32; cfg.block_size * e.channels()];
+    let mut peak = 0.0f32;
+    assert_counter_is_live();
+    let c = measure(|| {
+        for _ in 0..100 {
+            e.fill(&mut out);
+            peak = out.iter().fold(peak, |p, s| p.max(s.abs()));
+        }
+    });
+    assert_eq!((c.allocs, c.frees), (0, 0));
+    assert!(peak > 0.0, "the phaser played");
 }
 
 /// Held changes at many distinct frames to one node in one block, each to its own port so the
