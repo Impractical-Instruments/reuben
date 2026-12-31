@@ -264,7 +264,7 @@
     "High-frequency-energy words (crisp, sparkly, glassy, sizzly, thin, tinny) → brightness family: filter cutoff up, reverb damp down.",
     "Weight / size-down words (deep, fat, thick, huge, heavy) → filter cutoff down slightly, saturator warmth up, reverb room up.",
     "Aggression words (aggressive, crunchy, fuzzy, gnarly) → saturator drive up.",
-    "Lo-fi words (lo-fi, bitcrushed, 8-bit) → a bitcrush node, patched into the path if there is none: bits and rate down, mix down to soften it. Its aliasing is the effect; a filter after it tames it.",
+    "Lo-fi words (lo-fi, bitcrushed, 8-bit) → a bitcrush node, patched into the path if there is none: bits and rate down, mix down to soften it. Low bits silences quiet audio, so raise the level going in if it drops out. Its aliasing is the effect; a filter before or after it tames it.",
     "Gentleness words (mellow, smooth, dreamy, lush) → envelope attack up, saturator drive down, reverb mix up slightly.",
     "Distance words (distant, cavernous ↔ close, intimate) → reverb mix and room up ↔ down.",
     "Motion words (wobbly, shimmery, vibrato, pulsing) → lfo rate and depth.",

@@ -12,8 +12,9 @@
 //!
 //! **Bits.** A mid-tread quantizer (0 is a level) with step `2^(1 - bits)`, so `bits` bits span
 //! -1 to 1 and a fractional value moves the step size continuously. Samples round to the nearest
-//! level, so the output never strays more than half a step from the held sample. Input beyond ±1
-//! is not clipped: the same grid carries on. The held sample is re-quantized every sample, so
+//! level, so the output never strays more than half a step from the held sample. A sample under
+//! half a step rounds to 0, so low `bits` silences quiet audio (at 2 bits, anything under 0.25).
+//! Input beyond ±1 is not clipped: the same grid carries on. The held sample is re-quantized every sample, so
 //! `bits` acts on it at once rather than at the next take.
 //!
 //! All three controls are Signal inputs followed per sample, and nothing here smooths them. A
@@ -33,7 +34,7 @@ use num_traits::Float;
 use crate::descriptor::Descriptor;
 use crate::operator::{Io, Operator};
 
-// `rate`'s ceiling is above any host's sample rate, so "take every sample" is always reachable.
+// `rate`'s ceiling is above common host rates, so "take every sample" stays reachable on them.
 crate::operator_contract!(Bitcrush {
     inputs:  { audio: f32_buffer,
                bits:  f32_buffer { 1.0..=16.0,        default 8.0,     "bits", lin },
@@ -89,7 +90,8 @@ impl Hold {
         if mix >= 1.0 {
             self.quantized(step)
         } else if mix > 0.0 {
-            x + mix * (self.quantized(step) - x)
+            // Not `x + mix * (wet - x)`, which is `inf - inf` for an infinite `x`.
+            x * (1.0 - mix) + self.quantized(step) * mix
         } else {
             x
         }
@@ -204,13 +206,21 @@ mod tests {
     #[test]
     fn full_rate_at_16_bits_is_within_one_16_bit_step() {
         let input = sine(4_800);
-        for rate in [SR, 384_000.0] {
-            let out = run(&input, 16.0, rate, 1.0);
-            for (i, (y, x)) in out.iter().zip(&input).enumerate() {
-                assert!(
-                    (y - x).abs() <= step(16.0),
-                    "rate {rate}, sample {i}: {y} vs {x}"
-                );
+        for sr in [44_100.0, SR, 96_000.0, 192_000.0] {
+            for rate in [sr, 384_000.0] {
+                let out = OpDriver::for_type(Bitcrush::new(), sr)
+                    .drive(IN_AUDIO, &input)
+                    .set(IN_BITS, 16.0)
+                    .set(IN_RATE, rate)
+                    .render(input.len())
+                    .output(OUT_AUDIO)
+                    .to_vec();
+                for (i, (y, x)) in out.iter().zip(&input).enumerate() {
+                    assert!(
+                        (y - x).abs() <= step(16.0),
+                        "rate {rate} at {sr}, sample {i}: {y} vs {x}"
+                    );
+                }
             }
         }
     }
@@ -304,6 +314,19 @@ mod tests {
                 "sample {i}"
             );
         }
+    }
+
+    #[test]
+    fn a_partial_mix_passes_an_infinite_dry_sample_through() {
+        let mut input = sine(96);
+        input[10] = f32::INFINITY;
+        input[20] = f32::NEG_INFINITY;
+        let n = input.len();
+        let held = run(&input, 4.0, 6_000.0, 0.5);
+        let buffered = run_buffers(&input, &vec![4.0; n], &vec![6_000.0; n], &vec![0.5; n]);
+        assert_eq!((held[10], held[20]), (f32::INFINITY, f32::NEG_INFINITY));
+        assert!(held.iter().all(|y| !y.is_nan()));
+        assert_eq!(bits_of(&held), bits_of(&buffered));
     }
 
     #[test]
