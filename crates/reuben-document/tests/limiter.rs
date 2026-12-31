@@ -105,26 +105,54 @@ fn rendering_allocates_nothing_while_limiting_and_while_the_controls_move() {
 
 #[test]
 fn a_swap_keeps_the_limiter_unless_its_lookahead_changes() {
-    let (mut coord, side, _warnings) = Coordinator::install_initial(
-        &doc("", 24.0),
-        Registry::builtin(),
-        Box::new(MemoryResolver::new()),
-        cfg(),
-    )
-    .expect("initial install");
-    let mut slot = RenderSlot::new(side);
-    let mut out = vec![0.0; 16 * BLOCK * slot.channels()];
-    for (next, resets) in [
-        (doc("", 6.0), false),
-        (doc(r#""config": { "lookahead": 5 },"#, 6.0), true),
-    ] {
+    // Long enough that a limiter starting over is still silent when the Swap's fade-up is done.
+    let before = doc(r#""config": { "lookahead": 20 },"#, 24.0);
+    let start = || {
+        let (coord, side, _warnings) = Coordinator::install_initial(
+            &before,
+            Registry::builtin(),
+            Box::new(MemoryResolver::new()),
+            cfg(),
+        )
+        .expect("initial install");
+        let mut slot = RenderSlot::new(side);
+        let mut warm = vec![0.0; 16 * BLOCK * slot.channels()];
+        slot.fill(&mut warm);
+        (coord, slot)
+    };
+    // A node nothing reads: a Swap that leaves the limiter and what it plays alone.
+    let extended = before.replace(
+        r#""nodes": ["#,
+        r#""nodes": [ { "type": "oscillator", "address": "/spare" },"#,
+    );
+    let shorter = doc(r#""config": { "lookahead": 19 },"#, 24.0);
+
+    for (next, resets) in [(extended, false), (shorter, true)] {
+        let (_unswapped_coord, mut unswapped) = start();
+        let (mut coord, mut slot) = start();
         let report = coord.swap_document(&next);
         assert!(report.report.ok, "{:?}", report.report);
         let diff = report.diff.expect("an installed swap reports its diff");
         assert_eq!(diff.state_reset.contains(&"/lim".to_string()), resets);
-        // Installs the Swap, which the next one waits for.
+
+        let ch = slot.channels();
+        let edge = slot.ramp_edge_frames();
+        let faded_up = 2 * edge + BLOCK;
+        // The install lands no earlier than `edge`, and the shorter line is 912 frames.
+        let refilled = edge + 912;
+        assert!(faded_up < refilled);
+        let mut expected = vec![0.0; refilled * ch];
+        let mut out = expected.clone();
+        unswapped.fill(&mut expected);
         slot.fill(&mut out);
         assert!(!slot.is_ramping());
-        coord.try_reclaim();
+
+        let (expected, out) = (&expected[faded_up * ch..], &out[faded_up * ch..]);
+        assert!(expected.iter().any(|x| *x != 0.0));
+        if resets {
+            assert!(out.iter().all(|x| *x == 0.0), "a new line starts empty");
+        } else {
+            assert!(out == expected, "the audio in the line carries on");
+        }
     }
 }

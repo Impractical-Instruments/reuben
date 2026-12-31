@@ -441,6 +441,9 @@ mod tests {
         let (n, hz) = (24_000, 50.0);
         let tone = sine(n, hz, 1.0);
         let own = largest_step(&tone);
+        // Over 1 because rising drive makes the tone itself steeper: it grows between the crest that
+        // set the gain and the crossing after it. That measures 1.125.
+        let allowed = own * 1.15;
         for ms in [0.0, 2.0, 20.0] {
             for (port, from, to) in [
                 (IN_CEILING, -60.0, 0.0),
@@ -455,7 +458,7 @@ mod tests {
                     d.drive(port, &ramp(n, from, to, at)).drive(IN_L, &tone);
                     let step = largest_step(&d.render(n).output(OUT_L)[4_800..]);
                     assert!(
-                        step < own * 1.3,
+                        step < allowed,
                         "{ms} ms, {from} to {to} at {at}: {step}, the tone's own is {own}"
                     );
                 }
