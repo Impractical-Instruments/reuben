@@ -542,6 +542,104 @@ fn a_held_degree_still_respells_at_once_when_nothing_is_sliding() {
     assert_eq!(*runs.last().unwrap(), (333, 440.0));
 }
 
+/// A chord change on the downbeat: the harmony's root goes from 60 to 65 at the frame the next note
+/// arrives. The slide starts at the pitch that was sounding, not at the old note's new spelling.
+#[test]
+fn a_note_at_the_frame_of_a_harmony_change_slides_from_the_pitch_that_was_sounding() {
+    let d = Pitch::Degree;
+    let root = || set(1000, "/h/root", 65.0);
+    let cases = [
+        (
+            "overlapping, the same degree",
+            vec![on(10, d(0), 1.0), root(), on(1000, d(0), 1.0)],
+            65.0,
+        ),
+        (
+            "back to back, the same degree",
+            vec![
+                on(10, d(0), 1.0),
+                root(),
+                off(1000, d(0)),
+                on(1000, d(0), 1.0),
+            ],
+            65.0,
+        ),
+        (
+            "another degree",
+            vec![on(10, d(0), 1.0), root(), on(1000, d(1), 1.0)],
+            67.0,
+        ),
+        (
+            "a return to a held note",
+            vec![
+                on(10, d(1), 1.0),
+                on(20, d(0), 1.0),
+                root(),
+                off(1000, d(0)),
+            ],
+            67.0,
+        ),
+        (
+            "two notes at once",
+            vec![
+                on(10, d(0), 1.0),
+                root(),
+                on(1000, d(4), 1.0),
+                on(1000, d(1), 1.0),
+            ],
+            67.0,
+        ),
+    ];
+    for mode in ["Mono", "Legato"] {
+        // 144 frames: six steps.
+        let inputs = format!(r#", "voice_mode": "{mode}", "glide_time": 0.003"#);
+        for (label, script, to) in &cases {
+            let runs = probe("freq", &inputs, script, 1500);
+            let before = runs.iter().rfind(|r| r.0 < 1000).unwrap().1;
+            assert!((semitones(before) - 60.0).abs() < 1e-3, "{mode} {label}");
+            let slide: Vec<(usize, f32)> = (runs.iter().filter(|r| r.0 >= 1000))
+                .map(|&(f, hz)| (f, semitones(hz)))
+                .collect();
+            assert_eq!(slide.len(), 6, "{mode} {label}: {slide:?}");
+            for (i, &(frame, pitch)) in slide.iter().enumerate() {
+                let even = 60.0 + (to - 60.0) * (i + 1) as f32 / 6.0;
+                assert_eq!(frame, 1000 + STEP * (i + 1), "{mode} {label}");
+                assert!((pitch - even).abs() < 1e-3, "{mode} {label}: {slide:?}");
+            }
+        }
+    }
+}
+
+/// A re-spelling the voice did play is where the next slide starts.
+#[test]
+fn a_note_after_a_harmony_change_slides_from_the_new_spelling() {
+    let script = [
+        on(10, Pitch::Degree(0), 1.0),
+        set(500, "/h/root", 65.0),
+        on(1000, Pitch::Degree(1), 1.0),
+    ];
+    let runs = probe("freq", GLIDE, &script, 1600);
+    let at = |frame: usize| semitones(runs.iter().rfind(|r| r.0 <= frame).unwrap().1);
+    assert!((at(500) - 65.0).abs() < 1e-3);
+    assert!((at(1000 + STEP) - 65.1).abs() < 1e-3, "{runs:?}");
+    assert!((at(1480) - 67.0).abs() < 1e-3);
+}
+
+/// The slide out of `Poly` starts at the pitch last sounding there too.
+#[test]
+fn entering_a_line_at_a_harmony_change_slides_from_the_pitch_that_was_sounding() {
+    let script = [
+        on(10, Pitch::Degree(0), 1.0),
+        set(1000, "/h/root", 65.0),
+        symbol(1000, "/v/voice_mode", "Legato"),
+        on(1000, Pitch::Degree(0), 1.0),
+    ];
+    let runs = probe("freq", r#", "glide_time": 0.01"#, &script, 1600);
+    let first = runs.iter().find(|r| r.0 >= 1000).unwrap();
+    assert_eq!(first.0, 1000 + STEP);
+    assert!((semitones(first.1) - 60.25).abs() < 1e-3, "{runs:?}");
+}
+
 #[test]
 fn a_glide_in_progress_keeps_the_time_it_started_with() {
     let script = [
@@ -605,6 +703,28 @@ fn entering_a_line_keeps_the_newest_held_note_and_remembers_the_rest() {
             (300, 220.0 + 440.0 + 220.0 + 440.0)
         ]
     );
+}
+
+/// The Voicer stops rendering a released voice whose `active` reads 0, here always. A voice let go
+/// by a mode change must still see its gate fall, or its next note finds the gate high.
+#[test]
+fn a_voice_released_by_entering_a_line_sees_its_gate_fall() {
+    let voice = ENVELOPE_VOICE.replace(
+        r#""nodes": ["#,
+        r#""nodes": [ { "type": "mul_f32_value", "address": "/never", "inputs": { "a": 0, "b": 0 } },"#,
+    );
+    let voice = voice.replace("/env.active", "/never.out");
+    let script = [
+        on(0, A3, 1.0),
+        on(64, A4, 1.0),
+        symbol(1024, "/v/voice_mode", "Legato"),
+        symbol(2048, "/v/voice_mode", "Poly"),
+        on(3072, A5, 1.0),
+    ];
+    let out = play_in(&voice, 2, POLY, &script, 4096, 64);
+    let peak = out[3072..].iter().cloned().fold(0.0f32, f32::max);
+    // The new note's attack over the line's note, sustaining at 0.5.
+    assert_eq!(peak, 1.5);
 }
 
 #[test]

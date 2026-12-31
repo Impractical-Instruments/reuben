@@ -58,6 +58,11 @@ pub(super) struct Line {
     /// The voice the line plays.
     pub lead: usize,
     glide: Option<Glide>,
+    /// The pitch the lead was last sent, in semitones, as of the frame before the one being played:
+    /// where a slide starts. `None` until it has had a note. Kept rather than resolved from the
+    /// lead's note, whose degree a `harmony` change at the next note's own frame re-spells before
+    /// the old spelling has stopped sounding.
+    sounding: Option<f32>,
     /// What the lead's `gate` was last set to.
     gate: bool,
     /// The frame a gate dropped to restart the envelope goes high again.
@@ -84,8 +89,10 @@ impl Line {
     }
 
     /// Take over from `Poly`: the newest held note plays on, every other held note is released and
-    /// remembered under it. With none held, the line starts from the last note played.
-    pub fn enter(&mut self, pool: &mut VoicePool) {
+    /// remembered under it. With none held, the line starts from the last note played. `spelled` is
+    /// the harmony the pool was last played under. Each voice released is marked in `touched`, so it
+    /// renders its gate's fall whatever its `active` reads.
+    pub fn enter(&mut self, pool: &mut VoicePool, spelled: &Harmony, touched: &mut [bool]) {
         self.held.clear();
         self.glide = None;
         self.rise = None;
@@ -98,6 +105,7 @@ impl Line {
             }
         }
         self.gate = voices[self.lead].on;
+        self.sounding = self.pitch(&voices[self.lead], spelled);
         let mut after = 0;
         while let Some(v) = voices
             .iter()
@@ -108,7 +116,10 @@ impl Line {
             self.push(v.pitch, v.velocity.unwrap_or(1.0));
         }
         for (i, v) in voices.iter_mut().enumerate() {
-            v.on &= i == self.lead;
+            if v.on && i != self.lead {
+                v.on = false;
+                touched[i] = true;
+            }
         }
     }
 
@@ -146,6 +157,14 @@ impl Line {
         })
     }
 
+    /// The lead's pitch as it stands, in semitones. `None` if it has never had a note.
+    fn pitch(&self, lead: &Voice, harmony: &Harmony) -> Option<f32> {
+        lead.velocity.map(|_| match &self.glide {
+            Some(g) => g.now,
+            None => semitones(harmony, lead.pitch),
+        })
+    }
+
     /// The lead's inputs at the start of a `process` call.
     pub fn baseline(&self, pool: &VoicePool, harmony: &Harmony) -> Change {
         self.change(0, &pool.voices[self.lead], harmony)
@@ -180,7 +199,8 @@ impl Line {
         }
     }
 
-    /// Make the changes due before frame `end`: a restarted gate's rise, and glide steps.
+    /// Play up to frame `end`: make the changes due before it, a restarted gate's rise and glide
+    /// steps, and note the pitch they leave sounding. At 0 nothing of this call has sounded yet.
     fn advance(&mut self, end: usize, lead: &Voice, harmony: &Harmony, changes: &mut Vec<Change>) {
         if let Some(frame) = self.rise.filter(|&f| f < end) {
             self.rise = None;
@@ -211,6 +231,9 @@ impl Line {
                 on: None,
                 velocity: None,
             });
+        }
+        if end > 0 {
+            self.sounding = self.pitch(lead, harmony);
         }
     }
 
@@ -273,11 +296,6 @@ impl Line {
         };
         pool.counter += 1;
         let voice = &mut pool.voices[self.lead];
-        // A voice that has never had a note has no pitch to slide from.
-        let from = voice.velocity.map(|_| match &self.glide {
-            Some(g) => g.now,
-            None => semitones(&settings.harmony, voice.pitch),
-        });
         voice.pitch = pitch;
         voice.on = true;
         voice.active = true;
@@ -289,7 +307,8 @@ impl Line {
         let target = semitones(&settings.harmony, pitch);
         let slides = overlaps || settings.glide_when == GlideWhen::Always;
         let left = settings.glide_frames;
-        self.glide = from
+        self.glide = self
+            .sounding
             .filter(|f| slides && left > 0 && f.is_finite() && target.is_finite() && *f != target)
             .map(|now| Glide {
                 now,

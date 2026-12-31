@@ -30,7 +30,8 @@
 //!   the phrase was struck at. A `Mono` return restarts with the held note's own.
 //! - `glide_time` slides `freq` into a note, even in pitch, in steps half a millisecond apart that
 //!   land on the target exactly `glide_time` after the note. A note arriving mid-slide slides on
-//!   from the pitch reached, over the whole time again. A slide runs to the end with the
+//!   from the pitch reached, over the whole time again. A note at the frame of a `harmony` change
+//!   slides from the pitch that was sounding, not from the last note's new spelling. A slide runs to the end with the
 //!   `glide_time` and `glide_when` it started with, and lands where its degree is spelled by then.
 //!   The first note never slides, and `Poly` never does.
 //! - 32 held notes are remembered. One more forgets the oldest: its note-off does nothing, and the
@@ -117,8 +118,12 @@ pub const FORWARD_PORTS: [&str; 16] = [
 /// Index of [`FORWARD_PORTS`]`[0]` on a forwarding Voicer: right after the contract's own inputs.
 const FORWARD_BASE: usize = IN_GLIDE_WHEN.index() + 1;
 
-/// The changes from notes at distinct frames each voice input is reserved room for, per block. A
-/// note in a `Mono` line makes two.
+/// How many changes made by notes at distinct frames each driven voice input is reserved room for,
+/// per block and voice. A `Mono` note over a held one makes two gate changes, and a trill over a held
+/// note four: the strike and the return each drop the gate and raise it. A block with more grows the
+/// buffers once, on the render thread, and keeps the capacity, as a routed-change bucket does.
+/// Reserving for a change at every frame would cost every Voicer memory in proportion to the block,
+/// and the buffers of the Plan around it, which carry the notes here, would still grow.
 const NOTE_CHANGES: usize = 16;
 
 /// One voice input a Voicer forwards: its interface name, and its pipe's input port, carrying the
@@ -338,6 +343,8 @@ pub struct Voicer {
     line: Line,
     /// `voice_mode` as of the last `process`.
     mode: VoiceMode,
+    /// `harmony` as of the last `process`.
+    spelled: Harmony,
     /// Per-voice render state (sub-plan + arena), parallel by index to `pool.voices`.
     slots: Vec<VoiceSlot>,
     /// The one probe slot set every voice plan measures into; committed at the end of each
@@ -521,8 +528,7 @@ impl Operator for Voicer {
         self.outbound = Vec::with_capacity(64);
         // A voice's changes coalesce per frame, and external notes all arrive at frame 0, so
         // external control keeps each voice to its baseline. Notes emitted at distinct frames reach
-        // past it: these hold a line's glide steps and `NOTE_CHANGES` more, and only a block with
-        // more distinct note frames than that grows them, once.
+        // past it: these hold a line's glide steps and `NOTE_CHANGES` more.
         let glide_steps = block / glide_step_frames(config.sample_rate) as usize + 1;
         self.msg_buf = Vec::with_capacity(glide_steps + 3 * NOTE_CHANGES + forward_addrs.len());
         self.changes = Vec::with_capacity(slots.len() * 4 + glide_steps + NOTE_CHANGES);
@@ -642,12 +648,14 @@ impl Operator for Voicer {
         let mode = io.read(IN_VOICE_MODE);
         match (self.mode, mode) {
             (VoiceMode::Poly, VoiceMode::Mono | VoiceMode::Legato) => {
-                self.line.enter(&mut self.pool)
+                self.line
+                    .enter(&mut self.pool, &self.spelled, &mut self.touched)
             }
             (VoiceMode::Mono | VoiceMode::Legato, VoiceMode::Poly) => self.line.leave(),
             _ => {}
         }
         self.mode = mode;
+        self.spelled = harmony;
         let lead = (mode != VoiceMode::Poly).then_some(self.line.lead);
         for (i, v) in self.pool.voices.iter().enumerate() {
             self.last_change[i] = self.changes.len();
@@ -664,7 +672,7 @@ impl Operator for Voicer {
                 glide_when: io.read(IN_GLIDE_WHEN),
                 harmony,
             };
-            self.touched[lead] = !self.events.is_empty();
+            self.touched[lead] |= !self.events.is_empty();
             self.line.play(
                 &mut self.pool,
                 &self.events,
