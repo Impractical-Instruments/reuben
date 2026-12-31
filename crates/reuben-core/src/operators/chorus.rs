@@ -14,7 +14,7 @@
 //! The delay sweeps a sine between `delay * (1 - depth)` and `delay * (1 + depth)`, the low end
 //! held to one sample so the read never reaches the sample being written. It is computed per sample
 //! and the line read with linear interpolation. `delay`, `depth`, `feedback`, `mix` and `phase`
-//! glide to a new value (one-pole, [`GLIDE_SECS`]) so a change does not click; `rate` needs none,
+//! glide to a new value (one-pole, 50 ms) so a change does not click; `rate` needs none,
 //! as the phase accumulates.
 //!
 //! The line is allocated in `on_instantiate`. It, the phase and the glides live in the box, so a
