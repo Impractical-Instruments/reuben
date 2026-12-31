@@ -50,7 +50,13 @@ mod tests {
     fn users_are_the_library_instruments_whose_tree_reads_it() {
         within(HANG_SECS, || {
             let rig = Rig::open("users_kick", "acid-techno.json");
-            let drums = ["acid-techno", "euclidean-drums", "groovebox", "midi-song"];
+            let drums = [
+                "acid-techno",
+                "effects-tour",
+                "euclidean-drums",
+                "groovebox",
+                "midi-song",
+            ];
             assert_eq!(served_users(&rig, "voices/kick-voice.json"), drums);
             // Reached only through a drum voice, and counted once however many of them do.
             assert_eq!(served_users(&rig, "voices/shaped-vca.json"), drums);

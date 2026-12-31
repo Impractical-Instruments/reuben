@@ -1,0 +1,860 @@
+{
+  "format_version": 4,
+  "instrument": "effects-tour",
+  "doc": "Self-playing effects tour: a looping 8-bar MIDI song that switches on one effect per bar, to hear and test them -- 1 dry, 2 chorus, 3 phaser, 4 bitcrush, 5 EQ, 6 limiter drive, 7 stutter, 8 tape stop. Under them all, the melody follows the file's velocities, the bass is Mono and always glides, and the lead is Legato and slides once a bar, where two notes overlap. Set `tour` to 0 to stop the switching, then raise any effect's own knob to hold it on. `voice_mode`, `glide_time` and `glide_when` change the lead, and the voice that `keys` plays. A note sent to `restart` starts the song over. With `loop` at 0 it plays once, and `keys` still sounds after it.",
+  "resources": {
+    "acid-bass-voice": "voices/acid-bass-voice.json",
+    "hat-voice": "voices/hat-voice.json",
+    "kick-voice": "voices/kick-voice.json",
+    "snare-voice": "voices/snare-voice.json",
+    "song": "midi/midi-song.mid",
+    "tour-amount": "patches/tour-amount.json",
+    "velocity-saw-voice": "voices/velocity-saw-voice.json"
+  },
+  "interface": {
+    "inputs": {
+      "bitcrush": {
+        "type": "f32",
+        "default": 0.0,
+        "min": 0.0,
+        "max": 1.0
+      },
+      "chorus": {
+        "type": "f32",
+        "default": 0.0,
+        "min": 0.0,
+        "max": 1.0
+      },
+      "drive": {
+        "type": "f32",
+        "default": 0.0,
+        "min": 0.0,
+        "max": 1.0
+      },
+      "eq": {
+        "type": "f32",
+        "default": 0.0,
+        "min": 0.0,
+        "max": 1.0
+      },
+      "glide_time": {
+        "type": "f32",
+        "default": 0.18,
+        "min": 0.0,
+        "max": 2.0,
+        "unit": "s"
+      },
+      "glide_when": {
+        "type": "GlideWhen",
+        "default": "Overlap"
+      },
+      "keys": {
+        "type": "note"
+      },
+      "loop": {
+        "type": "f32",
+        "default": 1.0,
+        "min": 0.0,
+        "max": 1.0
+      },
+      "phaser": {
+        "type": "f32",
+        "default": 0.0,
+        "min": 0.0,
+        "max": 1.0
+      },
+      "restart": {
+        "type": "note"
+      },
+      "stop_time": {
+        "type": "f32",
+        "default": 1.4,
+        "min": 0.05,
+        "max": 2.0,
+        "curve": "exp",
+        "unit": "s"
+      },
+      "stutter": {
+        "type": "f32",
+        "default": 0.0,
+        "min": 0.0,
+        "max": 1.0
+      },
+      "stutter_length": {
+        "type": "f32",
+        "default": 0.156,
+        "min": 0.01,
+        "max": 2.0,
+        "curve": "exp",
+        "unit": "s"
+      },
+      "tape_stop": {
+        "type": "f32",
+        "default": 0.0,
+        "min": 0.0,
+        "max": 1.0
+      },
+      "tour": {
+        "type": "f32",
+        "default": 1.0,
+        "min": 0.0,
+        "max": 1.0
+      },
+      "voice_mode": {
+        "type": "VoiceMode",
+        "default": "Legato"
+      }
+    },
+    "outputs": {
+      "left": {
+        "from": "/out_l.audio",
+        "channel": 0
+      },
+      "right": {
+        "from": "/out_r.audio",
+        "channel": 1
+      }
+    }
+  },
+  "nodes": [
+    {
+      "type": "midi_player",
+      "address": "/player",
+      "doc": "The song's clock. It also drives the lead and the tour, so all of them restart together.",
+      "inputs": {
+        "loop": {
+          "from": "/loop"
+        },
+        "sync": {
+          "from": "/restart"
+        }
+      },
+      "midi": "song"
+    },
+    {
+      "type": "midi_part",
+      "address": "/melody",
+      "inputs": {
+        "beat": {
+          "from": "/player.beat"
+        },
+        "channel": 1.0,
+        "phase": {
+          "from": "/player.phase"
+        }
+      },
+      "midi": "song"
+    },
+    {
+      "type": "midi_part",
+      "address": "/bass",
+      "inputs": {
+        "beat": {
+          "from": "/player.beat"
+        },
+        "channel": 2.0,
+        "phase": {
+          "from": "/player.phase"
+        }
+      },
+      "midi": "song"
+    },
+    {
+      "type": "midi_part",
+      "address": "/kick",
+      "inputs": {
+        "beat": {
+          "from": "/player.beat"
+        },
+        "channel": 10.0,
+        "key_high": 36.0,
+        "key_low": 35.0,
+        "phase": {
+          "from": "/player.phase"
+        }
+      },
+      "midi": "song"
+    },
+    {
+      "type": "midi_part",
+      "address": "/snare",
+      "inputs": {
+        "beat": {
+          "from": "/player.beat"
+        },
+        "channel": 10.0,
+        "key_high": 40.0,
+        "key_low": 38.0,
+        "phase": {
+          "from": "/player.phase"
+        }
+      },
+      "midi": "song"
+    },
+    {
+      "type": "midi_part",
+      "address": "/hat",
+      "inputs": {
+        "beat": {
+          "from": "/player.beat"
+        },
+        "channel": 10.0,
+        "key_high": 42.0,
+        "key_low": 42.0,
+        "phase": {
+          "from": "/player.phase"
+        }
+      },
+      "midi": "song"
+    },
+    {
+      "type": "pattern",
+      "address": "/lead",
+      "doc": "Two notes a bar, a chord tone each: the first holds until 5/8 and the second enters at 4/8, so they overlap and a Legato voice slides between them. It rests on the downbeat because a song that ends stops exactly there, and a note starting on it would sound for ever.",
+      "inputs": {
+        "beat": {
+          "from": "/player.beat"
+        },
+        "mode": "Midi",
+        "pat": "[~ <d5 f5 b4 d5 d5 e5 f5 d5>@4 ~@3], [~@4 <a4 d5 g4 b4 f5 g5 a5 a4>@3 ~]",
+        "phase": {
+          "from": "/player.phase"
+        }
+      }
+    },
+    {
+      "type": "voicer",
+      "address": "/melody_voices",
+      "doc": "Poly, with each note at the file's velocity.",
+      "config": {
+        "voices": 4.0
+      },
+      "inputs": {
+        "notes": {
+          "from": "/melody.notes"
+        }
+      },
+      "voice": "velocity-saw-voice"
+    },
+    {
+      "type": "voicer",
+      "address": "/bass_voices",
+      "doc": "Mono: one voice, sliding into every note.",
+      "config": {
+        "voices": 1.0
+      },
+      "inputs": {
+        "glide_time": 0.07,
+        "glide_when": "Always",
+        "notes": {
+          "from": "/bass.notes"
+        },
+        "voice_mode": "Mono"
+      },
+      "voice": "acid-bass-voice"
+    },
+    {
+      "type": "voicer",
+      "address": "/lead_voices",
+      "config": {
+        "voices": 4.0
+      },
+      "inputs": {
+        "glide_time": {
+          "from": "/glide_time"
+        },
+        "glide_when": {
+          "from": "/glide_when"
+        },
+        "notes": {
+          "from": "/lead.notes"
+        },
+        "voice_mode": {
+          "from": "/voice_mode"
+        }
+      },
+      "voice": "velocity-saw-voice"
+    },
+    {
+      "type": "voicer",
+      "address": "/keys_voices",
+      "doc": "Notes sent to `keys`, at their own velocity.",
+      "config": {
+        "voices": 8.0
+      },
+      "inputs": {
+        "glide_time": {
+          "from": "/glide_time"
+        },
+        "glide_when": {
+          "from": "/glide_when"
+        },
+        "notes": {
+          "from": "/keys"
+        },
+        "voice_mode": {
+          "from": "/voice_mode"
+        }
+      },
+      "voice": "velocity-saw-voice"
+    },
+    {
+      "type": "voicer",
+      "address": "/kick_voices",
+      "config": {
+        "voices": 1.0
+      },
+      "inputs": {
+        "notes": {
+          "from": "/kick.notes"
+        },
+        "sustain": 1.0
+      },
+      "voice": "kick-voice"
+    },
+    {
+      "type": "voicer",
+      "address": "/snare_voices",
+      "config": {
+        "voices": 1.0
+      },
+      "inputs": {
+        "notes": {
+          "from": "/snare.notes"
+        }
+      },
+      "voice": "snare-voice"
+    },
+    {
+      "type": "voicer",
+      "address": "/hat_voices",
+      "config": {
+        "voices": 1.0
+      },
+      "inputs": {
+        "notes": {
+          "from": "/hat.notes"
+        }
+      },
+      "voice": "hat-voice"
+    },
+    {
+      "type": "subpatch",
+      "address": "/chorus_amount",
+      "doc": "Bar 2.",
+      "inputs": {
+        "beat": {
+          "from": "/player.beat"
+        },
+        "knob": {
+          "from": "/chorus"
+        },
+        "pat": "<0 1 0 0 0 0 0 0>",
+        "phase": {
+          "from": "/player.phase"
+        },
+        "tour": {
+          "from": "/tour"
+        }
+      },
+      "patch": "tour-amount"
+    },
+    {
+      "type": "subpatch",
+      "address": "/phaser_amount",
+      "doc": "Bar 3.",
+      "inputs": {
+        "beat": {
+          "from": "/player.beat"
+        },
+        "knob": {
+          "from": "/phaser"
+        },
+        "pat": "<0 0 1 0 0 0 0 0>",
+        "phase": {
+          "from": "/player.phase"
+        },
+        "tour": {
+          "from": "/tour"
+        }
+      },
+      "patch": "tour-amount"
+    },
+    {
+      "type": "subpatch",
+      "address": "/bitcrush_amount",
+      "doc": "Bar 4.",
+      "inputs": {
+        "beat": {
+          "from": "/player.beat"
+        },
+        "knob": {
+          "from": "/bitcrush"
+        },
+        "pat": "<0 0 0 1 0 0 0 0>",
+        "phase": {
+          "from": "/player.phase"
+        },
+        "tour": {
+          "from": "/tour"
+        }
+      },
+      "patch": "tour-amount"
+    },
+    {
+      "type": "subpatch",
+      "address": "/eq_amount",
+      "doc": "Bar 5.",
+      "inputs": {
+        "beat": {
+          "from": "/player.beat"
+        },
+        "knob": {
+          "from": "/eq"
+        },
+        "pat": "<0 0 0 0 1 0 0 0>",
+        "phase": {
+          "from": "/player.phase"
+        },
+        "tour": {
+          "from": "/tour"
+        }
+      },
+      "patch": "tour-amount"
+    },
+    {
+      "type": "subpatch",
+      "address": "/drive_amount",
+      "doc": "Bar 6.",
+      "inputs": {
+        "beat": {
+          "from": "/player.beat"
+        },
+        "knob": {
+          "from": "/drive"
+        },
+        "pat": "<0 0 0 0 0 1 0 0>",
+        "phase": {
+          "from": "/player.phase"
+        },
+        "tour": {
+          "from": "/tour"
+        }
+      },
+      "patch": "tour-amount"
+    },
+    {
+      "type": "subpatch",
+      "address": "/stutter_amount",
+      "doc": "Bar 7, on beats 2 and 4.",
+      "inputs": {
+        "beat": {
+          "from": "/player.beat"
+        },
+        "knob": {
+          "from": "/stutter"
+        },
+        "pat": "<0 0 0 0 0 0 [0 1 0 1] 0>",
+        "phase": {
+          "from": "/player.phase"
+        },
+        "tour": {
+          "from": "/tour"
+        }
+      },
+      "patch": "tour-amount"
+    },
+    {
+      "type": "subpatch",
+      "address": "/tape_stop_amount",
+      "doc": "Bar 8, until the song loops.",
+      "inputs": {
+        "beat": {
+          "from": "/player.beat"
+        },
+        "knob": {
+          "from": "/tape_stop"
+        },
+        "pat": "<0 0 0 0 0 0 0 1>",
+        "phase": {
+          "from": "/player.phase"
+        },
+        "tour": {
+          "from": "/tour"
+        }
+      },
+      "patch": "tour-amount"
+    },
+    {
+      "type": "mix4",
+      "address": "/tones",
+      "doc": "Melody, lead and keys: what the chorus and the phaser work on.",
+      "inputs": {
+        "gain1": 0.32,
+        "gain2": 0.16,
+        "gain3": 0.35,
+        "in1": {
+          "from": "/melody_voices.audio"
+        },
+        "in2": {
+          "from": "/lead_voices.audio"
+        },
+        "in3": {
+          "from": "/keys_voices.audio"
+        }
+      }
+    },
+    {
+      "type": "mul_f32_signal",
+      "address": "/half_chorus",
+      "doc": "An even dry/wet blend at full amount.",
+      "inputs": {
+        "a": {
+          "from": "/chorus_amount.amount"
+        },
+        "b": 0.5
+      }
+    },
+    {
+      "type": "mul_f32_signal",
+      "address": "/half_phaser",
+      "doc": "An even blend, where the notches are deepest.",
+      "inputs": {
+        "a": {
+          "from": "/phaser_amount.amount"
+        },
+        "b": 0.5
+      }
+    },
+    {
+      "type": "chorus",
+      "address": "/chorus_l",
+      "inputs": {
+        "audio": {
+          "from": "/tones"
+        },
+        "delay": 12.0,
+        "depth": 0.35,
+        "feedback": 0.15,
+        "mix": {
+          "from": "/half_chorus"
+        },
+        "phase": 0.0,
+        "rate": 0.9
+      }
+    },
+    {
+      "type": "phaser",
+      "address": "/phaser_l",
+      "config": {
+        "stages": 6.0
+      },
+      "inputs": {
+        "audio": {
+          "from": "/chorus_l"
+        },
+        "center": 900.0,
+        "depth": 0.6,
+        "feedback": 0.5,
+        "mix": {
+          "from": "/half_phaser"
+        },
+        "phase": 0.0,
+        "rate": 0.45
+      }
+    },
+    {
+      "type": "chorus",
+      "address": "/chorus_r",
+      "inputs": {
+        "audio": {
+          "from": "/tones"
+        },
+        "delay": 12.0,
+        "depth": 0.35,
+        "feedback": 0.15,
+        "mix": {
+          "from": "/half_chorus"
+        },
+        "phase": 0.25,
+        "rate": 0.9
+      }
+    },
+    {
+      "type": "phaser",
+      "address": "/phaser_r",
+      "config": {
+        "stages": 6.0
+      },
+      "inputs": {
+        "audio": {
+          "from": "/chorus_r"
+        },
+        "center": 900.0,
+        "depth": 0.6,
+        "feedback": 0.5,
+        "mix": {
+          "from": "/half_phaser"
+        },
+        "phase": 0.25,
+        "rate": 0.45
+      }
+    },
+    {
+      "type": "mix8",
+      "address": "/rhythm",
+      "doc": "Bass and drums: what the bitcrush and the EQ work on.",
+      "inputs": {
+        "gain1": 0.2,
+        "gain2": 0.3,
+        "gain3": 0.18,
+        "gain4": 0.14,
+        "in1": {
+          "from": "/bass_voices.audio"
+        },
+        "in2": {
+          "from": "/kick_voices.audio"
+        },
+        "in3": {
+          "from": "/snare_voices.audio"
+        },
+        "in4": {
+          "from": "/hat_voices.audio"
+        }
+      }
+    },
+    {
+      "type": "bitcrush",
+      "address": "/crush",
+      "inputs": {
+        "audio": {
+          "from": "/rhythm"
+        },
+        "bits": 5.0,
+        "mix": {
+          "from": "/bitcrush_amount.amount"
+        },
+        "rate": 5000.0
+      }
+    },
+    {
+      "type": "map_f32_signal",
+      "address": "/low_gain",
+      "doc": "EQ amount to low-shelf gain in dB.",
+      "inputs": {
+        "in": {
+          "from": "/eq_amount.amount"
+        },
+        "out_max": 9.0
+      }
+    },
+    {
+      "type": "map_f32_signal",
+      "address": "/bell_gain",
+      "doc": "EQ amount to bell gain in dB.",
+      "inputs": {
+        "in": {
+          "from": "/eq_amount.amount"
+        },
+        "out_max": 15.0
+      }
+    },
+    {
+      "type": "map_f32_signal",
+      "address": "/high_gain",
+      "doc": "EQ amount to high-shelf gain in dB: a cut, to clear room for the bell.",
+      "inputs": {
+        "in": {
+          "from": "/eq_amount.amount"
+        },
+        "out_max": -12.0
+      }
+    },
+    {
+      "type": "lfo",
+      "address": "/bell_sweep",
+      "doc": "Moves the bell between 300 Hz and 2.5 kHz.",
+      "inputs": {
+        "center": 1400.0,
+        "depth": 1100.0,
+        "rate": 0.8
+      }
+    },
+    {
+      "type": "eq",
+      "address": "/eq_low",
+      "inputs": {
+        "audio": {
+          "from": "/crush"
+        },
+        "freq": 120.0,
+        "gain": {
+          "from": "/low_gain"
+        },
+        "mode": "LowShelf"
+      }
+    },
+    {
+      "type": "eq",
+      "address": "/eq_bell",
+      "inputs": {
+        "audio": {
+          "from": "/eq_low"
+        },
+        "freq": {
+          "from": "/bell_sweep"
+        },
+        "gain": {
+          "from": "/bell_gain"
+        },
+        "mode": "Bell",
+        "q": 4.0
+      }
+    },
+    {
+      "type": "eq",
+      "address": "/eq_high",
+      "inputs": {
+        "audio": {
+          "from": "/eq_bell"
+        },
+        "freq": 5000.0,
+        "gain": {
+          "from": "/high_gain"
+        },
+        "mode": "HighShelf"
+      }
+    },
+    {
+      "type": "mix2",
+      "address": "/mix_l",
+      "inputs": {
+        "in1": {
+          "from": "/phaser_l"
+        },
+        "in2": {
+          "from": "/eq_high"
+        }
+      }
+    },
+    {
+      "type": "stutter",
+      "address": "/stutter_l",
+      "inputs": {
+        "audio": {
+          "from": "/mix_l"
+        },
+        "gate": {
+          "from": "/stutter_amount.value"
+        },
+        "length": {
+          "from": "/stutter_length"
+        }
+      }
+    },
+    {
+      "type": "tape_stop",
+      "address": "/tape_l",
+      "inputs": {
+        "audio": {
+          "from": "/stutter_l"
+        },
+        "gate": {
+          "from": "/tape_stop_amount.value"
+        },
+        "stop": {
+          "from": "/stop_time"
+        }
+      }
+    },
+    {
+      "type": "mix2",
+      "address": "/mix_r",
+      "inputs": {
+        "in1": {
+          "from": "/phaser_r"
+        },
+        "in2": {
+          "from": "/eq_high"
+        }
+      }
+    },
+    {
+      "type": "stutter",
+      "address": "/stutter_r",
+      "inputs": {
+        "audio": {
+          "from": "/mix_r"
+        },
+        "gate": {
+          "from": "/stutter_amount.value"
+        },
+        "length": {
+          "from": "/stutter_length"
+        }
+      }
+    },
+    {
+      "type": "tape_stop",
+      "address": "/tape_r",
+      "inputs": {
+        "audio": {
+          "from": "/stutter_r"
+        },
+        "gate": {
+          "from": "/tape_stop_amount.value"
+        },
+        "stop": {
+          "from": "/stop_time"
+        }
+      }
+    },
+    {
+      "type": "map_f32_signal",
+      "address": "/drive_gain",
+      "doc": "Drive amount to dB into the limiter.",
+      "inputs": {
+        "in": {
+          "from": "/drive_amount.amount"
+        },
+        "out_max": 18.0
+      }
+    },
+    {
+      "type": "limiter",
+      "address": "/limiter",
+      "doc": "Always on, holding the output under -1 dBFS; bar 6 drives it hard.",
+      "inputs": {
+        "ceiling": -1.0,
+        "drive": {
+          "from": "/drive_gain"
+        },
+        "l": {
+          "from": "/tape_l"
+        },
+        "r": {
+          "from": "/tape_r"
+        },
+        "release": 120.0
+      }
+    },
+    {
+      "type": "output",
+      "address": "/out_l",
+      "inputs": {
+        "audio": {
+          "from": "/limiter.l"
+        }
+      }
+    },
+    {
+      "type": "output",
+      "address": "/out_r",
+      "inputs": {
+        "audio": {
+          "from": "/limiter.r"
+        }
+      }
+    }
+  ]
+}
