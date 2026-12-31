@@ -23,20 +23,10 @@ const BURST: core::ops::Range<usize> = 9_600..10_150;
 const FRAMES: usize = BURST.end + 5 * SR / 2;
 /// Where the output's level is compared with what it is without the bad samples.
 const TAIL: usize = FRAMES - SR / 2;
-/// Two checks of a `SnapClock`: an infinity already in the state at one check may only turn into a
-/// NaN in the rest of it after that.
+/// How long after its last bad input sample an Operator may put out bad ones. Two checks of a
+/// `SnapClock`: an infinity already in the state at one check may only turn into a NaN in the rest
+/// of it after that.
 const BOUND: usize = 2 * SNAP_EVERY;
-
-/// How long after its last bad input sample an Operator may put out bad ones. An Operator that
-/// needs longer than [`BOUND`] says so here, and why.
-fn bound(type_name: &str) -> usize {
-    match type_name {
-        // A grain reads its controls once, as it starts, and a bad one lasts as long as the grain:
-        // up to the top of `grain_size`.
-        "granulator" => SR / 2 + BOUND,
-        _ => BOUND,
-    }
-}
 
 type Bad = (&'static str, fn(usize) -> f32);
 
@@ -162,8 +152,14 @@ impl Case<'_> {
     /// What is wrong with how the Operator takes the bad samples, one line each.
     fn failures(&self) -> Vec<String> {
         let whole = [128];
-        let bound = bound(self.descriptor().type_name);
         let clean = self.render(None, &whole);
+        let descriptor = self.descriptor();
+        let within = match (descriptor.type_name, descriptor.inputs[self.port].name) {
+            // A lone step of `freq` keeps the ring's last two samples, and at the new pitch they
+            // stand for a ring of another loudness, which then dies away at its own rate.
+            ("resonator", "freq") => 4.0,
+            _ => 1.5,
+        };
         let mut failures = Vec::new();
         for bad in BAD {
             let out = self.render(Some(bad), &whole);
@@ -176,7 +172,7 @@ impl Case<'_> {
                 let recovering = if huge {
                     (0..0).chain(BURST.end + SR..FRAMES)
                 } else {
-                    (SINGLE + bound..BURST.start).chain(BURST.end + bound..FRAMES)
+                    (SINGLE + BOUND..BURST.start).chain(BURST.end + BOUND..FRAMES)
                 };
                 let wrong: Vec<usize> = recovering
                     .filter(|&i| clean[i].is_finite() && !out[i].is_finite())
@@ -187,7 +183,7 @@ impl Case<'_> {
                 // Finite is not enough: a detector stuck on a NaN can leave the gain at 1, and a
                 // stuck filter silence. An overflowing sample is a loud one, which may ring on.
                 let (level, was) = (level(&out[TAIL..]), level(&clean[TAIL..]));
-                if !huge && !(was / 4.0..=was * 4.0).contains(&level) {
+                if !huge && !(was / within..=was * within).contains(&level) {
                     fail(format!("level {level:e}, was {was:e}"));
                 }
             }

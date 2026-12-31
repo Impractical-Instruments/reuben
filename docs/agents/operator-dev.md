@@ -384,12 +384,12 @@ directly on the code you write here:
   - `snap_to_zero` also turns a NaN into 0, but lets an infinity through.
   - `snap_to_finite` stops both. Use it on what is written to a delay line: a check on the output
     finds a bad sample there only when it comes round.
-  - Or clear state that is not finite from the `SnapClock`, where a second compare on every sample
+  - Or clear state that is not finite from the `SnapClock`, where a check on every sample
     would show in the perf gate. `Svf::settle` does.
-  - Check the sum that is written, not just the input: large finite samples can overflow in the loop.
+  - Large finite samples can overflow in the loop, so check the sum that is written, or bound the
+    input far enough down that nothing after it can overflow, as `reverb.rs` does.
   - `operators/recovery_test.rs` feeds bad samples to every Signal input of every registered
-    Operator with a Signal output, so a new one is covered without being listed. One that needs
-    longer than 256 samples gives its bound there, and why.
+    Operator with a Signal output, so a new one is covered without being listed.
 - **State that feeds back ends at exact zero.** A decaying state otherwise reaches the denormal
   floats, which many CPUs handle tens of times slower, and it can stay there: the Operator then
   costs far more on silence than while playing. Pass such state through

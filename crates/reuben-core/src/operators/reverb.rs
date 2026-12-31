@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 use num_traits::Float;
 
 use crate::descriptor::Descriptor;
-use crate::dsp::denormal::{snap_to_finite, snap_to_zero};
+use crate::dsp::denormal::{snap_to_zero, TINY};
 use crate::dsp::range::in_range;
 use crate::operator::{Io, Operator};
 
@@ -40,6 +40,11 @@ const ALLPASS_TUNING: [usize; 4] = [556, 441, 341, 225];
 /// Fixed input gain that keeps the comb bank well-conditioned.
 const FIXED_GAIN: f32 = 0.015;
 const ALLPASS_FEEDBACK: f32 = 0.5;
+/// The loudest input, after [`FIXED_GAIN`], that the combs take; anything over it is dropped, finite
+/// or not. No audio comes near it, and under it nothing in the state can overflow, so the input is
+/// the only place to check: a comb gains at most `1 / (1 - 0.98)`, the 8 of them add, and each of
+/// the 4 allpasses gains at most 3, which is 32,400 in all.
+const LOUDEST: f32 = 1e33;
 
 /// Samples taken through the combs before the allpasses get them. Nothing feeds back from one to the
 /// other, so the length is free: long enough to be worth a loop each, short enough for the stack.
@@ -155,7 +160,7 @@ impl Allpass {
     fn process(&mut self, input: f32, feedback: f32) -> f32 {
         let slot = self.line.next();
         let buffered = *slot;
-        *slot = snap_to_finite(input + buffered * feedback);
+        *slot = snap_to_zero(input + buffered * feedback);
         -input + buffered
     }
 }
@@ -217,9 +222,10 @@ impl Operator for Reverb {
             let mut input = [0.0f32; STRETCH];
             let input = &mut input[..audio.len()];
             for (input, &dry) in input.iter_mut().zip(audio) {
-                // With this finite the combs are too: they gain at most 1 / (1 - 0.98), which
-                // `FIXED_GAIN` more than takes back.
-                *input = snap_to_finite(dry * FIXED_GAIN);
+                let scaled = dry * FIXED_GAIN;
+                // False for a NaN.
+                let kept = (TINY..=LOUDEST).contains(&scaled.abs());
+                *input = if kept { scaled } else { 0.0 };
             }
             if moves {
                 let (room, damp) = (&room[r.clone()], &damp[r.clone()]);

@@ -9,7 +9,7 @@
 //! Both go by samples, never by blocks: otherwise the output would depend on where the blocks fall.
 //!
 //! State that feeds back also holds on to a NaN or an infinity, for good. [`snap_to_zero`] stops a
-//! NaN; [`snap_to_finite`] stops both, at a second compare; and an infinity that got in can be
+//! NaN; [`snap_to_finite`] stops both, for a little more; and an infinity that got in can be
 //! cleared on the [`SnapClock`] instead, at next to no cost.
 //!
 //! The CPU's own flush-to-zero mode is not an option: changing it is undefined behaviour in Rust,
@@ -40,7 +40,10 @@ pub fn snap_to_zero(x: f32) -> f32 {
 /// [`snap_to_zero`], and zero for an infinity too.
 #[inline]
 pub fn snap_to_finite(x: f32) -> f32 {
-    if (TINY..=f32::MAX).contains(&x.abs()) {
+    // Magnitudes order as their bits do, with infinity and the NaNs above every finite one, so one
+    // integer compare tests both ends.
+    const SPAN: u32 = f32::MAX.to_bits() - TINY.to_bits();
+    if x.abs().to_bits().wrapping_sub(TINY.to_bits()) <= SPAN {
         x
     } else {
         0.0
