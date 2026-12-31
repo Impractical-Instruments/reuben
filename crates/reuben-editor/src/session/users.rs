@@ -25,11 +25,14 @@ pub fn users(library: &Library, source: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use reuben_api::engine::wire::LibraryEntry;
     use reuben_native::test_support::within;
+    use serde_json::json;
 
     use super::*;
-    use crate::session::test_support::Rig;
+    use crate::session::test_support::{Rig, Scratch};
 
     const HANG_SECS: u64 = 60;
 
@@ -46,25 +49,76 @@ mod tests {
         users(&library, &source)
     }
 
-    #[test]
-    fn users_are_the_library_instruments_whose_tree_reads_it() {
-        within(HANG_SECS, || {
-            let rig = Rig::open("users_kick", "acid-techno.json");
-            let drums = ["acid-techno", "euclidean-drums", "groovebox", "midi-song"];
-            assert_eq!(served_users(&rig, "voices/kick-voice.json"), drums);
-            // Reached only through a drum voice, and counted once however many of them do.
-            assert_eq!(served_users(&rig, "voices/shaped-vca.json"), drums);
-        });
+    /// A library of the test's own, so that a new library instrument changes nothing here. `duo`
+    /// plays `voices/lead.json` twice and `trio` once; the lead nests `patches/tail.json`; `trio`
+    /// alone plays `voices/pluck.json`; `drone` plays none of them. Returns `trio`'s file.
+    fn shared_voice_library(scratch: &Scratch) -> PathBuf {
+        let write = |relative: &str, doc: serde_json::Value| {
+            let path = scratch.path("lib").join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).expect("create the directory");
+            std::fs::write(&path, doc.to_string()).expect("write a document");
+            path
+        };
+        let osc = json!({"type": "oscillator", "address": "/osc"});
+        let gate = json!({"type": "f32", "default": 0.0, "min": 0.0, "max": 1.0});
+        let sounds = |name: &str| {
+            json!({
+                "format_version": 3, "instrument": name,
+                "interface": {
+                    "inputs": {"gate": gate},
+                    "outputs": {"audio": {"from": "/osc.audio"}}
+                },
+                "nodes": [osc]
+            })
+        };
+        write("patches/tail.json", sounds("tail"));
+        write("voices/pluck.json", sounds("pluck"));
+        write("drone.json", sounds("drone"));
+        write(
+            "voices/lead.json",
+            json!({
+                "format_version": 3, "instrument": "lead",
+                "resources": {"tail": "../patches/tail.json"},
+                "interface": {
+                    "inputs": {"gate": gate},
+                    "outputs": {"audio": {"from": "/tail.audio"}}
+                },
+                "nodes": [{"type": "subpatch", "address": "/tail", "patch": "tail"}]
+            }),
+        );
+        let plays = |name: &str, first: &str, second: &str| {
+            json!({
+                "format_version": 3, "instrument": name,
+                "resources": {"first": first, "second": second},
+                "interface": {"outputs": {"out": {"from": "/mix.out"}}},
+                "nodes": [
+                    {"type": "voicer", "address": "/a", "voice": "first", "config": {"voices": 1}},
+                    {"type": "voicer", "address": "/b", "voice": "second", "config": {"voices": 1}},
+                    {"type": "add_f32_signal", "address": "/mix",
+                     "inputs": {"a": {"from": "/a"}, "b": {"from": "/b"}}}
+                ]
+            })
+        };
+        write(
+            "duo.json",
+            plays("duo", "voices/lead.json", "voices/lead.json"),
+        );
+        write(
+            "trio.json",
+            plays("trio", "voices/lead.json", "voices/pluck.json"),
+        )
     }
 
     #[test]
-    fn a_voice_one_instrument_uses_is_used_by_one() {
+    fn users_are_the_library_instruments_whose_tree_reads_it() {
         within(HANG_SECS, || {
-            let rig = Rig::open("users_one", "chord-player.json");
-            assert_eq!(
-                served_users(&rig, "voices/chord-player-voice.json"),
-                ["chord-player"]
-            );
+            let scratch = Scratch::new("users_shared");
+            let top = shared_voice_library(&scratch);
+            let rig = Rig::on(scratch, top);
+            assert_eq!(served_users(&rig, "voices/lead.json"), ["duo", "trio"]);
+            // Reached only through the lead, and counted once however many voices reach it.
+            assert_eq!(served_users(&rig, "patches/tail.json"), ["duo", "trio"]);
+            assert_eq!(served_users(&rig, "voices/pluck.json"), ["trio"]);
         });
     }
 
