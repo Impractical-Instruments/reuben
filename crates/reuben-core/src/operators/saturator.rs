@@ -143,7 +143,7 @@ impl Operator for Saturator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::op_driver::{GainControl, OpDriver};
+    use crate::op_driver::{GainControl, OpDriver, SignalControl};
 
     const SR: f32 = 48_000.0;
     /// Test fundamental: 100 Hz is exactly 480 samples at 48 kHz, so analysis windows hold a
@@ -371,10 +371,12 @@ mod tests {
     fn level_is_followed_every_sample() {
         let input = sine(24_000, F0, 1.0);
         GainControl {
-            make: &|| OpDriver::for_type(Saturator::new(), SR),
-            audio: Some((IN_AUDIO.index(), &input)),
-            port: IN_LEVEL.index(),
-            range: (LEVEL_MIN, LEVEL_MAX),
+            control: SignalControl {
+                make: &|| OpDriver::for_type(Saturator::new(), SR),
+                audio: Some((IN_AUDIO.index(), &input)),
+                port: IN_LEVEL.index(),
+                range: (LEVEL_MIN, LEVEL_MAX),
+            },
             law: |level| level,
             unity: 1.0,
         }

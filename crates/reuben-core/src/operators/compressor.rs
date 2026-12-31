@@ -204,7 +204,7 @@ impl Operator for Compressor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::op_driver::{GainControl, OpDriver};
+    use crate::op_driver::{GainControl, OpDriver, SignalControl};
 
     const SR: f32 = 48_000.0;
 
@@ -534,10 +534,12 @@ mod tests {
             .map(|i| (core::f32::consts::TAU * 100.0 * i as f32 / SR).sin())
             .collect();
         GainControl {
-            make: &|| OpDriver::for_type(Compressor::new(), SR),
-            audio: Some((IN_AUDIO.index(), &tone)),
-            port: IN_MAKEUP.index(),
-            range: (MAKEUP_MIN, MAKEUP_MAX),
+            control: SignalControl {
+                make: &|| OpDriver::for_type(Compressor::new(), SR),
+                audio: Some((IN_AUDIO.index(), &tone)),
+                port: IN_MAKEUP.index(),
+                range: (MAKEUP_MIN, MAKEUP_MAX),
+            },
             law: |db| 10f32.powf(db / 20.0),
             unity: 0.0,
         }

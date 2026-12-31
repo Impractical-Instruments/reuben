@@ -318,7 +318,7 @@ fn interp(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::op_driver::{GainControl, OpDriver};
+    use crate::op_driver::{GainControl, OpDriver, SignalControl};
     use crate::resources::SampleBuffer;
 
     const SR: f32 = 48_000.0;
@@ -551,14 +551,16 @@ mod tests {
             .map(|i| (core::f32::consts::TAU * 100.0 * i as f32 / SR).sin())
             .collect();
         GainControl {
-            make: &|| {
-                let mut d = bound(mono(&tone));
-                d.set(IN_POSITION, 0.2);
-                d
+            control: SignalControl {
+                make: &|| {
+                    let mut d = bound(mono(&tone));
+                    d.set(IN_POSITION, 0.2);
+                    d
+                },
+                audio: None,
+                port: IN_GAIN.index(),
+                range: (0.0, 4.0),
             },
-            audio: None,
-            port: IN_GAIN.index(),
-            range: (0.0, 4.0),
             law: |gain| gain,
             unity: 1.0,
         }
