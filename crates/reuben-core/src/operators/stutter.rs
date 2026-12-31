@@ -15,8 +15,9 @@
 //! **Crossfades** are 5 ms and linear: live into the slice, each pass into the next, and the slice
 //! back to live, after which the input passes bit for bit. A pass fades in from the audio just
 //! *before* the slice, over the end of the pass before it, so each pass starts exactly `length`
-//! after the last. Reopening the gate at any time takes a fresh slice, even while the last one is
-//! still fading out.
+//! after the last. Reopening the gate at any time takes a fresh slice. If the last one is still
+//! fading out, that exit runs on under a 5 ms crossfade into the fresh one; reopening again within
+//! those 5 ms crossfades out of the output's last value instead.
 //!
 //! What the box has not heard yet is silence: a gate opened early repeats that silence with the
 //! audio after it, keeping `length` as the period.
@@ -79,7 +80,21 @@ pub struct Stutter {
     pass: usize,
     /// The next pass, while the playing one fades into it.
     seam: Option<Seam>,
+    /// The crossfade out of the last slice's exit, when the gate reopened during it.
     declick: Declick,
+    old: Old,
+    /// What the last slice still had to play when the gate reopened, `fade` samples.
+    tail: Vec<f32>,
+}
+
+/// What `declick` fades out of.
+#[derive(Clone, Copy)]
+enum Old {
+    /// The exit it interrupted, carried on: live and `tail`, with `wet` frames of the slice left
+    /// and `played` gone.
+    Exit { wet: usize, played: usize },
+    /// The output's last value: the gate reopened again before `declick` was over.
+    Held(f32),
 }
 
 #[derive(Clone, Copy)]
@@ -116,6 +131,8 @@ impl Stutter {
             pass: 0,
             seam: None,
             declick: Declick::default(),
+            old: Old::Held(0.0),
+            tail: Vec::new(),
         }
     }
 
@@ -209,7 +226,42 @@ impl Stutter {
         } else {
             x
         };
-        self.declick.apply(y)
+        if !self.declick.is_active() {
+            return y;
+        }
+        let old = match &mut self.old {
+            Old::Exit { wet, played } if *wet > 1 => {
+                *wet -= 1;
+                *played += 1;
+                blend(x, self.tail[*played - 1], *wet as f32 / self.fade as f32)
+            }
+            Old::Exit { .. } => x,
+            Old::Held(value) => *value,
+        };
+        self.declick.apply(y, old)
+    }
+
+    /// Fade out of what is playing, before a fresh slice takes its place. `x` is the live sample
+    /// of this frame, which the fade starts on.
+    fn leave(&mut self, x: f32, length: usize) {
+        if self.is_live() {
+            return;
+        }
+        if self.declick.is_active() {
+            let value = self.play(x, length);
+            self.old = Old::Held(if value.is_finite() { value } else { 0.0 });
+        } else {
+            // The fresh slice is about to overwrite the history this one reads, so read the rest of
+            // the exit now: at most one crossfade.
+            self.old = Old::Exit {
+                wet: self.wet,
+                played: 0,
+            };
+            for i in 0..self.wet - 1 {
+                self.tail[i] = self.slice(length);
+            }
+        }
+        self.declick.start(self.fade);
     }
 
     /// One frame: `x` in, the output at full mix out.
@@ -218,12 +270,7 @@ impl Stutter {
             return x;
         }
         if gate && !self.gate {
-            // The last slice is still fading out, and its history is about to be let go, so fade
-            // from its value at this frame instead.
-            if !self.is_live() {
-                let old = self.play(x, length);
-                self.declick.start(old, self.fade);
-            }
+            self.leave(x, length);
             self.origin = self.head;
             self.moved = 0;
             self.wet = 0;
@@ -255,6 +302,7 @@ impl Operator for Stutter {
         self.max_frames = frames.max(2 * self.fade);
         self.ring = vec![0.0; self.max_frames + self.fade];
         self.kept = vec![0.0; self.max_frames + self.fade];
+        self.tail = vec![0.0; self.fade];
         Ok(())
     }
 
@@ -410,9 +458,32 @@ mod tests {
                 at(2_001, IN_GATE, 1.0),
                 at(3_001, IN_GATE, 0.0),
                 at(reopen, IN_GATE, 1.0),
+                // And again inside the first reopening's own crossfade.
+                at(reopen + 20, IN_GATE, 0.0),
+                at(reopen + 40, IN_GATE, 1.0),
             ];
             let out = render(&mut driver(1_000), IN_AUDIO, &x, &gate);
             assert!(out.iter().all(|s| s.abs() <= 1.0 + 1e-6), "at {reopen}");
+        }
+    }
+
+    #[test]
+    fn reopening_mid_exit_leaves_no_thump_under_a_loud_tone() {
+        // The slice is a whole number of periods of each tone, so everything the crossfades mix is
+        // in phase and whatever is off the tone was added.
+        const LEN: usize = 960;
+        for hz in [50.0, 1_000.0, 5_000.0] {
+            let x: Vec<f32> = cosine(6_000, hz, SR).iter().map(|s| 2.0 * s).collect();
+            for reopen in (3_002..3_240).step_by(17) {
+                let gate = [
+                    at(2_001, IN_GATE, 1.0),
+                    at(3_001, IN_GATE, 0.0),
+                    at(reopen, IN_GATE, 1.0),
+                ];
+                let out = render(&mut driver(LEN), IN_AUDIO, &x, &gate);
+                let db = off_tone_db(&out[reopen..reopen + 960], hz, SR);
+                assert!(db < -80.0, "{hz} Hz reopened at {reopen}: {db} dB");
+            }
         }
     }
 
@@ -562,7 +633,9 @@ mod tests {
             at(1_501, IN_GATE, 1.0),
             at(2_200, IN_LENGTH, 0.011),
             at(3_503, IN_GATE, 0.0),
-            at(3_747, IN_GATE, 1.0),
+            at(3_600, IN_GATE, 1.0),
+            at(3_640, IN_GATE, 0.0),
+            at(3_661, IN_GATE, 1.0),
             at(4_000, IN_LENGTH, 0.05),
             at(6_600, IN_GATE, 0.0),
         ];

@@ -80,6 +80,21 @@ pub fn max_step(x: &[f32]) -> f32 {
         .fold(0.0, f32::max)
 }
 
+/// The energy of `x` away from a tone of `hz`, in dB relative to the tone. `x` must hold a whole
+/// number of its periods.
+pub fn off_tone_db(x: &[f32], hz: f64, sr: f32) -> f64 {
+    let turn = core::f64::consts::TAU * hz / sr as f64;
+    let (mut re, mut im, mut all) = (0.0, 0.0, 0.0);
+    for (i, &s) in x.iter().enumerate() {
+        let (sin, cos) = (turn * i as f64).sin_cos();
+        re += s as f64 * cos;
+        im += s as f64 * sin;
+        all += (s as f64).powi(2);
+    }
+    let tone = (re * re + im * im) * 2.0 / x.len() as f64;
+    10.0 * ((all - tone).max(1e-12) / tone).log10()
+}
+
 /// Bit-for-bit equality, so a NaN matches itself and `-0.0` does not match `0.0`.
 #[track_caller]
 pub fn assert_same_bits(got: &[f32], want: &[f32]) {

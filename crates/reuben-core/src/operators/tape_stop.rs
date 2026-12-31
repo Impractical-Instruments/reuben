@@ -17,7 +17,9 @@
 //!
 //! **Release.** The playhead is behind the live input by then, so it does not catch up: the tape
 //! keeps slowing while it fades into live, after which the input passes bit for bit. Opening the
-//! gate again, at any time, starts a new stop from live at full speed.
+//! gate again, at any time, starts a new stop from live at full speed. A release it interrupts runs on
+//! under a 5 ms crossfade into the new stop; reopening again within those 5 ms crossfades out of the
+//! output's last value instead.
 //!
 //! **Buffer.** The playhead leaves live when the gate opens and only falls behind, by the sum of
 //! `1 - speed`: at most half of `max_stop`, however `stop` moves on the way down, plus one frame.
@@ -62,13 +64,30 @@ pub struct TapeStop {
     /// The slot of `line` holding the newest sample.
     head: usize,
     gate: bool,
+    tape: Tape,
+    /// The crossfade out of the last stop's release, when the gate reopened during it.
+    declick: Declick,
+    old: Old,
+}
+
+/// One stop and its release.
+#[derive(Clone, Copy)]
+struct Tape {
     /// Playback speed, 1 (live) down to 0 (halted).
     speed: f64,
     /// Frames the playhead is behind live.
     lag: f64,
     /// How far the tape has faded into live, 0..=1.
     live: f64,
-    declick: Declick,
+}
+
+/// What `declick` fades out of.
+#[derive(Clone, Copy)]
+enum Old {
+    /// The release it interrupted, carried on.
+    Release(Tape),
+    /// The output's last value: the gate reopened again before `declick` was over.
+    Held(f32),
 }
 
 impl Default for TapeStop {
@@ -83,6 +102,41 @@ fn step(secs: f32, sample_rate: f32, lo: f64, hi: f64) -> f64 {
     1.0 / frames.max(lo).min(hi)
 }
 
+impl Tape {
+    /// The next sample off `line`, whose newest is at `head`, played `slow` slower than the last.
+    #[inline]
+    fn read(&mut self, line: &[f32], head: usize, slow: f64) -> f32 {
+        self.speed -= slow;
+        if self.speed <= 0.0 {
+            self.speed = 0.0;
+            return 0.0;
+        }
+        self.lag += 1.0 - self.speed;
+        let len = line.len();
+        // The bound in the module doc keeps this in the line; the clamp keeps a rounding error from
+        // wrapping round to the newest sample.
+        let whole = (self.lag as usize).min(len - 2);
+        let frac = (self.lag - whole as f64) as f32;
+        let back = |frames: usize| {
+            let slot = head + len - frames;
+            line[if slot >= len { slot - len } else { slot }]
+        };
+        let y = blend(back(whole), back(whole + 1), frac);
+        y * (self.speed / QUIET_SPEED).min(1.0) as f32
+    }
+
+    /// The next output for live sample `x`, `rise` further into live.
+    #[inline]
+    fn play(&mut self, line: &[f32], head: usize, x: f32, slow: f64, rise: f64) -> f32 {
+        self.live = (self.live + rise).min(1.0);
+        if self.live < 1.0 {
+            blend(self.read(line, head, slow), x, self.live as f32)
+        } else {
+            x
+        }
+    }
+}
+
 impl TapeStop {
     pub fn new() -> Self {
         Self {
@@ -91,51 +145,48 @@ impl TapeStop {
             line: Vec::new(),
             head: 0,
             gate: false,
-            speed: 0.0,
-            lag: 0.0,
-            live: 1.0,
+            tape: Tape {
+                speed: 0.0,
+                lag: 0.0,
+                live: 1.0,
+            },
             declick: Declick::default(),
+            old: Old::Held(0.0),
         }
     }
 
     fn is_live(&self) -> bool {
-        !self.gate && self.live >= 1.0 && !self.declick.is_active()
-    }
-
-    /// The tape's next sample, `slow` slower than the last.
-    #[inline]
-    fn tape(&mut self, slow: f64) -> f32 {
-        self.speed -= slow;
-        if self.speed <= 0.0 {
-            self.speed = 0.0;
-            return 0.0;
-        }
-        self.lag += 1.0 - self.speed;
-        let len = self.line.len();
-        // The bound in the module doc keeps this in the line; the clamp keeps a rounding error from
-        // wrapping round to the newest sample.
-        let whole = (self.lag as usize).min(len - 2);
-        let frac = (self.lag - whole as f64) as f32;
-        let back = |frames: usize| {
-            let slot = self.head + len - frames;
-            self.line[if slot >= len { slot - len } else { slot }]
-        };
-        let y = blend(back(whole), back(whole + 1), frac);
-        y * (self.speed / QUIET_SPEED).min(1.0) as f32
+        !self.gate && self.tape.live >= 1.0 && !self.declick.is_active()
     }
 
     /// The output for live sample `x`, which is already on the line.
     #[inline]
     fn play(&mut self, x: f32, slow: f64, rise: f64) -> f32 {
-        if !self.gate {
-            self.live = (self.live + rise).min(1.0);
+        let release = if self.gate { 0.0 } else { rise };
+        let y = self.tape.play(&self.line, self.head, x, slow, release);
+        if !self.declick.is_active() {
+            return y;
         }
-        let y = if self.live < 1.0 {
-            blend(self.tape(slow), x, self.live as f32)
-        } else {
-            x
+        let old = match &mut self.old {
+            Old::Release(tape) => tape.play(&self.line, self.head, x, slow, rise),
+            Old::Held(value) => *value,
         };
-        self.declick.apply(y)
+        self.declick.apply(y, old)
+    }
+
+    /// Fade out of what is playing, before a new stop takes its place. `x` is the live sample of
+    /// this frame, which the fade starts on.
+    fn leave(&mut self, x: f32, slow: f64, rise: f64) {
+        if self.is_live() {
+            return;
+        }
+        self.old = if self.declick.is_active() {
+            let value = self.play(x, slow, rise);
+            Old::Held(if value.is_finite() { value } else { 0.0 })
+        } else {
+            Old::Release(self.tape)
+        };
+        self.declick.start(self.fade);
     }
 
     #[inline]
@@ -146,15 +197,12 @@ impl TapeStop {
         }
         self.line[self.head] = if x.is_finite() { x } else { 0.0 };
         if gate && !self.gate {
-            // The last stop is still fading out, and the playhead is about to leave it, so fade from
-            // its value at this frame instead.
-            if !self.is_live() {
-                let old = self.play(x, slow, rise);
-                self.declick.start(old, self.fade);
-            }
-            self.speed = 1.0;
-            self.lag = 0.0;
-            self.live = 0.0;
+            self.leave(x, slow, rise);
+            self.tape = Tape {
+                speed: 1.0,
+                lag: 0.0,
+                live: 0.0,
+            };
         }
         self.gate = gate;
         self.play(x, slow, rise)
@@ -363,8 +411,17 @@ mod tests {
 
             let x = cosine(16_000, 220.0, SR);
             let out = render(&mut driver(4_800, 960), IN_AUDIO, &x, &open(reopen));
-            let (got, limit) = (max_step(&out), max_step(&x) + 2.0 / 240.0 + 1e-4);
+            let limit = max_step(&x) + 2.0 / 240.0 + 1e-4;
+            let got = max_step(&out);
             assert!(got <= limit, "reopen {reopen}: {got} over {limit}");
+
+            // Again inside that reopening's own crossfade.
+            let mut twice = open(reopen).to_vec();
+            twice.push(at(reopen + 50, IN_GATE, 0.0));
+            twice.push(at(reopen + 70, IN_GATE, 1.0));
+            let out = render(&mut driver(4_800, 960), IN_AUDIO, &x, &twice);
+            let got = max_step(&out);
+            assert!(got <= limit, "reopen {reopen} twice: {got} over {limit}");
         }
     }
 
@@ -439,6 +496,37 @@ mod tests {
     }
 
     #[test]
+    fn reopening_mid_release_leaves_no_thump_under_a_loud_tone() {
+        // A long stop, barely slowed when it is released, so little but the crossfades is off the
+        // tone. What remains is the old tape, slightly flat, fading out.
+        for (hz, limit) in [(50.0, -30.0), (1_000.0, -33.0), (5_000.0, -42.0)] {
+            let x: Vec<f32> = cosine(9_000, hz, SR).iter().map(|s| 2.0 * s).collect();
+            for reopen in (3_002..7_800).step_by(331) {
+                let gate = [
+                    at(1_001, IN_GATE, 1.0),
+                    at(3_001, IN_GATE, 0.0),
+                    at(reopen, IN_GATE, 1.0),
+                ];
+                let mut op = TapeStop::new();
+                op.bind_constants(&[(C_MAX_STOP, Arg::F32(8.0))]);
+                let mut d = OpDriver::for_type(op, SR);
+                d.set(IN_STOP, 8.0).set(IN_START, 0.1);
+                let out = render(&mut d, IN_AUDIO, &x, &gate);
+                let db = if hz == 50.0 {
+                    off_tone_db(&out[reopen..reopen + 960], hz, SR)
+                } else {
+                    // The slowing alone moves a high tone, so weigh what is below it: a mean over 1
+                    // ms, a whole number of its periods, leaves only that.
+                    let low = out[reopen..reopen + 960 + 47].windows(48);
+                    let low = low.map(|w| (w.iter().sum::<f32>() / 48.0).powi(2));
+                    10.0 * f64::from(low.sum::<f32>() / 960.0 / 0.5).log10()
+                };
+                assert!(db < limit, "{hz} Hz reopened at {reopen}: {db} dB");
+            }
+        }
+    }
+
+    #[test]
     fn reopening_mid_release_stays_within_the_inputs_range() {
         let x = noise(6_000);
         for reopen in (2_002..2_960).step_by(41) {
@@ -446,6 +534,9 @@ mod tests {
                 at(1_001, IN_GATE, 1.0),
                 at(2_001, IN_GATE, 0.0),
                 at(reopen, IN_GATE, 1.0),
+                // And again inside the first reopening's own crossfade.
+                at(reopen + 20, IN_GATE, 0.0),
+                at(reopen + 40, IN_GATE, 1.0),
             ];
             let out = render(&mut driver(4_800, 960), IN_AUDIO, &x, &gate);
             assert!(out.iter().all(|s| s.abs() <= 1.0 + 1e-6), "at {reopen}");
@@ -478,6 +569,8 @@ mod tests {
             at(2_003, IN_GATE, 0.0),
             at(2_100, IN_START, 0.02),
             at(2_300, IN_GATE, 1.0),
+            at(2_340, IN_GATE, 0.0),
+            at(2_381, IN_GATE, 1.0),
             at(5_900, IN_GATE, 0.0),
         ];
         let whole = render(&mut driver(2_000, 960), IN_AUDIO, &x, &changes);
