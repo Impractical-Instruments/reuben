@@ -13,7 +13,7 @@
 //! Per sample:
 //! 1. **Drive** — both sides are multiplied by `drive`. A sample that is not finite afterwards
 //!    reads as silence.
-//! 2. **Peak window** — the largest driven magnitude over the last `lookahead` plus [`HOLD_SECS`].
+//! 2. **Peak window** — the largest driven magnitude over the last `lookahead` plus a 12.5 ms hold.
 //!    It covers everything still in the delay line, and the hold keeps the gain still between the
 //!    peaks of a low note, which would otherwise distort it.
 //! 3. **Envelope** — `ceiling / peak`, or 1 when the peak is under the ceiling. It falls at once and
@@ -23,9 +23,9 @@
 //!    same peak, so the mean is too.
 //! 5. **Apply** — the delayed audio times the gain, bounded to the ceiling, which trims rounding.
 //!
-//! The envelope and its running sum are integers ([`UNITY`] is a gain of 1): a float sum would
-//! drift, and a float release would stall short of 1. So after limiting the gain returns to exactly
-//! 1, where the output is the driven input bit for bit.
+//! The envelope and its running sum are integers: a float sum would drift, and a float
+//! release would stall short of 1. So after limiting the gain returns to exactly 1, where the
+//! output is the driven input bit for bit.
 //!
 //! A `ceiling` lowered while louder audio is in the line can outrun step 4. The first delayed sample
 //! the mean would let over restarts the mean from the current envelope, which already allows for the
