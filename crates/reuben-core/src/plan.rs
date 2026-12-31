@@ -1377,6 +1377,18 @@ impl Plan {
         }
     }
 
+    /// Tell each `(node, input port)` of `lost` that a source feeding it is gone
+    /// ([`Operator::on_source_lost`]). Runs after [`Plan::transplant_survivors`], so the box told
+    /// is the live one. RT-safe: a bounded loop over a hook that must not allocate.
+    pub(crate) fn notify_lost_sources(&mut self, lost: &[(usize, usize)]) {
+        for &(node, port) in lost {
+            debug_assert!(node < self.nodes.len(), "lost source index out of range");
+            if let Some(n) = self.nodes.get_mut(node) {
+                n.op.on_source_lost(port);
+            }
+        }
+    }
+
     /// Carry live input values from a `from` Plan into this (freshly built) one. A
     /// [`LiveCarry::Latch`] swaps the two latches; a [`LiveCarry::Interface`] moves the
     /// interface input's value to where this Plan keeps it, clamping a numeric value to this

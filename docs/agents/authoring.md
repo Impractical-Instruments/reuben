@@ -152,7 +152,7 @@ One more piece of authoring conduct — and the one the incremental surface made
   trusted for **selection only**; the `interface` block stays the mechanically-enforced
   face, so a stale role line can cost a bad-sounding pick, never a mis-wired document.
 
-Two swap rules of thumb, which apply to every accepted edit, since each one swaps the open
+Three swap rules of thumb, which apply to every accepted edit, since each one swaps the open
 instrument in:
 
 - **A swap ducks the output for ~20ms.** The engine ramps the master to silence, installs
@@ -166,6 +166,10 @@ instrument in:
   lost and a surviving voice's gate stays high. Recoverable in-band: re-send the off (or
   re-trigger and release, or let voice stealing claim it). When notes were sounding, follow
   a swap with a corrective `send`.
+- **Removing what plays a note ends the note.** When an edit removes, unwires, rewires or rebuilds
+  the source feeding a note input (a `pattern` whose `seed` changed, a `midi_part` whose file did),
+  the voices it left sounding are released and their tails play. A source the edit leaves alone
+  keeps its notes, and so does a note held through an interface input that still feeds the voicer.
 ## Doors and preconditions <!-- lanes: skills,mcp -->
 
 A checkout holds **two doors at once** — the CLI in the shell and the MCP sidecar — and they do
