@@ -1675,6 +1675,52 @@ fn a_sweeping_phaser_touches_no_heap() {
     assert!(peak > 0.0, "the phaser played");
 }
 
+/// `stutter` and `tape_stop` opening, repeating or halting, closing and reopening mid-fade, with
+/// their times changed on the way: no heap, from the first block.
+#[test]
+fn stutter_and_tape_stop_touch_no_heap() {
+    const DOC: &str = r#"{ "format_version": 3, "instrument": "replay",
+        "interface": { "outputs": { "out": { "from": "/tape.audio" } } },
+        "nodes": [
+          { "type": "oscillator", "address": "/osc" },
+          { "type": "stutter", "address": "/stutter", "config": { "max_length": 0.1 },
+            "inputs": { "audio": { "from": "/osc.audio" } } },
+          { "type": "tape_stop", "address": "/tape", "config": { "max_stop": 0.1 },
+            "inputs": { "audio": { "from": "/stutter.audio" } } } ] }"#;
+    let cfg = AudioConfig::new(48_000.0, 64);
+    let graph = load_instrument(DOC, &Registry::builtin(), &InstrumentsDir)
+        .expect("load")
+        .graph;
+    let mut e = Engine::new(Plan::instantiate(graph, cfg).expect("instantiate"));
+    let mut out = vec![0.0f32; cfg.block_size * e.channels()];
+    let mut peak = 0.0f32;
+    assert_counter_is_live();
+    let c = measure(|| {
+        for (gate, time, blocks) in [
+            (0.0, 0.05, 100),
+            (1.0, 0.05, 200),
+            (1.0, 0.02, 40),
+            (0.0, 0.02, 1),
+            (1.0, 5.0, 40),
+            (0.0, 0.0, 100),
+        ] {
+            for (g, t) in [
+                ("/stutter/gate", "/stutter/length"),
+                ("/tape/gate", "/tape/stop"),
+            ] {
+                e.queue_osc(g, &[Arg::F32(gate)]);
+                e.queue_osc(t, &[Arg::F32(time)]);
+            }
+            for _ in 0..blocks {
+                e.fill(&mut out);
+                peak = out.iter().fold(peak, |p, s| p.max(s.abs()));
+            }
+        }
+    });
+    assert_eq!((c.allocs, c.frees), (0, 0));
+    assert!(peak > 0.0, "it played");
+}
+
 /// Held changes at many distinct frames to one node in one block, each to its own port so the
 /// node's routed-change bucket holds them: slicing the block at every frame touches no heap.
 #[test]

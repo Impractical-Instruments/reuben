@@ -349,7 +349,9 @@ voice sub-patches are instantiated, so it can't be a runtime value. `pattern`'s 
 what its `?` and `|` draw from, derived from the node's address when unset. Renaming or
 encapsulating a drawing `pattern` reports the `seed` that keeps its choices. `limiter`'s `lookahead`
 (ms, default 2) sizes its delay line, so its output is that much late: harmless at the end of a
-master, but on one part it shifts that part against the rest. A `Constant` is declared with the
+master, but on one part it shifts that part against the rest. `stutter`'s `max_length` and
+`tape_stop`'s `max_stop` size the buffer that records their input, in seconds (2 unless set):
+`length` or `stop` above it plays as if set to it. A `Constant` is declared with the
 contract's **`constant: <param>`** keyword and lives in the patch's `config` block, not `inputs`.
 
 **`Arg` type does not decide `Constant`-vs-`Input`.** `mode` (Lp/Hp/Bp) and `waveform` (Sine/Saw)

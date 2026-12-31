@@ -768,6 +768,62 @@ fn clock_sinks_send_only_changes_in_steady_state_and_one_beat_announcement_after
     );
 }
 
+/// Noise through a `stutter`, and beside it noise through a `tape_stop`, one to each channel.
+fn replay_doc(max_length: f32, tail: &str) -> String {
+    format!(
+        r#"{{ "format_version": 3, "instrument": "replay",
+             "interface": {{ "outputs": {{ "l": {{ "from": "/stutter.audio", "channel": 0 }},
+                                          "r": {{ "from": "/tape.audio", "channel": 1 }} }} }},
+             "nodes": [
+               {{ "type": "noise", "address": "/noise" }},
+               {{ "type": "stutter", "address": "/stutter",
+                  "config": {{ "max_length": {max_length} }},
+                  "inputs": {{ "audio": {{ "from": "/noise.out" }}, "length": 0.02 }} }},
+               {{ "type": "tape_stop", "address": "/tape",
+                  "inputs": {{ "audio": {{ "from": "/noise.out" }}, "stop": 0.1 }} }}{tail} ] }}"#
+    )
+}
+
+#[test]
+fn a_held_stutter_and_a_halted_tape_ride_through_a_swap() {
+    // 0.02 s at 48 kHz.
+    const SLICE: usize = 960;
+    let extra = r#", { "type": "lfo", "address": "/extra" }"#;
+    let (mut coord, mut slot) = setup(&replay_doc(0.5, ""));
+    let ch = slot.channels();
+    let channel =
+        |buf: &[f32], c: usize| -> Vec<f32> { buf.iter().skip(c).step_by(ch).copied().collect() };
+    let live = render(&mut slot, 9_600);
+    assert!(peak(&channel(&live, 0)) > 0.0 && peak(&channel(&live, 1)) > 0.0);
+    slot.queue_osc("/stutter/gate", &[Arg::F32(1.0)]);
+    slot.queue_osc("/tape/gate", &[Arg::F32(1.0)]);
+    render(&mut slot, 10 * SLICE);
+    let before = render(&mut slot, SLICE);
+    assert!(peak(&channel(&before, 0)) > 0.0);
+    assert_eq!(peak(&channel(&before, 1)), 0.0, "halted");
+
+    // A node added beside them: both keep their audio and their place in it.
+    let report = coord.swap_document(&replay_doc(0.5, extra));
+    assert!(report.report.ok, "{:?}", report.report);
+    assert!(report.diff.as_ref().unwrap().state_reset.is_empty());
+    render(&mut slot, 10 * SLICE);
+    assert!(!slot.is_ramping());
+    assert_eq!(render(&mut slot, SLICE), before);
+
+    // A new buffer size rebuilds the stutter: its slice is gone.
+    let _ = coord.try_reclaim();
+    let report = coord.swap_document(&replay_doc(0.25, extra));
+    assert!(report.report.ok, "{:?}", report.report);
+    assert_eq!(
+        report.diff.as_ref().unwrap().state_reset,
+        vec!["/stutter".to_string()]
+    );
+    render(&mut slot, 10 * SLICE);
+    let after = render(&mut slot, SLICE);
+    assert_ne!(channel(&after, 0), channel(&before, 0));
+    assert_eq!(peak(&channel(&after, 1)), 0.0, "the tape is still halted");
+}
+
 // ---------------------------------------------------------------------------------------------
 // (b) The callback-side install step allocates and frees nothing (RT-safety).
 // ---------------------------------------------------------------------------------------------

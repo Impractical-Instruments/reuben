@@ -20,6 +20,9 @@ pub mod math_test;
 pub mod pipe;
 /// The total arithmetic the generated number operators' scalar fns are written over.
 pub mod pointwise;
+/// Shared test helpers for the Operators that replay their own live input.
+#[cfg(test)]
+pub mod replay_test;
 /// The rounding the generated converter operators cross number types with.
 pub mod rounding;
 
@@ -78,8 +81,10 @@ pub mod saturator;
 pub mod sequencer;
 pub mod snap;
 pub mod strum;
+pub mod stutter;
 pub mod sub;
 pub mod subpatch;
+pub mod tape_stop;
 pub mod transpose;
 pub mod trunc;
 pub mod unpack;
@@ -143,8 +148,10 @@ crate::operator_census! {
     sequencer::{Sequencer},
     snap::{Snap},
     strum::{Strum},
+    stutter::{Stutter},
     sub::*,
     subpatch::{Subpatch},
+    tape_stop::{TapeStop},
     transpose::{Transpose},
     trunc::*,
     unpack::*,

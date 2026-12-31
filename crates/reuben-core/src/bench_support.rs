@@ -49,7 +49,8 @@ pub enum Recipe {
     /// the limiter, which skips its gain computation under the ceiling.
     Loud,
     /// `Default`, plus the `gate` input held high — a rising edge at block 0 opens the envelope so
-    /// its attack/decay/sustain math runs (an ungated envelope idles at zero).
+    /// its attack/decay/sustain math runs (an ungated envelope idles at zero). Also opens `stutter`
+    /// and `tape_stop`, which copy their input while the gate is off.
     Gate,
     /// `Default`, plus the `clock` input driven as a per-block square wave, so the sequencer sees a
     /// rising + falling edge each block and walks its step table (a flat clock never advances it).
@@ -136,6 +137,8 @@ pub const WORKLOADS: &[Workload] = &[
     w("sequencer", Recipe::Clocked),
     w("snap", Recipe::Notes),
     w("strum", Recipe::Position),
+    w("stutter", Recipe::Gate),
+    w("tape_stop", Recipe::Gate),
     w("transpose", Recipe::Notes),
     // `unpack_note`'s `in` is a `Note` port (like `osc_out`), so `Value` pushes an event into it —
     // one note runs the frame-sorted latch + field emits rather than the idle baseline.
