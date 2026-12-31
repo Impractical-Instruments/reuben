@@ -30,7 +30,8 @@
 //! once. A one-pole ramp (`m2s` Smooth) softens both, except where it starts. At the most, a 50 ms
 //! `q` ramp over its whole range leaves a full-scale 100 Hz sine, at 12 dB of shelf, with -32 dBFS
 //! above 2 kHz on the low shelf and -36 dBFS on the high (about -28 and -31 for an ideal shelf
-//! with no state to settle); a bell, whose gain at `freq` does not depend on `q`, stays under
+//! with no state to settle, which is not a floor: a second integrator pair per shelf would take
+//! 5 to 9 dB more off, and is left out for its cost); a bell, whose gain at `freq` does not depend on `q`, stays under
 //! -57 dBFS.
 //!
 //! `freq` is held inside 20 Hz..0.45·sr, `gain` and `q` inside their declared ranges, and a NaN
@@ -557,8 +558,15 @@ mod tests {
                     let got = worst(|phase| {
                         render_driven(&phased_sine(phase), SR, mode, &freq, &gain, &q)
                     });
-                    // No sharper than the control forces; under -55 dBFS is clean outright.
-                    let limit = (ideal(mode, &gain, &q) + 1.0).max(-55.0);
+                    // No sharper than a band with no state; under -55 dBFS is clean outright. A
+                    // shelf over the whole `q` range is held just above what it measures, which
+                    // is under that.
+                    let full_q = q.contains(&0.1) && q.contains(&18.0);
+                    let limit = match mode {
+                        EqMode::LowShelf if full_q => -31.0,
+                        EqMode::HighShelf if full_q => -35.0,
+                        _ => (ideal(mode, &gain, &q) + 1.0).max(-55.0),
+                    };
                     assert!(
                         got < limit,
                         "{mode:?} {shape:?} {name}: {got} over {limit} dBFS"
