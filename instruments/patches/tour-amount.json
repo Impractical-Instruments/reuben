@@ -1,0 +1,92 @@
+{
+  "format_version": 4,
+  "instrument": "tour-amount",
+  "doc": "One effect's amount, from a knob or from a pattern, whichever is higher: `pat` steps it along the song while `tour` is on, and `knob` holds it up at any time. `value` is the held number, for a gate; `amount` is the same smoothed, for a mix or a gain.",
+  "interface": {
+    "inputs": {
+      "beat": {
+        "type": "i32",
+        "default": 0.0
+      },
+      "knob": {
+        "type": "f32",
+        "default": 0.0,
+        "min": 0.0,
+        "max": 1.0
+      },
+      "pat": {
+        "type": "str",
+        "default": "0"
+      },
+      "phase": {
+        "type": "f32_buffer"
+      },
+      "tour": {
+        "type": "f32",
+        "default": 1.0,
+        "min": 0.0,
+        "max": 1.0
+      }
+    },
+    "outputs": {
+      "amount": {
+        "from": "/smooth.out"
+      },
+      "value": {
+        "from": "/either.out"
+      }
+    }
+  },
+  "nodes": [
+    {
+      "type": "pattern",
+      "address": "/steps",
+      "inputs": {
+        "beat": {
+          "from": "/beat"
+        },
+        "mode": "Value",
+        "pat": {
+          "from": "/pat"
+        },
+        "phase": {
+          "from": "/phase"
+        }
+      }
+    },
+    {
+      "type": "mul_f32_value",
+      "address": "/gated",
+      "inputs": {
+        "a": {
+          "from": "/steps.value"
+        },
+        "b": {
+          "from": "/tour"
+        }
+      }
+    },
+    {
+      "type": "max_f32_value",
+      "address": "/either",
+      "inputs": {
+        "a": {
+          "from": "/gated"
+        },
+        "b": {
+          "from": "/knob"
+        }
+      }
+    },
+    {
+      "type": "m2s",
+      "address": "/smooth",
+      "inputs": {
+        "in": {
+          "from": "/either"
+        },
+        "time": 0.03
+      }
+    }
+  ]
+}

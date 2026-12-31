@@ -556,6 +556,7 @@ mod tests {
                 rig.session.users(&channel),
                 Some(&Listing::Listed(Ok(vec![
                     "acid-techno".to_string(),
+                    "effects-tour".to_string(),
                     "euclidean-drums".to_string(),
                     "groovebox".to_string(),
                     "midi-song".to_string()
