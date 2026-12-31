@@ -2,7 +2,7 @@
 
 Deterministic CI performance trend: callgrind **instruction counts (Ir)** for rendering **1 s of audio** (375 × 128-frame blocks @ 48 kHz), recorded on every direct push to `dev`. Instruction counts don't jitter — every visible move is a real code change (or a toolchain bump).
 
-**340 commits** · 2026-07-12 → 2026-12-31 · 30722 data points · last: `648cb6ed` (2026-12-31T12:25:27-05:00)
+**341 commits** · 2026-07-12 → 2026-12-31 · 30837 data points · last: `815c7e04` (2026-12-31T12:39:40-05:00)
 
 *Companion trend: the **main** series lives on the [`bench-history`](https://github.com/Impractical-Instruments/reuben/tree/bench-history) branch.*
 
@@ -99,9 +99,9 @@ Cost paid **once per Swap**, on the caller's thread — which in the browser is 
 | `mix16` | 7.95M | ±0.0% | **-7.0%** | 2026-11-28 |
 | `compressor` | 7.76M | ±0.0% | **-20.0%** | 2026-07-20 |
 | `pattern` | 7.48M | ±0.0% | -2.7% | 2026-11-23 |
-| `stutter` | 7.36M | — | ±0.0% | 2026-12-31 |
+| `stutter` | 7.36M | ±0.0% | ±0.0% | 2026-12-31 |
 | `sample_loop` | 6.34M | ±0.0% | **-6.4%** | 2026-11-13 |
-| `tape_stop` | 6.08M | — | ±0.0% | 2026-12-31 |
+| `tape_stop` | 6.08M | ±0.0% | ±0.0% | 2026-12-31 |
 | `chorus` | 5.96M | ±0.0% | -0.1% | 2026-12-31 |
 | `pan` | 5.73M | ±0.0% | **-5.9%** | 2026-07-12 |
 | `midi_part` | 4.47M | ±0.0% | -0.1% | 2026-12-31 |
@@ -215,9 +215,9 @@ The deterministic tier of the eval harness: each task's **reference solution** (
 | `intent_word` | fixed grounding | 49,117 | ±0.0% | **+161.6%** | 2026-07-28 |
 | `nudge` | grounding tokens | 19,324 | ±0.0% | **+207.6%** | 2026-07-22 |
 | `nudge` | fixed grounding | 17,808 | ±0.0% | **+273.6%** | 2026-07-22 |
-| `repair` | grounding tokens | 49,468 | ±0.0% | **+925.9%** | 2026-07-22 |
+| `repair` | grounding tokens | 49,470 | ±0.0% | **+925.9%** | 2026-07-22 |
 | `repair` | fixed grounding | 49,117 | ±0.0% | **+930.4%** | 2026-07-22 |
-| `repair_and_note` | grounding tokens | 49,543 | ±0.0% | **+131.2%** | 2026-11-19 |
+| `repair_and_note` | grounding tokens | 49,545 | ±0.0% | **+131.2%** | 2026-11-19 |
 | `repair_and_note` | fixed grounding | 49,117 | ±0.0% | **+132.3%** | 2026-11-19 |
 | `tweak` | grounding tokens | 49,274 | ±0.0% | **+930.8%** | 2026-07-22 |
 | `tweak` | fixed grounding | 49,117 | ±0.0% | **+930.4%** | 2026-07-22 |
