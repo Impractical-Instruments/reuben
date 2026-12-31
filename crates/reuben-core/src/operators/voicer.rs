@@ -1,8 +1,8 @@
 //! Voicer — hosts N voice sub-patches and plays incoming notes across them.
 //!
 //! A **voice is a standalone Instrument patch** referenced by path (an instrument-resource)
-//! with a declared `interface` boundary (`freq`/`gate`/`velocity` in, `audio`/`active` out). The loader
-//! builds the patch `voices` times and binds the graphs via [`Operator::bind_voices`]; at
+//! with a declared `interface` boundary (`freq`/`gate`/`velocity` in, `audio`/`active` out). The
+//! loader builds the patch `voices` times and binds the graphs via [`Operator::bind_voices`]; at
 //! [`Operator::on_instantiate`] (where the [`AudioConfig`] is fixed) the Voicer turns each into a
 //! sub-[`Plan`] plus its own pre-allocated arena. Each block the Voicer:
 //!
@@ -165,8 +165,8 @@ fn same_note(a: Pitch, b: Pitch) -> bool {
 }
 
 /// One entry in the note-allocation pool — the **musical** state of a voice (its held pitch /
-/// velocity / gate / assignment age), independent of the rendered sub-plan it drives. Kept separate from
-/// [`VoiceSlot`] so the allocation brain is unit-testable without instantiating any graph.
+/// velocity / gate / assignment age), independent of the rendered sub-plan it drives. Kept
+/// separate from [`VoiceSlot`] so the allocation brain is unit-testable without instantiating any graph.
 #[derive(Clone, Copy)]
 struct Voice {
     /// Symbolic pitch this voice holds — a degree (resolved through the context, re-spells live) or
@@ -332,8 +332,8 @@ pub struct Voicer {
     /// idle-voice skipping is disabled (we cannot know the release tail).
     active_cap: Option<usize>,
     /// Where the voice patch's `freq`/`gate`/`velocity` interface inputs land in each voice plan,
-    /// resolved once from voice 0 (sound for the reason `audio_buf` is); `None` if the patch declares no
-    /// such input.
+    /// resolved once from voice 0 (sound for the reason `audio_buf` is); `None` if the patch
+    /// declares no such input.
     freq: Option<Target>,
     gate: Option<Target>,
     velocity: Option<Target>,
