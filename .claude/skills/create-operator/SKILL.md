@@ -1,6 +1,6 @@
 ---
 name: create-operator
-description: Author a new reuben Operator in Rust — the unit of DSP behind every instrument node. Aligns on the operator's contract (ports, params, behavior), scaffolds the skeleton + registration with `reuben scaffold-operator`, implements the `process` DSP test-first, and proves it compiles, registers, and validates. Use when the user says "make a new operator", "add an operator", "write a wavefolder/bitcrusher/limiter", "I need a node that does X", or describes DSP behavior no existing operator provides.
+description: Author a new reuben Operator in Rust — the unit of DSP behind every instrument node. Aligns on the operator's contract (ports, params, behavior), scaffolds the skeleton + registration with `reuben scaffold-operator`, implements the `process` DSP test-first, and proves it compiles, registers, and validates. Use when the user says "make a new operator", "add an operator", "write a wavefolder/ring modulator/vocoder", "I need a node that does X", or describes DSP behavior no existing operator provides.
 ---
 
 # create-operator
