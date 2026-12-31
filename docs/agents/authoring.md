@@ -345,11 +345,12 @@ Note` is a threshold/trigger; `slew`/`glide` are `f32 → f32` shapers (the `m2s
 A **`Constant`** configures an operator *instance* at instantiate time and never changes on the
 data path. The boundary is precise: **a value is a `Constant` iff changing it would rebuild the
 graph.** The canonical case is the Voicer's `voices` — it sets the voice-pool size, hence how many
-voice sub-patches are instantiated, so it can't be a runtime value. `pattern`'s `seed` is the other:
+voice sub-patches are instantiated, so it can't be a runtime value. `pattern`'s `seed` is another:
 what its `?` and `|` draw from, derived from the node's address when unset. Renaming or
-encapsulating a drawing `pattern` reports the `seed` that keeps its choices. A `Constant` is
-declared with the contract's **`constant: <param>`** keyword and lives in the patch's
-`config` block, not `inputs`.
+encapsulating a drawing `pattern` reports the `seed` that keeps its choices. `limiter`'s `lookahead`
+(ms, default 2) sizes its delay line, so its output is that much late: harmless at the end of a
+master, but on one part it shifts that part against the rest. A `Constant` is declared with the
+contract's **`constant: <param>`** keyword and lives in the patch's `config` block, not `inputs`.
 
 **`Arg` type does not decide `Constant`-vs-`Input`.** `mode` (Lp/Hp/Bp) and `waveform` (Sine/Saw)
 are enums, but changing them rebuilds nothing — only which coefficients run — so they are **runtime

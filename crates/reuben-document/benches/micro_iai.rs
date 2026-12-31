@@ -93,6 +93,7 @@ micro_bench_ops! {
     harmony => "harmony",
     integrate => "integrate_f32_signal",
     lfo => "lfo",
+    limiter => "limiter",
     m2s => "m2s",
     map => "map_f32_signal",
     map_value => "map_f32_value",
