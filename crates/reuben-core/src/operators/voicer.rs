@@ -1,17 +1,19 @@
 //! Voicer — hosts N voice sub-patches and plays incoming notes across them.
 //!
 //! A **voice is a standalone Instrument patch** referenced by path (an instrument-resource)
-//! with a declared `interface` boundary (`freq`/`gate` in, `audio`/`active` out). The loader
-//! builds the patch `voices` times and binds the graphs via [`Operator::bind_voices`]; at
+//! with a declared `interface` boundary (`freq`/`gate`/`velocity` in, `audio`/`active` out). The
+//! loader builds the patch `voices` times and binds the graphs via [`Operator::bind_voices`]; at
 //! [`Operator::on_instantiate`] (where the [`AudioConfig`] is fixed) the Voicer turns each into a
 //! sub-[`Plan`] plus its own pre-allocated arena. Each block the Voicer:
 //!
 //! 1. runs note allocation (assign / steal-oldest / release) over the incoming `notes`, resolving
 //!    [`Degree`](crate::vocab::pitch::Pitch::Degree) pitches through the `harmony` context — the
 //!    musical brain, kept from the old Lane-fan-out Voicer;
-//! 2. drives each voice's `freq`/`gate` interface inputs with a sparse change-list of control at
-//!    their exact frames, resolved against the voice plans once at instantiate (the sub-render
-//!    block-slices at those frames, so note-ons stay sample-accurate);
+//! 2. drives each voice's `freq`/`gate`/`velocity` interface inputs, whichever it declares, with a
+//!    sparse change-list of control at their exact frames, resolved against the voice plans once at
+//!    instantiate (the sub-render block-slices at those frames, so note-ons stay sample-accurate).
+//!    `gate` is 1 or 0 whatever the velocity; `velocity` is set by a note-on and holds through the
+//!    note-off, so a release tail keeps the level it was struck at;
 //! 3. renders every voice re-entrantly, as [`render_plan`](crate::render::render_plan) does, over
 //!    that voice's own arena;
 //! 4. sums the voices' `audio` into its single audio output, in fixed voice-index order.
@@ -56,7 +58,8 @@ use crate::operators::pipe::unchanged;
 use crate::plan::{fed_preparer, port_kind, seed_latch, Plan, PlanError, PortKind};
 use crate::probe::ProbeSlots;
 use crate::render::{render_plan_resolved, RenderScratch, Resolved, SerialExecutor, Target};
-use crate::vocab::pitch::Pitch;
+use crate::vocab::harmony::Harmony;
+use crate::vocab::pitch::{Note, Pitch};
 
 // Single-source contract: `notes` is a `Note` event port, `harmony` a held
 // `Harmony`; the one output `audio` is the summed voice mix. `voices` sizes the hosted voice pool —
@@ -91,7 +94,7 @@ pub struct Forwarded<'g> {
 
 /// Whether the Voicer drives a voice input of this name itself, per voice, rather than forwarding.
 pub fn drives(name: &str) -> bool {
-    matches!(name, "freq" | "gate")
+    matches!(name, "freq" | "gate" | "velocity")
 }
 
 /// Whether `name` is one of the Voicer's own inputs or Constants, so a forwarded input of that
@@ -162,13 +165,16 @@ fn same_note(a: Pitch, b: Pitch) -> bool {
 }
 
 /// One entry in the note-allocation pool — the **musical** state of a voice (its held pitch /
-/// gate / assignment age), independent of the rendered sub-plan it drives. Kept separate from
-/// [`VoiceSlot`] so the allocation brain is unit-testable without instantiating any graph.
+/// velocity / gate / assignment age), independent of the rendered sub-plan it drives. Kept
+/// separate from [`VoiceSlot`] so the allocation brain is unit-testable without instantiating any graph.
 #[derive(Clone, Copy)]
 struct Voice {
     /// Symbolic pitch this voice holds — a degree (resolved through the context, re-spells live) or
     /// an absolute MIDI note. Frequency is derived from it each block via the current context.
     pitch: Pitch,
+    /// Velocity of the last note-on this voice was assigned. `None` until its first, which leaves
+    /// the voice patch's own default in place.
+    velocity: Option<f32>,
     /// Whether the voice is currently holding a note (gate high).
     on: bool,
     /// Whether the voice is still producing sound: `true` through the release tail,
@@ -184,6 +190,7 @@ impl Default for Voice {
         // Idle pitch = A4, so an unplayed voice reads 440 Hz.
         Self {
             pitch: Pitch::from_midi(69.0),
+            velocity: None,
             on: false,
             active: false,
             age: 0,
@@ -211,9 +218,9 @@ impl VoicePool {
         }
     }
 
-    /// Assign `pitch` to a voice — a free one (lowest index), else steal the oldest — and return its
+    /// Assign a note to a voice — a free one (lowest index), else steal the oldest — and return its
     /// index.
-    fn assign(&mut self, pitch: Pitch) -> usize {
+    fn assign(&mut self, pitch: Pitch, velocity: f32) -> usize {
         let idx = self
             .voices
             .iter()
@@ -232,6 +239,7 @@ impl VoicePool {
         // treat it as free before its first render.
         self.voices[idx] = Voice {
             pitch,
+            velocity: Some(velocity),
             on: true,
             active: true,
             age: self.counter,
@@ -250,6 +258,27 @@ impl VoicePool {
             .map(|(i, _)| i)?;
         self.voices[idx].on = false;
         Some(idx)
+    }
+}
+
+/// What one voice's driven inputs become at `frame`.
+struct Change {
+    voice: usize,
+    frame: usize,
+    hz: f32,
+    on: bool,
+    velocity: Option<f32>,
+}
+
+impl Change {
+    fn of(voice: usize, frame: usize, v: &Voice, harmony: &Harmony) -> Self {
+        Self {
+            voice,
+            frame,
+            hz: harmony.hz(v.pitch),
+            on: v.on,
+            velocity: v.velocity,
+        }
     }
 }
 
@@ -280,15 +309,14 @@ pub struct Voicer {
     /// Shared throwaway outbound sink (a voice patch sends nothing past the boundary).
     outbound: Vec<Message>,
     executor: SerialExecutor,
-    /// Reusable per-voice render control (`freq`/`gate` edges), cleared per voice.
+    /// Reusable per-voice render control (`freq`/`gate`/`velocity` changes), cleared per voice.
     msg_buf: Vec<Resolved>,
-    /// Reusable allocation change-list `(voice, frame, freq, gate)`, at most one per voice and
-    /// frame. Cleared per block.
-    changes: Vec<(usize, usize, f32, bool)>,
+    /// Reusable allocation change-list, at most one per voice and frame. Cleared per block.
+    changes: Vec<Change>,
     /// Each voice's latest entry in `changes` this block (parallel to `pool.voices`).
     last_change: Vec<usize>,
-    /// Reusable note-event snapshot `(frame, delivery index, on, pitch)`. Cleared per block.
-    events: Vec<(usize, usize, bool, Pitch)>,
+    /// Reusable note-event snapshot `(frame, delivery index, note)`. Cleared per block.
+    events: Vec<(usize, usize, Note)>,
     /// Per-voice "got an event this block" flag (parallel to `pool.voices`), so a voice toggled
     /// on→off within one block still renders its blip even though it ends idle. Cleared per block.
     touched: Vec<bool>,
@@ -303,11 +331,12 @@ pub struct Voicer {
     /// output. `None` ⇒ the patch declares no `active`; liveness then falls back to gate (`on`), and
     /// idle-voice skipping is disabled (we cannot know the release tail).
     active_cap: Option<usize>,
-    /// Where the voice patch's `freq`/`gate` interface inputs land in each voice plan, resolved
-    /// once from voice 0 (sound for the reason `audio_buf` is); `None` if the patch declares no
-    /// such input.
+    /// Where the voice patch's `freq`/`gate`/`velocity` interface inputs land in each voice plan,
+    /// resolved once from voice 0 (sound for the reason `audio_buf` is); `None` if the patch
+    /// declares no such input.
     freq: Option<Target>,
     gate: Option<Target>,
+    velocity: Option<Target>,
     /// One entry per forwarded voice input, in [`FORWARD_PORTS`] order. Sized at `on_instantiate`.
     forwards: Vec<Forward>,
     /// Bumped each block a forwarded value changes; a [`Forward`] records the count it changed at.
@@ -406,6 +435,7 @@ impl Operator for Voicer {
         // All voice graphs are copies of one patch — find the interface addresses once.
         let freq_addr = iface_input_addr(&graphs[0], "freq");
         let gate_addr = iface_input_addr(&graphs[0], "gate");
+        let velocity_addr = iface_input_addr(&graphs[0], "velocity");
         let (forward_addrs, rests): (Vec<Option<String>>, Vec<Option<Arg>>) =
             forwarded_inputs(&graphs[0])
                 .iter()
@@ -451,7 +481,7 @@ impl Operator for Voicer {
         // A voice's changes coalesce per frame, and external notes all arrive at frame 0, so
         // external control keeps each voice to its baseline. Only notes emitted at distinct frames
         // reach past these, and grow them once.
-        self.msg_buf = Vec::with_capacity(4 + forward_addrs.len());
+        self.msg_buf = Vec::with_capacity(6 + forward_addrs.len());
         self.changes = Vec::with_capacity(slots.len() * 4);
         self.last_change = vec![0; slots.len()];
         // Notes are not coalesced: a block's external notes are at most a control queue's worth.
@@ -463,6 +493,7 @@ impl Operator for Voicer {
         };
         self.freq = target(&freq_addr, &slots[0].plan);
         self.gate = target(&gate_addr, &slots[0].plan);
+        self.velocity = target(&velocity_addr, &slots[0].plan);
         self.forwards = (forward_addrs.iter().zip(rests))
             .map(|(addr, rest)| Forward {
                 target: target(addr, &slots[0].plan),
@@ -488,6 +519,7 @@ impl Operator for Voicer {
                     && s.plan.interface_value_slot("active") == self.active_cap
                     && target(&freq_addr, &s.plan) == self.freq
                     && target(&gate_addr, &s.plan) == self.gate
+                    && target(&velocity_addr, &s.plan) == self.velocity
                     && (forward_addrs.iter().zip(&self.forwards))
                         .all(|(a, f)| target(a, &s.plan) == f.target)),
             "voice plans disagree on their boundary slots — one patch must instantiate identically"
@@ -546,39 +578,37 @@ impl Operator for Voicer {
         // output borrow is live, so snapshot first.)
         self.events.clear();
         for (k, s) in io.read(IN_NOTES).enumerate() {
-            self.events
-                .push((s.frame.min(n), k, s.payload.velocity > 0.0, s.payload.pitch));
+            self.events.push((s.frame.min(n), k, s.payload));
         }
         // Not `sort_by_key`: a stable sort allocates its merge buffer once a burst outgrows the
         // stack scratch. Keying on the delivery index keeps same-frame events in delivery order.
         self.events.sort_unstable_by_key(|e| (e.0, e.1));
 
-        // Per-voice change-list: a frame-0 baseline (current held freq/gate, so a re-spell or a
+        // Per-voice change-list: a frame-0 baseline (the values it holds, so a re-spell or a
         // cross-block hold lands) plus each allocation change at its event frame.
         self.changes.clear();
         self.touched.iter_mut().for_each(|t| *t = false);
         for (i, v) in self.pool.voices.iter().enumerate() {
             self.last_change[i] = self.changes.len();
-            self.changes.push((i, 0, harmony.hz(v.pitch), v.on));
+            self.changes.push(Change::of(i, 0, v, &harmony));
         }
         for k in 0..self.events.len() {
-            let (frame, _, on, pitch) = self.events[k];
-            let idx = if on {
-                self.pool.assign(pitch)
+            let (frame, _, note) = self.events[k];
+            let idx = if note.velocity > 0.0 {
+                self.pool.assign(note.pitch, note.velocity)
             } else {
-                match self.pool.release(pitch) {
+                match self.pool.release(note.pitch) {
                     Some(i) => i,
                     None => continue,
                 }
             };
             self.touched[idx] = true;
-            let v = self.pool.voices[idx];
-            let change = (idx, frame, harmony.hz(v.pitch), v.on);
+            let change = Change::of(idx, frame, &self.pool.voices[idx], &harmony);
             // Events arrive in frame order, so a voice's latest change is the only one this frame
             // can repeat. A voice plan applies one input's changes at one frame last-write-wins,
             // so keeping only the last is what it would have rendered.
             let last = self.last_change[idx];
-            if self.changes[last].1 == frame {
+            if self.changes[last].frame == frame {
                 self.changes[last] = change;
             } else {
                 self.last_change[idx] = self.changes.len();
@@ -602,6 +632,7 @@ impl Operator for Voicer {
             touched,
             freq,
             gate,
+            velocity,
             forwards,
             generation,
             synced,
@@ -639,17 +670,18 @@ impl Operator for Voicer {
                 }
             }
             synced[i] = *generation;
-            for &(vi, frame, hz, on) in changes.iter() {
-                if vi != i {
-                    continue;
-                }
-                let gate_value = if on { 1.0 } else { 0.0 };
-                for (target, v) in [(*freq, hz), (*gate, gate_value)] {
-                    if let Some(target) = target {
+            for change in changes.iter().filter(|c| c.voice == i) {
+                let driven = [
+                    (*freq, Some(change.hz)),
+                    (*gate, Some(if change.on { 1.0 } else { 0.0 })),
+                    (*velocity, change.velocity),
+                ];
+                for (target, value) in driven {
+                    if let (Some(target), Some(value)) = (target, value) {
                         msg_buf.push(Resolved {
                             target,
-                            frame,
-                            arg: Arg::F32(v),
+                            frame: change.frame,
+                            arg: Arg::F32(value),
                         });
                     }
                 }
@@ -726,17 +758,17 @@ mod tests {
     #[test]
     fn assign_fills_free_voices_in_order() {
         let mut p = VoicePool::new(3);
-        assert_eq!(p.assign(abs(60.0)), 0);
-        assert_eq!(p.assign(abs(64.0)), 1);
-        assert_eq!(p.assign(abs(67.0)), 2);
+        assert_eq!(p.assign(abs(60.0), 1.0), 0);
+        assert_eq!(p.assign(abs(64.0), 1.0), 1);
+        assert_eq!(p.assign(abs(67.0), 1.0), 2);
         assert!(p.voices.iter().all(|v| v.on));
     }
 
     #[test]
     fn release_clears_the_matching_voice_only() {
         let mut p = VoicePool::new(2);
-        p.assign(abs(60.0));
-        p.assign(abs(64.0));
+        p.assign(abs(60.0), 1.0);
+        p.assign(abs(64.0), 1.0);
         assert_eq!(p.release(abs(60.0)), Some(0));
         assert!(!p.voices[0].on);
         assert!(p.voices[1].on);
@@ -747,10 +779,10 @@ mod tests {
     #[test]
     fn out_of_voices_steals_the_oldest() {
         let mut p = VoicePool::new(2);
-        p.assign(abs(60.0)); // voice 0, age 1
-        p.assign(abs(64.0)); // voice 1, age 2
-                             // Pool full: the third note steals voice 0 (oldest) and plays 67.
-        let idx = p.assign(abs(67.0));
+        p.assign(abs(60.0), 1.0); // voice 0, age 1
+        p.assign(abs(64.0), 1.0); // voice 1, age 2
+                                  // Pool full: the third note steals voice 0 (oldest) and plays 67.
+        let idx = p.assign(abs(67.0), 1.0);
         assert_eq!(idx, 0);
         assert!(same_note(p.voices[0].pitch, abs(67.0)));
         assert!(same_note(p.voices[1].pitch, abs(64.0)));
@@ -760,11 +792,11 @@ mod tests {
     fn assign_skips_a_tailing_voice_for_a_truly_free_one() {
         // v0 played + released but still ringing (active true through its tail); v1 never played.
         let mut p = VoicePool::new(2);
-        p.assign(abs(60.0));
+        p.assign(abs(60.0), 1.0);
         p.release(abs(60.0)); // on=false, active stays true (tail not yet finished)
         assert!(!p.voices[0].on && p.voices[0].active);
         // A new note must take the free v1, not steal the ringing v0.
-        assert_eq!(p.assign(abs(67.0)), 1);
+        assert_eq!(p.assign(abs(67.0), 1.0), 1);
         assert!(p.voices[0].active, "tailing voice left untouched");
     }
 
@@ -772,12 +804,12 @@ mod tests {
     fn steals_oldest_when_every_voice_is_still_sounding() {
         // Both voices released but still tailing (active) — no truly-free voice — so steal oldest.
         let mut p = VoicePool::new(2);
-        p.assign(abs(60.0)); // age 1
-        p.assign(abs(64.0)); // age 2
+        p.assign(abs(60.0), 1.0); // age 1
+        p.assign(abs(64.0), 1.0); // age 2
         p.release(abs(60.0));
         p.release(abs(64.0));
         assert!(p.voices.iter().all(|v| !v.on && v.active));
-        assert_eq!(p.assign(abs(67.0)), 0); // oldest
+        assert_eq!(p.assign(abs(67.0), 1.0), 0); // oldest
     }
 
     #[test]
@@ -785,12 +817,12 @@ mod tests {
         // Once a voice's tail finishes (active cleared, mimicking the render feedback), it becomes
         // free again and is preferred over a tailing one.
         let mut p = VoicePool::new(2);
-        p.assign(abs(60.0)); // v0
-        p.assign(abs(64.0)); // v1
+        p.assign(abs(60.0), 1.0); // v0
+        p.assign(abs(64.0), 1.0); // v1
         p.release(abs(60.0));
         p.voices[0].active = false; // v0 tail finished
                                     // v1 still held (on). v0 free. New note -> v0.
-        assert_eq!(p.assign(abs(67.0)), 0);
+        assert_eq!(p.assign(abs(67.0), 1.0), 0);
     }
 
     #[test]

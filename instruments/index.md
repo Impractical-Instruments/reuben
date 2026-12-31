@@ -30,4 +30,4 @@ shaped-vca — Shaped VCA: a gate fires an ADSR envelope whose linear CV is bent
 snare-voice — Noise+tone snare body: one gate-fired envelope shapes both a noise body (through the nested shaped-vca) and a short tonal sine ring (a second VCA fed the shaped-vca's tapped `cv`); their sum is the snare. (attack:f32 s=0.001, decay:f32 s=0.08, gate:f32=0, release:f32 s=0.06, sustain:f32=0, tone:f32 Hz=185) → active, audio
 space — Nestable tone + space send effect: a lowpass into a Freeverb, exposed through interface pipes so a host patch uses it as one node. (in:f32_buffer, space:f32=0.35, tone:f32_buffer Hz=4000) → out
 strum-harp — Toy 3 of 3 (V1.3 'The Toys'): a drag-to-strum harp. (brightness:f32=0.6, key:i32=60, octaves:f32=1, strum:f32=0) → out
-strum-harp-voice — Voice patch for strum-harp.json. (freq:f32 Hz=440, gate:f32=0) → audio
+strum-harp-voice — Voice patch for strum-harp.json. (freq:f32 Hz=440, gate:f32=0, velocity:f32=1) → audio

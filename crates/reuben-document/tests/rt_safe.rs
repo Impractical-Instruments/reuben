@@ -1640,6 +1640,49 @@ fn voicer_hosting_a_wide_voice_renders_allocation_free() {
     );
 }
 
+/// A voice that declares `velocity` gets a third driven input. Its first note-bearing block touches no
+/// heap, nor, once warm, do bursts of notes at one frame and at many.
+#[test]
+fn driving_a_voices_velocity_touches_no_heap() {
+    const HOST: &str = r#"{
+        "format_version": 3,
+        "instrument": "velocity-host",
+        "resources": { "v": "voices/strum-harp-voice.json" },
+        "interface": { "outputs": { "out": { "from": "/voicer.audio" } } },
+        "nodes": [ { "type": "voicer", "address": "/voicer", "voice": "v", "config": { "voices": 4 } } ]
+    }"#;
+    let cfg = AudioConfig::new(48_000.0, 128);
+    let graph = load_instrument(HOST, &Registry::builtin(), &RepoInstruments)
+        .expect("load")
+        .graph;
+    let mut plan = Plan::instantiate(graph, cfg).expect("instantiate");
+    let mut r = Renderer::new(&plan);
+    let mut out = vec![0.0f32; cfg.block_size];
+    let chord = |velocity: f32, spread: usize| -> Vec<Message> {
+        (0..4)
+            .map(|i| {
+                let pitch = Pitch::Absolute(60.0 + 4.0 * i as f32);
+                // A different velocity each, and 0 for the note-offs.
+                let note = Note::new(pitch, velocity * (i + 1) as f32 / 4.0);
+                Message::new("/voicer/notes", note, i * spread)
+            })
+            .collect()
+    };
+    let at_once = [chord(1.0, 0), chord(0.0, 0)];
+
+    assert_counter_is_live();
+    let first = measure(|| r.render_block(&mut plan, &at_once[0], &mut out));
+    assert_eq!((first.allocs, first.frees), (0, 0), "the first block");
+    r.render_block(&mut plan, &at_once[1], &mut out);
+    assert!(out.iter().any(|&s| s != 0.0), "the voices sound");
+
+    let spread = [chord(1.0, 17), chord(0.0, 17)];
+    for (label, bursts) in [("one frame", &at_once), ("many frames", &spread)] {
+        let allocs = burst_allocs(&mut plan, &mut r, &mut out, bursts);
+        assert_eq!(allocs, 0, "notes at {label}");
+    }
+}
+
 /// A Swap from a narrow Plan to one holding a `wide` node installs a Renderer whose scratch was
 /// reserved off the render thread, so the blocks across the install touch no heap.
 #[test]

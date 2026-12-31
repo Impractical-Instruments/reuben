@@ -92,7 +92,7 @@ pub struct Connection {
 /// name maps to the internal `(node, output port)` that feeds it. Empty unless the document
 /// declares an `interface`. Distinct from `control`, which is engine-ignored: this
 /// is real wiring the engine binds and type-checks (the Voicer reads it to drive each voice
-/// sub-patch's `freq`/`gate` pipes and tap its `audio`/`active`).
+/// sub-patch's `freq`/`gate`/`velocity` pipes and tap its `audio`/`active`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Interface {
     /// External input name → the pipe node's `(node, input port)` the boundary feeds.

@@ -34,8 +34,9 @@
 //! - input 0: `in` (`Buffer`) — external excitation; unwired it materializes to silence.
 //! - input 1: `freq` (`Float`, Hz) — resonant fundamental (default 220).
 //! - input 2: `gate` (`Float`) — rising edge (crossing the engine's 0.5 on-threshold, as `envelope`
-//!   uses) fires the mallet; the edge value scales it, so velocity spans (0.5, 1.0]. The `voicer`
-//!   drives this with a plain 1.0, so a hosted voice always strikes at full velocity.
+//!   uses) fires the mallet; the edge value scales it, so velocity spans (0.5, 1.0]. The `voicer`'s
+//!   `gate` is a plain 1.0, so a hosted voice strikes at full velocity unless its patch scales the
+//!   gate by the voice's `velocity`.
 //! - input 3: `structure` (`Float`) — partial inharmonicity 0..1.
 //! - input 4: `brightness` (`Float`) — spectral tilt 0..1.
 //! - input 5: `damping` (`Float`) — ring time 0..1.

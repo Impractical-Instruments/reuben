@@ -1509,7 +1509,7 @@ fn render_list<T>(items: &[T], f: impl Fn(&T) -> String) -> String {
 
 /// Which of a Voicer's voice inputs its `boundary:` line lists are this node's own inputs, and
 /// which it neither forwards nor drives per voice. `None` when the voice declares nothing past
-/// `freq`/`gate`.
+/// `freq`/`gate`/`velocity`.
 fn forwarding_note(b: &PatchBoundary) -> Option<String> {
     let names = |forwarded: bool| -> Vec<String> {
         (b.inputs.iter())

@@ -541,13 +541,18 @@ A Voicer node references a **voice sub-patch** the same way, by a **`voice`** fi
 instrument JSON; the loader resolves it
 (nested `sample` resources resolve recursively), builds it `voices` times, and binds the graphs. A
 voice patch declares its **`interface`** like any graph (pipes): input pipes
-(`freq`/`gate`) its internal nodes consume, output pipes (`audio`/`active`) fed from internal
-ports — so the host Voicer can drive and tap it through the boundary. Every other **value**
+(`freq`/`gate`/`velocity`) its internal nodes consume, output pipes (`audio`/`active`) fed from internal
+ports — so the host Voicer can drive and tap it through the boundary. `velocity` is optional:
+declare it (`f32`, 0–1) to get each note's velocity, per voice, at the note-on. `gate` is 1 or 0
+whatever the velocity, so what velocity does is the patch's choice: wire it to level, cutoff, attack.
+It holds through the note-off, so a release tail doesn't jump; before a voice's first note it is the
+pipe's default. A voice without it plays every note alike. See
+`instruments/voices/strum-harp-voice.json`. Every other **value**
 input pipe of the voice (`f32`, `i32`, `str`, an enum, `harmony`, `pitch`) is **forwarded**: it is
 an input of the Voicer node, named and typed as a `subpatch` of the same patch would name and type
 it. Wire it (`"cutoff": {"from": "/lfo.out"}`), set it (`"cutoff": 2500`) or send it
 (`/voicer/cutoff/in`), and every voice gets the value, including voices that start sounding later.
-**Signal** and **note** input pipes are not forwarded: a signal pipe other than `freq` keeps its
+**Signal** and **note** input pipes are not forwarded: a signal pipe the Voicer does not drive keeps its
 default, and a note pipe receives nothing. A voice may forward at most 16 inputs, and none named
 like one of the Voicer's own (`notes`, `harmony`, the `voices` constant); either is a load error
 naming the voice patch. Hosted this way, any `channel` binding on a voice's pipes is inert,
