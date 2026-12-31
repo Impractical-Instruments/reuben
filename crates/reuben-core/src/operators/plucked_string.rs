@@ -87,9 +87,9 @@ const PLUCK_COLOUR_MAX: f32 = 64.0;
 /// Pluck level: a unit-velocity pluck peaks between about 0.3 (dark) and 0.85 (bright, where the
 /// open noise has the higher crest factor), a full-level voice.
 const PLUCK_GAIN: f32 = 0.4;
-/// Where the loop clips while a control moves, and for a line's length after, well over anything a string at rest plays. A `freq`
-/// moved at audio rate, or over most of its range many times a second, can put energy into the loop
-/// faster than the string loses it.
+/// Where the loop clips while a control moves, and for a line's length after, well over anything a
+/// string at rest plays. A `freq` moved at audio rate, or over most of its range many times a
+/// second, can put energy into the loop faster than the string loses it.
 const MOVING_CEILING: f32 = 4.0;
 /// Fixed PRNG seed a fresh or spawned string starts from (xorshift cannot leave 0).
 const SEED: u32 = 0x2545_F491;

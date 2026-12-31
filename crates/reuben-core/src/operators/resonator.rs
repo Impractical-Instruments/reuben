@@ -272,8 +272,9 @@ impl Resonator {
     /// `carry` keeps each mode's amplitude and phase through the change. Left as they are, `y1` and
     /// `y2` stand for a different amplitude under new coefficients, louder or quieter by where in
     /// its cycle the mode is; a control moving at a rate the ring keeps step with then pumps it up
-    /// without limit. So a mode that would pass [`STEPPED_LIMIT`] is carried whatever `carry` is. With the mode as `y[n] = A·sin(φ)`, the previous sample is
-    /// `A·sin(φ - w) / r`, so `y1` stays and `y2` is recomputed.
+    /// without limit. So a mode that would pass [`STEPPED_LIMIT`] is carried whatever `carry` is.
+    /// With the mode as `y[n] = A·sin(φ)`, the previous sample is `A·sin(φ - w) / r`, so `y1` stays
+    /// and `y2` is recomputed.
     fn recompute(&mut self, carry: bool, controls: Controls, sample_rate: f32) {
         let Controls {
             freq,
