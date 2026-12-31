@@ -26,6 +26,7 @@ pub mod rounding;
 // The census's modules — one per line of the block below.
 pub mod abs;
 pub mod add;
+pub mod bitcrush;
 pub mod ceil;
 pub mod channel;
 pub mod channel_strip;
@@ -84,6 +85,7 @@ pub mod voicer;
 crate::operator_census! {
     abs::*,
     add::*,
+    bitcrush::{Bitcrush},
     ceil::*,
     channel::{Channel},
     channel_strip::{ChannelStrip},

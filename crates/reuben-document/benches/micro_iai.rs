@@ -66,6 +66,7 @@ micro_bench_ops! {
     add => "add_f32_signal",
     add_value => "add_f32_value",
     add_i32_value => "add_i32_value",
+    bitcrush => "bitcrush",
     ceil_to_i32 => "ceil_f32_i32_value",
     ceil => "ceil_f32_signal",
     ceil_value => "ceil_f32_value",

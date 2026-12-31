@@ -100,6 +100,7 @@ const fn w(kind: &'static str, recipe: Recipe) -> Workload {
 /// The kinds whose micro bench needs a recipe other than [`Recipe::Default`]. Every other kind in
 /// [`bench_census::kinds`] is benched with `Default` and has no line here. Keep alphabetical.
 pub const WORKLOADS: &[Workload] = &[
+    w("bitcrush", Recipe::Audio),
     w("chord", Recipe::ChordSet),
     w("compressor", Recipe::Sidechain),
     w("differentiate_f32_signal", Recipe::Value),
