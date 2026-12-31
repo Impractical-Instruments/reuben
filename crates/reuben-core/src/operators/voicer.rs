@@ -59,7 +59,9 @@
 //! - inputs `fwd1`..`fwd16` — hidden, and on a node only when its loader adds them: one per
 //!   [forwarded](forwarded_inputs) voice input, typed as that input. The loader feeds each from a
 //!   pipe `/<voicer>/<name>` it adds beside the node, which is what an author wires, sets and
-//!   sends to; the Voicer writes the latest value into that input of every voice it renders.
+//!   sends to; the Voicer writes the latest value into that input of every voice it renders. What
+//!   feeds it ([`Io::feed`]) is what feeds the voices' own; a voice input the Voicer neither drives
+//!   nor forwards is at rest.
 //!   Like any input, each still has an OSC address, `/<voicer>/fwdN`, which no describe,
 //!   projection or wiring target advertises. The pipe feeds it, so the send thread refuses a send
 //!   there as it refuses one to any wired input, and render routing drops one that reaches it.

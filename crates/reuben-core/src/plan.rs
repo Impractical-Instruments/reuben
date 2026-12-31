@@ -1394,8 +1394,8 @@ impl Plan {
         }
     }
 
-    /// Put the interface inputs at `targets` at rest where they are. For a host that never sends
-    /// to them, before the first render.
+    /// Put the interface inputs at `targets` at rest on what they hold, until the host says
+    /// otherwise ([`feed_input`](Self::feed_input)). Before the first render.
     pub(crate) fn rest_inputs(&mut self, targets: impl Iterator<Item = Target>) {
         for target in targets {
             let (node, port) = self.consumer(target);

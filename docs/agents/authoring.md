@@ -171,7 +171,10 @@ instrument in:
   the voices it left sounding are released and their tails play. A source the edit leaves alone
   keeps its notes, and so does a note held through an interface input that still feeds the voicer.
 - **A `pattern` or `midi_part` with no clock is silent.** With neither `phase` nor `beat` wired it
-  releases what it was playing and waits; wire a clock in and it plays from the clock's position.
+  releases what it was playing and waits; wire a clock in and it plays from the clock's position. In
+  a voice patch, wire the clock to the voicer's `beat` when the player reads the voice's own `beat`
+  input, or put the clock inside the voice: a voicer does not forward `phase`. A message that
+  changes `beat` also starts it, and it then holds what it plays there, as a stopped clock does.
 ## Doors and preconditions <!-- lanes: skills,mcp -->
 
 A checkout holds **two doors at once** — the CLI in the shell and the MCP sidecar — and they do
