@@ -212,9 +212,9 @@ fn a_voices_player_waits_or_follows_by_what_feeds_the_voicer() {
     }
 }
 
-/// A Voicer forwards no Signal input, so a voice's `phase` alone is never a clock.
+/// A Voicer forwards no Signal input, so a voice's `phase` declared `f32_buffer` is no clock.
 #[test]
-fn a_voices_own_phase_input_is_no_clock() {
+fn a_voices_own_signal_phase_input_is_no_clock() {
     for player in PLAYERS {
         let mut rig = Rig::new(&doc("", ""), &[("voice", &voice(player, PHASE, false))]);
         assert_eq!(rig.level(), 0.0, "{player}");

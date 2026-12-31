@@ -270,18 +270,14 @@ mod tests {
 
         /// Swap in the same player under another feed, every node with a namesake surviving.
         fn swap(&mut self, feed: Feed, beat: i32) {
-            self.swap_keeping(feed, beat, |_| true);
-        }
-
-        /// [`swap`](Self::swap), only the nodes at addresses `keep` admits surviving.
-        fn swap_keeping(&mut self, feed: Feed, beat: i32, keep: fn(&str) -> bool) {
             let mut plan = Plan::instantiate(
                 graph(self.player, feed, beat),
                 AudioConfig::new(SR, self.block),
             )
             .expect("instantiates");
             let pairs: Vec<(usize, usize)> = (plan.nodes.iter().enumerate())
-                .filter(|(_, n)| keep(&n.address))
+                // A Swap always builds an interface pipe afresh.
+                .filter(|(_, n)| n.descriptor.type_name != "pipe")
                 .filter_map(|(new, n)| {
                     let old = self
                         .plan
@@ -480,21 +476,17 @@ mod tests {
                 (Feed::Nested, "/beat/in"),
                 (Feed::NestedShared, "/beat/in"),
             ] {
-                // The player new behind a surviving pipe is not told the pipe's value again.
-                for keep in [|_: &str| true, |a: &str| a != "/play"] {
-                    let mut r = Rig::new(player, feed);
-                    r.run_to(1024, &[]);
-                    r.swap_keeping(feed, 2, keep);
-                    r.run_to(1024 + BLOCK, &[]);
-                    r.swap_keeping(feed, 2, keep);
-                    let at = r.at;
-                    let sends = [(at + 500, to, beat(1))];
-                    assert_eq!(
-                        r.run_to(at + 1024, &sends),
-                        [(at + 500, 1, true)],
-                        "{player:?} {feed:?}: silent as when opened, until a message"
-                    );
-                }
+                let mut r = Rig::new(player, feed);
+                r.run_to(1024, &[]);
+                r.swap(feed, 2);
+                r.run_to(1024 + BLOCK, &[]);
+                r.swap(feed, 2);
+                let at = r.at;
+                assert_eq!(
+                    r.run_to(at + 1024, &[(at + 500, to, beat(1))]),
+                    [(at + 500, 1, true)],
+                    "{player:?} {feed:?}: silent as when opened, until a message"
+                );
             }
         }
     }

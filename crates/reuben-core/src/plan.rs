@@ -1361,10 +1361,9 @@ impl Plan {
         Ok(plan)
     }
 
-    /// Take what every input at rest holds now as where it rests, and bring each input behind an
-    /// idle rendered pipe to that pipe's value: what the pipe is about to announce, or announced
-    /// to an earlier Plan's node. For a Plan that has not rendered. RT-safe: a bounded loop over
-    /// numbers.
+    /// Take what every input at rest holds now as where it rests; one behind an idle rendered pipe
+    /// rests on that pipe's value, which the pipe announces in the first block. For a Plan that has
+    /// not rendered. RT-safe: a bounded loop over numbers.
     fn settle(&mut self) {
         for n in &mut self.nodes {
             for (feed, latch) in n.feeds.iter_mut().zip(&n.latch) {
@@ -1374,15 +1373,6 @@ impl Plan {
             }
         }
         self.spread_feeds();
-        for &(_, node, port) in &self.pipe_feeds {
-            let n = &mut self.nodes[node];
-            if let Feed::Rest(at) = n.feeds[port] {
-                let landed = land(n, port, &number(at));
-                if let (Some(landed), true) = (landed, is_numeric_arg(&n.latch[port])) {
-                    n.latch[port] = landed;
-                }
-            }
-        }
     }
 
     /// Give each input behind a rendered pipe the pipe's own feed.
