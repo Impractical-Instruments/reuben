@@ -1,0 +1,151 @@
+{
+  "format_version": 4,
+  "instrument": "velocity-saw-voice",
+  "doc": "Velocity-sensitive saw voice: a soft note is quieter and darker, a hard one louder and brighter, so it shows what a Voicer's per-note velocity does. Host it Poly for chords or Legato for a gliding lead.",
+  "interface": {
+    "inputs": {
+      "freq": {
+        "type": "f32_buffer",
+        "default": 440.0,
+        "min": 20.0,
+        "max": 20000.0,
+        "curve": "exp",
+        "unit": "Hz"
+      },
+      "gate": {
+        "type": "f32",
+        "default": 0.0,
+        "min": 0.0,
+        "max": 1.0
+      },
+      "velocity": {
+        "type": "f32",
+        "default": 1.0,
+        "min": 0.0,
+        "max": 1.0
+      }
+    },
+    "outputs": {
+      "active": {
+        "from": "/env.active"
+      },
+      "audio": {
+        "from": "/out.audio"
+      }
+    }
+  },
+  "nodes": [
+    {
+      "type": "oscillator",
+      "address": "/osc",
+      "inputs": {
+        "freq": {
+          "from": "/freq"
+        },
+        "waveform": "Saw"
+      }
+    },
+    {
+      "type": "m2s",
+      "address": "/touch",
+      "doc": "Velocity as a Signal, eased over 5 ms so a retriggered voice does not click.",
+      "inputs": {
+        "in": {
+          "from": "/velocity"
+        },
+        "time": 0.005
+      }
+    },
+    {
+      "type": "map_f32_signal",
+      "address": "/brightness",
+      "doc": "Velocity to filter cutoff: 200 Hz at the softest, 9 kHz at the hardest.",
+      "inputs": {
+        "curve": "Exponential",
+        "in": {
+          "from": "/touch"
+        },
+        "out_max": 9000.0,
+        "out_min": 200.0
+      }
+    },
+    {
+      "type": "filter",
+      "address": "/filter",
+      "inputs": {
+        "audio": {
+          "from": "/osc"
+        },
+        "cutoff": {
+          "from": "/brightness"
+        },
+        "resonance": 0.25
+      }
+    },
+    {
+      "type": "envelope",
+      "address": "/env",
+      "inputs": {
+        "attack": 0.008,
+        "decay": 0.25,
+        "gate": {
+          "from": "/gate"
+        },
+        "release": 0.18,
+        "sustain": 0.65
+      }
+    },
+    {
+      "type": "power_f32_signal",
+      "address": "/env_curve",
+      "inputs": {
+        "x": {
+          "from": "/env.cv"
+        }
+      }
+    },
+    {
+      "type": "power_f32_signal",
+      "address": "/touch_curve",
+      "doc": "Velocity squared, for loudness.",
+      "inputs": {
+        "x": {
+          "from": "/touch"
+        }
+      }
+    },
+    {
+      "type": "mul_f32_signal",
+      "address": "/level",
+      "inputs": {
+        "a": {
+          "from": "/env_curve"
+        },
+        "b": {
+          "from": "/touch_curve"
+        }
+      }
+    },
+    {
+      "type": "mul_f32_signal",
+      "address": "/vca",
+      "inputs": {
+        "a": {
+          "from": "/filter"
+        },
+        "b": {
+          "from": "/level"
+        }
+      }
+    },
+    {
+      "type": "output",
+      "address": "/out",
+      "inputs": {
+        "audio": {
+          "from": "/vca"
+        }
+      }
+    }
+  ]
+}
