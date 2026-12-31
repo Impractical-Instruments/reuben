@@ -35,10 +35,8 @@ pub fn resolve(
     let base = normalize(base);
     let within = roots
         .iter()
-        .find_map(|root| Some(base.strip_prefix(normalize(root)).ok()?.to_path_buf()))
-        // Nothing left is the root itself, searched below. A leading `..` is above a root spelled
-        // `.`, not under it.
-        .filter(|dir| matches!(dir.components().next(), Some(Component::Normal(_))));
+        .find_map(|root| under(&base, root))
+        .filter(|dir| !dir.as_os_str().is_empty());
     let in_dir = within
         .iter()
         .flat_map(|dir| roots.iter().map(move |root| root.join(dir)));
@@ -47,6 +45,16 @@ pub fn resolve(
         .map(|dir| normalize(&dir.join(source)))
         .find(|candidate| exists(candidate))
         .unwrap_or(sibling)
+}
+
+/// `base` relative to `root`, when it lies under it. `base` is already normalized.
+fn under(base: &Path, root: &Path) -> Option<PathBuf> {
+    let dir = base.strip_prefix(normalize(root)).ok()?;
+    // The root `.` normalizes to nothing, which every path starts with.
+    match dir.components().next() {
+        None | Some(Component::Normal(_)) => Some(dir.to_path_buf()),
+        _ => None,
+    }
 }
 
 /// Lexical normalization: fold `.` away and resolve `..` against the path built so far.
@@ -145,6 +153,15 @@ mod tests {
             path == Path::new("lib/other/b.json")
         });
         assert_eq!(found, Path::new("../other/b.json"));
+    }
+
+    #[test]
+    fn the_root_dot_does_not_hide_the_root_a_document_is_under() {
+        let roots = [PathBuf::from("."), PathBuf::from("../lib")];
+        let found = resolve("b.json", Path::new("../lib/voices"), &roots, &|path| {
+            path == Path::new("voices/b.json")
+        });
+        assert_eq!(found, Path::new("voices/b.json"));
     }
 
     #[test]
