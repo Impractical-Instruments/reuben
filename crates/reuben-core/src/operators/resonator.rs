@@ -36,8 +36,10 @@
 //! worst, `brightness` 1 and the shortest ring under a full-scale input, that is about -50 dBFS; at
 //! the default `brightness` it is under -100.
 //!
-//! A moving control carries the ring over, so no speed or depth of movement can pump it up. A lone
-//! step does not: it leaves the ring louder or quieter, by where in its cycle it lands.
+//! A moving control carries each mode's ring over at the level it has. A lone step does not: it leaves
+//! the ring louder or quieter, by where in its cycle it lands. Steps repeated in time with a long ring
+//! therefore build it up, to well over full scale, until a mode is at 48 times a full strike; past
+//! that a step carries the ring over too. An `m2s` in front avoids it.
 //!
 //! - input 0: `in` (`Buffer`) — external excitation; unwired it materializes to silence.
 //! - input 1: `freq` (`Buffer`, Hz) — resonant fundamental (default 220).
@@ -102,10 +104,10 @@ const BURST_K: f32 = 0.031;
 /// Contact time is clamped to a physical range: never a sub-sample click, never a smear.
 const BURST_MIN_SECS: f32 = 0.0005;
 const BURST_MAX_SECS: f32 = 0.008;
-/// The most either of a mode's two samples may be when a control steps. Each step can raise the ring,
-/// so one stepping in time with it raises it without limit; this only keeps it from overflowing, and
-/// is far over anything a playable patch reaches.
-const STEPPED_CEILING: f32 = 1e6;
+/// The amplitude a step of a control may raise a mode's ring to. Each step can raise it, so one
+/// stepping in time with the ring would otherwise raise it without limit. A struck mode rings at up
+/// to about 1, but a played harp's notes, each a step of `freq` under a long ring, take one past 32.
+const STEPPED_LIMIT: f32 = 48.0;
 /// Drive level of the mallet burst into the bank.
 const EXC_GAIN: f32 = 4.0;
 /// Output trim. With the mallet path impulse-normalized this is an honest level knob — it sets what
@@ -115,7 +117,7 @@ const MASTER_GAIN: f32 = 0.08;
 /// Fixed deterministic PRNG seed a fresh / spawned Resonator starts from (xorshift can't leave 0).
 const SEED: u32 = 0x2545_F491;
 
-/// One sample of each control the coefficients come from.
+/// One sample of each control the coefficients come from, in range.
 #[derive(Clone, Copy, PartialEq)]
 struct Controls {
     freq: f32,
@@ -123,6 +125,19 @@ struct Controls {
     brightness: f32,
     damping: f32,
     position: f32,
+}
+
+/// Whether the ring in `y1` and `y2` is over [`STEPPED_LIMIT`] under a mode's new `(sin, cos, r)`,
+/// and louder than under its old ones. Cold: it runs only where a control steps.
+fn pumps(y1: f32, y2: f32, was: (f32, f32, f32), now: (f32, f32, f32)) -> bool {
+    // With `y1 = A·sin(φ)` and `y2 = A·sin(φ - w) / r`, this is `A²`.
+    let power = |(sin, cos, r): (f32, f32, f32)| {
+        let quadrature = (cos * y1 - r * y2) / sin;
+        y1 * y1 + quadrature * quadrature
+    };
+    let now = power(now);
+    // An overflow is as loud as it gets.
+    now == f32::INFINITY || now > power(was).max(STEPPED_LIMIT * STEPPED_LIMIT)
 }
 
 pub struct Resonator {
@@ -257,7 +272,7 @@ impl Resonator {
     /// `carry` keeps each mode's amplitude and phase through the change. Left as they are, `y1` and
     /// `y2` stand for a different amplitude under new coefficients, louder or quieter by where in
     /// its cycle the mode is; a control moving at a rate the ring keeps step with then pumps it up
-    /// without limit. With the mode as `y[n] = A·sin(φ)`, the previous sample is
+    /// without limit. So a mode that would pass [`STEPPED_LIMIT`] is carried whatever `carry` is. With the mode as `y[n] = A·sin(φ)`, the previous sample is
     /// `A·sin(φ - w) / r`, so `y1` stays and `y2` is recomputed.
     fn recompute(&mut self, carry: bool, controls: Controls, sample_rate: f32) {
         let Controls {
@@ -268,14 +283,12 @@ impl Resonator {
             position,
         } = controls;
         let nyq = 0.45 * sample_rate;
-        let b = in_range(structure, 0.0, 1.0) * INHARM;
+        let b = structure * INHARM;
         // Normalize so mode 0 lands exactly on `freq` regardless of the stretch.
         let ratio1 = Float::sqrt(1.0 + b);
-        let damping = in_range(damping, 0.0, 1.0);
         let t0 = T_MIN * Float::powf(T_MAX / T_MIN, damping);
         // Map position to a musical strike point in [0.05, 0.5] — never the degenerate 0 (silence).
-        let pos = 0.05 + 0.45 * in_range(position, 0.0, 1.0);
-        let brightness = in_range(brightness, 0.0, 1.0);
+        let pos = 0.05 + 0.45 * position;
 
         let mut active = 0;
         for i in 0..NUM_MODES {
@@ -297,16 +310,13 @@ impl Resonator {
             // Snapped, or a dark bank's upper modes would be driven into the denormals.
             let amp = snap_to_zero(Float::powi(brightness, i as i32) * comb);
             let (sin, cos) = (Float::sin(w), Float::cos(w));
-            if !carry {
-                let over = self.y1[i].abs().max(self.y2[i].abs()) / STEPPED_CEILING;
-                if over > 1.0 {
-                    self.y1[i] /= over;
-                    self.y2[i] /= over;
-                }
-            } else if self.sin[i] > 0.0 {
-                let stretch = sin / self.sin[i];
+            if self.sin[i] > 0.0 {
                 let (y1, y2) = (self.y1[i], self.y2[i]);
-                self.y2[i] = (stretch * self.r[i] * y2 + (cos - stretch * self.cos[i]) * y1) / r;
+                let was = (self.sin[i], self.cos[i], self.r[i]);
+                if carry || pumps(y1, y2, was, (sin, cos, r)) {
+                    let stretch = sin / was.0;
+                    self.y2[i] = (stretch * was.2 * y2 + (cos - stretch * was.1) * y1) / r;
+                }
             }
             self.sin[i] = sin;
             self.cos[i] = cos;
@@ -420,14 +430,14 @@ impl Resonator {
         let retune = |bank: &mut Self, i: usize| {
             let controls = Controls {
                 freq: in_range(freq[i], FREQ_MIN, FREQ_MAX),
-                structure: structure[i],
-                brightness: brightness[i],
-                damping: damping[i],
-                position: position[i],
+                structure: in_range(structure[i], 0.0, 1.0),
+                brightness: in_range(brightness[i], 0.0, 1.0),
+                damping: in_range(damping[i], 0.0, 1.0),
+                position: in_range(position[i], 0.0, 1.0),
             };
             bank.retune(controls, sample_rate);
             // Mallet noise colour: bright → a more open lowpass on the burst.
-            0.1 + 0.9 * in_range(brightness[i], 0.0, 1.0)
+            0.1 + 0.9 * controls.brightness
         };
         let mut lp_alpha = retune(self, 0);
 
@@ -1131,21 +1141,41 @@ mod tests {
         }
     }
 
+    /// Over the loudest of these, about 26.
+    const STEPPED_PEAK: f32 = 32.0;
+
     #[test]
-    fn a_control_stepping_in_time_with_the_ring_stays_finite() {
-        for rate in [5.0, 110.0, 440.0, 1_000.0] {
-            let freq: Vec<f32> = sine(rate, 96_000)
-                .iter()
-                .map(|&x| if x > 0.0 { 440.0 } else { 220.0 })
-                .collect();
-            let out = OpDriver::for_type(Resonator::new(), SR)
-                .set(IN_DAMPING, 1.0)
-                .drive(IN_FREQ, &freq)
-                .push(IN_GATE, 0, 1.0f32)
-                .render(freq.len())
-                .output(OUT_OUT)
-                .to_vec();
-            assert!(out.iter().all(|x| x.is_finite()), "{rate} Hz");
+    fn a_stepping_control_cannot_pump_the_ring_up() {
+        // Squares, and sines that change only every second sample, struck four times a second.
+        for (port, min, max) in [
+            (IN_FREQ.index(), 220.0, 440.0),
+            (IN_FREQ.index(), 20.0, 8_000.0),
+            (IN_STRUCTURE.index(), 0.0, 1.0),
+        ] {
+            for rate in [2.0, 5.0, 20.0, 55.0, 440.0, 5_000.0] {
+                let wave = sine(rate, 96_000);
+                let square: Vec<f32> = wave.iter().map(|x| x.signum()).collect();
+                let halved: Vec<f32> = (0..wave.len()).map(|i| wave[i & !1]).collect();
+                for (shape, wave) in [("square", square), ("halved sine", halved)] {
+                    let control: Vec<f32> = wave
+                        .iter()
+                        .map(|x| min + (max - min) * (0.5 + 0.5 * x))
+                        .collect();
+                    for damping in [0.7, 1.0] {
+                        let mut d = OpDriver::for_type(Resonator::new(), SR);
+                        d.set(IN_DAMPING, damping).drive(port, &control);
+                        for i in 0..8 {
+                            d.push(IN_GATE, i * 12_000, 1.0f32);
+                            d.push(IN_GATE, i * 12_000 + 6_000, 0.0f32);
+                        }
+                        let top = peak(d.render(control.len()).output(OUT_OUT));
+                        assert!(
+                            top < STEPPED_PEAK,
+                            "input {port}, {shape} {min} to {max} at {rate} Hz, damping {damping}: {top}"
+                        );
+                    }
+                }
+            }
         }
     }
 
