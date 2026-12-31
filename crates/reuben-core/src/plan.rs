@@ -220,7 +220,7 @@ pub struct PlanNode {
     /// their frame.
     pub materialize: Vec<(usize, usize)>,
     /// Per `materialize` entry (same index): `true` once the scratch buffer holds the latch
-    /// uniformly across the block, so a held-unchanged input can skip its refill.
+    /// uniformly across its whole length, so a held-unchanged input can skip its refill.
     /// Carried across blocks. Starts `false` so the first block fills.
     pub materialize_clean: Vec<bool>,
     /// Per `materialize` entry (same index): `true` when the input master wrote device audio
@@ -1374,6 +1374,18 @@ impl Plan {
             // Re-assert on-change held outputs so a consumer the Swap added isn't stranded on its
             // default. RT-safe: no allocation.
             self.nodes[new_index].op.on_transplant();
+        }
+    }
+
+    /// Tell each `(node, input port)` of `lost` that a source feeding it is gone
+    /// ([`Operator::on_source_lost`]). Runs after [`Plan::transplant_survivors`], so the box told
+    /// is the live one. RT-safe: a bounded loop over a hook that must not allocate.
+    pub(crate) fn notify_lost_sources(&mut self, lost: &[(usize, usize)]) {
+        for &(node, port) in lost {
+            debug_assert!(node < self.nodes.len(), "lost source index out of range");
+            if let Some(n) = self.nodes.get_mut(node) {
+                n.op.on_source_lost(port);
+            }
         }
     }
 

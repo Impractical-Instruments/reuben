@@ -40,6 +40,9 @@
 //!   remembers them. Going to `Poly` keeps the sounding note, at its own pitch, and forgets the
 //!   others.
 //!
+//! A Swap that takes away what feeds `notes` releases every note, sounding or remembered, at the
+//! start of the next block, as note-offs would.
+//!
 //! There is no Lane fan-out: the Voicer is an ordinary operator whose polyphony lives in the hosted
 //! sub-plans (supersedes the retired per-Lane replication model).
 //!
@@ -343,6 +346,8 @@ pub struct Voicer {
     line: Line,
     /// `voice_mode` as of the last `process`.
     mode: VoiceMode,
+    /// What fed `notes` is gone: the next `process` releases every note before its events.
+    source_lost: bool,
     /// `harmony` as of the last `process`.
     spelled: Harmony,
     /// Per-voice render state (sub-plan + arena), parallel by index to `pool.voices`.
@@ -607,6 +612,10 @@ impl Operator for Voicer {
         }
     }
 
+    fn on_source_lost(&mut self, input: usize) {
+        self.source_lost |= input == IN_NOTES.index();
+    }
+
     fn process(&mut self, io: &mut Io) {
         let n = io.frames();
         if self.slots.is_empty() {
@@ -653,6 +662,15 @@ impl Operator for Voicer {
             }
             (VoiceMode::Mono | VoiceMode::Legato, VoiceMode::Poly) => self.line.leave(),
             _ => {}
+        }
+        // After the mode change, so a line entered this call restarts its gate for a note at frame
+        // 0. `touched` renders a voice's gate fall whatever its `active` reads.
+        if core::mem::take(&mut self.source_lost) {
+            for (v, touched) in self.pool.voices.iter_mut().zip(&mut self.touched) {
+                *touched |= v.on;
+                v.on = false;
+            }
+            self.line.forget();
         }
         self.mode = mode;
         self.spelled = harmony;

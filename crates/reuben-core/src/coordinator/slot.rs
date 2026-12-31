@@ -419,6 +419,10 @@ impl RenderSlot {
         bundle
             .engine
             .transplant_survivors(&mut self.engine, bundle.migration.survivors());
+        // A survivor whose note source is gone ends the notes that source left sounding.
+        bundle
+            .engine
+            .notify_lost_sources(bundle.migration.lost_sources());
         // Survivors keep the values last sent to their inputs, where the table says so; the fresh
         // Engine's seeds for those ports land in `bundle.engine` with the cold boxes.
         bundle

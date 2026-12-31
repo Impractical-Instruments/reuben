@@ -252,6 +252,13 @@ impl OpDriver {
         self
     }
 
+    /// Invoke the operator's [`Operator::on_source_lost`] hook, as a Swap does when what fed
+    /// `port` is gone.
+    pub fn on_source_lost(&mut self, port: impl PortIndex) -> &mut Self {
+        self.plan.nodes[0].op.on_source_lost(port.index());
+        self
+    }
+
     /// A driver over a fresh [`Operator::spawn`] of this one: carries resource bindings forward (the
     /// op's spawn clones them) while resetting playback state. Configure it independently.
     pub fn spawn(&self) -> OpDriver {
@@ -367,6 +374,23 @@ mod tests {
         assert!(
             d.output(OUT_AUDIO).iter().all(|&s| s == 10.0),
             "unwired bare buffer input must read as length-n silence"
+        );
+    }
+
+    /// An undriven Signal input filled by a short render must hold its value across the whole of
+    /// a longer block later.
+    #[test]
+    fn an_undriven_signal_input_holds_its_value_in_a_longer_later_render() {
+        use crate::operators::add::add_f32_signal::{self, AddF32Signal};
+
+        let mut d = OpDriver::for_type(AddF32Signal::new(), 48_000.0);
+        d.set(add_f32_signal::IN_A, 1.0_f32);
+        d.set(add_f32_signal::IN_B, 2.0_f32);
+        d.render(16);
+        d.render(BLOCK_SIZE);
+        assert!(
+            d.output(add_f32_signal::OUT_OUT).iter().all(|&s| s == 3.0),
+            "both held inputs read their values past the first render's length"
         );
     }
 
