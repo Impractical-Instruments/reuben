@@ -424,7 +424,7 @@ mod tests {
     #[test]
     fn a_tail_ends_at_zero() {
         crate::dsp::denormal::tail::Tail {
-            make: Delay::new,
+            make: || Delay::with_max_time(0.02),
             set: |d: &mut OpDriver| {
                 d.set(IN_TIME, 0.0123);
                 d.set(IN_FEEDBACK, 0.8);

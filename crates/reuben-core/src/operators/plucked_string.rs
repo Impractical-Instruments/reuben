@@ -30,7 +30,7 @@ use num_traits::Float;
 
 use crate::config::AudioConfig;
 use crate::descriptor::Descriptor;
-use crate::dsp::denormal::{snap_to_zero, SnapClock};
+use crate::dsp::denormal::is_tiny;
 use crate::operator::{Io, Operator};
 use crate::plan::PlanError;
 
@@ -111,7 +111,6 @@ pub struct PluckedString {
     ap_x1: f32,
     ap_y1: f32,
     loss_y1: f32,
-    snap: SnapClock,
 
     /// Control values the coefficients were computed for; NaN forces the first compute.
     last_freq: f32,
@@ -157,7 +156,6 @@ impl PluckedString {
             ap_x1: 0.0,
             ap_y1: 0.0,
             loss_y1: 0.0,
-            snap: SnapClock::default(),
             last_freq: f32::NAN,
             last_brightness: f32::NAN,
             last_damping: f32::NAN,
@@ -360,18 +358,26 @@ impl Operator for PluckedString {
         let mut read = (self.head + len - self.delay) % len;
         let mut head = self.head;
         let (a, p, g, g_in) = (self.allpass, self.loss_pole, self.loop_gain, self.in_gain);
-        let line = &mut self.line[..];
-        let mut state = (self.ap_x1, self.ap_y1, self.loss_y1);
+        let (mut ap_x1, mut ap_y1, mut loss_y1) = (self.ap_x1, self.ap_y1, self.loss_y1);
         let audio = &io.read(IN_IN)[..n];
         let out = &mut io.write(OUT_OUT)[..n];
-        let step = |(ap_x1, ap_y1, loss_y1): &mut (f32, f32, f32), i: usize| {
-            let d = line[read];
-            let ap = a * d + *ap_x1 - a * *ap_y1;
-            *ap_x1 = d;
-            *ap_y1 = ap;
-            *loss_y1 = (1.0 - p) * ap + p * *loss_y1;
-            let y = snap_to_zero(g * *loss_y1 + g_in * audio[i]);
-            line[head] = y;
+        for i in 0..n {
+            let d = self.line[read];
+            let ap = a * d + ap_x1 - a * ap_y1;
+            ap_x1 = d;
+            ap_y1 = ap;
+            loss_y1 = (1.0 - p) * ap + p * loss_y1;
+            let mut y = g * loss_y1 + g_in * audio[i];
+            if is_tiny(y) {
+                y = 0.0;
+                // The two filters decay within the loop, much faster than it does, so they would
+                // reach the denormals in every gap between the line's last samples. All of their
+                // state goes or none: part of it could feed the loop.
+                if is_tiny(d) && is_tiny(ap) {
+                    (ap_x1, ap_y1, loss_y1) = (0.0, 0.0, 0.0);
+                }
+            }
+            self.line[head] = y;
             out[i] = y;
             read += 1;
             if read == len {
@@ -381,12 +387,11 @@ impl Operator for PluckedString {
             if head == len {
                 head = 0;
             }
-        };
-        self.snap.run(n, &mut state, step, |(_, _, loss_y1)| {
-            *loss_y1 = snap_to_zero(*loss_y1);
-        });
+        }
         self.head = head;
-        (self.ap_x1, self.ap_y1, self.loss_y1) = state;
+        self.ap_x1 = ap_x1;
+        self.ap_y1 = ap_y1;
+        self.loss_y1 = loss_y1;
     }
 
     fn spawn(&self) -> Box<dyn Operator> {
@@ -812,5 +817,21 @@ mod tests {
             secs: 4,
         }
         .check_linear();
+    }
+
+    /// What is slowest to leave the loop is its mean, and as that nears the floor the line empties
+    /// sample by sample: the loop's filters must not run down into the denormals between them.
+    #[test]
+    fn a_line_with_gaps_in_it_does_not_let_the_filters_go_denormal() {
+        crate::dsp::denormal::tail::Tail {
+            make: PluckedString::new,
+            set: |d: &mut OpDriver| {
+                d.set(IN_DAMPING, 0.3);
+            },
+            audio: crate::operator::PortIndex::index(&IN_IN),
+            state: |op: &PluckedString| vec![op.ap_x1, op.ap_y1, op.loss_y1],
+            secs: 12,
+        }
+        .reaches_zero(1e-9);
     }
 }
