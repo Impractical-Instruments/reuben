@@ -88,7 +88,7 @@ pub struct InstrumentDoc {
     /// Engine-honored I/O boundary as named **pipes**:
     /// each `inputs` entry declares its type and mints an address internal nodes consume from;
     /// each `outputs` entry is fed from an internal port and — when Signal — is a master tap.
-    /// A voice patch declares this so its host Voicer can drive its `freq`/`gate` pipes and tap
+    /// A voice patch declares this so its host Voicer can drive its `freq`/`gate`/`velocity` pipes and tap
     /// its `audio`/`active`. Distinct from a node's `control`, which is opaque,
     /// engine-ignored UI metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -951,7 +951,7 @@ impl fmt::Display for LoadError {
             } => write!(
                 f,
                 "voicer {node:?}: voice patch {voice:?} declares {count} value inputs to forward \
-                 (every value input but `freq`/`gate`), and a voicer forwards at most {limit}"
+                 (every value input but `freq`/`gate`/`velocity`), and a voicer forwards at most {limit}"
             ),
             LoadError::ForwardedInputTaken { node, voice, input } => write!(
                 f,
@@ -1833,7 +1833,7 @@ fn load_doc_guarded(
                         warnings
                             .extend(loaded.warnings.into_iter().map(|w| w.nested_in(&n.address)));
                         // A hosted voice's **bare signal** input pipe is never fed: the Voicer
-                        // drives `freq`/`gate` and forwards Value pipes, and nothing else reaches
+                        // drives `freq`/`gate`/`velocity` and forwards Value pipes, and nothing else reaches
                         // a hosted boundary, so the pipe renders silence — warn,
                         // exactly as the subpatch face does ("nested/hosted").
                         // A channel-bound bare pipe warns here *and* `InertChannelBinding`
@@ -1863,7 +1863,7 @@ fn load_doc_guarded(
                     // sees it means `Plan::instantiate` derives no input-master plumbing for
                     // voice sub-plans — no host operator has to remember caller-side
                     // mutation, and the pipes stay on the message-fed materialize path the
-                    // Voicer drives (`freq`/`gate`).
+                    // Voicer drives (`freq`/`gate`/`velocity`).
                     let mut voice = loaded.graph;
                     voice.interface.input_channels.clear();
                     if i == 0 && ctx.capture {
@@ -6688,7 +6688,7 @@ mod tests {
     #[test]
     fn voicer_hosted_bare_signal_pipe_warns_unwired() {
         // The silence warning covers "nested/hosted" alike: a Voicer feeds
-        // only the message pipes it knows by name (`freq`/`gate`), so a hosted voice's bare
+        // only the message pipes it knows by name (`freq`/`gate`/`velocity`), so a hosted voice's bare
         // signal pipe is never fed — it renders silence and must warn, exactly as the
         // subpatch face does.
         const AUX_VOICE: &str = r#"{"format_version":2,"instrument":"v",
@@ -8393,7 +8393,8 @@ mod tests {
                     "interface pipe \"p\": unknown pipe type \"FilterMod\" — one of \
                      \"f32_buffer\", \"f32\", \"i32\", \"str\", \"note\", \"harmony\", \"pitch\", \
                      \"GateMode\", \"FilterMode\", \"EqMode\", \"Waveform\", \"GrainWindow\", \"M2sMode\", \
-                     \"MapCurve\", \"PatternMode\", \"SnapDir\", \"SnapTarget\"",
+                     \"MapCurve\", \"PatternMode\", \"SnapDir\", \"SnapTarget\", \
+                     \"VoiceMode\", \"GlideWhen\"",
                 ),
             ];
             for (json, expected) in cases {

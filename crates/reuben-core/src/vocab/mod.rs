@@ -135,6 +135,31 @@ pub enum PatternMode {
     Value,
 }
 
+/// How a Voicer spreads notes over its voices (its `voice_mode`). A shared *vocab* enum
+/// (`Arg::Enum`). `Mono` and `Legato` play one voice, last note first, and return to the newest
+/// note still held; they differ in when that voice's envelope restarts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, reuben_macros::ArgValue)]
+pub enum VoiceMode {
+    /// A voice per note, stealing the oldest when none is free.
+    #[default]
+    Poly,
+    /// Every note restarts the envelope, a return to a held note included.
+    Mono,
+    /// A note overlapping a held one changes pitch and leaves the envelope running.
+    Legato,
+}
+
+/// Which notes a Voicer's `glide_time` slides into (its `glide_when`). A shared *vocab* enum
+/// (`Arg::Enum`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, reuben_macros::ArgValue)]
+pub enum GlideWhen {
+    /// Every note, from the last pitch played.
+    #[default]
+    Always,
+    /// Only a note overlapping a held one, and a return to a held note.
+    Overlap,
+}
+
 /// One row of [`PIPEABLE_ENUMS`]: the type name a document may declare, and the derive-generated
 /// constructor for its [`EnumMeta`](crate::descriptor::EnumMeta) at a given port.
 type PipeableEnum = (
@@ -162,6 +187,8 @@ const PIPEABLE_ENUMS: &[PipeableEnum] = &[
     ("PatternMode", PatternMode::enum_meta),
     ("SnapDir", SnapDir::enum_meta),
     ("SnapTarget", SnapTarget::enum_meta),
+    ("VoiceMode", VoiceMode::enum_meta),
+    ("GlideWhen", GlideWhen::enum_meta),
 ];
 
 /// The declarable vocab-enum type names, in table order — the roster half of `PIPEABLE_ENUMS`.

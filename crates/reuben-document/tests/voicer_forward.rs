@@ -3,6 +3,7 @@
 //! voice — the ones sounding and the ones allocated later.
 
 use reuben_core::message::{Arg, Message};
+use reuben_core::operators::voicer;
 use reuben_core::plan::{Plan, Unapplied};
 use reuben_core::render::Renderer;
 use reuben_core::vocab::pitch::{Note, Pitch};
@@ -201,7 +202,7 @@ fn a_voicer_offers_the_ports_a_subpatch_of_its_voice_offers_but_freq_gate_and_si
         .collect();
     let voicer: Vec<(String, String)> = targets(BOTH, "/v")
         .into_iter()
-        .filter(|(name, _)| !matches!(name.as_str(), "notes" | "harmony"))
+        .filter(|(name, _)| !voicer::own_input(name))
         .collect();
     assert_eq!(
         sub.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
@@ -233,9 +234,11 @@ fn the_structure_read_draws_the_forwarded_ports_and_no_hidden_one() {
     };
     let voicer = ports("/v");
     let names: Vec<&str> = voicer.iter().map(|p| p.0.as_str()).collect();
-    assert_eq!(names, ["notes", "harmony", "level", "wave", "voices"]);
+    let own = ["notes", "harmony", "voice_mode", "glide_time", "glide_when"];
+    assert_eq!(names[..5], own);
+    assert_eq!(names[5..], ["level", "wave", "voices"]);
     let sub = ports("/s");
-    for forwarded in &voicer[2..4] {
+    for forwarded in &voicer[5..7] {
         assert!(
             sub.contains(forwarded),
             "{forwarded:?} as the subpatch has it"
@@ -316,6 +319,7 @@ fn a_voice_input_named_like_a_voicer_input_or_constant_is_a_load_error() {
     "harmony": { "type": "harmony" },
     "notes": { "type": "f32", "default": 0.0, "min": 0.0, "max": 1.0 },
     "voices": { "type": "i32", "default": 1, "min": 1, "max": 8 },
+    "glide_time": { "type": "f32", "default": 0.0, "min": 0.0, "max": 1.0 },
     "level": { "type": "f32", "default": 1.0, "min": 0.0, "max": 1.0 } } },
   "nodes": [] }"#;
     let mut r = MemoryResolver::new();
@@ -333,7 +337,11 @@ fn a_voice_input_named_like_a_voicer_input_or_constant_is_a_load_error() {
             _ => None,
         })
         .collect();
-    assert_eq!(taken, ["harmony", "notes", "voices"], "{errors:?}");
+    assert_eq!(
+        taken,
+        ["glide_time", "harmony", "notes", "voices"],
+        "{errors:?}"
+    );
     let shown = errors.to_string();
     assert!(
         shown.contains(r#"voice patch "voice""#) && shown.contains(r#""harmony""#),
