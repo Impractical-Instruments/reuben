@@ -241,7 +241,8 @@ impl Resources for ScopedTo<'_> {
 }
 
 /// `store` with every sample read only checked, never decoded: a present sample reads as an empty
-/// buffer. A MIDI file, small beside a sample, is still read. For the reads that report port metadata and never touch audio.
+/// buffer. A MIDI file is still read. For the reads that report port metadata and never touch
+/// audio.
 #[cfg(any(feature = "authoring", test))]
 pub(crate) struct Undecoded<'a>(pub &'a dyn Resources);
 

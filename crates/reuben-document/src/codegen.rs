@@ -2,17 +2,17 @@
 //!
 //! [`generate`] loads a document the way [`load_instrument`](crate::format::load_instrument) does
 //! and writes out the graph that load built, so a crate that compiles the source builds the same
-//! [`Graph`](reuben_core::Graph) without parsing anything: the parse moves to build time, and the crate links
-//! `reuben-core` and nothing above it — no serde, no loader, no resource seam.
+//! [`Graph`](reuben_core::Graph) without parsing a document: that moves to build time, and the
+//! crate links `reuben-core` and nothing above it — no serde, no loader, no resource seam.
 //!
 //! What the source keeps is what the Plan reads: the flattened topology (every `subpatch` already
 //! spliced in, under its prefixed addresses), every node's operator, constants and values set at
 //! load, the master taps, and the `interface` boundary — so every node-input and interface-pipe
 //! address the loaded instrument answers to, the generated one answers to the same way. Resources
-//! are resolved now: a sample is decoded and handed back as an [`EmbeddedFile`] the source embeds with
-//! `include_bytes!`, a MIDI file is handed back as it is and parsed where the graph is built, and a
-//! voice patch becomes a function of its own. Descriptions, docs and surface
-//! meta never reach a graph, so they are not in the source either.
+//! are resolved now: a sample is decoded and handed back as an [`EmbeddedFile`] the source embeds
+//! with `include_bytes!`, a MIDI file is handed back as it is and parsed where the graph is built,
+//! and a voice patch becomes a function of its own. Descriptions, docs and surface meta never
+//! reach a graph, so they are not in the source either.
 //!
 //! The source names `::reuben_core` and nothing else, so the crate compiling it depends on
 //! `reuben-core` directly. It is a set of items — `pub fn build()` plus private helpers — meant to

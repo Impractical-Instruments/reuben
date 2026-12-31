@@ -557,7 +557,8 @@ mod tests {
                 Some(&Listing::Listed(Ok(vec![
                     "acid-techno".to_string(),
                     "euclidean-drums".to_string(),
-                    "groovebox".to_string()
+                    "groovebox".to_string(),
+                    "midi-song".to_string()
                 ])))
             );
 

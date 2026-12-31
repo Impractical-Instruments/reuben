@@ -57,6 +57,8 @@ ALLOWLIST = (
     "crates/reuben-core/src/operators/",       # the whole operator set + their inline tests
     "crates/reuben-core/src/dsp/",             # shared DSP kernels (SVF, ...)
     "crates/reuben-core/src/operator/shell.rs",  # SampleAt: the operand-shape (block vs scalar) helper
+    # --- A leaf crate reuben-core depends on, so it cannot name core's aliases.
+    "crates/reuben-midi-file/src/transport.rs",  # a run of beat phases, filled for the player
     # --- Coordinator / engine <-> device boundary: fill/ramp/duplex staging buffers that marshal
     #     the rendered master out to (and device audio in from) the OS. Genuinely audio, but this
     #     is the device seam, not the render spine; a follow-up may alias it (see PR Findings).

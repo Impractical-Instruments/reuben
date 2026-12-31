@@ -46,8 +46,7 @@ pub struct Written {
     /// The sample and MIDI files written beside it.
     pub files: Vec<PathBuf>,
     /// Every file the generation read: the document, each nested document, sample and MIDI file.
-    /// A build
-    /// that re-runs when one of these changes regenerates whenever the output could differ.
+    /// A build that re-runs when one of these changes regenerates whenever the output could differ.
     pub read: Vec<PathBuf>,
     /// The load's warnings, each one line.
     pub warnings: Vec<String>,

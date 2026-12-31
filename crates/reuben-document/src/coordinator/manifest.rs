@@ -498,9 +498,8 @@ fn walk_document(
 
 /// One node's instantiate-time fingerprint: its normalized `config` block, plus the
 /// content identity of what it resolved at Instantiate — a `sample`'s decoded bytes, a `midi`
-/// file's bytes, a `voice`'s
-/// hosted document (recursively). Runtime `inputs` are deliberately excluded: they are diffed
-/// per latch in [`Manifest::diff`], so a param edit leaves the node a survivor.
+/// file's bytes, a `voice`'s hosted document (recursively). Runtime `inputs` are deliberately
+/// excluded: they are diffed per latch in [`Manifest::diff`], so a param edit leaves the node a survivor.
 fn node_fingerprint(
     doc: &NormalizedDoc,
     node: &NodeDoc,

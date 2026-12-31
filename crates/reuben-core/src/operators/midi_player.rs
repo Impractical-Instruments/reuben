@@ -263,6 +263,17 @@ mod tests {
     }
 
     #[test]
+    fn a_transplant_announces_the_beat_and_plays_on() {
+        let mut d = driver(midi(96, &[(0, FAST)], 288));
+        d.render(5000);
+        d.render(1000);
+        assert_eq!(beats(&d), [], "nothing repeats in steady state");
+        d.on_transplant();
+        d.render(5000);
+        assert_eq!(beats(&d), [(0, 1), (3600, 2)]);
+    }
+
+    #[test]
     fn a_spawned_copy_plays_the_same_file_from_its_start() {
         let mut d = driver(midi(96, &[(0, FAST)], 960));
         d.render(6000);
