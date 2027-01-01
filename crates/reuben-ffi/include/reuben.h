@@ -56,7 +56,7 @@ typedef struct ReubenFiles {
   bool (*read)(void *ctx, const char *path, ReubenEmit emit, void *sink);
   // Whether there is a file at `path`.
   bool (*exists)(void *ctx, const char *path);
-  // A value that changes when the file does, such as its modification time; 0 if unknown.
+  // A value that changes when the file does, such as its modification time and size; 0 if unknown.
   uint64_t (*stamp)(void *ctx, const char *path);
 } ReubenFiles;
 
@@ -156,7 +156,8 @@ bool reuben_set_parameter(struct ReubenControl *control,
 // With `ReubenConfig.watch` it also follows the instrument's files, so it reads them, and takes as
 // long as `reuben_create` when they changed: call it away from the main thread. A change is played
 // once the files have been left alone for 0.15 s. What the host set or sent stays, except to an
-// input whose type or default was changed: see `reuben_was_reset`.
+// input whose type or default was changed: see `reuben_was_reset`. A value that still waits then,
+// as one set while nothing calls `reuben_fill` does, is played by the new version.
 //
 // # Safety
 // `control` is NULL or live; `out` is writable.

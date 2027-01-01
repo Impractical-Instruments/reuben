@@ -102,6 +102,12 @@ private:
 	// Parameters the player has given. It gives each once as it starts to play, which for a
 	// positional player is later than `play()`: any after that is set by someone.
 	std::set<std::string> given;
+	// The parameters of what plays. The interface may be ahead, by another player of the stream.
+	std::set<std::string> inputs;
+	// While a reload may be swapping, `inputs` may be behind what plays.
+	bool reloading = false;
+	// The newest value of each parameter that could not be given for one of those two reasons.
+	std::map<std::string, Value> waiting;
 	// Parameters that were given what they do not take, which is said once.
 	std::set<std::string> refused;
 
@@ -121,7 +127,7 @@ private:
 	bool deliver(ReubenControl *p_control, const std::string &p_address, const std::vector<Value> &p_values, std::string &r_error);
 	void apply(ReubenControl *p_control, const Early &p_early);
 	void apply_parameter(ReubenControl *p_control, const std::string &p_name, const godot::Variant &p_value, bool p_deliberate);
-	// False if the input is gone, which is said once.
+	// False if the input is gone, which is said once. True too if the value waits to be given.
 	bool give(ReubenControl *p_control, const std::string &p_name, const Value &p_value);
 	void warn_once(const std::string &p_name, const std::string &p_why);
 	void warn_gone(const std::string &p_name);

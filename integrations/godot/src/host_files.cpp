@@ -20,7 +20,9 @@ static bool exists(void *, const char *path) {
 }
 
 static uint64_t stamp(void *, const char *path) {
-	return FileAccess::get_modified_time(String::utf8(path));
+	const String file = String::utf8(path);
+	// The time is in whole seconds: a file still being written grows within one.
+	return (FileAccess::get_modified_time(file) << 32) ^ static_cast<uint64_t>(FileAccess::get_size(file));
 }
 
 ReubenFiles host_files() {

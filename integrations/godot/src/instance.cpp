@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <utility>
 
 #include <godot_cpp/core/object.hpp>
 
@@ -74,6 +75,7 @@ bool Instance::deliver(ReubenControl *p_control, const std::string &p_address, c
 		const std::string name = p_address.substr(1, p_address.size() - around);
 		if (address_of(name) == p_address && interface->holds(name)) {
 			set[name] = p_values[0];
+			waiting.erase(name);
 		}
 	}
 	return sent;
@@ -150,9 +152,14 @@ bool Instance::give(ReubenControl *p_control, const std::string &p_name, const V
 	char *error = nullptr;
 	if (reuben_set_parameter(p_control, p_name.c_str(), p_value.arg(), &error)) {
 		set[p_name] = p_value;
+		waiting.erase(p_name);
 		return true;
 	}
 	const std::string why = take(error);
+	if (reloading || (inputs.count(p_name) == 0 && interface->names().count(p_name) != 0)) {
+		waiting[p_name] = p_value;
+		return true;
+	}
 	// Asked only now: what plays may still have an input that an edit since removed.
 	switch (interface->find(p_name)) {
 		case Interface::GONE:
@@ -279,6 +286,7 @@ void Instance::build() {
 	ReubenControl *old_control = nullptr;
 	if (again) {
 		std::lock_guard<std::mutex> lock(mutex);
+		inputs = interface->names();
 		for (const auto &[name, value] : std::map<std::string, Value>(set)) {
 			if (!give(new_control, name, value)) {
 				set.erase(name);
@@ -287,6 +295,10 @@ void Instance::build() {
 		old_control = control;
 		control = new_control;
 	} else {
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			inputs = interface->names();
+		}
 		for (;;) {
 			std::vector<Early> batch;
 			{
@@ -324,6 +336,10 @@ std::vector<std::pair<uint8_t, std::string>> Instance::events() {
 
 void Instance::poll() {
 	reuben_render_free(outgoing.exchange(nullptr, std::memory_order_acq_rel));
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		reloading = true;
+	}
 	for (const auto &[kind, message] : events()) {
 		if (kind == REUBEN_EVENT_RELOADED) {
 			follow_reload();
@@ -333,11 +349,17 @@ void Instance::poll() {
 			Relay::reloaded(playback_id, kind == REUBEN_EVENT_RELOADED, message);
 		}
 	}
+	std::lock_guard<std::mutex> lock(mutex);
+	reloading = false;
+	for (const auto &[name, value] : std::exchange(waiting, {})) {
+		give(control, name, value);
+	}
 }
 
 void Instance::follow_reload() {
 	describe();
 	std::lock_guard<std::mutex> lock(mutex);
+	inputs = interface->names();
 	// It may take what it did not.
 	refused.clear();
 	for (auto value = set.begin(); value != set.end();) {

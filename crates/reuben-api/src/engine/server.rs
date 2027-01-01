@@ -273,10 +273,11 @@ pub trait EngineHost: Send + Sync {
     /// and reports what a geometry mismatch degraded; a headless one has no map to build.
     fn publish_render_config(&self, logical: usize, input_channels: usize) -> Vec<Diag>;
 
-    /// What [`try_reload`](ChannelState::try_reload) just played could not do as written, such as
-    /// a sample that was not found: no client asked for the reload, so none is answered with these.
-    /// Called under the Coordinator lock, before [`Event::Changed`] is published. Ignored unless a
-    /// host overrides it.
+    /// What a [`try_reload`](ChannelState::try_reload) whose files plan could not do as written, such
+    /// as a sample that was not found; empty if nothing. No client asked for the reload, so none is
+    /// answered with these. Called under the Coordinator lock: right after the commit and before
+    /// [`Event::Changed`] is published, or with nothing to swap, when they may still be others than
+    /// before. Ignored unless a host overrides it.
     fn reload_warned(&self, _warnings: &[LoadWarning]) {}
 
     /// The wait half of the deferred free: a fresh gate for one swap's reclaim poll. Each call to
@@ -516,7 +517,9 @@ impl ChannelState {
                 return Ok(self.invalid(errors));
             }
         };
+        let warnings = prepared.warnings().to_vec();
         if unchanged {
+            self.host.reload_warned(&warnings);
             let Ok(mut playing) = self.tree_cell() else {
                 return Ok(None);
             };
@@ -538,7 +541,6 @@ impl ChannelState {
             self.events.publish(event.clone());
             return Ok(Some(event));
         }
-        let warnings = prepared.warnings().to_vec();
         // Refused only with a swap in flight, ruled out above under this same lock.
         if !coordinator.commit_swap(prepared).report.ok {
             return Ok(None);

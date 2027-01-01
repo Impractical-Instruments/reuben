@@ -187,7 +187,7 @@ impl ControlProducer {
     }
 
     /// Pop every returned batch, keeping one cleared for reuse and dropping the rest here.
-    fn reclaim(&mut self) {
+    pub fn reclaim(&mut self) {
         while let Ok(mut spent) = self.back.pop() {
             self.outstanding -= 1;
             for m in spent.iter_mut().filter(|m| m.dropped) {

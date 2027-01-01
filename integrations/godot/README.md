@@ -53,7 +53,9 @@ A game that runs from the editor follows saves to the instruments it plays, thei
 instruments within them. An exported game does not. The project setting `reuben/hot_reload` turns
 it off.
 
-- A value the game set stays, unless the edit changed that input's default or type.
+- A value the game set stays, unless the edit changed that input's default or type. Even then the
+  player keeps it, and sends it again at the next `play()`.
+- An input a player already shows keeps the default it had there. What plays is the new one.
 - Each playback emits `reloaded(ok, message)`. An input the edit added can be set from then on.
 - A save that does not load changes nothing that is heard.
 

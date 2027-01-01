@@ -3,7 +3,7 @@
 mod common;
 
 use std::ffi::CString;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -31,7 +31,7 @@ const NESTS: &str = r#"{"format_version":3,"instrument":"nests","resources":{"v"
 
 /// Loops one sample, its gate held.
 const SAMPLER: &str = r#"{"format_version":3,"instrument":"sampler",
-    "resources":{"hit":"hit.wav"},
+    "resources":{"hit":"hit.WAV"},
     "interface":{"outputs":{"out":{"from":"/play.audio"}}},
     "nodes":[{"type":"sample","address":"/play","sample":"hit","inputs":{"gate":1,"loop":1}}]}"#;
 
@@ -187,7 +187,7 @@ fn saves_close_together_are_one_reload() {
 #[test]
 fn two_saves_with_one_stamp_end_on_the_second() {
     let project = Project::new(&[("held.json", &held(1.0)), ("sampler.json", SAMPLER)]);
-    project.put(&format!("{USER}/hit.wav"), &wav(0.25));
+    project.put(&format!("{USER}/hit.WAV"), &wav(0.25));
     *project.one_stamp.lock().unwrap() = Some(1);
     let mut document = Followed::new(&project, "held.json");
     let mut sample = Followed::new(&project, "sampler.json");
@@ -196,7 +196,7 @@ fn two_saves_with_one_stamp_end_on_the_second() {
     *project.one_stamp.lock().unwrap() = Some(2);
     for level in [2.0, 3.0] {
         project.save("held.json", &held(level));
-        project.put(&format!("{USER}/hit.wav"), &wav(0.25 * level));
+        project.put(&format!("{USER}/hit.WAV"), &wav(0.25 * level));
         assert_eq!(kinds(&document.poll(0.4)), [REUBEN_EVENT_RELOADED]);
         sample.poll(0.4);
     }
@@ -283,10 +283,10 @@ fn not_when_the_edit_changed_its_default() {
 #[test]
 fn a_changed_sample_reloads() {
     let project = Project::new(&[("sampler.json", SAMPLER)]);
-    project.put(&format!("{USER}/hit.wav"), &wav(0.25));
+    project.put(&format!("{USER}/hit.WAV"), &wav(0.25));
     let mut followed = Followed::new(&project, "sampler.json");
     let before = followed.peak();
-    project.put(&format!("{USER}/hit.wav"), &wav(0.5));
+    project.put(&format!("{USER}/hit.WAV"), &wav(0.5));
     assert_eq!(kinds(&followed.poll(0.5)), [REUBEN_EVENT_RELOADED]);
     assert!(near(followed.peak(), 2.0 * before));
     assert_eq!(followed.poll(3.0), []);
@@ -296,10 +296,10 @@ fn a_changed_sample_reloads() {
 #[test]
 fn a_sample_is_read_only_when_it_may_have_changed() {
     let project = Project::new(&[("sampler.json", SAMPLER)]);
-    project.put(&format!("{USER}/hit.wav"), &wav(0.25));
+    project.put(&format!("{USER}/hit.WAV"), &wav(0.25));
     let mut followed = Followed::new(&project, "sampler.json");
     *project.on_read.lock().unwrap() = Some(Arc::new(Box::new(|path| {
-        assert!(!path.ends_with(".wav"), "{path}");
+        assert!(!path.ends_with(".WAV"), "{path}");
     })));
     assert_eq!(followed.poll(3.0), []);
 }
@@ -312,9 +312,9 @@ fn a_missing_sample_is_a_warning_and_is_waited_for() {
     let events = followed.poll(0.5);
     let expected = [REUBEN_EVENT_WARNING, REUBEN_EVENT_RELOADED];
     assert_eq!(kinds(&events), expected, "{events:?}");
-    assert!(events[0].1.contains("hit.wav"), "{events:?}");
+    assert!(events[0].1.contains("hit.WAV"), "{events:?}");
     assert_eq!(followed.poll(3.0), []);
-    project.put(&format!("{USER}/hit.wav"), &wav(0.5));
+    project.put(&format!("{USER}/hit.WAV"), &wav(0.5));
     assert_eq!(kinds(&followed.poll(0.5)), [REUBEN_EVENT_RELOADED]);
     assert!(followed.peak() > 0.1);
 }
@@ -391,4 +391,83 @@ fn a_reload_while_paused_lands_on_resume() {
     followed.playing = true;
     assert_eq!(kinds(&followed.poll(0.5)), [REUBEN_EVENT_RELOADED]);
     assert_eq!(followed.instance.level(), 4.0);
+}
+
+/// It reached neither version's render side before the edit, so the new one plays it.
+#[test]
+fn a_value_set_while_paused_is_not_reset() {
+    let other = r#","other":{"type":"f32_buffer","default":0,"min":0,"max":1}"#;
+    let level = |default| format!(r#""level":{{"type":"f32_buffer","default":{default}}}"#);
+    let held = |default| inputs(&(level(default) + other));
+    for before in [0, 200] {
+        let project = Project::new(&[("held.json", &held(1))]);
+        let mut followed = Followed::new(&project, "held.json");
+        followed.playing = false;
+        // Enough of them, and it is not yet handed to the render side.
+        for _ in 0..before {
+            followed
+                .instance
+                .send("/other/in", &[Value::Int(0)])
+                .unwrap();
+        }
+        followed.instance.set("level", Value::Float(5.0)).unwrap();
+        project.save("held.json", &held(2));
+        assert_eq!(kinds(&followed.poll(0.5)), [REUBEN_EVENT_RELOADED]);
+        assert!(!followed.was_reset("level"));
+        followed.playing = true;
+        followed.poll(0.5);
+        assert_eq!(followed.instance.level(), 5.0);
+    }
+}
+
+/// The old version takes it, and loses it to the edit.
+#[test]
+fn a_value_set_while_the_new_version_is_built_is_reset() {
+    let project = Project::new(&[("held.json", &held(1.0))]);
+    let followed = Followed::new(&project, "held.json");
+    project.save("held.json", &held(2.0));
+    let (reading, is_reading) = std::sync::mpsc::channel();
+    let (go_on, may_go_on) = std::sync::mpsc::channel::<()>();
+    let (reading, may_go_on) = (Mutex::new(reading), Mutex::new(may_go_on));
+    *project.on_read.lock().unwrap() = Some(Arc::new(Box::new(move |_| {
+        let _ = reading.lock().unwrap().send(());
+        let _ = may_go_on.lock().unwrap().recv();
+    })));
+    let control = followed.instance.shared();
+    std::thread::scope(|scope| {
+        let reload = scope.spawn(move || {
+            let control = control;
+            unsafe { (*control.0).reload() }
+        });
+        let started = is_reading.recv_timeout(Duration::from_secs(10));
+        let set = followed.instance.set("level", Value::Float(5.0));
+        let before = followed.instance.level();
+        drop(go_on);
+        while !reload.is_finished() {
+            followed.instance.fill(256);
+        }
+        assert_eq!((started, set, before), (Ok(()), Ok(()), 5.0));
+    });
+    assert_eq!(followed.instance.level(), 2.0);
+    assert!(followed.was_reset("level"));
+}
+
+#[test]
+fn a_missing_sample_replaced_by_one_that_does_not_read_is_a_warning() {
+    let project = Project::new(&[("sampler.json", SAMPLER)]);
+    let mut followed = Followed::unsettled(&project, "sampler.json");
+    assert_eq!(kinds(&followed.poll(3.0)), [REUBEN_EVENT_WARNING]);
+    project.put(&format!("{USER}/hit.WAV"), b"no audio");
+    let events = followed.poll(3.0);
+    assert_eq!(kinds(&events), [REUBEN_EVENT_WARNING], "{events:?}");
+}
+
+#[test]
+fn nothing_is_followed_after_a_panic() {
+    let project = Project::new(&[("held.json", &held(1.0))]);
+    let mut followed = Followed::new(&project, "held.json");
+    unsafe { (*followed.instance.render).panic_on_next_fill() };
+    assert_eq!(kinds(&followed.poll(0.5)), [REUBEN_EVENT_STOPPED]);
+    project.save("held.json", &held(2.0));
+    assert_eq!(followed.poll(3.0), []);
 }

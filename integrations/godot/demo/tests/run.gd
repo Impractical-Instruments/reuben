@@ -666,18 +666,46 @@ func test_an_input_added_by_a_save_can_be_set() -> void:
 	var playing := await followed(shared, reloads)
 	var other := await followed(shared, [])
 	var at_once := []
+	# By then the other may not have reloaded.
 	playing.get_stream_playback().reloaded.connect(func(_ok: bool, _message: String) -> void:
-		at_once.append(playing.get("parameters/added")))
+		at_once.append(playing.get("parameters/added"))
+		playing.set("parameters/added", 0.125)
+		other.set("parameters/added", 0.125))
 	check(await plays(0.5), "do not both play")
 	write("saved.json", {"level": 0.25, "added": 0.0})
 	check(await until(func() -> bool: return reloads.size() > 0), "nothing was emitted")
 	check(at_once == [0.0], "not listed by the time it is emitted: %s" % [at_once])
+	check(await plays(0.75), "the added input cannot be set on both")
+
+	# The second save waits for the paused one to take the first.
+	other.stream_paused = true
+	write("saved.json", {"level": 0.25, "added": 0.0, "then": 0.0})
+	check(await until(func() -> bool: return reloads.size() > 1), "nothing was emitted")
+	await wait(0.3)
+	write("saved.json", {"level": 0.25, "added": 0.0, "then": 0.0, "last": 0.0})
+	check(await until(func() -> bool: return reloads.size() > 2), "nothing was emitted")
+	other.set("parameters/last", 0.0625)
 	await wait(0.2)
-	playing.set("parameters/added", 0.125)
-	check(await plays(0.625), "the added input cannot be set")
-	other.set("parameters/added", 0.125)
-	check(await plays(0.75), "nor on another player of the stream")
+	other.stream_paused = false
+	check(await plays(0.8125), "the value set while it was paused is lost")
 	await stop(other)
+	await stop(playing)
+
+
+## The editor saves a scene while an instrument in it plays.
+func test_a_new_default_is_not_stored_as_the_old_one() -> void:
+	write("saved.json", {"level": 0.25, "set": 0.0})
+	var playing := await followed(stream("saved.json"), [])
+	playing.set("parameters/set", 0.125)
+	write("saved.json", {"level": 0.5, "set": 0.0})
+	check(await plays(0.625), "does not play the edit")
+	var scene := PackedScene.new()
+	scene.pack(playing)
+	var state := scene.get_state()
+	var stored := []
+	for i in state.get_node_property_count(0):
+		stored.append(String(state.get_node_property_name(0, i)))
+	check("parameters/set" in stored and "parameters/level" not in stored, str(stored))
 	await stop(playing)
 
 
