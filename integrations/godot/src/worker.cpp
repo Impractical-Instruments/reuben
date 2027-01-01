@@ -37,7 +37,9 @@ void poll(const std::shared_ptr<Instance> &p_instance) {
 
 void run() {
 	std::vector<std::shared_ptr<Instance>> built;
-	Clock::time_point next_poll = Clock::now() + POLL_EVERY;
+	Clock::time_point next_round = Clock::now() + POLL_EVERY;
+	// The next of `built` to poll in this round. One may take a while to reload, so a job goes first.
+	size_t next = 0;
 	for (;;) {
 		Job job = {};
 		{
@@ -45,8 +47,8 @@ void run() {
 			const auto due = [] { return finishing || !jobs.empty(); };
 			if (built.empty()) {
 				wake.wait(lock, due);
-			} else {
-				wake.wait_until(lock, next_poll, due);
+			} else if (next >= built.size()) {
+				wake.wait_until(lock, next_round, due);
 			}
 			if (!jobs.empty()) {
 				job = std::move(jobs.front());
@@ -65,12 +67,14 @@ void run() {
 					built.push_back(job.instance);
 				}
 			}
-		}
-		if (Clock::now() >= next_poll) {
-			for (const std::shared_ptr<Instance> &instance : built) {
+		} else if (next < built.size()) {
+			const std::shared_ptr<Instance> instance = built[next++];
+			if (!instance->abandoned) {
 				poll(instance);
 			}
-			next_poll = Clock::now() + POLL_EVERY;
+		} else if (Clock::now() >= next_round) {
+			next = 0;
+			next_round = Clock::now() + POLL_EVERY;
 		}
 	}
 }

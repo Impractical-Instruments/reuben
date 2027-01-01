@@ -37,6 +37,28 @@ Then stop it, open `demo.tscn`, and select the `Groovebox` node:
 6. **Playing** in the inspector starts it within the editor.
 7. **Parameters** lists the instrument's inputs. Moving `drive` changes the sound.
 
+Last, edit an instrument while the demo runs. Press F5 and play `Groovebox`, then open
+`demo/reuben/groovebox.json` in a text editor:
+
+8. **Save a change**, such as another `default` for `tempo` under `interface`. The groove follows
+   within half a second and does not start over, and Godot's output says `groovebox.json reloaded`.
+9. **Save a mistake**, such as a missing bracket. The music plays on, and the output says what is
+   wrong. Mend it and save.
+
+`build.sh` puts the demo's instruments back as they were.
+
+## Hot reload
+
+A game that runs from the editor follows saves to the instruments it plays, their samples and the
+instruments within them. An exported game does not. The project setting `reuben/hot_reload` turns
+it off.
+
+- A value the game set stays, unless the edit changed that input's default or type. Even then the
+  player keeps it, and sends it again at the next `play()`.
+- An input a player already shows keeps the default it had there. What plays is the new one.
+- Each playback emits `reloaded(ok, message)`. An input the edit added can be set from then on.
+- A save that does not load changes nothing that is heard.
+
 ## Test it
 
 `integrations/godot/test.sh` runs the headless tests. Set `GODOT` if `godot` is not on the path.

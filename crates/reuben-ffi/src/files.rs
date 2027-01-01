@@ -5,6 +5,7 @@
 //! folders: a key outside both is [`NotFound`](ResolveError::NotFound).
 
 use std::ffi::{c_void, CString};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -153,6 +154,24 @@ impl Files {
             true => Ok((path, bytes)),
             false => Err(ResolveError::NotFound(path)),
         }
+    }
+
+    /// Whether [`state`](Self::state) answers the host's stamp for the file at `key`. Every other
+    /// file is small enough to read each time.
+    pub fn is_stamped(key: &str) -> bool {
+        (key.rsplit_once('.')).is_some_and(|(_, kind)| kind.eq_ignore_ascii_case("wav"))
+    }
+
+    /// A value that changes when the file at `key` does, or `None` if it cannot be read.
+    pub fn state(&self, key: &str) -> Option<u64> {
+        if Self::is_stamped(key) {
+            self.check_samples(key).ok()?;
+            return Some(self.sample_stamp(key));
+        }
+        let (_, bytes) = self.bytes(key).ok()?;
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        Some(hasher.finish())
     }
 }
 

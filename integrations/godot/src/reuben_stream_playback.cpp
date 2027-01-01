@@ -29,6 +29,7 @@ ReubenStreamPlayback::~ReubenStreamPlayback() {
 
 void ReubenStreamPlayback::play(std::shared_ptr<Instance> p_instance) {
 	instance = p_instance;
+	instance->playback_id = get_instance_id();
 	worker::build(p_instance);
 }
 

@@ -56,7 +56,7 @@ typedef struct ReubenFiles {
   bool (*read)(void *ctx, const char *path, ReubenEmit emit, void *sink);
   // Whether there is a file at `path`.
   bool (*exists)(void *ctx, const char *path);
-  // A value that changes when the file does, such as its modification time; 0 if unknown.
+  // A value that changes when the file does, such as its modification time and size; 0 if unknown.
   uint64_t (*stamp)(void *ctx, const char *path);
 } ReubenFiles;
 
@@ -72,7 +72,8 @@ typedef struct ReubenConfig {
   // Frames rendered at a time, whatever `reuben_fill` is asked for. At most 10 ms of them, which
   // is 480 at 48 kHz. 0 for 256, or the most if that is less.
   uint32_t block_size;
-  // Play changes to the instrument's files as they are saved. Not supported yet: no effect.
+  // Play changes to the instrument's files as they are saved. `reuben_poll` looks for them: it
+  // reads every document the instrument reaches each time, and `stamp` of every sample.
   bool watch;
 } ReubenConfig;
 
@@ -149,12 +150,25 @@ bool reuben_set_parameter(struct ReubenControl *control,
                           char **error);
 
 // Take the oldest event not yet taken; false when there is none. Call it about ten times a
-// second: it also sends the parameters that waited. Once 256 wait, later ones are dropped, except
-// for `REUBEN_EVENT_STOPPED`.
+// second, until it is false: it also sends the parameters that waited. Once 256 wait, later ones
+// are dropped, except for `REUBEN_EVENT_STOPPED`.
+//
+// With `ReubenConfig.watch` it also follows the instrument's files, so it reads them, and takes as
+// long as `reuben_create` when they changed: call it away from the main thread. A change is played
+// once the files have been left alone for 0.15 s. What the host set or sent stays, except to an
+// input whose type or default was changed: see `reuben_was_reset`. A value that still waits then,
+// as one set while nothing calls `reuben_fill` does, is played by the new version.
 //
 // # Safety
 // `control` is NULL or live; `out` is writable.
 bool reuben_poll(struct ReubenControl *control, struct ReubenEvent *out);
+
+// Whether a reload put the interface input `name` back to its default, and it has been neither set
+// nor sent to since. A host that keeps what it set, to set it on another instance, forgets it then.
+//
+// # Safety
+// `control` is NULL or live; `name` is NULL or NUL-terminated.
+bool reuben_was_reset(struct ReubenControl *control, const char *name);
 
 // # Safety
 // `control` is NULL or live; `out` is writable.

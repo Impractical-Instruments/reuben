@@ -1,6 +1,8 @@
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::null_mut;
+use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
 
 use reuben_api::engine::ControlArg;
 
@@ -30,7 +32,11 @@ pub const REUBEN_EVENT_STOPPED: u8 = 3;
 
 /// Builds an instrument and controls it. Any thread but the audio thread may use it, several at
 /// once.
-pub struct ReubenControl(Control);
+pub struct ReubenControl {
+    control: Control,
+    /// A test's time, in place of the real one.
+    clock: Mutex<Option<Instant>>,
+}
 
 /// Renders the same instrument. One thread at a time may use it.
 pub struct ReubenRender(Render);
@@ -39,7 +45,7 @@ pub struct ReubenRender(Render);
 const _: () = {
     const fn shared<T: Send + Sync>() {}
     const fn moved<T: Send>() {}
-    shared::<Control>();
+    shared::<ReubenControl>();
     moved::<Render>();
 };
 
@@ -75,7 +81,7 @@ pub struct ReubenFiles {
     >,
     /// Whether there is a file at `path`.
     pub exists: Option<unsafe extern "C" fn(ctx: *mut c_void, path: *const c_char) -> bool>,
-    /// A value that changes when the file does, such as its modification time; 0 if unknown.
+    /// A value that changes when the file does, such as its modification time and size; 0 if unknown.
     pub stamp: Option<unsafe extern "C" fn(ctx: *mut c_void, path: *const c_char) -> u64>,
 }
 
@@ -93,7 +99,8 @@ pub struct ReubenConfig {
     /// Frames rendered at a time, whatever `reuben_fill` is asked for. At most 10 ms of them, which
     /// is 480 at 48 kHz. 0 for 256, or the most if that is less.
     pub block_size: u32,
-    /// Play changes to the instrument's files as they are saved. Not supported yet: no effect.
+    /// Play changes to the instrument's files as they are saved. `reuben_poll` looks for them: it
+    /// reads every document the instrument reaches each time, and `stamp` of every sample.
     pub watch: bool,
 }
 
@@ -135,7 +142,18 @@ impl ReubenControl {
     /// Load the instrument again from its files, as following them will.
     #[doc(hidden)]
     pub fn reload(&self) {
-        let _ = self.0.reload();
+        let _ = self.control.reload();
+    }
+
+    /// What `reuben_poll` takes the time to be from now on.
+    #[doc(hidden)]
+    pub fn set_clock(&self, now: Instant) {
+        *self.clock.lock().unwrap() = Some(now);
+    }
+
+    fn now(&self) -> Instant {
+        let clock = self.clock.lock().unwrap_or_else(PoisonError::into_inner);
+        clock.unwrap_or_else(Instant::now)
     }
 }
 
@@ -229,6 +247,7 @@ unsafe fn checked(config: *const ReubenConfig) -> Result<Config, String> {
         },
         sample_rate: rate,
         block_size: block_size as usize,
+        watch: config.watch,
     })
 }
 
@@ -279,7 +298,10 @@ pub unsafe extern "C" fn reuben_create(
             *control = null_mut();
             *render = null_mut();
             let (c, r) = control::create(checked(config)?, named(source)?)?;
-            *control = Box::into_raw(Box::new(ReubenControl(c)));
+            *control = Box::into_raw(Box::new(ReubenControl {
+                control: c,
+                clock: Mutex::new(None),
+            }));
             *render = Box::into_raw(Box::new(ReubenRender(r)));
             Ok(())
         })
@@ -315,7 +337,7 @@ pub unsafe extern "C" fn reuben_send(
             let args = (args.iter().map(|arg| value(arg)))
                 .collect::<Result<_, _>>()
                 .map_err(|why| format!("{address}: {why}"))?;
-            control.0.send(address, args)
+            control.control.send(address, args)
         })
     }
 }
@@ -340,14 +362,20 @@ pub unsafe extern "C" fn reuben_set_parameter(
             let control = control.as_ref().ok_or("the control handle is NULL")?;
             let name = text(name, "the name")?;
             let value = self::value(&value).map_err(|why| format!("{name}: {why}"))?;
-            control.0.set_parameter(name, value)
+            control.control.set_parameter(name, value)
         })
     }
 }
 
 /// Take the oldest event not yet taken; false when there is none. Call it about ten times a
-/// second: it also sends the parameters that waited. Once 256 wait, later ones are dropped, except
-/// for `REUBEN_EVENT_STOPPED`.
+/// second, until it is false: it also sends the parameters that waited. Once 256 wait, later ones
+/// are dropped, except for `REUBEN_EVENT_STOPPED`.
+///
+/// With `ReubenConfig.watch` it also follows the instrument's files, so it reads them, and takes as
+/// long as `reuben_create` when they changed: call it away from the main thread. A change is played
+/// once the files have been left alone for 0.15 s. What the host set or sent stays, except to an
+/// input whose type or default was changed: see `reuben_was_reset`. A value that still waits then,
+/// as one set while nothing calls `reuben_fill` does, is played by the new version.
 ///
 /// # Safety
 /// `control` is NULL or live; `out` is writable.
@@ -358,7 +386,9 @@ pub unsafe extern "C" fn reuben_poll(control: *mut ReubenControl, out: *mut Reub
         let (Some(control), false) = (control.as_ref(), out.is_null()) else {
             return false;
         };
-        let Ok(Some(event)) = catch_unwind(AssertUnwindSafe(|| control.0.poll())) else {
+        let Ok(Some(event)) =
+            catch_unwind(AssertUnwindSafe(|| control.control.poll(control.now())))
+        else {
             return false;
         };
         *out = ReubenEvent {
@@ -374,6 +404,24 @@ pub unsafe extern "C" fn reuben_poll(control: *mut ReubenControl, out: *mut Reub
     }
 }
 
+/// Whether a reload put the interface input `name` back to its default, and it has been neither set
+/// nor sent to since. A host that keeps what it set, to set it on another instance, forgets it then.
+///
+/// # Safety
+/// `control` is NULL or live; `name` is NULL or NUL-terminated.
+#[no_mangle]
+pub unsafe extern "C" fn reuben_was_reset(
+    control: *mut ReubenControl,
+    name: *const c_char,
+) -> bool {
+    // SAFETY: the function's contract.
+    let (control, name) = unsafe { (control.as_ref(), text(name, "the name")) };
+    match (control, name) {
+        (Some(control), Ok(name)) => control.control.was_reset(name),
+        _ => false,
+    }
+}
+
 /// # Safety
 /// `control` is NULL or live; `out` is writable.
 #[no_mangle]
@@ -381,7 +429,7 @@ pub unsafe extern "C" fn reuben_stats(control: *mut ReubenControl, out: *mut Reu
     // SAFETY: the function's contract.
     unsafe {
         if let (Some(control), false) = (control.as_ref(), out.is_null()) {
-            let (load_avg, load_peak, dropped_messages) = control.0.stats();
+            let (load_avg, load_peak, dropped_messages) = control.control.stats();
             *out = ReubenStats {
                 load_avg,
                 load_peak,

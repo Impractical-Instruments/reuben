@@ -13,5 +13,6 @@ mod abi;
 mod control;
 mod files;
 mod render;
+mod watch;
 
 pub use abi::*;

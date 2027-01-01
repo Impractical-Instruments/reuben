@@ -94,6 +94,10 @@ bool Interface::update(const char *p_json) {
 		Parameter p;
 		if (parameter(input, p.info, p.initial)) {
 			const std::string name = String(input["name"]).utf8().get_data();
+			const auto old = parameters.find(name);
+			if (seen && old != parameters.end() && old->second.info["type"] == p.info["type"]) {
+				p.info["default_value"] = old->second.info["default_value"];
+			}
 			new_order.push_back(name);
 			new_parameters[name] = p;
 			listed.insert(name);
@@ -158,6 +162,11 @@ Interface::Verdict Interface::find_locked(const std::string &p_name) {
 		return SEND;
 	}
 	return said.insert(p_name).second ? GONE : GONE_AND_SAID;
+}
+
+std::set<std::string> Interface::names() {
+	std::lock_guard<std::mutex> lock(mutex);
+	return std::set<std::string>(order.begin(), order.end());
 }
 
 bool Interface::holds(const std::string &p_name) {

@@ -4,7 +4,8 @@
 //! a send and a parameter share [`Outbox`]'s, which a reload takes only once it is done.
 
 use std::any::Any;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -13,8 +14,8 @@ use reuben_api::authoring::{describe_boundary, Boundary, DescribeBoundary, Diag,
 use reuben_api::engine::ingress::{ring_pair, ControlProducer, Inbound, CONTROL_RING_BATCHES};
 use reuben_api::engine::{
     dispatch_request, install_initial, ChannelState, ControlArg, ControlMessage, DiagnosticsReport,
-    EngineHost, Event as ChannelEvent, IngressClosed, LoadMeter, PreparedMessage, Request,
-    Response, SwapInFlight, SILENCE,
+    EngineHost, Event as ChannelEvent, IngressClosed, LoadMeter, LoadWarning, PreparedMessage,
+    Request, Response, SwapInFlight, SILENCE,
 };
 use reuben_api::render::AudioConfig;
 use reuben_api::resources::Resources;
@@ -22,6 +23,7 @@ use reuben_api::staged::Staged;
 
 use crate::files::{instrument_key, Files, Folders};
 use crate::render::{Render, CHANNELS};
+use crate::watch::Watch;
 
 /// Batches outstanding past which a parameter waits here, where a newer value replaces it, rather
 /// than joining the queue.
@@ -38,6 +40,7 @@ pub struct Config {
     pub folders: Folders,
     pub sample_rate: f32,
     pub block_size: usize,
+    pub watch: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +113,13 @@ struct Host {
     key: String,
     producer: Mutex<ControlProducer>,
     shared: Arc<Shared>,
+    /// What the last load warned of.
+    warned: Mutex<Vec<String>>,
+    /// Batches ever handed to the render side.
+    pushed: AtomicU64,
+    /// How many of those it had taken when the last reload was committed. The rest, and every later
+    /// one, it takes only once it plays the new version.
+    taken_at_commit: AtomicU64,
 }
 
 impl Host {
@@ -118,6 +128,16 @@ impl Host {
         let mut producer = lock(&self.producer);
         stale.extend(producer.take_dropped());
         producer.outstanding()
+    }
+
+    /// Report those of a load's `warnings` that the one before did not have.
+    fn warn_of_load(&self, warnings: &[LoadWarning]) {
+        let warnings: Vec<_> = warnings.iter().map(LoadWarning::to_string).collect();
+        let before = std::mem::replace(&mut *lock(&self.warned), warnings.clone());
+        for warning in warnings.iter().filter(|warning| !before.contains(warning)) {
+            self.shared
+                .report(EventKind::Warning, format!("{}: {warning}", self.source));
+        }
     }
 }
 
@@ -150,6 +170,7 @@ impl EngineHost for Host {
         }));
         // Room was checked under the `Outbox` lock, which every caller holds.
         let _ = producer.push(batch);
+        self.pushed.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -160,6 +181,16 @@ impl EngineHost for Host {
     fn publish_render_config(&self, _logical: usize, input_channels: usize) -> Vec<Diag> {
         self.shared.warn_of_inputs(&self.source, input_channels);
         Vec::new()
+    }
+
+    fn reload_warned(&self, warnings: &[LoadWarning]) {
+        {
+            let mut producer = lock(&self.producer);
+            producer.reclaim();
+            let taken = self.pushed.load(Ordering::Relaxed) - producer.outstanding() as u64;
+            self.taken_at_commit.store(taken, Ordering::Relaxed);
+        }
+        self.warn_of_load(warnings);
     }
 
     /// Gives up at once where nothing has been played yet, and soon after the host stops asking for
@@ -203,6 +234,10 @@ struct Outbox {
     /// Addresses of messages the render side dropped, as their text was compiled for an Engine a
     /// swap had since replaced.
     stale: Vec<String>,
+    /// Inputs whose value the last reloads put back to a default, and that got none since.
+    reset: BTreeSet<String>,
+    /// How many batches had been [pushed](Host::pushed) with the newest value of each input.
+    given: BTreeMap<String, u64>,
 }
 
 fn parameter_address(name: &str) -> String {
@@ -220,6 +255,8 @@ pub struct Control {
     shared: Arc<Shared>,
     outbox: Mutex<Outbox>,
     told_stopped: AtomicBool,
+    /// `None` for an instance that does not follow its files. Held while they are read.
+    watch: Option<Mutex<Watch>>,
 }
 
 /// Build the instrument at `source`, a path relative to the instruments folder.
@@ -229,8 +266,9 @@ pub struct Control {
 pub fn create(config: Config, source: &str) -> Result<(Control, Render), String> {
     let audio = AudioConfig::new(config.sample_rate, config.block_size).without_outbound();
     let key = instrument_key(source);
-    let files: Box<dyn Resources + Send + Sync> =
-        Box::new(Files::new(Arc::new(config.folders), &key));
+    let folders = Arc::new(config.folders);
+    let watch = (config.watch).then(|| Watch::new(Files::new(Arc::clone(&folders), &key)));
+    let files: Box<dyn Resources + Send + Sync> = Box::new(Files::new(folders, &key));
     let staged = Staged::new(files);
     let store = Arc::new(DocumentHistory::new(staged.clone()));
 
@@ -249,14 +287,15 @@ pub fn create(config: Config, source: &str) -> Result<(Control, Render), String>
         key,
         producer: Mutex::new(producer),
         shared: Arc::clone(&shared),
+        warned: Mutex::default(),
+        pushed: AtomicU64::new(0),
+        taken_at_commit: AtomicU64::new(0),
     });
     let seam = Arc::clone(&host) as Arc<dyn EngineHost>;
     let silent = built.is_none();
     let (state, side) = match built {
         Some((coordinator, side, warnings)) => {
-            for warning in warnings {
-                shared.report(EventKind::Warning, format!("{source}: {warning}"));
-            }
+            host.warn_of_load(&warnings);
             shared.warn_of_inputs(source, side.engine.input_channels());
             let state = ChannelState::new(coordinator, seam, store)
                 .with_installed_source(Some(source.to_string()))
@@ -281,6 +320,7 @@ pub fn create(config: Config, source: &str) -> Result<(Control, Render), String>
             ..Outbox::default()
         }),
         told_stopped: AtomicBool::new(false),
+        watch: watch.map(Mutex::new),
     };
     if silent {
         // Says why, and remembers that it did.
@@ -317,6 +357,9 @@ impl Control {
         // Newer than the parameter of that name, which must not be sent after it.
         if let Some(name) = parameter_name(address) {
             outbox.parameters.remove(name);
+            outbox.reset.remove(name);
+            let pushed = self.host.pushed.load(Ordering::Relaxed);
+            outbox.given.insert(name.to_string(), pushed);
         }
         Ok(())
     }
@@ -340,12 +383,57 @@ impl Control {
         self.warn(refused);
         match this {
             Some(refused) => Err(refused),
-            None => Ok(()),
+            None => {
+                outbox.reset.remove(name);
+                Ok(())
+            }
         }
     }
 
-    /// What has happened since the last poll, oldest first. Also sends the parameters that waited.
-    pub fn poll(&self) -> Option<Event> {
+    /// Whether a reload put the interface input `name` back to its default, and nothing has set it
+    /// since.
+    pub fn was_reset(&self, name: &str) -> bool {
+        lock(&self.outbox).reset.contains(name)
+    }
+
+    /// What has happened since the last poll, oldest first. Also sends the parameters that waited
+    /// and, once every event is taken, loads the instrument again if its files changed.
+    pub fn poll(&self, now: Instant) -> Option<Event> {
+        if let Some(event) = self.next_event() {
+            return Some(event);
+        }
+        self.follow(now);
+        self.next_event()
+    }
+
+    fn follow(&self, now: Instant) {
+        let Some(watch) = &self.watch else {
+            return;
+        };
+        if self.shared.stopped().is_some() {
+            return;
+        }
+        let mut watch = lock(watch);
+        if !watch.look(self.state.watched(), now) {
+            return;
+        }
+        // One in flight waits for the render side: the next poll asks again.
+        match catch_unwind(AssertUnwindSafe(|| self.reload())) {
+            Ok(Err(SwapInFlight)) => {}
+            Ok(Ok(())) => watch.loaded(now),
+            Err(panic) => {
+                watch.loaded(now);
+                let (source, why) = (&self.host.source, panic_message(&*panic));
+                let message = format!(
+                    "{source} plays on, but follows no more saves until it is played again: \
+                     reuben panicked: {why}"
+                );
+                self.shared.report(EventKind::Failed, message);
+            }
+        }
+    }
+
+    fn next_event(&self) -> Option<Event> {
         {
             let mut outbox = lock(&self.outbox);
             self.host.outstanding(&mut outbox.stale);
@@ -376,11 +464,26 @@ impl Control {
     pub fn reload(&self) -> Result<(), SwapInFlight> {
         let source = &self.host.source;
         match self.state.try_reload()? {
-            Some(ChannelEvent::Changed { .. }) => {
+            Some(ChannelEvent::Changed { reset, .. }) => {
+                let mut outbox = lock(&self.outbox);
+                // Of one that did not load until now, every input is new, and those set wait.
+                if !std::mem::take(&mut outbox.silent) {
+                    let taken = self.host.taken_at_commit.load(Ordering::Relaxed);
+                    for address in reset.unwrap_or_default() {
+                        let Some(name) = parameter_name(&address) else {
+                            continue;
+                        };
+                        // One the old version never took is played by this one.
+                        let waits = (outbox.parameters.get(name))
+                            .is_some_and(|parameter| parameter.waiting.is_some())
+                            || outbox.given.get(name).is_some_and(|given| *given > taken);
+                        if !waits {
+                            outbox.reset.insert(name.to_string());
+                        }
+                    }
+                }
                 self.shared
                     .report(EventKind::Reloaded, format!("{source} reloaded"));
-                let mut outbox = lock(&self.outbox);
-                outbox.silent = false;
                 self.flush_warning(&mut outbox);
             }
             Some(ChannelEvent::Invalid { errors }) => {
@@ -461,6 +564,8 @@ impl Control {
                 Ok(()) => {
                     parameter.waiting = None;
                     parameter.sent = true;
+                    let pushed = self.host.pushed.load(Ordering::Relaxed);
+                    outbox.given.insert(name, pushed);
                 }
                 Err(why) => {
                     outbox.parameters.remove(&name);
@@ -563,6 +668,7 @@ mod tests {
             },
             sample_rate: 48_000.0,
             block_size: 64,
+            watch: false,
         };
         let (control, mut render) = create(config, "held.json").unwrap();
         let mut out = [0.0; 128];
@@ -573,10 +679,10 @@ mod tests {
         assert_eq!(control.host.outstanding(&mut Vec::new()), 0);
 
         lock(&control.outbox).stale = vec!["/level/in".to_string(), "/melody/in".to_string()];
-        let event = control.poll().unwrap();
+        let event = control.poll(Instant::now()).unwrap();
         assert_eq!(event.kind, EventKind::Warning);
         assert!(event.message.contains("/melody/in"), "{}", event.message);
-        assert!(control.poll().is_none());
+        assert!(control.poll(Instant::now()).is_none());
         assert_eq!(control.host.outstanding(&mut Vec::new()), 1);
         render.fill(&mut out);
         assert_eq!(out, [5.0; 128]);

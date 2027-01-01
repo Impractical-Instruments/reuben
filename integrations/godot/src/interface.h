@@ -39,12 +39,18 @@ public:
 	// GONE, GONE_AND_SAID, or SEND for an input there is or never was.
 	Verdict find(const std::string &p_name);
 
+	// The inputs listed now.
+	std::set<std::string> names();
+
 	// Whether the input keeps the value it is sent, as a number or a text does and a note does not.
 	bool holds(const std::string &p_name);
 
 private:
 	struct Parameter {
+		// Its `default_value` is the first one a player saw, and stays so: the player keeps that one,
+		// and the editor would store it in the scene once it is not the default.
 		godot::Dictionary info;
+		// The default it has now.
 		godot::Variant initial;
 	};
 

@@ -6,6 +6,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <godot_cpp/variant/variant.hpp>
@@ -41,6 +42,7 @@ struct Instance {
 	bool watch = false;
 	std::shared_ptr<Interface> interface;
 	uint64_t stream_id = 0;
+	uint64_t playback_id = 0;
 
 	// The playback is gone, so nothing will hear this.
 	std::atomic<bool> abandoned{ false };
@@ -100,6 +102,12 @@ private:
 	// Parameters the player has given. It gives each once as it starts to play, which for a
 	// positional player is later than `play()`: any after that is set by someone.
 	std::set<std::string> given;
+	// The parameters of what plays. The interface may be ahead, by another player of the stream.
+	std::set<std::string> inputs;
+	// While a reload may be swapping, `inputs` may be behind what plays.
+	bool reloading = false;
+	// The newest value of each parameter that could not be given for one of those two reasons.
+	std::map<std::string, Value> waiting;
 	// Parameters that were given what they do not take, which is said once.
 	std::set<std::string> refused;
 
@@ -109,10 +117,17 @@ private:
 	std::atomic<ReubenRender *> incoming{ nullptr };
 	std::atomic<ReubenRender *> outgoing{ nullptr };
 
+	ReubenConfig config(float p_rate) const;
+	// Publish the interface the instrument has now.
+	void describe();
+	// Every event waiting, with its kind.
+	std::vector<std::pair<uint8_t, std::string>> events();
+	// After a reload that plays.
+	void follow_reload();
 	bool deliver(ReubenControl *p_control, const std::string &p_address, const std::vector<Value> &p_values, std::string &r_error);
 	void apply(ReubenControl *p_control, const Early &p_early);
 	void apply_parameter(ReubenControl *p_control, const std::string &p_name, const godot::Variant &p_value, bool p_deliberate);
-	// False if the input is gone, which is said once.
+	// False if the input is gone, which is said once. True too if the value waits to be given.
 	bool give(ReubenControl *p_control, const std::string &p_name, const Value &p_value);
 	void warn_once(const std::string &p_name, const std::string &p_why);
 	void warn_gone(const std::string &p_name);
