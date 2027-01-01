@@ -52,6 +52,7 @@ const CFG: AudioConfig = AudioConfig {
     block_size: 128,
     channels: AudioConfig::MIN_CHANNELS,
     input_channels: 0,
+    outbound: true,
 };
 
 fn peak(buf: &[f32]) -> f32 {

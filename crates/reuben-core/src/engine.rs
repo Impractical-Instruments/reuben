@@ -200,6 +200,12 @@ impl Engine {
         self.plan.config.sample_rate
     }
 
+    /// Whether this engine collects `osc_out` sends for [`drain_outbound`](Self::drain_outbound)
+    /// ([`AudioConfig::outbound`](crate::config::AudioConfig::outbound)).
+    pub fn collects_outbound(&self) -> bool {
+        self.plan.config.outbound
+    }
+
     /// Queue a Message to apply at the start of the next rendered block. Its address is resolved
     /// here and the Message's address dropped; an address that reaches no port is dropped whole,
     /// as [`Engine::queue_osc`] drops one. The payload is not checked against the port until the

@@ -283,6 +283,7 @@ jobs:
           cargo test --release --no-fail-fast -p reuben-document
           --test rt_safe --test coordinator_rt_safe
           --test install_slot_rt_safe --test m2_swap_harness
+          --test outbound_off_rt_safe
 
       # The render-only build of the window, which no in-tree consumer compiles: the hosts that
       # take it — the browser worklet, a bare-metal embedder — live in other repositories behind a

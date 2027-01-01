@@ -49,6 +49,7 @@ const CFG: AudioConfig = AudioConfig {
     block_size: 128,
     channels: AudioConfig::MIN_CHANNELS,
     input_channels: 0,
+    outbound: true,
 };
 
 fn resolver(voice: &str) -> MemoryResolver {

@@ -458,6 +458,22 @@ impl Coordinator {
                 ),
             }]);
         }
+        // Likewise outbound: installed where it is off, an Engine built with it on allocates per
+        // `osc_out` send; the other way round, the host's `osc_out` goes mute.
+        let (built, runs) = (prepared.engine.collects_outbound(), self.config.outbound);
+        if built != runs {
+            let state = |on| if on { "on" } else { "off" };
+            return self.reject(vec![Diag {
+                node: None,
+                port: None,
+                message: format!(
+                    "prepared with outbound {}, but this Coordinator runs with outbound {} — \
+                     prepare and commit through Coordinators that share an audio configuration",
+                    state(built),
+                    state(runs),
+                ),
+            }]);
+        }
 
         // Opportunistically clear a previous swap whose retiree has come home, so a caller that
         // drove the render side between swaps can install the next one without a separate reclaim.
@@ -2340,6 +2356,34 @@ mod tests {
             "the refusal left the slot open: {:?}",
             ok.report
         );
+    }
+
+    #[test]
+    fn a_swap_prepared_with_outbound_on_is_refused_where_it_is_off() {
+        let install = |config| {
+            Coordinator::install_initial(
+                &envelope_doc("/env"),
+                Registry::builtin(),
+                Box::new(MemoryResolver::new()),
+                config,
+            )
+            .expect("initial install")
+        };
+        let (discovery, _side, _w) = install(cfg());
+        let (mut live, live_side, _w) = install(cfg().without_outbound());
+        let rig = RenderRig::new(live_side);
+
+        let prepared = discovery
+            .prepare_document(&envelope_doc("/eg"))
+            .expect("it builds");
+        let refused = live.commit_swap(prepared);
+        assert!(!refused.report.ok, "its osc_out sends would allocate");
+        assert!(
+            refused.report.errors[0].message.contains("outbound"),
+            "the diagnostic names the difference: {:?}",
+            refused.report.errors
+        );
+        assert!(!rig.has_install(), "nothing crossed the RT boundary");
     }
 
     #[test]

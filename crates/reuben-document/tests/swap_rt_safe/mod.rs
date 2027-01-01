@@ -1,8 +1,7 @@
-//! Shared callback-side install-step RT-safety skeleton for the swap allocation tests
-//! (`install_slot_rt_safe.rs`, `m2_swap_harness.rs`).
+//! Shared callback-side install-step RT-safety skeleton for the swap allocation tests.
 //!
-//! Both post a full swap to a production [`RenderSlot`], fill BLOCK-sized buffers across the
-//! master-gain ramp, and assert the callback-side install step — drain, ramp, box-transplant,
+//! Each posts a full swap to a production [`RenderSlot`], fills BLOCK-sized buffers across the
+//! master-gain ramp, and asserts the callback-side install step — drain, ramp, box-transplant,
 //! post the retiree — is **heap-neutral** and the window was **non-vacuous** (ramp ran and
 //! completed, a retiree came home). Holds that skeleton, the `16 blocks > 2×ramp` window
 //! constant, and re-exports the live-counter probe. Counting is armed per-thread by
