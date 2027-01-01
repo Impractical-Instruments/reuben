@@ -3,7 +3,8 @@
 import os
 
 godot_cpp = os.environ.get("GODOT_CPP", "godot-cpp")
-env = SConscript(os.path.join(godot_cpp, "SConstruct"), {"api_version": "4.7"})
+# A copy, or the flags below would build godot-cpp too.
+env = SConscript(os.path.join(godot_cpp, "SConstruct"), {"api_version": "4.7"}).Clone()
 
 triple, archive = {
     "linux": ("x86_64-unknown-linux-gnu", "libreuben_ffi.a"),
@@ -13,7 +14,6 @@ triple, archive = {
 rust = File("../../target/%s/release/%s" % (triple, archive))
 env.Append(CPPPATH=["../../crates/reuben-ffi/include"])
 if env["platform"] == "windows":
-    env.Append(CXXFLAGS=["/W3", "/WX"])
     # What the Rust standard library calls.
     env.Append(LIBS=[rust, "kernel32", "ntdll", "userenv", "ws2_32", "dbghelp"])
 else:
