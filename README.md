@@ -2,7 +2,7 @@
 
 Deterministic CI performance trend: callgrind **instruction counts (Ir)** for rendering **1 s of audio** (375 × 128-frame blocks @ 48 kHz), recorded on every direct push to `dev`. Instruction counts don't jitter — every visible move is a real code change (or a toolchain bump).
 
-**352 commits** · 2026-07-12 → 2027-01-01 · 32102 data points · last: `cec74230` (2027-01-01T13:01:14-05:00)
+**353 commits** · 2026-07-12 → 2027-01-01 · 32217 data points · last: `b4fe5307` (2027-01-01T16:14:51-05:00)
 
 *Companion trend: the **main** series lives on the [`bench-history`](https://github.com/Impractical-Instruments/reuben/tree/bench-history) branch.*
 
@@ -49,7 +49,7 @@ Cost paid **once per Swap**, on the caller's thread — which in the browser is 
 | `nest_n2048` | 49.9M | ±0.0% | **-11.5%** | 2026-07-30 |
 | `nest_n4096` | 101.7M | ±0.0% | **-11.5%** | 2026-07-30 |
 | `nest_n8192` | 205.1M | ±0.0% | **-11.0%** | 2026-07-30 |
-| `wide_n2048` | 60.1M | ±0.0% | **+9.3%** | 2026-07-30 |
+| `wide_n2048` | 60.1M | ±0.0% | **+9.2%** | 2026-07-30 |
 | `wide_n4096` | 122.5M | ±0.0% | **+5.4%** | 2026-07-30 |
 | `wide_n8192` | 246.2M | ±0.0% | **+5.1%** | 2026-07-30 |
 
@@ -86,7 +86,7 @@ Cost paid **once per Swap**, on the caller's thread — which in the browser is 
 | `construct/nest_n2048` | 49.9M | ±0.0% | **-11.5%** | 2026-07-30 |
 | `construct/nest_n4096` | 101.7M | ±0.0% | **-11.5%** | 2026-07-30 |
 | `construct/nest_n8192` | 205.1M | ±0.0% | **-11.0%** | 2026-07-30 |
-| `construct/wide_n2048` | 60.1M | ±0.0% | **+9.3%** | 2026-07-30 |
+| `construct/wide_n2048` | 60.1M | ±0.0% | **+9.2%** | 2026-07-30 |
 | `construct/wide_n4096` | 122.5M | ±0.0% | **+5.4%** | 2026-07-30 |
 | `construct/wide_n8192` | 246.2M | ±0.0% | **+5.1%** | 2026-07-30 |
 | `granulator` | 28.2M | ±0.0% | +2.6% | 2026-07-12 |
