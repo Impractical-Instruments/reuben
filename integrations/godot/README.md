@@ -4,7 +4,20 @@ Plays a reuben instrument as a Godot audio stream. Linux x86-64 and Godot 4.7 fo
 
 ## Try it
 
-You need Godot 4.7.2, Rust, a C++17 compiler and SCons (`pipx install scons`). From the repository:
+You need:
+
+- **Linux on x86-64.** Nothing else builds yet.
+- **[Godot 4.7.2](https://godotengine.org/download/archive/4.7.2-stable/)**, on the path as `godot`.
+- **Rust** via [rustup](https://rustup.rs).
+- **A C++17 compiler and SCons**, the build tool Godot's C++ library uses. On Ubuntu or Debian:
+
+  ```sh
+  sudo apt-get install g++ pipx
+  pipx install scons==4.11.1
+  pipx ensurepath    # then open a new terminal
+  ```
+
+From the repository:
 
 ```sh
 integrations/godot/build.sh                        # a few minutes the first time
