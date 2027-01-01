@@ -30,7 +30,7 @@ use num_traits::Float;
 
 use crate::config::AudioConfig;
 use crate::descriptor::Descriptor;
-use crate::dsp::denormal::snap_to_zero;
+use crate::dsp::denormal::snap_to_finite;
 use crate::dsp::range::in_range;
 use crate::operator::{Io, Operator};
 use crate::plan::PlanError;
@@ -115,7 +115,7 @@ impl Delay {
             let delayed = self.buf[i0] * (1.0 - frac) + self.buf[i1] * frac;
 
             // Feed input + feedback of the delayed signal into the line.
-            self.buf[self.head] = snap_to_zero(x + feedback * delayed);
+            self.buf[self.head] = snap_to_finite(x + feedback * delayed);
 
             // Dry/wet mix.
             *out = (1.0 - mix) * x + mix * delayed;

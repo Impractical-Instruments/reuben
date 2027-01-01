@@ -187,13 +187,13 @@ impl Operator for Granulator {
         for (i, slot) in out.iter_mut().enumerate().take(n) {
             // Spawn any grains due at this frame (interval ≥ 1, so at most one in practice).
             while spawn_counter <= 0.0 {
-                let pos_norm = position.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                let pos_norm = in_range(position.get(i).copied().unwrap_or(0.0), 0.0, 1.0);
                 let size_ms = grain_size
                     .get(i)
                     .copied()
                     .unwrap_or(100.0)
                     .clamp(5.0, 500.0);
-                let semis = pitch.get(i).copied().unwrap_or(0.0).clamp(-24.0, 24.0);
+                let semis = in_range(pitch.get(i).copied().unwrap_or(0.0), -24.0, 24.0);
 
                 let offset = if spray_frames > 0.0 {
                     self.next_unit() as f64 * spray_frames

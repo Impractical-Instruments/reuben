@@ -115,8 +115,11 @@ impl Svf {
         v1
     }
 
-    /// Clears integrators that have decayed to nothing. Every user of an [`Svf`] calls this from a
-    /// [`SnapClock`](crate::dsp::denormal::SnapClock).
+    /// Clears integrators that have decayed to nothing, or that an infinity, an overflow or a NaN
+    /// in the coefficients has got into, where it would stay. Every user of an [`Svf`] calls this
+    /// from a [`SnapClock`](crate::dsp::denormal::SnapClock).
+    ///
+    /// Only `ic1eq` is asked whether it is finite: one tick after either is not, neither is.
     ///
     /// Zeroing either one alone only takes energy out (`ic1eq² + ic2eq²` never grows on its own),
     /// so it cannot set the filter ringing. `ic1eq` has the lower floor because it moves by about
@@ -131,6 +134,8 @@ impl Svf {
             if is_tiny(self.ic2eq) {
                 self.ic2eq = 0.0;
             }
+        } else if !self.ic1eq.is_finite() {
+            *self = Self::default();
         }
     }
 }
@@ -412,13 +417,33 @@ mod tests {
         assert!(svf.ic1eq == 0.0 || svf.ic1eq.is_normal(), "{:e}", svf.ic1eq);
     }
 
+    /// A bad sample is gone one tick and one settling later, whichever way in it took.
     #[test]
-    fn settling_keeps_a_nan() {
-        let mut svf = Svf {
-            ic1eq: f32::NAN,
-            ic2eq: 1e-20,
-        };
-        svf.settle();
-        assert!(svf.ic1eq.is_nan());
+    fn settling_clears_what_is_not_finite() {
+        let good = SvfCoeffs::new(1_000.0, 0.5, SR);
+        for (x, c) in [
+            (f32::INFINITY, good),
+            (f32::NEG_INFINITY, good),
+            (0.5, SvfCoeffs::new(f32::NAN, 0.5, SR)),
+        ] {
+            let mut ticked = Svf::default();
+            let mut transposed = Svf::default();
+            ticked.tick(x, c);
+            ticked.tick(0.0, good);
+            transposed.tick_transposed(0.0, x, c);
+            transposed.tick_transposed(0.0, 0.0, good);
+            for mut svf in [ticked, transposed] {
+                assert!(!svf.ic1eq.is_finite() && !svf.ic2eq.is_finite(), "{svf:?}");
+                svf.settle();
+                assert_eq!(svf.state(), [0.0, 0.0]);
+            }
+        }
+        // Either one alone reaches the other within the tick.
+        for (ic1eq, ic2eq) in [(f32::INFINITY, 1.0), (1.0, f32::INFINITY), (1.0, f32::NAN)] {
+            let mut svf = Svf { ic1eq, ic2eq };
+            svf.tick(0.0, good);
+            svf.settle();
+            assert_eq!(svf.state(), [0.0, 0.0]);
+        }
     }
 }
