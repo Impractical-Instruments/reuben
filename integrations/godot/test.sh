@@ -4,13 +4,18 @@ set -euo pipefail
 cd "$(dirname "$0")"
 godot=${GODOT:-godot}
 log=$(mktemp)
-trap 'rm -f "$log" "$log.quit"' EXIT
+fresh=$(mktemp -d)
+trap 'rm -rf "$log" "$log.quit" "$fresh"' EXIT
 
 # A first open of the project registers the extension and runs the plugin. Not `--import`: Godot
 # 4.7.2 crashes as it exits from the first one of a project with any extension that adds a class.
 rm -rf demo/.godot
 timeout 120 "$godot" --headless --path demo --editor --quit-after 1000
-test -e demo/reuben/.gdignore || { echo "the plugin made no instruments folder" >&2; exit 1; }
+
+cp -r addons "$fresh/"
+grep -v main_scene demo/project.godot > "$fresh/project.godot"
+timeout 120 "$godot" --headless --path "$fresh" --editor --quit-after 1000
+test -e "$fresh/reuben/.gdignore" || { echo "the plugin made no instruments folder" >&2; exit 1; }
 
 timeout 300 "$godot" --headless --path demo -s tests/run.gd -- "$@" 2>&1 | tee "$log"
 # Godot frees the playback that late in some runs only.

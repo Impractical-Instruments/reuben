@@ -595,6 +595,47 @@ func test_pause_holds_and_resume_gets_the_newest_value() -> void:
 	await stop(playing)
 
 
+func test_a_bus_effect_changes_it() -> void:
+	write("held.json", {"level": 0.5})
+	var playing := player(stream("held.json"))
+	playing.play()
+	check(await plays(0.5), "does not play")
+	var half := AudioEffectAmplify.new()
+	half.volume_linear = 0.5
+	AudioServer.add_bus_effect(0, half, 0)
+	check(await plays(0.25), "the effect is not heard")
+	AudioServer.remove_bus_effect(0, 0)
+	await stop(playing)
+
+
+func test_the_demo_works() -> void:
+	var demo: Control = load("res://demo.tscn").instantiate()
+	root.add_child(demo)
+	for name in ["Groovebox", "Cloud", "Melody"]:
+		var playing: AudioStreamPlayer = demo.get_node(name)
+		var row := demo.get_node(name + "Row")
+		row.get_node("Play").button_pressed = true
+		await ready(playing)
+		check(await peak(1.0) > 0.01, name + " is silent")
+		var slider: HSlider = row.get_node("Slider")
+		slider.value = slider.max_value
+		var set_to := Array(playing.get_property_list()).filter(func(p: Dictionary) -> bool:
+			return p.name.begins_with("parameters/") and playing.get(p.name) == slider.max_value)
+		check(set_to.size() > 0, name + "'s slider sets nothing")
+		if name == "Melody":
+			demo.get_node("Pattern").text_submitted.emit("0 [4 2] 7 ~")
+			check(await peak(1.0) > 0.01, "the pattern is silent")
+		row.get_node("Pause").button_pressed = true
+		await wait(0.2)
+		check(await peak() == 0.0, name + " plays while paused")
+		row.get_node("Play").button_pressed = false
+		check(not playing.playing, name + " does not stop")
+	demo.get_node("LowPass").button_pressed = true
+	check(AudioServer.is_bus_effect_enabled(0, 0), "the filter is not on")
+	demo.free()
+	check(AudioServer.get_bus_effect_count(0) == 1, "the filter was left")
+
+
 func test_two_players_are_two_instruments() -> void:
 	write("held.json", {"level": 0.25})
 	var shared := stream("held.json")

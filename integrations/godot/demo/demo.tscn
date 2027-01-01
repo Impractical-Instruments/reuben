@@ -1,0 +1,32 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://demo.gd" id="1"]
+
+[sub_resource type="ReubenStream" id="2"]
+instrument = "groovebox.json"
+
+[sub_resource type="ReubenStream" id="3"]
+instrument = "granular-cloud.json"
+
+[sub_resource type="ReubenStream" id="4"]
+instrument = "pattern-melody.json"
+
+[node name="Demo" type="VBoxContainer"]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 32.0
+offset_top = 32.0
+offset_right = -32.0
+offset_bottom = -32.0
+theme_override_constants/separation = 20
+script = ExtResource("1")
+
+[node name="Groovebox" type="AudioStreamPlayer" parent="."]
+stream = SubResource("2")
+
+[node name="Cloud" type="AudioStreamPlayer" parent="."]
+stream = SubResource("3")
+
+[node name="Melody" type="AudioStreamPlayer" parent="."]
+stream = SubResource("4")
