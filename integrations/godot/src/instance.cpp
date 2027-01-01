@@ -156,7 +156,7 @@ bool Instance::give(ReubenControl *p_control, const std::string &p_name, const V
 		return true;
 	}
 	const std::string why = take(error);
-	if (reloading || (inputs.count(p_name) == 0 && interface->names().count(p_name) != 0)) {
+	if (reloading || (watch && inputs.count(p_name) == 0 && interface->names().count(p_name) != 0)) {
 		waiting[p_name] = p_value;
 		return true;
 	}
@@ -267,13 +267,15 @@ void Instance::describe() {
 void Instance::build() {
 	const float at = rate.load();
 	const bool again = built_at.load() != 0.0f;
-	describe();
 
 	ReubenControl *new_control = nullptr;
 	ReubenRender *new_render = nullptr;
 	char *error = nullptr;
 	const ReubenConfig with = config(at);
-	if (!reuben_create(&with, source.c_str(), &new_control, &new_render, &error)) {
+	const bool made = reuben_create(&with, source.c_str(), &new_control, &new_render, &error);
+	// Not before: a save in between would play without being listed, as it is no reload.
+	describe();
+	if (!made) {
 		report(REUBEN_EVENT_FAILED, take(error));
 		std::lock_guard<std::mutex> lock(mutex);
 		if (!again) {
@@ -287,6 +289,9 @@ void Instance::build() {
 	if (again) {
 		std::lock_guard<std::mutex> lock(mutex);
 		inputs = interface->names();
+		for (const auto &[name, value] : std::exchange(waiting, {})) {
+			set[name] = value;
+		}
 		for (const auto &[name, value] : std::map<std::string, Value>(set)) {
 			if (!give(new_control, name, value)) {
 				set.erase(name);

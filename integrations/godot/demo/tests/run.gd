@@ -783,6 +783,76 @@ func test_a_save_while_paused_is_heard_on_resume() -> void:
 	await stop(playing)
 
 
+func test_an_input_added_as_it_is_built_is_listed() -> void:
+	var inputs := {"level": 0.25}
+	for i in 100:
+		inputs["in%d" % i] = 0.0
+	for delay in 10:
+		write("saved.json", inputs)
+		ProjectSettings.set_setting("reuben/hot_reload", true)
+		var playing := player(stream("saved.json"))
+		playing.play()
+		OS.delay_msec(delay)
+		var edited := inputs.duplicate()
+		edited["added"] = 0.25
+		write("saved.json", edited)
+		check(await plays(0.5), "%d ms: does not play the save" % delay)
+		await wait(0.1)
+		playing.set("parameters/added", 0.5)
+		check(await plays(0.75), "%d ms: the added input cannot be set" % delay)
+		await stop(playing)
+
+
+func test_a_rebuild_keeps_the_newest_of_two_values() -> void:
+	write("saved.json", {"level": 0.25, "back": 0.0})
+	var shared := stream("saved.json")
+	var reloads := []
+	var ahead := await followed(shared, reloads)
+	ahead.volume_linear = 0.0
+	var playing := await followed(shared, [])
+	playing.set("parameters/back", 0.5)
+	check(await plays(0.75), "does not play the value set")
+	write("saved.json", {"level": 0.25})
+	check(await plays(0.25), "does not play the edit")
+	# The first of these is in flight while it is paused, so the second, which it needs, waits.
+	playing.stream_paused = true
+	await wait(0.1)
+	for edit: Dictionary in [{"level": 0.25, "other": 0.0}, {"level": 0.25, "back": 0.0}]:
+		var before := reloads.size()
+		write("saved.json", edit)
+		check(await until(func() -> bool: return reloads.size() > before), "nothing was emitted")
+		await wait(0.3)
+	playing.set("parameters/back", 0.125)
+	var playback := playing.get_stream_playback() as ReubenStreamPlayback
+	playback._rebuild_at(48000.0)
+	check(await until(func() -> bool: return playback._built_at() == 48000.0), "was not rebuilt")
+	playing.stream_paused = false
+	await wait(0.2)
+	check(await plays(0.375), "an older value came back")
+	logged.take()
+	await stop(playing)
+	await stop(ahead)
+
+
+func test_an_input_only_a_later_player_has_is_refused_when_not_followed() -> void:
+	write("saved.json", {"level": 0.25})
+	var shared := stream("saved.json")
+	var before := player(shared)
+	before.play()
+	await ready(before)
+	write("saved.json", {"level": 0.25, "added": 0.0})
+	var after := player(shared)
+	after.play()
+	await ready(after)
+	await wait(0.1)
+	before.set("parameters/added", 0.125)
+	await wait(0.2)
+	var lines := logged.take()
+	check(lines.size() == 1 and "/added/in" in lines[0], str(lines))
+	await stop(before)
+	await stop(after)
+
+
 func test_freeing_a_player_as_it_reloads() -> void:
 	write("saved.json", {"level": 0.25})
 	for i in 20:
