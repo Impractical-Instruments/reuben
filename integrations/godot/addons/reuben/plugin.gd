@@ -1,20 +1,26 @@
 @tool
 extends EditorPlugin
 
+const ExportPlugin := preload("export_plugin.gd")
+
+var exporter := ExportPlugin.new()
+
 
 func _enter_tree() -> void:
+	add_export_plugin(exporter)
 	prepare_folder()
 	ProjectSettings.settings_changed.connect(prepare_folder)
 
 
 func _exit_tree() -> void:
 	ProjectSettings.settings_changed.disconnect(prepare_folder)
+	remove_export_plugin(exporter)
 
 
 func prepare_folder() -> void:
-	var folder: String = ProjectSettings.get_setting("reuben/instruments_dir", "res://reuben")
+	var folder := ExportPlugin.instruments_folder()
 	# One at the top would hide the whole project.
-	if folder.trim_suffix("/") == "res:/" or folder.is_empty():
+	if folder.is_empty():
 		push_warning("reuben: `reuben/instruments_dir` must be a folder within the project.")
 		return
 	if not DirAccess.dir_exists_absolute(folder):
