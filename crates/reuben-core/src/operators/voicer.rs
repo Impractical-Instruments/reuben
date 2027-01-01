@@ -59,7 +59,9 @@
 //! - inputs `fwd1`..`fwd16` — hidden, and on a node only when its loader adds them: one per
 //!   [forwarded](forwarded_inputs) voice input, typed as that input. The loader feeds each from a
 //!   pipe `/<voicer>/<name>` it adds beside the node, which is what an author wires, sets and
-//!   sends to; the Voicer writes the latest value into that input of every voice it renders.
+//!   sends to; the Voicer writes the latest value into that input of every voice it renders. What
+//!   feeds it ([`Io::feed`]) is what feeds the voices' own; a voice input the Voicer neither drives
+//!   nor forwards is at rest.
 //!   Like any input, each still has an OSC address, `/<voicer>/fwdN`, which no describe,
 //!   projection or wiring target advertises. The pipe feeds it, so the send thread refuses a send
 //!   there as it refuses one to any wired input, and render routing drops one that reaches it.
@@ -84,7 +86,7 @@ use crate::descriptor::{Descriptor, Port, PortType};
 use crate::engine::PENDING_CAP;
 use crate::graph::{Graph, NodeKey};
 use crate::message::{Arg, Message};
-use crate::operator::{Io, Operator};
+use crate::operator::{Feed, Io, Operator};
 use crate::operators::pipe::unchanged;
 use crate::plan::{fed_preparer, port_kind, seed_latch, Plan, PlanError, PortKind};
 use crate::probe::ProbeSlots;
@@ -419,6 +421,8 @@ struct Forward {
     rest: Option<Arg>,
     /// The `generation` `latest` last changed at.
     changed: u64,
+    /// What feeds the hidden input, as every voice plan was last told. `None` until it has been.
+    feed: Option<Feed>,
 }
 
 impl Forward {
@@ -437,6 +441,22 @@ impl Forward {
             self.changed = *generation;
         }
         self.latest.replace(arg.clone())
+    }
+
+    /// Take the hidden input's own `feed`, after [`observe`](Self::observe). Returns what to tell
+    /// every voice when that has changed. A message that moved the input counts for every voice from
+    /// then on, one that renders its first block later included, and through a Swap as it does for
+    /// an Operator outside a voice.
+    fn refeed(&mut self, feed: Feed) -> Option<Feed> {
+        let feed = match feed {
+            Feed::Rest(_) if self.feed == Some(Feed::Moved) => Feed::Moved,
+            Feed::Rest(_) if self.latest.as_ref().map(Feed::resting) != Some(feed) => Feed::Moved,
+            _ => feed,
+        };
+        (self.feed != Some(feed)).then(|| {
+            self.feed = Some(feed);
+            feed
+        })
     }
 }
 
@@ -501,6 +521,12 @@ impl Operator for Voicer {
                 })
                 .unzip();
 
+        // At rest until `process` says what feeds a forwarded one; the others nothing reaches.
+        let undriven: Vec<Option<String>> = (graphs[0].interface.inputs.keys())
+            .filter(|name| !drives(name))
+            .map(|name| iface_input_addr(&graphs[0], name))
+            .collect();
+
         let block = config.block_size;
         let mut slots = Vec::with_capacity(graphs.len());
         // Voice 0's Plan builds the shared slot set, after Instantiate has dissolved the
@@ -545,6 +571,12 @@ impl Operator for Voicer {
                 .and_then(|a| plan.resolve(a))
                 .map(|(t, _)| t)
         };
+        for slot in &mut slots {
+            let targets: Vec<Target> = (undriven.iter())
+                .filter_map(|a| target(a, &slot.plan))
+                .collect();
+            slot.plan.rest_inputs(targets.into_iter());
+        }
         self.freq = target(&freq_addr, &slots[0].plan);
         self.gate = target(&gate_addr, &slots[0].plan);
         self.velocity = target(&velocity_addr, &slots[0].plan);
@@ -560,6 +592,7 @@ impl Operator for Voicer {
                 latest: None,
                 rest,
                 changed: 0,
+                feed: None,
             })
             .collect();
         self.generation = 0;
@@ -633,6 +666,11 @@ impl Operator for Voicer {
             };
             if let Some(replaced) = f.observe(arg, &mut self.generation) {
                 io.retire(replaced);
+            }
+            if let (Some(feed), Some(target)) = (f.refeed(io.feed(FORWARD_BASE + i)), f.target) {
+                for slot in &mut self.slots {
+                    slot.plan.feed_input(target, feed);
+                }
             }
         }
 
@@ -956,6 +994,7 @@ mod tests {
             latest: None,
             rest,
             changed: 0,
+            feed: None,
         }
     }
 

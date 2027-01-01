@@ -55,6 +55,11 @@
 //! and re-seeks the same way. So does the Operator's first call, which is how a node added mid-set
 //! joins in time.
 //!
+//! **No clock.** With neither `phase` nor `beat` fed the Operator waits: it releases what it is
+//! sounding, plays no note and leaves `value` alone. A message that changes the position starts it,
+//! as a locate there, and from then on it reads the position as a stopped clock's. A clock wired in
+//! is a locate too. `clock_wait.rs` says what counts as fed.
+//!
 //! **A new pattern** waits for the next cycle start and replaces the current one there, by swapping
 //! a reference: the old pattern plays out its cycle, and its held notes release on schedule. A
 //! pattern arriving while the current one is empty text, or before any has played, takes effect at
@@ -103,6 +108,8 @@ use crate::prepare::{PrepareError, Prepared};
 use crate::vocab::pitch::{Note, Pitch};
 use crate::vocab::PatternMode;
 
+use super::clock_wait::{beat_phase, ClockWait};
+
 crate::operator_contract!(Pattern {
     type_name: "pattern",
     inputs:  { pat: str(crate::operators::pattern::compile),
@@ -142,10 +149,6 @@ pub fn address_seed(address: &str) -> i32 {
         .fold(OFFSET, |h, b| (h ^ u64::from(b)).wrapping_mul(PRIME));
     (hash >> 32) as u32 as i32
 }
-
-/// The largest f32 below `1.0`, the ceiling on a `phase` read: a Clock never emits more, and a
-/// phase of `1.0` from another source would otherwise equal the next beat's start.
-const PHASE_CEIL: f32 = 1.0 - f32::EPSILON / 2.0;
 
 /// A position in cycles: the integer cycle and the fraction through it, in [0, 1). Ordered
 /// cycle-first, so a position in a later cycle compares greater whatever the fractions, and two
@@ -220,6 +223,7 @@ pub struct Pattern {
     next_release: Pos,
     /// The previous frame's position, `None` before the first frame.
     prev: Option<Pos>,
+    wait: ClockWait,
     /// `mode` and `beats_per_cycle` as the previous call read them.
     mode: Option<PatternMode>,
     beats_per_cycle: i32,
@@ -247,6 +251,7 @@ impl Pattern {
             held: Vec::with_capacity(HELD_CAP),
             next_release: Pos::NEVER,
             prev: None,
+            wait: ClockWait::default(),
             mode: None,
             beats_per_cycle: 0,
             value: None,
@@ -440,6 +445,12 @@ impl Operator for Pattern {
             self.release_all(io, 0);
             seek = true;
         }
+        let (phase_feed, beat_feed) = (io.feed(IN_PHASE), io.feed(IN_BEAT));
+        if self.wait.rewired(phase_feed, beat_feed) {
+            self.release_all(io, 0);
+            self.prev = None;
+            self.cached_cycle = None;
+        }
         self.mode = Some(mode);
         self.beats_per_cycle = bpc;
 
@@ -447,10 +458,9 @@ impl Operator for Pattern {
         let base = f64::from(beat.rem_euclid(bpc));
         let per_cycle = f64::from(bpc);
         let phase = io.read(IN_PHASE);
-        for f in 0..n {
-            let p = phase.get(f).copied().unwrap_or(0.0);
-            // NaN fails `>=` and reads as 0, where `clamp` would pass it through.
-            let p = if p >= 0.0 { p.min(PHASE_CEIL) } else { 0.0 };
+        let first = (self.wait).plays_from((phase_feed, phase), (beat_feed, beat), n);
+        for f in first..n {
+            let p = beat_phase(phase.get(f).copied().unwrap_or(0.0));
             let pos = Pos {
                 cycle,
                 frac: (base + f64::from(p)) / per_cycle,
@@ -562,6 +572,18 @@ mod tests {
     type Ev = (usize, String, Arg);
 
     fn rig(text: &str, tempo: f32, bpc: i32, mode: PatternMode, block: usize) -> Rig {
+        rig_fed(true, text, tempo, bpc, mode, block)
+    }
+
+    /// [`rig`], the Clock wired to the pattern only when `fed`.
+    fn rig_fed(
+        fed: bool,
+        text: &str,
+        tempo: f32,
+        bpc: i32,
+        mode: PatternMode,
+        block: usize,
+    ) -> Rig {
         let mut g = Graph::new();
         let clk = g.add("/clk", Clock::new());
         g.set_value(clk, "tempo", &Arg::F32(tempo));
@@ -569,8 +591,10 @@ mod tests {
         g.set_value(pat, "pat", &Arg::Str(text.into()));
         g.set_value(pat, "beats_per_cycle", &Arg::I32(bpc));
         g.set_value(pat, "mode", &mode.into());
-        g.connect(clk, OUT_PHASE, pat, IN_PHASE);
-        g.connect(clk, OUT_BEAT, pat, IN_BEAT);
+        if fed {
+            g.connect(clk, OUT_PHASE, pat, IN_PHASE);
+            g.connect(clk, OUT_BEAT, pat, IN_BEAT);
+        }
         let notes = g.add("/notes", OscOut::new());
         g.connect(pat, OUT_NOTES, notes, 0usize);
         let value = g.add("/value", OscOut::new());
@@ -968,6 +992,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn unclocked_it_keeps_its_value_and_takes_edits_without_playing() {
+        let mut r = rig("<300 2000>", TEMPO, 4, PatternMode::Value, 128);
+        r.run_to(256, &[]);
+        let mut cut = rig_fed(false, "<300 2000>", TEMPO, 4, PatternMode::Value, 128);
+        (cut.plan).transplant_survivors(&mut r.plan, &[(r.pattern, cut.pattern)]);
+        let evs = cut.run_to(
+            4096,
+            &[
+                (300, "/pat/pat", prepared("7 8")),
+                (400, "/pat/beats_per_cycle", Arg::I32(2)),
+                (500, "/pat/mode", PatternMode::Midi.into()),
+                (600, "/pat/mode", PatternMode::Value.into()),
+                // Half way through the new pattern's first cycle.
+                (3000, "/pat/beat", Arg::I32(1)),
+            ],
+        );
+        assert!(notes_before(&evs, usize::MAX).is_empty(), "{evs:?}");
+        assert_eq!(
+            values_before(&evs, usize::MAX),
+            vec![(0, 300.0), (3000, 8.0)],
+            "re-announced for the Swap, then kept until the position moves"
+        );
+
+        let mut fresh = rig_fed(false, "5", TEMPO, 4, PatternMode::Value, 128);
+        assert!(fresh.run_to(1024, &[]).is_empty());
+    }
+
     /// The note-ons of `text` played by a pattern node at `address`, its `seed` Constant set when
     /// `seed` is `Some`, over four cycles.
     fn notes_at(address: &str, seed: Option<i32>, text: &str) -> Vec<(usize, Pitch)> {
@@ -1084,7 +1136,7 @@ mod tests {
         let fresh = r.plan.nodes[p].op.spawn();
         let mut d =
             crate::op_driver::OpDriver::from_boxed(fresh, Arc::new(Pattern::contract()), SR);
-        d.set(IN_PAT, prepared("4"));
+        d.set(IN_PAT, prepared("4")).drive(IN_PHASE, &[0.0; 128]);
         let emits = d.render(128).emits().to_vec();
         assert_eq!(
             emits.len(),

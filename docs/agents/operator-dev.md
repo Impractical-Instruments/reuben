@@ -85,6 +85,12 @@ too, as it does behind any survivor that lost an Event source. An input that onl
     value emits nothing. An Event write (`io.write(OUT) -> EventWriter`, `.emit(frame,
     payload)`) is **append-only** — no dedup, no LWW: a chord's tones at one frame all
     survive. A Signal write (`io.write(OUT) -> &mut [f32]`) fills the buffer in place.
+  - **`io.feed(IN)`** says what gives an input its value: a source (a wire, through any interface
+    pipes, or an interface input of the Instrument itself), or nothing but messages, and then the
+    value it rested on before the Plan's first block. Inside a voice patch the answer comes from the
+    Voicer's own input. A Swap can change it under a surviving box. `pattern` and `midi_part` play
+    nothing while neither `phase` nor `beat` has a source and no message has moved them
+    (`clock_wait.rs`). Most operators need only the value.
   - **No `enum_index`/`from_index` on the hot path** — an enum handle reads the real vocab
     type directly (`io.read(IN_WAVEFORM) == Waveform::Saw`), constant for the (sub)block.
   - **Count what you give up instead of allocating.** An operator that truncates or drops work
@@ -323,7 +329,7 @@ never hand-writes symbol/index handling.
    typed handles (every driver verb takes a handle or a bare index — `PortIndex`):
    - `set(IN_X, v)` — a held control (scalar / enum / `Harmony`) or a constant audio-in (sticky/ZOH).
    - `push(IN_X, frame, note)` — a transient `Note` event at a global frame.
-   - `drive(IN_X, &buf)` — a time-varying audio-in.
+   - `drive(IN_X, &buf)` — a time-varying audio-in. The input then has a source; one only `set` does not.
    - `bind("slot", sample_buffer)`, `bind_midi("slot", midi_file)` — a decoded resource.
    - `render(n)` then `output(OUT_X)` / `emits()` — run `n` frames (as real 128-frame blocks,
      threading state) and read a Buffer output / the emitted Messages. `spawn()` gives a driver over

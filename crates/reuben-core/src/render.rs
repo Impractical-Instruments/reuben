@@ -1422,6 +1422,7 @@ fn process_node(
                 payloads,
             })
             .with_varying(&node.varying)
+            .with_feeds(&node.feeds)
             .with_emit(&mut *emit_scratch, seg_start)
             .with_retire(retire);
         node.op.process(&mut io);

@@ -110,11 +110,38 @@ pub struct Io<'a, 'o> {
     /// input held its value unchanged this block, so a const-folding operator may reuse cached
     /// coefficients. Empty when unattached — `varying()` then conservatively reports `true`.
     varying: &'a [bool],
+    /// What feeds each input, in input-port order. Empty when unattached.
+    feeds: &'a [Feed],
     /// Where a value this call lets go of goes instead of being dropped on the render thread;
     /// `None` when unattached, and the value is then dropped where it is let go of.
     retire: Option<&'a RetireQueue>,
     /// What this call counted; the render adds it to the Plan's after the call.
     counts: OperatorCounts,
+}
+
+/// What gives an input its value, as [`Io::feed`] reports it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Feed {
+    /// A wire from an Operator, through any interface pipes between, or an interface input of the
+    /// Instrument itself, whose host may send to it at any time. In a voice patch, an interface
+    /// input the Voicer drives, or one it forwards from an input that is itself fed like this.
+    Source,
+    /// Nothing but messages to its own address. This is what it held before this Plan's first
+    /// block: the document's value or its default, or what a Swap carried over. 0 for an input
+    /// that holds no number. It stays the same when a message changes the input.
+    Rest(f64),
+    /// In a voice patch: nothing but messages, and one has already changed it on the Voicer.
+    Moved,
+}
+
+impl Feed {
+    /// At rest on `held`.
+    pub(crate) fn resting(held: &Arg) -> Self {
+        Self::Rest(match held {
+            Arg::I32(v) => f64::from(*v),
+            _ => held.as_f32().map_or(0.0, f64::from),
+        })
+    }
 }
 
 impl<'a, 'o> Io<'a, 'o> {
@@ -133,6 +160,7 @@ impl<'a, 'o> Io<'a, 'o> {
             emit: None,
             frame_offset: 0,
             varying: &[],
+            feeds: &[],
             retire: None,
             counts: OperatorCounts::default(),
         }
@@ -204,6 +232,12 @@ impl<'a, 'o> Io<'a, 'o> {
         self
     }
 
+    /// Attach what feeds each input, in input-port order; read by [`Io::feed`].
+    pub(crate) fn with_feeds(mut self, feeds: &'a [Feed]) -> Self {
+        self.feeds = feeds;
+        self
+    }
+
     /// Attach the emit sink and segment frame offset. Messages written via
     /// [`Io::write`] are collected into `buf` with `frame_offset` added.
     pub(crate) fn with_emit(mut self, buf: &'a mut Vec<Emit>, frame_offset: usize) -> Self {
@@ -228,6 +262,15 @@ impl<'a, 'o> Io<'a, 'o> {
     /// typed handle (or a bare index, for loops over computed ports).
     pub fn varying(&self, port: impl PortIndex) -> bool {
         self.varying.get(port.index()).copied().unwrap_or(true)
+    }
+
+    /// What gives this input its value; at rest on 0 when unattached. A Swap can change it under a
+    /// surviving Operator, and so can the Voicer hosting this one's Plan.
+    pub fn feed(&self, port: impl PortIndex) -> Feed {
+        self.feeds
+            .get(port.index())
+            .copied()
+            .unwrap_or(Feed::Rest(0.0))
     }
 
     /// **Read an input through its typed handle**. The handle's [`form`] marker fixes
