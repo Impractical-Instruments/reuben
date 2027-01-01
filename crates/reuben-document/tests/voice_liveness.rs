@@ -18,6 +18,7 @@ const CFG: AudioConfig = AudioConfig {
     block_size: 128,
     channels: AudioConfig::MIN_CHANNELS,
     input_channels: 0,
+    outbound: true,
 };
 
 /// `default-voice` pulls no resources; everything fails to resolve.

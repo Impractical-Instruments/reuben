@@ -78,7 +78,8 @@ pub enum Arg {
     /// [`RetireQueue`](crate::coordinator::RetireQueue) rather than dropping it
     /// ([`OwnsHeap`](crate::coordinator::OwnsHeap)). An atom `osc_out` forwards is moved into an
     /// outbound [`Message`] instead, which native's OSC-out sender thread drops, or the audio
-    /// thread when no `--osc-out` target is set (a warned misconfiguration).
+    /// thread when no `--osc-out` target is set (a warned misconfiguration). With
+    /// [`AudioConfig::outbound`](crate::config::AudioConfig::outbound) off it is retired too.
     Str(Arc<str>),
 
     // Shared vocab concrete types — each defined once with `#[derive(ArgValue)]`,
@@ -226,8 +227,9 @@ pub struct Message {
     /// RT cost: an owned `String`, so building a Message allocates and dropping one frees.
     /// Inbound control never pays it on the render thread: `Engine::queue_osc` resolves the
     /// address to a port index and queues no Message, and `Engine::queue` drops the address of
-    /// a Message its caller built. Render-thread builders that remain: each `osc_out` emission
-    /// (one Message per outbound send) and the Voicer, which rewrites reused Messages in place.
+    /// a Message its caller built. The render-thread builder that remains is an `osc_out`
+    /// emission: one Message per outbound send, none with
+    /// [`AudioConfig::outbound`](crate::config::AudioConfig::outbound) off.
     pub address: String,
     /// Sample offset within the current Render block at which this Message applies. The
     /// internal timestamp OSC lacks; incoming external OSC is stamped 0 ("now").

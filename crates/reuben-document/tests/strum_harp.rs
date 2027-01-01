@@ -23,6 +23,7 @@ const CFG: AudioConfig = AudioConfig {
     block_size: 256,
     channels: AudioConfig::MIN_CHANNELS,
     input_channels: 0,
+    outbound: true,
 };
 
 /// Reads the harp's hosted voice sub-patch out of the repo's `instruments/` dir.

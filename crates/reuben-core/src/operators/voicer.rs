@@ -833,7 +833,8 @@ impl Operator for Voicer {
                 }
             }
             // A voice's `osc_out` sends go nowhere past the boundary. Their args are retired; each
-            // Message's address `String` is freed here, as the echo path frees one.
+            // Message's address `String` is freed here, as the echo path frees one. With outbound
+            // off the voice's own render retires them, and nothing is here to drain.
             for m in outbound.drain(..) {
                 retire_to(retire, m.arg);
             }

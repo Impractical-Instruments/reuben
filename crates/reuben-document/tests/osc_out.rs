@@ -2,6 +2,7 @@
 //! render loop stamps the node's address (the outbound OSC address), and they surface on
 //! `render_block_multi`'s outbound out-parameter.
 
+use reuben_core::coordinator::retire_queue;
 use reuben_core::graph::Graph;
 use reuben_core::message::{Arg, Message};
 use reuben_core::operators::{MapF32Value, OscOut, Oscillator, Output};
@@ -174,4 +175,24 @@ fn outbound_appends_across_blocks() {
     assert_eq!(outbound.len(), 2, "appended, not cleared");
     assert_eq!(outbound[0].arg, Arg::Note(note_a));
     assert_eq!(outbound[1].arg, Arg::Note(note_b));
+}
+
+/// With outbound off, a payload that owns heap memory goes to the retire queue, so the render
+/// thread never drops it.
+#[test]
+fn with_outbound_off_the_payload_is_retired() {
+    let retired = |cfg: AudioConfig| {
+        let mut plan = Plan::instantiate(build_rig(), cfg).expect("instantiate");
+        let mut r = Renderer::new(&plan);
+        let (queue, drain) = retire_queue(8);
+        r.set_retire_queue(queue);
+        let mut master = vec![vec![0.0f32; 256]; plan.config.channels];
+        let mut outbound: Vec<Message> = Vec::new();
+        let msgs = [Message::new("/fb/in", Arg::Str("hello".into()), 0)];
+        r.render_block_multi(&mut plan, &msgs, &[], &mut master, &mut outbound);
+        (outbound.len(), drain.len())
+    };
+    let cfg = AudioConfig::new(48_000.0, 256);
+    assert_eq!(retired(cfg), (1, 0), "on: sent, and nothing to retire");
+    assert_eq!(retired(cfg.without_outbound()), (0, 1), "off: retired");
 }

@@ -24,6 +24,10 @@ pub struct AudioConfig {
     /// without input pipes has no input master at all). The device's real input geometry
     /// never enters core; the device layer (P4/P5) maps onto these logical indices.
     pub input_channels: usize,
+    /// Whether an `osc_out`'s sends are collected for the host to drain. Collecting one allocates
+    /// its address on the render thread; when `false` none is built, and a payload that owns heap
+    /// memory goes to the [`RetireQueue`](crate::coordinator::RetireQueue) if the Engine has one.
+    pub outbound: bool,
 }
 
 impl AudioConfig {
@@ -40,6 +44,15 @@ impl AudioConfig {
             // Placeholders; `Plan::instantiate` derives the real widths from the instrument.
             channels: Self::MIN_CHANNELS,
             input_channels: 0,
+            outbound: true,
+        }
+    }
+
+    /// The same config with [`outbound`](Self::outbound) off, for a host that never drains it.
+    pub fn without_outbound(self) -> Self {
+        Self {
+            outbound: false,
+            ..self
         }
     }
 

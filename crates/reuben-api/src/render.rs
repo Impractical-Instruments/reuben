@@ -56,8 +56,8 @@ pub use reuben_core::operators;
 /// Why [`install_graph`] refused a graph: where it named an undeclared port or a missing node, and
 /// why an input channel binding cannot be fed.
 pub use reuben_core::plan::{InputChannelReason, PlanError, PortPosition, PrepareFailure};
-/// The sample rate and block size a Plan is instantiated against — a host's device geometry,
-/// which is why it is a parameter rather than a policy.
+/// What a Plan is instantiated against: the host's sample rate and block size, and whether it
+/// wants `osc_out` sends ([`AudioConfig::without_outbound`] for a host that never drains them).
 pub use reuben_core::AudioConfig;
 
 /// Expand an outbound [`Message`]'s single typed [`Arg`] into the flat primitive args an OSC

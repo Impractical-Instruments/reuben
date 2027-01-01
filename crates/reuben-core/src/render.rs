@@ -305,7 +305,8 @@ impl<E: Executor> Renderer<E> {
     /// and routed messages still drive it (dark-degrade); a supplied-but-short
     /// buffer's tail reads **zeros**. A no-input patch passes `&[]` and pays nothing.
     ///
-    /// `outbound` receives any Messages an `osc_out` sink sent this block; it is
+    /// `outbound` receives any Messages an `osc_out` sink sent this block, or none when the Plan's
+    /// config turns [`outbound`](crate::config::AudioConfig::outbound) off; it is
     /// **appended to, never cleared** — the caller drains it.
     /// Allocation-free in steady state.
     pub fn render_block_multi(
@@ -544,7 +545,9 @@ fn render_inbound<E: Executor>(
         // An `osc_out` sink: its emissions leave the graph. Drain each to
         // the outbound list stamped with the node's (fixed) address and the already-block-
         // absolute frame; native encodes + sends them. A sink has no downstream wiring, so this
-        // replaces — not supplements — the routing below.
+        // replaces — not supplements — the routing below. With outbound off the address, which
+        // would allocate here, is never built, and the payload is retired like every other value
+        // the render lets go of, so no free here depends on who else holds it.
         if let Some(addr) = plan
             .outbound_taps
             .iter()
@@ -552,7 +555,11 @@ fn render_inbound<E: Executor>(
             .map(|t| &*t.address)
         {
             for e in emit_scratch.drain(..) {
-                outbound.push(Message::new(addr, e.arg, e.frame));
+                if plan.config.outbound {
+                    outbound.push(Message::new(addr, e.arg, e.frame));
+                } else {
+                    retire_to(retire, e.arg);
+                }
             }
             continue;
         }
