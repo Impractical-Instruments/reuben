@@ -1,0 +1,8 @@
+/godot-cpp/
+/addons/reuben/bin/
+/demo/.godot/
+/demo/reuben/
+*.o
+*.os
+*.obj
+.sconsign*.dblite

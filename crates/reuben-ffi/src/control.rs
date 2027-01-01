@@ -27,6 +27,10 @@ use crate::render::{Render, CHANNELS};
 /// than joining the queue.
 const PARAMETER_BATCHES: usize = 8;
 
+/// The same for a parameter never sent before, which takes one place each: what a game sets before
+/// the first fill is in the first block, up to this many of them.
+const FIRST_PARAMETER_BATCHES: usize = CONTROL_RING_BATCHES / 2;
+
 /// Events kept for a host that does not poll; later ones are dropped.
 const MAX_EVENTS: usize = 256;
 
@@ -186,6 +190,7 @@ struct Parameter {
     /// `Some` while it has yet to be sent: when it began to wait, so those waiting longest go
     /// first and none is starved by the others being set again.
     waiting: Option<u64>,
+    sent: bool,
 }
 
 #[derive(Default)]
@@ -326,6 +331,7 @@ impl Control {
         let parameter = (outbox.parameters.entry(name.to_string())).or_insert(Parameter {
             value: ControlArg::I32(0),
             waiting: None,
+            sent: false,
         });
         parameter.value = value;
         parameter.waiting.get_or_insert(next);
@@ -440,14 +446,22 @@ impl Control {
             .collect();
         waiting.sort_unstable();
         for (_, name) in waiting {
-            if self.host.outstanding(&mut outbox.stale) >= PARAMETER_BATCHES {
-                break;
-            }
+            let outstanding = self.host.outstanding(&mut outbox.stale);
             let Some(parameter) = outbox.parameters.get_mut(&name) else {
                 continue;
             };
+            let most = match parameter.sent {
+                true => PARAMETER_BATCHES,
+                false => FIRST_PARAMETER_BATCHES,
+            };
+            if outstanding >= most {
+                continue;
+            }
             match self.deliver(parameter_address(&name), vec![parameter.value.clone()]) {
-                Ok(()) => parameter.waiting = None,
+                Ok(()) => {
+                    parameter.waiting = None;
+                    parameter.sent = true;
+                }
                 Err(why) => {
                     outbox.parameters.remove(&name);
                     refused.insert(name, why);

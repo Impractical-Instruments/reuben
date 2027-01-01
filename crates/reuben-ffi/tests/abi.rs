@@ -71,6 +71,13 @@ const SAMPLER: &str = r#"{"format_version":3,"instrument":"sampler",
     "interface":{"outputs":{"out":{"from":"/play.audio"}}},
     "nodes":[{"type":"sample","address":"/play","sample":"hit","inputs":{"gate":1,"loop":1}}]}"#;
 
+/// Send enough to `held` that what is set next waits.
+fn fall_behind(instance: &Instance) {
+    for i in 0..CONTROL_RING_BATCHES / 2 {
+        instance.send("/level/in", &[Value::Int(i as i32)]).unwrap();
+    }
+}
+
 fn silent(out: &[AudioSample]) -> bool {
     out.iter().all(|s| *s == 0.0)
 }
@@ -236,6 +243,19 @@ fn many_parameters_set_every_frame_all_arrive() {
     assert_eq!(instance.fill(64)[126], 24.0);
 }
 
+/// What a game sets before the music starts is not heard at its default first.
+#[test]
+fn every_parameter_set_before_the_first_fill_is_in_the_first_block() {
+    let project = Project::new(&[("summed.json", &summed(64))]);
+    let instance = Instance::create(&project, "summed.json");
+    for i in 0..64 {
+        instance
+            .set(&format!("p{i:02}"), Value::Float(1.0))
+            .unwrap();
+    }
+    assert_eq!(instance.fill(64), [64.0; 128]);
+}
+
 #[test]
 fn a_parameter_the_instrument_does_not_have_is_refused() {
     let project = Project::new(&[("held.json", &held(1.0))]);
@@ -245,7 +265,7 @@ fn a_parameter_the_instrument_does_not_have_is_refused() {
     let why = instance.set("level", Value::Text("loud")).unwrap_err();
     assert!(why.contains("one number"), "{why}");
     let why = instance.set("level", Value::Float(f32::NAN)).unwrap_err();
-    assert!(why.contains("finite"), "{why}");
+    assert!(why.contains("finite") && why.contains("level"), "{why}");
     instance.fill(256);
     assert_eq!(instance.events(), [], "said once, where it was set");
     assert_eq!(instance.level(), 1.0);
@@ -256,9 +276,7 @@ fn a_parameter_the_instrument_does_not_have_is_refused() {
 fn a_parameter_refused_late_is_one_warning() {
     let project = Project::new(&[("held.json", &held(1.0))]);
     let instance = Instance::create(&project, "held.json");
-    for i in 0..8 {
-        instance.set("level", Value::Int(i)).unwrap();
-    }
+    fall_behind(&instance);
     instance.set("tension", Value::Float(1.0)).unwrap();
     assert_eq!(instance.events(), []);
     instance.fill(256);
@@ -270,9 +288,7 @@ fn a_parameter_refused_late_is_one_warning() {
 
     // Whichever call sends it.
     for by_send in [true, false] {
-        for i in 0..8 {
-            instance.set("level", Value::Int(i)).unwrap();
-        }
+        fall_behind(&instance);
         instance.set("tension", Value::Float(1.0)).unwrap();
         instance.fill(256);
         match by_send {
@@ -426,9 +442,7 @@ fn a_folder_may_end_in_a_slash() {
 fn a_stop_is_told_however_many_events_wait() {
     let project = Project::new(&[("held.json", &held(1.0))]);
     let instance = Instance::create(&project, "held.json");
-    for i in 0..8 {
-        instance.set("level", Value::Int(i)).unwrap();
-    }
+    fall_behind(&instance);
     for i in 0..300 {
         instance.set(&format!("none{i}"), Value::Int(0)).unwrap();
     }
@@ -526,7 +540,7 @@ fn a_refused_send_says_why() {
         let mut error = null_mut();
         let sent = unsafe { reuben_send(instance.control, c"/x".as_ptr(), &arg, 1, &mut error) };
         assert!(!sent);
-        assert!(!take(error).is_empty());
+        assert!(take(error).starts_with("/x: "));
     }
 }
 

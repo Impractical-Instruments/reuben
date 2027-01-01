@@ -71,6 +71,8 @@ library, creates a new instrument or mixer, or reopens a recent file.
 - **Linux:** `sudo apt-get install libasound2-dev`
 - **macOS:** `xcode-select --install`
 - **Windows:** nothing extra.
+- **The Godot addon** also needs Godot, a C++17 compiler and SCons: see
+  [its README](integrations/godot/README.md#try-it).
 
 Clone the repo, then:
 
