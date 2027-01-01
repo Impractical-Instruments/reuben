@@ -56,6 +56,8 @@ pub use reuben_core::operators;
 /// Why [`install_graph`] refused a graph: where it named an undeclared port or a missing node, and
 /// why an input channel binding cannot be fed.
 pub use reuben_core::plan::{InputChannelReason, PlanError, PortPosition, PrepareFailure};
+/// One sample of the interleaved master [`RenderSlot::fill`] writes.
+pub use reuben_core::signal::AudioSample;
 /// What a Plan is instantiated against: the host's sample rate and block size, and whether it
 /// wants `osc_out` sends ([`AudioConfig::without_outbound`] for a host that never drains them).
 pub use reuben_core::AudioConfig;
