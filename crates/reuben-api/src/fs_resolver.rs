@@ -184,6 +184,20 @@ impl Resources for FsResolver {
         }
     }
 
+    /// From the file's length and modification time.
+    fn sample_stamp(&self, source: &str) -> u64 {
+        use core::hash::{Hash, Hasher};
+        let Ok(file) = std::fs::metadata(self.base_dir.join(source)) else {
+            return 0;
+        };
+        if !file.is_file() {
+            return 0;
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (file.len(), file.modified().ok()).hash(&mut hasher);
+        hasher.finish()
+    }
+
     /// Read a patch path (an instrument-kind resource) to its JSON text, relative to
     /// the base dir like a sample. Core then builds it into a sub-`Graph`.
     fn read_text(&self, source: &str) -> Result<String, ResolveError> {

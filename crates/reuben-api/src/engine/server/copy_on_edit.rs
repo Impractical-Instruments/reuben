@@ -365,7 +365,7 @@ fn copy_into_user(
         // A copy the open instrument now reads in place of its built-in.
         let origin = state.host.document_origin(&top);
         let tree = read_tree(&state.store, &origin);
-        let tree = core::mem::replace(&mut *state.tree_cell()?, tree);
+        let tree = replace_tree(state, tree)?;
         if moved.previous.is_none() {
             moved.previous = Some((state.installed_source()?.clone(), tree));
         }
@@ -529,11 +529,20 @@ fn move_open_instrument(
 ) -> Result<(), Poisoned> {
     let tree = read_tree(&state.store, &state.host.document_origin(&copy));
     let source = state.installed_source()?.replace(copy);
-    let tree = core::mem::replace(&mut *state.tree_cell()?, tree);
+    let tree = replace_tree(state, tree)?;
     if moved.previous.is_none() {
         moved.previous = Some((source, tree));
     }
     Ok(())
+}
+
+/// Make `tree` the open instrument's, and return the one it had. A copy swaps nothing, so the
+/// samples and the documents not copied stay the ones that play, not the files as they stand now.
+fn replace_tree(state: &ChannelState, mut tree: Tree) -> Result<Tree, Poisoned> {
+    let mut open = state.tree_cell()?;
+    tree.samples = open.samples.clone();
+    tree.keep(&open.texts, &open.samples);
+    Ok(core::mem::replace(&mut *open, tree))
 }
 
 /// `names`, as a host lists its library, each with the library it is in. A built-in whose copy

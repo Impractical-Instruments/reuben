@@ -51,6 +51,15 @@ pub trait Resources {
         self.read_samples(source).map(|_| ())
     }
 
+    /// A value that moves when the sample at `source` does, read without decoding it: one that
+    /// moved across a decode says the audio may be half of each version.
+    ///
+    /// Defaults to `0`, "cannot tell". A store that wraps another forwards it.
+    fn sample_stamp(&self, source: &str) -> u64 {
+        let _ = source;
+        0
+    }
+
     /// Read `source` as text: an instrument document, its own or a nested child's.
     ///
     /// Defaults to [`NotFound`](ResolveError::NotFound) so a sample-only store need not
@@ -162,6 +171,10 @@ impl Resources for Anchored<'_> {
         self.store.check_samples(source)
     }
 
+    fn sample_stamp(&self, source: &str) -> u64 {
+        self.store.sample_stamp(source)
+    }
+
     fn read_text(&self, source: &str) -> Result<String, ResolveError> {
         self.store.read_text(source)
     }
@@ -203,6 +216,10 @@ impl Resources for ScopedTo<'_> {
 
     fn check_samples(&self, source: &str) -> Result<(), ResolveError> {
         self.store.check_samples(source)
+    }
+
+    fn sample_stamp(&self, source: &str) -> u64 {
+        self.store.sample_stamp(source)
     }
 
     fn read_text(&self, source: &str) -> Result<String, ResolveError> {
@@ -254,6 +271,10 @@ impl Resources for Undecoded<'_> {
 
     fn check_samples(&self, source: &str) -> Result<(), ResolveError> {
         self.0.check_samples(source)
+    }
+
+    fn sample_stamp(&self, source: &str) -> u64 {
+        self.0.sample_stamp(source)
     }
 
     fn read_text(&self, source: &str) -> Result<String, ResolveError> {
@@ -375,6 +396,10 @@ impl<R: Resources + ?Sized> Resources for alloc::sync::Arc<R> {
         (**self).check_samples(source)
     }
 
+    fn sample_stamp(&self, source: &str) -> u64 {
+        (**self).sample_stamp(source)
+    }
+
     fn read_text(&self, source: &str) -> Result<String, ResolveError> {
         (**self).read_text(source)
     }
@@ -415,6 +440,10 @@ impl<R: Resources + ?Sized> Resources for alloc::boxed::Box<R> {
 
     fn check_samples(&self, source: &str) -> Result<(), ResolveError> {
         (**self).check_samples(source)
+    }
+
+    fn sample_stamp(&self, source: &str) -> u64 {
+        (**self).sample_stamp(source)
     }
 
     fn read_text(&self, source: &str) -> Result<String, ResolveError> {
@@ -467,11 +496,16 @@ mod tests {
         fn read_bytes(&self, _source: &str) -> Result<Vec<u8>, ResolveError> {
             Ok([7].to_vec())
         }
+
+        fn sample_stamp(&self, _source: &str) -> u64 {
+            7
+        }
     }
 
-    /// A wrapper that kept the default would lose every MIDI file behind it, as a missing one.
+    /// A wrapper that kept the defaults would lose every MIDI file behind it, as a missing one, and
+    /// every change to a sample.
     #[test]
-    fn every_wrapped_store_hands_on_its_bytes() {
+    fn every_wrapped_store_hands_on_its_bytes_and_stamps() {
         let store: &dyn Resources = &Bytes;
         let wrapped: [&dyn Resources; 7] = [
             &Anchored {
@@ -491,6 +525,7 @@ mod tests {
         ];
         for (i, wrapped) in wrapped.into_iter().enumerate() {
             assert_eq!(wrapped.read_bytes("a.mid").unwrap(), [7], "{i}");
+            assert_eq!(wrapped.sample_stamp("a.wav"), 7, "{i}");
         }
         assert_eq!(Adapter(store).resolve_bytes("a.mid").unwrap(), [7]);
         assert_eq!(OwnedAdapter(Bytes).resolve_bytes("a.mid").unwrap(), [7]);

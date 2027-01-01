@@ -237,6 +237,10 @@ impl<R: Resources> Resources for DocumentHistory<R> {
         self.inner.check_samples(source)
     }
 
+    fn sample_stamp(&self, source: &str) -> u64 {
+        self.inner.sample_stamp(source)
+    }
+
     fn read_text(&self, source: &str) -> Result<String, ResolveError> {
         self.inner.read_text(source)
     }

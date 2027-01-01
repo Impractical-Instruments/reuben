@@ -58,11 +58,12 @@ use reuben_core::coordinator::RetireDrain;
 use reuben_core::message::Arg;
 use reuben_core::plan::PreparedRoutes;
 use reuben_core::probe::ProbeSlots;
-use reuben_document::coordinator::Coordinator;
+use reuben_document::coordinator::{Coordinator, PreparedSwap};
+use reuben_document::format::LoadWarning;
 
 use crate::authoring::{Diag, DocumentHistory, Report};
 use crate::resources::Resources;
-use crate::staged::{Reads, Staged};
+use crate::staged::{lost_samples, Reads, Samples, Staged};
 use crate::surface::SurfaceKind;
 
 use super::channel::Transport;
@@ -123,6 +124,19 @@ pub trait EngineHost: Send + Sync {
     /// Never consulted for a close made through [`InProcess`]. Defaults to never refusing.
     fn refuse_close(&self) -> bool {
         false
+    }
+
+    /// Whether this host can play an engine of `channels` logical output channels and
+    /// `input_channels` input channels; `Err` says why not, for a person to read. Called under the
+    /// Coordinator lock before an open, an edit or a reload commits, so it must not wait, and not
+    /// for the [`SILENCE`] that plays in place of one refused.
+    ///
+    /// A refused reload leaves what plays alone and publishes [`Event::Invalid`] with the reason. A
+    /// refused open is an open of a document that does not load. A refused edit writes nothing,
+    /// unless nothing plays because the open instrument was already refused or did not load: then
+    /// it is written, as any edit on the way to mending one is. Defaults to accepting.
+    fn accepts(&self, _channels: usize, _input_channels: usize) -> Result<(), String> {
+        Ok(())
     }
 
     /// The names this host offers under `what`, for [`Request::List`]: instruments a
@@ -411,14 +425,17 @@ impl ChannelState {
     /// written them, and play it if it plans and differs from what plays.
     ///
     /// It differs when the top document's content hash does, or the text of any document it
-    /// reaches does: the hash covers only the top one.
+    /// reaches, any of their samples or any of their MIDI files does: the hash covers only the top
+    /// document.
     ///
     /// - An earlier swap is still in flight: nothing is read, and [`SwapInFlight`] says to ask
     ///   again shortly. A swap stays in flight only while the render side is not taking swaps
     ///   home.
     /// - It plans and differs: it goes live and [`Event::Changed`] by [`ChangedBy::Outside`] is
     ///   published and returned.
-    /// - It does not load or plan: what played keeps playing, and [`Event::Invalid`] is published
+    /// - It does not load or plan, or the host does not
+    ///   [accept](EngineHost::accepts) it, or no document changed and a sample or MIDI file that
+    ///   plays can no longer be read (one caught half written, or removed): what played keeps playing, and [`Event::Invalid`] is published
     ///   and returned, once per distinct set of errors. While the open instrument already did not
     ///   load, the documents it now reaches become the ones an edit may touch.
     /// - It plans while nothing plays because it did not load before: it goes live as above.
@@ -450,26 +467,55 @@ impl ChannelState {
             Err(e) => return Ok(self.invalid(vec![diag(format!("{top} could not be read: {e}"))])),
         };
         let (prepared, tree) = prepare_recording(self, &coordinator, &text, &origin);
+        // Let go before the host is asked: it may look at the tree.
+        let (same_documents, same_samples, lost) = {
+            let Ok(playing) = self.tree_cell() else {
+                return Ok(None);
+            };
+            (
+                !self.is_silent() && playing.texts == tree.texts,
+                playing.samples == tree.samples,
+                lost_samples(&playing.samples, &tree.samples),
+            )
+        };
+        let mut unchanged = false;
+        let prepared = prepared.and_then(|prepared| {
+            let same_documents =
+                same_documents && prepared.content_hash() == coordinator.installed_hash();
+            unchanged = same_documents && same_samples;
+            if unchanged {
+                // Nothing would commit, so there is nothing to ask.
+                Ok(prepared)
+            } else if same_documents && !lost.is_empty() {
+                Err(unread(&lost, prepared.warnings()))
+            } else {
+                accepted(self, prepared)
+            }
+        });
         let prepared = match prepared {
             Ok(prepared) => prepared,
-            Err(rejected) => {
-                if self.is_silent() {
-                    let Ok(mut tree_cell) = self.tree_cell() else {
-                        return Ok(None);
-                    };
-                    *tree_cell = tree;
+            Err(errors) => {
+                let Ok(mut playing) = self.tree_cell() else {
+                    return Ok(None);
+                };
+                match self.is_silent() {
+                    true => *playing = tree,
+                    false => {
+                        // With what plays: a file gone from a library root is asked for beside
+                        // its document instead, and its return to the root is what mends this.
+                        playing.unplayed = Some(&tree.watched() | &playing.watched());
+                    }
                 }
-                return Ok(self.invalid(SwapReport::from_core(rejected).report.errors));
+                drop(playing);
+                return Ok(self.invalid(errors));
             }
         };
-        let Ok(tree_cell) = self.tree_cell() else {
-            return Ok(None);
-        };
-        let unchanged = !self.is_silent()
-            && prepared.content_hash() == coordinator.installed_hash()
-            && tree_cell.texts == tree.texts;
-        drop(tree_cell);
         if unchanged {
+            let Ok(mut playing) = self.tree_cell() else {
+                return Ok(None);
+            };
+            playing.unplayed = None;
+            drop(playing);
             // Valid again with nothing to swap: a subscriber told of the failure hears it ended.
             let Ok(mut reported) = self.reported_invalid.lock() else {
                 return Ok(None);
@@ -548,6 +594,15 @@ impl ChannelState {
             .clone()
     }
 
+    /// The canonical sources of every document, sample and MIDI file the last load of the open
+    /// instrument from its files asked for, missing ones included: what a host watches to know when
+    /// to [reload](Self::try_reload). After a reload that installed nothing it is what that load
+    /// asked for, so the file that would mend it is here before it is in [`tree`](Self::tree).
+    pub fn watched(&self) -> BTreeSet<String> {
+        let tree = self.tree.lock().unwrap_or_else(|p| p.into_inner());
+        tree.unplayed.clone().unwrap_or_else(|| tree.watched())
+    }
+
     /// Mark the engine torn down, for every clone of this state: an [`InProcess`] transport over
     /// it then fails each exchange as a dead socket would, instead of answering from a Coordinator
     /// whose render side is gone, and every subscriber's stream disconnects. A host calls it before
@@ -609,6 +664,17 @@ impl ChannelState {
         };
         self.tree = Arc::new(Mutex::new(tree));
         self.installed_source = Arc::new(Mutex::new(source));
+        self
+    }
+
+    /// Take `reads`, recorded around the build of the initial engine, for what it plays. Without
+    /// this, a file that changes between that build and
+    /// [`with_installed_source`](Self::with_installed_source), which comes first, is taken for one
+    /// that already plays.
+    pub fn with_installed_reads(self, reads: Reads) -> Self {
+        if let Ok(mut tree) = self.tree_cell() {
+            tree.keep(&reads.texts, &reads.samples);
+        }
         self
     }
 
@@ -934,9 +1000,9 @@ fn install_opened(
     }
 
     // Unguarded by construction: arbitration was settled above.
-    let core_report = match prepared {
+    let core_report = match prepared.and_then(|prepared| accepted(state, prepared)) {
         Ok(prepared) => coordinator.commit_open(prepared),
-        Err(rejected) => return open_silent(state, coordinator, origin, tree, rejected),
+        Err(errors) => return open_silent(state, coordinator, origin, tree, errors),
     };
     let mut report = SwapReport::from_core(core_report);
     if report.report.ok {
@@ -963,7 +1029,8 @@ fn held(state: &ChannelState, coordinator: &Coordinator, requested: String) -> R
     })
 }
 
-/// Open `name`, whose document does not load or plan (`rejected` says why): the instrument that
+/// Open `name`, whose document does not load or plan or whose Plan the host does not accept
+/// (`errors` says why): the instrument that
 /// played is unloaded and [`SILENCE`] plays, `name` becomes the open instrument with `tree` as the
 /// documents an edit may touch, and [`Event::Opened`] then [`Event::Invalid`] are published.
 ///
@@ -974,9 +1041,8 @@ fn open_silent(
     coordinator: &mut Coordinator,
     name: String,
     tree: Tree,
-    rejected: reuben_document::SwapReport,
+    errors: Vec<Diag>,
 ) -> Response {
-    let errors = SwapReport::from_core(rejected).report.errors;
     if let Err(refused) = commit_silence(state, coordinator, Went::OpenedSilent) {
         return *refused;
     }
@@ -1160,7 +1226,7 @@ fn handle_list(state: &ChannelState, what: ListWhat) -> Response {
     Response::Listed { names }
 }
 
-/// The documents an install read, or referenced and could not read.
+/// The files an install read, or referenced and could not read.
 #[derive(Default)]
 struct Tree {
     /// Every canonical source the load asked for, the top document's included, whether or not it
@@ -1170,33 +1236,93 @@ struct Tree {
     /// content hash already says whether that one changed, and leaving it out keeps a top document
     /// reformatted without a change from swapping.
     texts: BTreeMap<String, u64>,
+    /// The samples and MIDI files those documents play. Not in `sources`, which decides what a
+    /// client may edit.
+    samples: Samples,
+    /// What the last [`reload`](ChannelState::reload) asked for, when it installed nothing and
+    /// what plays is still the rest of this.
+    unplayed: Option<BTreeSet<String>>,
 }
 
 impl Tree {
+    /// Take the files this names that also are in `texts` or `samples` to be as they are there.
+    fn keep(&mut self, texts: &BTreeMap<String, u64>, samples: &Samples) {
+        for (source, text) in &mut self.texts {
+            *text = texts.get(source).copied().unwrap_or(*text);
+        }
+        for (asked, sample) in &mut self.samples {
+            *sample = samples.get(asked).copied().unwrap_or(*sample);
+        }
+    }
+
     /// `reads` from a load of the document at canonical source `top`.
     fn new(mut reads: Reads, top: String) -> Self {
-        reads.remove(&top);
-        let mut sources: BTreeSet<String> = reads.keys().cloned().collect();
+        reads.texts.remove(&top);
+        let mut sources: BTreeSet<String> = reads.texts.keys().cloned().collect();
         sources.insert(top);
         Self {
             sources,
-            texts: reads,
+            texts: reads.texts,
+            samples: reads.samples,
+            unplayed: None,
         }
+    }
+
+    /// Every source whose file changing changes the load.
+    fn watched(&self) -> BTreeSet<String> {
+        self.sources
+            .iter()
+            .chain(self.samples.keys().map(|(source, _)| source))
+            .cloned()
+            .collect()
     }
 }
 
-/// Prepare `json`, read from `origin`, and what the load read.
+/// `prepared` if the host [accepts](EngineHost::accepts) it, else why not. A swap refused is
+/// dropped here. Called under the Coordinator lock, and no other: the host may look at the state.
+fn accepted(state: &ChannelState, prepared: PreparedSwap) -> Result<PreparedSwap, Vec<Diag>> {
+    match (state.host).accepts(prepared.channels(), prepared.input_channels()) {
+        Ok(()) => Ok(prepared),
+        Err(reason) => Err(vec![diag(reason)]),
+    }
+}
+
+/// Why each of `lost` could not be read, as the load's `warnings` say.
+fn unread(lost: &BTreeSet<String>, warnings: &[LoadWarning]) -> Vec<Diag> {
+    let reason = |source: &String| {
+        warnings.iter().find_map(|warning| {
+            let mut leaf = warning;
+            while let LoadWarning::Nested { warning, .. } = leaf {
+                leaf = warning;
+            }
+            match leaf {
+                LoadWarning::ResolveFailed {
+                    source: failed,
+                    reason,
+                    ..
+                } if failed == source => Some(reason.clone()),
+                _ => None,
+            }
+        })
+    };
+    lost.iter()
+        .map(|source| {
+            let reason = reason(source).unwrap_or_else(|| "it holds no audio".to_string());
+            diag(format!("{source}, which plays: {reason}"))
+        })
+        .collect()
+}
+
+/// Prepare `json`, read from `origin`, or say why it does not load or plan; and what the load read.
 fn prepare_recording(
     state: &ChannelState,
     coordinator: &Coordinator,
     json: &str,
     origin: &str,
-) -> (
-    Result<reuben_document::PreparedSwap, reuben_document::SwapReport>,
-    Tree,
-) {
+) -> (Result<PreparedSwap, Vec<Diag>>, Tree) {
     let log = state.store.inner().record_reads();
-    let prepared = coordinator.prepare_document_from(json, origin);
+    let prepared = (coordinator.prepare_document_from(json, origin))
+        .map_err(|rejected| SwapReport::from_core(rejected).report.errors);
     let tree = Tree::new(log.finish(), state.store.canonical(origin, None));
     (prepared, tree)
 }

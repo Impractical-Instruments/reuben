@@ -652,6 +652,7 @@ pub(crate) fn start_with(
     // the check before it goes live loads.
     let staged: Staged<Box<dyn Resources + Send + Sync>> = Staged::new(Box::new(resolver));
     let store = Arc::new(DocumentHistory::new(staged.clone()));
+    let initial_reads = staged.record_reads();
     let build =
         |cfg: AudioConfig| reuben_api::engine::install_initial(&instrument_json, staged, cfg);
     let (
@@ -741,8 +742,10 @@ pub(crate) fn start_with(
             .with_midi_router(Arc::clone(&midi_router)),
     );
     diagnostics.watch_retire_queue(coordinator.retired());
-    let state =
-        ChannelState::new(coordinator, host.clone(), store).with_installed_source(initial_source);
+    let initial_reads = initial_reads.finish();
+    let state = ChannelState::new(coordinator, host.clone(), store)
+        .with_installed_source(initial_source)
+        .with_installed_reads(initial_reads);
     let state = if nothing_open {
         state.with_nothing_open()
     } else {
