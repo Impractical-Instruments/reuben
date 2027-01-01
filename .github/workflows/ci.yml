@@ -484,7 +484,7 @@ jobs:
         run: |
           curl -fsSL -o godot.zip "https://github.com/godotengine/godot/releases/download/$GODOT_VERSION-stable/Godot_v$GODOT_VERSION-stable_win64.exe.zip"
           echo "$GODOT_SHA256 *godot.zip" | sha256sum --check
-          unzip -q godot.zip -d "$RUNNER_TEMP/godot"
+          7z x -o"$RUNNER_TEMP/godot" godot.zip >/dev/null
           echo "GODOT=$(cygpath -u "$RUNNER_TEMP")/godot/Godot_v$GODOT_VERSION-stable_win64_console.exe" >> "$GITHUB_ENV"
 
       - name: Build
