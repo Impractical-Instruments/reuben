@@ -1,5 +1,7 @@
 /godot-cpp/
 /addons/reuben/bin/
+/addons/reuben/library/
+/build/
 /demo/.godot/
 /demo/reuben/
 *.o

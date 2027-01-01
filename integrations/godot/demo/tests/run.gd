@@ -4,26 +4,7 @@ extends SceneTree
 
 const DIR := "user://instruments"
 
-## What was logged. Called from any thread.
-class Log extends Logger:
-	var lock := Mutex.new()
-	var lines: PackedStringArray = []
-
-	func _log_error(_function: String, _file: String, _line: int, code: String, rationale: String,
-			_editor: bool, _type: int, _traces: Array[ScriptBacktrace]) -> void:
-		lock.lock()
-		lines.append(rationale if rationale else code)
-		lock.unlock()
-
-	func _log_message(_message: String, _error: bool) -> void:
-		pass
-
-	func take() -> PackedStringArray:
-		lock.lock()
-		var taken := lines
-		lines = []
-		lock.unlock()
-		return taken
+const Log := preload("log.gd")
 
 var logged := Log.new()
 var capture := AudioEffectCapture.new()
@@ -620,6 +601,15 @@ func followed(of: ReubenStream, reloads: Array) -> AudioStreamPlayer:
 		check(OS.get_thread_caller_id() == OS.get_main_thread_id(), "emitted on another thread")
 		reloads.append([ok, message]))
 	return playing
+
+
+func test_a_missing_sample_is_logged_once_while_it_is_followed() -> void:
+	save("saved.json", FileAccess.get_file_as_string("res://tests/own.json"))
+	var playing := await followed(stream("saved.json"), [])
+	await wait(0.6)
+	var lines := logged.take()
+	check(lines.size() == 1 and "hit.WAV" in lines[0], str(lines))
+	await stop(playing)
 
 
 func test_a_save_is_followed() -> void:

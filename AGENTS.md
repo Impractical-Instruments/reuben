@@ -28,7 +28,7 @@ cargo run -p reuben-native --example gen_library_index # after ANY instrument ch
 cargo run -p reuben-document --example gen_vocabulary      # after editing docs/agents/vocabulary.json
 cargo run -p reuben-core --example gen_bench_census    # after adding/renaming/removing an operator
 cargo run -p reuben-ffi --example gen_header             # after changing the C ABI (crates/reuben-ffi/src/abi.rs)
-integrations/godot/build.sh && integrations/godot/test.sh # build the Godot addon (SCons, C++17); test it (`godot` 4.7.2, or $GODOT)
+integrations/godot/build.sh && integrations/godot/test.sh # build the Godot addon (SCons, C++17; `build.sh android` for a phone); test it (`godot` 4.7.2, or $GODOT)
 cargo run -p reuben-native --bin reuben -- describe    # list operators/ports/params
 ```
 

@@ -1,0 +1,9 @@
+{
+  "format_version": 3,
+  "instrument": "own",
+  "resources": { "hit": "sounds/hit.WAV" },
+  "interface": { "outputs": { "out": { "from": "/play.audio" } } },
+  "nodes": [
+    { "type": "sample", "address": "/play", "sample": "hit", "inputs": { "gate": 1, "loop": 1 } }
+  ]
+}

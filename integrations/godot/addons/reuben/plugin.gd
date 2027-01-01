@@ -1,14 +1,20 @@
 @tool
 extends EditorPlugin
 
+const ExportPlugin := preload("export_plugin.gd")
+
+var exporter := ExportPlugin.new()
+
 
 func _enter_tree() -> void:
+	add_export_plugin(exporter)
 	prepare_folder()
 	ProjectSettings.settings_changed.connect(prepare_folder)
 
 
 func _exit_tree() -> void:
 	ProjectSettings.settings_changed.disconnect(prepare_folder)
+	remove_export_plugin(exporter)
 
 
 func prepare_folder() -> void:

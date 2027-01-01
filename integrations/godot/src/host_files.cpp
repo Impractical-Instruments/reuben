@@ -21,6 +21,10 @@ static bool exists(void *, const char *path) {
 
 static uint64_t stamp(void *, const char *path) {
 	const String file = String::utf8(path);
+	// Godot logs an error for the size of a file that is not there.
+	if (!FileAccess::file_exists(file)) {
+		return 0;
+	}
 	// The time is in whole seconds: a file still being written grows within one.
 	return (FileAccess::get_modified_time(file) << 32) ^ static_cast<uint64_t>(FileAccess::get_size(file));
 }

@@ -1,10 +1,29 @@
 #!/usr/bin/env bash
-# Builds the addon's library for Linux x86-64, for the editor; `build.sh template_release` builds
-# the one an exported game loads. GODOT_CPP names a godot-cpp checkout; without it, the pinned
-# commit is fetched here. Also gives the demo its copy of the instruments.
+# Builds the addon's library: `build.sh [linux|windows|android] [template_debug|template_release]`,
+# by default this machine's own debug one, which the editor loads. An exported game loads the
+# release one. Windows builds on Windows, in Git Bash; Android builds on Linux. GODOT_CPP names a
+# godot-cpp checkout; without it, the pinned commit is fetched here. Also gives the addon its
+# library and the demo its instruments.
 set -euo pipefail
 cd "$(dirname "$0")"
 commit=7d69bf214ce5f4bd2a75ce9047f606bdd536e679
+ndk=29.0.14206865
+
+case $(uname) in MINGW* | MSYS*) own=windows ;; *) own=linux ;; esac
+platform=${1:-$own}
+target=${2:-template_debug}
+case $platform in
+  linux) triple=x86_64-unknown-linux-gnu arch=x86_64 options=() ;;
+  # Godot's C++ library links the C runtime in, and one library cannot hold both kinds.
+  windows) triple=x86_64-pc-windows-msvc arch=x86_64 options=(--config 'target.x86_64-pc-windows-msvc.rustflags=["-Ctarget-feature=+crt-static"]') ;;
+  android)
+    triple=aarch64-linux-android arch=arm64 options=()
+    export ANDROID_HOME=${ANDROID_HOME:-$HOME/Android/Sdk}
+    test -d "$ANDROID_HOME/ndk/$ndk" || { echo "no NDK $ndk in $ANDROID_HOME (set ANDROID_HOME)" >&2; exit 1; }
+    ;;
+  *) echo "no build for $platform" >&2; exit 2 ;;
+esac
+
 if [ -z "${GODOT_CPP:-}" ]; then
   GODOT_CPP=$PWD/godot-cpp
   if [ "$(git -C "$GODOT_CPP" rev-parse HEAD 2>/dev/null)" != "$commit" ]; then
@@ -14,10 +33,11 @@ if [ -z "${GODOT_CPP:-}" ]; then
   fi
 fi
 export GODOT_CPP
-CARGO_TARGET_DIR=$PWD/../../target cargo build --release -p reuben-ffi
-scons platform=linux arch=x86_64 target="${1:-template_debug}" -j"$(nproc)"
+(cd ../.. && CARGO_TARGET_DIR=$PWD/target cargo build --release -p reuben-ffi --target "$triple" "${options[@]}")
+scons platform="$platform" arch="$arch" target="$target" ndk_version="$ndk" -j"$(nproc)"
 
-mkdir -p demo/reuben
 # Before the samples, or an open editor imports them.
-touch demo/reuben/.gdignore
+mkdir -p addons/reuben/library demo/reuben
+touch addons/reuben/library/.gdignore demo/reuben/.gdignore
+cp -r ../../instruments/. addons/reuben/library/
 cp -r ../../instruments/. demo/reuben/

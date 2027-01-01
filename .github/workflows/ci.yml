@@ -436,6 +436,135 @@ jobs:
       - name: Test
         run: integrations/godot/test.sh
 
+  # The same addon on Windows, tested there. Also leaves a demo to download and listen to: the
+  # editor's binary runs a pack of its own name.
+  godot-windows:
+    name: build + test (Godot addon, windows)
+    runs-on: windows-latest
+    needs: changes
+    if: needs.changes.outputs.godot == 'true' && (github.event_name == 'push' || github.event.pull_request.draft == false)
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      GODOT_VERSION: 4.7.2
+      GODOT_SHA256: 731980f9608d61333e5baf54a2ef17210acc7a538446c0cb9969f002aca1e953
+    steps:
+      # The demo reaches the addon through a symbolic link.
+      - name: Check out symbolic links as such
+        run: git config --global core.symlinks true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pinned Rust toolchain
+        uses: ./.github/actions/setup-rust
+        with:
+          save: ${{ github.ref == 'refs/heads/dev' }} # same rule as the cargo cache
+
+      - name: Cache cargo registry + build
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }} # same rule as `check`
+
+      - name: Restore godot-cpp
+        id: godot-cpp
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            integrations/godot/godot-cpp
+            integrations/godot/.sconsign.dblite
+          key: godot-cpp-${{ runner.os }}-${{ hashFiles('integrations/godot/build.sh', 'integrations/godot/SConstruct') }}
+
+      - name: Install SCons
+        run: pipx install scons==4.11.1
+
+      - name: Install Godot
+        run: |
+          curl -fsSL -o godot.zip "https://github.com/godotengine/godot/releases/download/$GODOT_VERSION-stable/Godot_v$GODOT_VERSION-stable_win64.exe.zip"
+          echo "$GODOT_SHA256 *godot.zip" | sha256sum --check
+          unzip -q godot.zip -d "$RUNNER_TEMP/godot"
+          echo "GODOT=$(cygpath -u "$RUNNER_TEMP")/godot/Godot_v$GODOT_VERSION-stable_win64_console.exe" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: integrations/godot/build.sh
+
+      - name: Save godot-cpp
+        if: github.ref == 'refs/heads/dev' && steps.godot-cpp.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            integrations/godot/godot-cpp
+            integrations/godot/.sconsign.dblite
+          key: ${{ steps.godot-cpp.outputs.cache-primary-key }}
+
+      - name: Test
+        run: integrations/godot/test.sh
+
+      - name: Pack the demo
+        run: |
+          mkdir -p demo-windows/addons/reuben
+          "$GODOT" --headless --path integrations/godot/demo --export-pack Windows "$PWD/demo-windows/reuben-demo.pck"
+          cp -r integrations/godot/addons/reuben/bin demo-windows/addons/reuben/
+          cp "${GODOT%_console.exe}.exe" demo-windows/reuben-demo.exe
+
+      - name: Upload the demo
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: reuben-demo-windows
+          path: demo-windows
+          retention-days: 7
+
+  # Builds the Android library and no more: nothing here can run it.
+  godot-android:
+    name: build (Godot addon, android)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.godot == 'true' && (github.event_name == 'push' || github.event.pull_request.draft == false)
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pinned Rust toolchain
+        uses: ./.github/actions/setup-rust
+        with:
+          save: 'false' # `check` saves it
+
+      - name: Add the Android target
+        run: rustup target add aarch64-linux-android
+
+      - name: Cache cargo registry + build
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }} # same rule as `check`
+
+      - name: Restore godot-cpp
+        id: godot-cpp
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            integrations/godot/godot-cpp
+            integrations/godot/.sconsign.dblite
+          key: godot-cpp-android-${{ hashFiles('integrations/godot/build.sh', 'integrations/godot/SConstruct') }}
+
+      - name: Install SCons
+        run: pipx install scons==4.11.1
+
+      - name: Build
+        run: integrations/godot/build.sh android template_release
+
+      - name: Save godot-cpp
+        if: github.ref == 'refs/heads/dev' && steps.godot-cpp.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            integrations/godot/godot-cpp
+            integrations/godot/.sconsign.dblite
+          key: ${{ steps.godot-cpp.outputs.cache-primary-key }}
+
   # Every crate in the tree, the editor's included and on every target, must carry a licence
   # `deny.toml` allows. The release archives ship third-party notices that cargo-about generates
   # from the same tree under `.github/about/`, so the job also generates each one the release
@@ -1041,7 +1170,7 @@ jobs:
     name: ci-passed
     runs-on: ubuntu-latest
     needs:
-      [changes, lockstep, check, editor, godot, licenses, windows, bench, eval-gate, dashboard,
+      [changes, lockstep, check, editor, godot, godot-windows, godot-android, licenses, windows, bench, eval-gate, dashboard,
        perf-gate-script, hook-dispatch, sample-guard, doc-claims, bare-metal]
     if: always()
     steps:
