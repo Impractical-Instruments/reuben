@@ -15,7 +15,7 @@ rust = File("../../target/%s/release/%s" % (triple, archive))
 env.Append(CPPPATH=["../../crates/reuben-ffi/include"])
 if env["platform"] == "windows":
     # What the Rust standard library calls.
-    env.Append(LIBS=[rust, "kernel32", "ntdll", "userenv", "ws2_32", "dbghelp"])
+    env.Append(LIBS=[rust, "kernel32", "ntdll", "userenv", "ws2_32", "dbghelp", "synchronization"])
 else:
     env.Append(CXXFLAGS=["-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror"])
     # Or a missing symbol is found only when the library is loaded, which no check does on Android.
