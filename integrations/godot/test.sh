@@ -32,6 +32,18 @@ cp -r addons/reuben/bin "$fresh/run/addons/reuben/"
 cp demo/tests/{exported,log}.gd "$fresh/run/"
 (cd "$fresh/run" && timeout 120 "$godot" --headless --main-pack game.pck -s "$PWD/exported.gd")
 
+# A folder the plugin warns of and leaves alone is not packed either: it would be all there is.
+mkdir "$fresh/project/private"
+touch "$fresh/project/private/.gdignore"
+echo '{}' >"$fresh/project/private/unpacked.json"
+printf '\n[reuben]\n\ninstruments_dir="res://"\n' >>"$fresh/project/project.godot"
+timeout 120 "$godot" --headless --path "$fresh/project" --export-pack "$preset" "$fresh/run/whole.pck"
+grep -q library/groovebox.json "$fresh/run/whole.pck" || { echo "the library was not packed" >&2; exit 1; }
+if grep -q unpacked.json "$fresh/run/whole.pck"; then
+  echo "the whole project was packed" >&2
+  exit 1
+fi
+
 timeout 300 "$godot" --headless --path demo -s tests/run.gd -- "$@" 2>&1 | tee "$log"
 # Godot frees the playback that late in some runs only.
 for i in {1..10}; do

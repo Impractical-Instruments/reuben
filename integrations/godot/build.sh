@@ -36,6 +36,8 @@ export GODOT_CPP
 (cd ../.. && CARGO_TARGET_DIR=$PWD/target cargo build --release -p reuben-ffi --target "$triple" "${options[@]}")
 scons platform="$platform" arch="$arch" target="$target" ndk_version="$ndk" -j"$(nproc)"
 
+# Whole, or an export would still ship what has left `instruments/`.
+rm -rf addons/reuben/library
 # Before the samples, or an open editor imports them.
 mkdir -p addons/reuben/library demo/reuben
 touch addons/reuben/library/.gdignore demo/reuben/.gdignore

@@ -18,9 +18,9 @@ func _exit_tree() -> void:
 
 
 func prepare_folder() -> void:
-	var folder: String = ProjectSettings.get_setting("reuben/instruments_dir", "res://reuben")
+	var folder := ExportPlugin.instruments_folder()
 	# One at the top would hide the whole project.
-	if folder.trim_suffix("/") == "res:/" or folder.is_empty():
+	if folder.is_empty():
 		push_warning("reuben: `reuben/instruments_dir` must be a folder within the project.")
 		return
 	if not DirAccess.dir_exists_absolute(folder):

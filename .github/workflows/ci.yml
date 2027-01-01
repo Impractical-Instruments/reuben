@@ -504,9 +504,9 @@ jobs:
 
       - name: Pack the demo
         run: |
-          mkdir -p demo-windows/addons/reuben
+          mkdir demo-windows
           "$GODOT" --headless --path integrations/godot/demo --export-pack Windows "$PWD/demo-windows/reuben-demo.pck"
-          cp -r integrations/godot/addons/reuben/bin demo-windows/addons/reuben/
+          cp integrations/godot/addons/reuben/bin/*.dll demo-windows/
           cp "${GODOT%_console.exe}.exe" demo-windows/reuben-demo.exe
 
       - name: Upload the demo
