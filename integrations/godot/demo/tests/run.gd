@@ -895,6 +895,26 @@ func test_the_demo_works() -> void:
 	ProjectSettings.set_setting("reuben/instruments_dir", DIR)
 
 
+func test_each_of_the_demo_s_mappings_is_heard() -> void:
+	var text := FileAccess.get_file_as_string("res://reuben/tension.json")
+	var heard := func(instrument: String) -> PackedVector2Array:
+		save("mapped.json", instrument)
+		var playback: ReubenStreamPlayback = stream("mapped.json").instantiate_playback()
+		playback.start()
+		check(await until(playback.is_ready), "was not ready in time")
+		playback.send("/tension/in", 1.0)
+		return playback.mix_audio(1.0, 3 * 44100)
+	var whole: PackedVector2Array = await heard.call(text)
+	check(whole == await heard.call(text), "does not sound the same twice")
+	for name in ["/tension_key", "/tension_notes", "/tension_kicks", "/tension_cutoff"]:
+		var edited: Dictionary = JSON.parse_string(text)
+		edited.format_version = int(edited.format_version)
+		for node: Dictionary in edited.nodes:
+			if node.address == name:
+				node.inputs.out_max = node.inputs.out_min
+		check(whole != await heard.call(JSON.stringify(edited)), name + " changes nothing")
+
+
 func test_two_players_are_two_instruments() -> void:
 	write("held.json", {"level": 0.25})
 	var shared := stream("held.json")

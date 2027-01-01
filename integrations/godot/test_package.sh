@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Unpacks an addon zip into an empty project and plays the demo's instrument there, as it is and
-# exported. `test_package.sh <zip>`; GODOT names the editor binary.
+# exported, and loads the library an exported game would. `test_package.sh <zip>`; GODOT names the editor binary.
 set -euo pipefail
 zip=$(realpath "$1")
 cd "$(dirname "$0")"
@@ -9,6 +9,9 @@ fresh=$(mktemp -d)
 trap 'rm -rf "$fresh"' EXIT
 mkdir -p "$fresh/project/reuben" "$fresh/run"
 unzip -q "$zip" -d "$fresh/project"
+# The editor below loads only the debug one. RTLD_NOW: a missing symbol fails here.
+python3 -c 'import ctypes, os, sys; ctypes.CDLL(sys.argv[1], os.RTLD_NOW).reuben_init' \
+  "$fresh/project/addons/reuben/bin/libreuben.linux.template_release.x86_64.so"
 grep -v main_scene demo/project.godot >"$fresh/project/project.godot"
 cp demo/export_presets.cfg "$fresh/project/"
 cp demo/reuben/tension.json "$fresh/project/reuben/"

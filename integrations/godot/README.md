@@ -45,11 +45,11 @@ live.send("/notes/in", [69.0, 1.0])        # a note: A4 on, 0.0 for off
 | Takes | One number or choice | Also text, and several values at once |
 | Set before `play()` | Yes, and again at every `play()` | No: it goes to what is playing |
 | Several in a row | The newest counts | Each arrives, in order |
-| Refused | Logged | Logged, and returns `false` |
+| Refused | Logged | Logged, and returns `false` once it is ready |
 
 Let a game send what it knows, such as `tension`, and let the instrument decide what that means.
-In the demo, `tension` raises the key, adds notes and kicks, and opens a filter, and all of that is
-in `demo/reuben/tension.json`.
+In [the demo](demo), `tension` raises the key, adds notes and kicks, and opens a filter, and all of
+that is in [its instrument](demo/reuben/tension.json).
 
 ## Hot reload
 
@@ -57,9 +57,15 @@ A game that runs from the editor follows saves to the instruments it plays, thei
 instruments within them. An exported game does not. The project setting `reuben/hot_reload` turns
 it off.
 
-Edit with a text editor, or with [`reuben-editor`](../../README.md#the-editor): from the project
-folder, `reuben-editor reuben/score.json`. It plays the instrument too, so mute it in the system's
-volume mixer while the game runs. Its own master fader is part of the instrument, and would turn
+Edit with a text editor, or with a released [`reuben-editor`](../../README.md#the-editor):
+
+```sh
+reuben-editor --instrument-root reuben reuben/score.json    # from the project folder
+```
+
+With `--instrument-root`, editing a voice or patch from the library puts the edited copy in
+`res://reuben/`, where the game finds it first. The editor plays the instrument too, so mute it in
+the system's volume mixer while the game runs. Its own master fader is part of the instrument, and would turn
 the game down as well.
 
 - A value the game set stays, unless the edit changed that input's default or type. Even then the
@@ -99,7 +105,8 @@ print(live.get_stats())
   At 1 there is none left. Every playing instrument, and Godot's own mixing, share that time.
 - `load_peak`: the highest share of one mix, falling back over about 2 s. It is the one to watch:
   when the peaks add up to 1, the sound can drop out.
-- `dropped_messages`: what the instrument had no room to take. It should stay at 0.
+- `dropped_messages`: messages that reached nothing: there was no room for them, they fit no input,
+  or a reload lost them.
 
 As a guide, `groovebox` and `granular-cloud` together took 7.6% on average, and 47% at worst, of a
 low-end tablet's audio time (Allwinner A537).
@@ -145,7 +152,8 @@ integrations/godot/build.sh android template_release    # template_debug for a d
 
 ## Try the demo
 
-Press F5, and listen:
+It is in the repository, not in the released zip: [build the addon](#build-it), and open it as
+shown there. Press F5, and listen:
 
 1. **Play** starts the music, and turning it off stops it.
 2. **Tension** changes it while it plays: at the left it is low, dark and sparse, and at the right
