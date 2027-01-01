@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reuben_api::authoring::Diag;
+use reuben_api::engine::LoadMeter;
 use reuben_api::engine::{
     credential_line, ChannelState, Conflict, ControlArg, ControlMessage, DiagnosticsReport,
     DocumentSnapshot, MetersReport, Request, Response, TcpTransport, Token, Transport,
@@ -30,7 +31,7 @@ use reuben_native::diagnostics::Diagnostics;
 use reuben_native::engine_channel::{
     ChannelServer, HeadlessRenderConfig, NativeHost, RenderConfigPublisher, RenderLiveness,
 };
-use reuben_native::meters::{Bank, LiveBank, Load, Meters};
+use reuben_native::meters::{Bank, LiveBank, Meters};
 use reuben_native::osc::OscIn;
 use reuben_native::test_support::{no_store, served, FakeCallback};
 
@@ -290,7 +291,7 @@ fn get_meters_reads_the_levels_the_callbacks_metered() {
     let meters = Meters {
         outputs: Bank::new(2, 48_000.0),
         inputs: LiveBank::new(Bank::new(1, 48_000.0)),
-        load: Some(Arc::new(Load::default())),
+        load: Some(Arc::new(LoadMeter::default())),
     };
     let diagnostics = Diagnostics::new();
     let (control_tx, control_rx) = ring_pair(Diagnostics::new());

@@ -68,6 +68,7 @@ jobs:
               - 'crates/reuben-core/**'
               - 'crates/reuben-document/**'
               - 'crates/reuben-api/**'
+              - 'crates/reuben-ffi/**'
               - 'crates/reuben-agent-tools/**'
               - 'crates/reuben-native/**'
               - 'crates/reuben-mcp/**'
@@ -284,6 +285,7 @@ jobs:
           --test rt_safe --test coordinator_rt_safe
           --test install_slot_rt_safe --test m2_swap_harness
           --test outbound_off_rt_safe
+          -p reuben-ffi --test fill_rt_safe
 
       # The render-only build of the window, which no in-tree consumer compiles: the hosts that
       # take it — the browser worklet, a bare-metal embedder — live in other repositories behind a

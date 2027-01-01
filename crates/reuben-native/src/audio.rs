@@ -58,7 +58,7 @@ use crate::control::ControlDrain;
 use crate::diagnostics::Diagnostics;
 use crate::engine_channel::{RenderConfigPublisher, RenderLiveness, SwapPollGate};
 use crate::input::{InputOwner, InputOwnerThread, InputStage};
-use crate::meters::{Bank, LiveBank, Load, Meters};
+use crate::meters::{Bank, LiveBank, Meters};
 use crate::osc::ControlBatch;
 use crate::profile::DeviceProfile;
 
@@ -402,7 +402,7 @@ where
 
     let output_meters = Bank::new(channels, sample_rate);
     let meters_for_callback = Arc::clone(&output_meters);
-    let load = Arc::new(Load::default());
+    let load = Arc::new(reuben_api::engine::LoadMeter::default());
     let load_for_callback = Arc::clone(&load);
 
     let stream = device

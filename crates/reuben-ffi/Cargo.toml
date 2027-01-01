@@ -1,0 +1,24 @@
+[package]
+name = "reuben-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A C ABI to build, control and render a reuben instrument, for an engine that is not written in Rust."
+
+[lib]
+# The static library a host links, and the `rlib` this crate's own tests call.
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+# The window, and the only way this crate reaches the engine.
+reuben-api = { path = "../reuben-api", features = ["ingress", "wav"] }
+# The interface `reuben_describe` answers, as JSON.
+serde_json.workspace = true
+
+[dev-dependencies]
+# Generates `include/reuben.h`. Not linked into anything shipped.
+cbindgen = { version = "0.29", default-features = false }
+# The filesystem store, to render the same instrument without the C ABI between.
+reuben-api = { path = "../reuben-api", features = ["fs-resolver"] }

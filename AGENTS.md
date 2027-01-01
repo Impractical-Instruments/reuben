@@ -4,9 +4,9 @@ A configurable musical instrument built from composable **Operators** — small
 single-purpose DSP units patched into playable Instruments and Rigs. OSC is the
 lingua franca, in and out.
 
-**Stack:** Rust workspace (Cargo). Core: `reuben-core` (the portable engine + its C-ABI embed
-surface); the window every consumer goes through: `reuben-api`; binary: `reuben-native`; MCP
-sidecar: `reuben-mcp`. This repo is the **SDK** — the
+**Stack:** Rust workspace (Cargo). Core: `reuben-core` (the portable engine); the window
+every consumer goes through: `reuben-api`; binary: `reuben-native`; MCP sidecar: `reuben-mcp`; C ABI
+for an engine that is not written in Rust: `reuben-ffi`. This repo is the **SDK** — the
 browser player and its chat-authoring agent were extracted to the private `reuben-web` repo,
 which consumes this one as a submodule.
 
@@ -27,6 +27,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p reuben-editor  # the editor's 
 cargo run -p reuben-native --example gen_library_index # after ANY instrument change
 cargo run -p reuben-document --example gen_vocabulary      # after editing docs/agents/vocabulary.json
 cargo run -p reuben-core --example gen_bench_census    # after adding/renaming/removing an operator
+cargo run -p reuben-ffi --example gen_header             # after changing the C ABI (crates/reuben-ffi/src/abi.rs)
 cargo run -p reuben-native --bin reuben -- describe    # list operators/ports/params
 ```
 
@@ -66,7 +67,7 @@ synonyms.
 
 ## Repo map
 
-Thirteen crates. The engine is two of them — `reuben-core` (render) and `reuben-document` (authoring)
+Fourteen crates. The engine is two of them — `reuben-core` (render) and `reuben-document` (authoring)
 — and together they are ~35k lines; enter through the module that owns the concept, not a search.
 
 | Crate | Owns |
@@ -75,6 +76,7 @@ Thirteen crates. The engine is two of them — `reuben-core` (render) and `reube
 | `reuben-document` | The authoring half: the instrument format and its loader, the edit verbs, the projections, and the off-thread Coordinator. Sits above `reuben-core` and imports upward. |
 | `reuben-api` | The one window every consumer goes through: the authoring verbs, the engine verbs (swap/control/status/diagnostics) and both ends of the engine channel. Its refusals say what is wrong and never name an agent tool or a host command. Two feature halves — `authoring` (off-thread, serialized) and `render` (the `RenderSide`/`RenderSlot` pair a host drives per block, plus `install_graph`; `no_std`, cross-built for bare metal) — plus the resource seam the authoring half calls, the default-off `fs-resolver` reference implementation of it, and the default-off `ingress`: the bounded control rings from a host's control threads into its render callback. |
 | `reuben-native` | The removable native layer: cpal audio + input, OSC/UDP decode, the `reuben` CLI. Reaches the engine through nothing but the window, render half included. |
+| `reuben-ffi` | The C ABI a game engine hosts reuben through: build, control and render an instrument, over the host's own file callbacks. A static library and the generated `include/reuben.h`. Reaches the engine through nothing but the window; no panic crosses it. |
 | `reuben-agent-tools` | The tools advertised to an AI agent: the roster (`CONTRACTS`, `names`), the sentence each verb is advertised by, and the next-step guidance (`guidance`) added beside the window's neutral refusals. The window carries no list of its verbs; the roster is advertised by `reuben-mcp`, and `reuben-native` and `reuben-editor` take its verb-name constants (`names`) to address the server's generic `call`. Depends on the window's authoring half only. |
 | `reuben-mcp` | The per-conversation MCP stdio sidecar: serves the `reuben-agent-tools` roster over the stdio transport and the engine-channel socket. Reaches `reuben-core` through nothing but the window. The only member allowed an async runtime (rmcp + tokio). |
 | `reuben-contract` | The single source of an Operator's port/constant contract, shared by the macro and scaffold. |

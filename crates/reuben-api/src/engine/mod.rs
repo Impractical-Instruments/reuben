@@ -43,6 +43,7 @@ mod channel;
 mod events;
 #[cfg(feature = "ingress")]
 pub mod ingress;
+mod load;
 mod messages;
 mod result;
 mod send;
@@ -63,6 +64,7 @@ pub use channel::{
     Unanswered,
 };
 pub use events::{Bus, Subscription};
+pub use load::LoadMeter;
 pub use messages::{
     is_engine_unanswered, is_engine_unreachable, is_no_document_open, is_not_offered,
     ENGINE_UNANSWERED, ENGINE_UNREACHABLE, NOT_OFFERED, NO_DOCUMENT_OPEN,
