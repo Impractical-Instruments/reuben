@@ -1,0 +1,342 @@
+{
+  "format_version": 4,
+  "instrument": "tension",
+  "doc": "Music a game steers with one value: `tension`, from 0 to 1, raises the key, packs in more notes and kicks, and opens the filter. What `tension` means is decided here and nowhere else: change the `out_min` and `out_max` of the `/tension_*` nodes to change it.",
+  "resources": {
+    "kick-voice": "voices/kick-voice.json",
+    "pad-voice": "voices/acid-pad-voice.json",
+    "pluck-voice": "voices/acid-bass-voice.json"
+  },
+  "interface": {
+    "inputs": {
+      "tension": {
+        "type": "f32",
+        "default": 0.2,
+        "min": 0.0,
+        "max": 1.0
+      }
+    },
+    "outputs": {
+      "out": {
+        "from": "/glue.audio"
+      }
+    }
+  },
+  "nodes": [
+    {
+      "type": "map_f32_value",
+      "address": "/tension_key",
+      "doc": "Key: how far the music climbs, as a MIDI note. A2 when calm, E3 when tense.",
+      "inputs": {
+        "in": {
+          "from": "/tension"
+        },
+        "out_max": 52.0,
+        "out_min": 45.0
+      }
+    },
+    {
+      "type": "map_f32_value",
+      "address": "/tension_notes",
+      "doc": "Density: notes of the arpeggio in each bar of 16 steps.",
+      "inputs": {
+        "in": {
+          "from": "/tension"
+        },
+        "out_max": 15.0,
+        "out_min": 3.0
+      }
+    },
+    {
+      "type": "map_f32_value",
+      "address": "/tension_kicks",
+      "doc": "Density: kicks in each bar. None when calm.",
+      "inputs": {
+        "in": {
+          "from": "/tension"
+        },
+        "out_max": 4.0,
+        "out_min": 0.0
+      }
+    },
+    {
+      "type": "map_f32_value",
+      "address": "/tension_cutoff",
+      "doc": "Brightness: the filter's cutoff in Hz.",
+      "inputs": {
+        "curve": "Exponential",
+        "in": {
+          "from": "/tension"
+        },
+        "out_max": 7000.0,
+        "out_min": 400.0
+      }
+    },
+    {
+      "type": "round_f32_i32_value",
+      "address": "/key",
+      "inputs": {
+        "x": {
+          "from": "/tension_key"
+        }
+      }
+    },
+    {
+      "type": "round_f32_i32_value",
+      "address": "/notes",
+      "inputs": {
+        "x": {
+          "from": "/tension_notes"
+        }
+      }
+    },
+    {
+      "type": "round_f32_i32_value",
+      "address": "/kicks",
+      "inputs": {
+        "x": {
+          "from": "/tension_kicks"
+        }
+      }
+    },
+    {
+      "type": "m2s",
+      "address": "/cutoff",
+      "doc": "Glides, so a game can set `tension` in steps.",
+      "inputs": {
+        "in": {
+          "from": "/tension_cutoff"
+        },
+        "time": 0.3
+      }
+    },
+    {
+      "type": "harmony",
+      "address": "/harmony",
+      "doc": "Natural minor on the key.",
+      "inputs": {
+        "root": {
+          "from": "/key"
+        },
+        "s2": 3.0,
+        "s5": 8.0,
+        "s6": 10.0
+      }
+    },
+    {
+      "type": "clock",
+      "address": "/clock",
+      "doc": "Sixteenth notes.",
+      "inputs": {
+        "division": 4.0,
+        "tempo": 112.0
+      }
+    },
+    {
+      "type": "clock",
+      "address": "/bars",
+      "doc": "Beats, for the pad.",
+      "inputs": {
+        "tempo": 112.0
+      }
+    },
+    {
+      "type": "euclid",
+      "address": "/pulses",
+      "doc": "Spreads the arpeggio's notes evenly over the bar.",
+      "inputs": {
+        "clock": {
+          "from": "/clock.gate"
+        },
+        "pulses": {
+          "from": "/notes"
+        }
+      }
+    },
+    {
+      "type": "sequencer",
+      "address": "/arpeggio",
+      "doc": "Each pulse plays the next degree.",
+      "inputs": {
+        "clock": {
+          "from": "/pulses.gate"
+        },
+        "length": 8.0,
+        "step1": 7.0,
+        "step2": 9.0,
+        "step3": 11.0,
+        "step4": 14.0,
+        "step5": 13.0,
+        "step6": 11.0,
+        "step7": 9.0,
+        "step8": 8.0
+      }
+    },
+    {
+      "type": "voicer",
+      "address": "/plucks",
+      "inputs": {
+        "harmony": {
+          "from": "/harmony"
+        },
+        "notes": {
+          "from": "/arpeggio"
+        }
+      },
+      "voice": "pluck-voice"
+    },
+    {
+      "type": "sequencer",
+      "address": "/chords",
+      "doc": "A chord each bar: i, VI, III, VII.",
+      "inputs": {
+        "clock": {
+          "from": "/bars.gate"
+        },
+        "length": 16.0,
+        "step1": 0.0,
+        "step10": -1.0,
+        "step11": -1.0,
+        "step12": -1.0,
+        "step13": 6.0,
+        "step14": -1.0,
+        "step15": -1.0,
+        "step16": -1.0,
+        "step2": -1.0,
+        "step3": -1.0,
+        "step4": -1.0,
+        "step5": 5.0,
+        "step6": -1.0,
+        "step7": -1.0,
+        "step8": -1.0,
+        "step9": 2.0
+      }
+    },
+    {
+      "type": "chord",
+      "address": "/triads",
+      "inputs": {
+        "set": {
+          "from": "/chords"
+        }
+      }
+    },
+    {
+      "type": "voicer",
+      "address": "/pad",
+      "inputs": {
+        "harmony": {
+          "from": "/harmony"
+        },
+        "notes": {
+          "from": "/triads"
+        }
+      },
+      "voice": "pad-voice"
+    },
+    {
+      "type": "euclid",
+      "address": "/kick_pulses",
+      "inputs": {
+        "clock": {
+          "from": "/clock.gate"
+        },
+        "pulses": {
+          "from": "/kicks"
+        }
+      }
+    },
+    {
+      "type": "subpatch",
+      "address": "/kick",
+      "inputs": {
+        "decay": 0.2,
+        "gate": {
+          "from": "/kick_pulses.gate"
+        }
+      },
+      "patch": "kick-voice"
+    },
+    {
+      "type": "add_f32_signal",
+      "address": "/mix",
+      "inputs": {
+        "a": {
+          "from": "/plucks.audio"
+        },
+        "b": {
+          "from": "/pad_level"
+        }
+      }
+    },
+    {
+      "type": "filter",
+      "address": "/filter",
+      "inputs": {
+        "audio": {
+          "from": "/mix"
+        },
+        "cutoff": {
+          "from": "/cutoff"
+        },
+        "resonance": 0.25
+      }
+    },
+    {
+      "type": "reverb",
+      "address": "/room",
+      "inputs": {
+        "audio": {
+          "from": "/filter.audio"
+        },
+        "mix": 0.25,
+        "room": 0.8
+      }
+    },
+    {
+      "type": "add_f32_signal",
+      "address": "/with_kick",
+      "inputs": {
+        "a": {
+          "from": "/room.audio"
+        },
+        "b": {
+          "from": "/kick.audio"
+        }
+      }
+    },
+    {
+      "type": "saturator",
+      "address": "/glue",
+      "doc": "Keeps the whole below full scale.",
+      "inputs": {
+        "audio": {
+          "from": "/level"
+        },
+        "drive": 1.5
+      }
+    },
+    {
+      "type": "mul_f32_signal",
+      "address": "/pad_level",
+      "doc": "Behind the arpeggio.",
+      "inputs": {
+        "a": {
+          "from": "/pad.audio"
+        },
+        "b": 0.35
+      }
+    },
+    {
+      "type": "mul_f32_signal",
+      "address": "/level",
+      "doc": "Headroom: full scale is 1.",
+      "inputs": {
+        "a": {
+          "from": "/with_kick"
+        },
+        "b": 0.4
+      }
+    }
+  ]
+}

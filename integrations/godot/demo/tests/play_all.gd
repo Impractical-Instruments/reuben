@@ -1,4 +1,5 @@
-## Plays what an exported pack holds: `test.sh` runs it on one, away from the project.
+## Plays every instrument at the top of the instruments folder, which must be as many as the argument
+## says: `test.sh` runs it on an exported pack, away from the project.
 extends SceneTree
 
 const Log := preload("log.gd")
@@ -14,8 +15,9 @@ func run() -> void:
 	OS.add_logger(logged)
 	var failures: PackedStringArray = []
 	var names := DirAccess.get_files_at("res://reuben")
-	if names.size() != 4:
-		failures.append("the pack lists %s" % [names])
+	names = Array(names).filter(func(name: String) -> bool: return name.ends_with(".json"))
+	if names.size() != int(OS.get_cmdline_user_args()[0]):
+		failures.append("found %s" % [names])
 	for name in names:
 		var stream := ReubenStream.new()
 		stream.instrument = name
@@ -36,6 +38,6 @@ func run() -> void:
 	# A sample or a nested document that was not packed is a warning.
 	failures.append_array(logged.take())
 	for failure in failures:
-		printerr("exported: ", failure)
+		printerr("play_all: ", failure)
 	OS.remove_logger(logged)
 	quit(1 if failures else 0)

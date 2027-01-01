@@ -603,6 +603,10 @@ jobs:
                 -o /dev/null .github/about/notices.hbs
             done
           done
+          cargo about generate --locked --fail --target x86_64-unknown-linux-gnu \
+            --target x86_64-pc-windows-msvc --target aarch64-linux-android \
+            -c .github/about/about.toml -m crates/reuben-ffi/Cargo.toml \
+            -o /dev/null .github/about/notices.hbs
 
   windows:
     name: build + test (windows)

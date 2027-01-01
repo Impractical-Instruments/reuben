@@ -16,6 +16,7 @@ and check it with `sha256sum -c <archive>.sha256` (`shasum -a 256 -c` on macOS).
 | `reuben-editor-<version>-x86_64-unknown-linux-gnu.tar.gz` | editor, Linux x86-64 |
 | `reuben-editor-<version>-x86_64-pc-windows-msvc.zip` | editor, Windows x86-64 |
 | `reuben-editor-<version>-aarch64-apple-darwin.tar.gz` | editor, macOS on Apple Silicon |
+| `reuben-godot-<version>.zip` | [Godot addon](integrations/godot/README.md), for Linux, Windows and Android |
 
 Extract the editor anywhere and start `reuben-editor` from that folder; it ships with the
 instrument library (`instruments/`) and its control surfaces (`surfaces/`). Run the CLI from a
@@ -72,7 +73,7 @@ library, creates a new instrument or mixer, or reopens a recent file.
 - **macOS:** `xcode-select --install`
 - **Windows:** nothing extra.
 - **The Godot addon** also needs Godot, a C++17 compiler and SCons: see
-  [its README](integrations/godot/README.md#try-it).
+  [its README](integrations/godot/README.md#build-it).
 
 Clone the repo, then:
 
@@ -90,6 +91,8 @@ note-off. `cargo reuben-play` aliases `cargo run -p reuben-native --bin reuben -
 ## More
 
 - **[instruments/index.md](instruments/index.md)** — the instrument library, one line each.
+- **[integrations/godot/README.md](integrations/godot/README.md)** — playing and steering an
+  instrument in a Godot game, and the addon each release carries.
 - **[docs/attach.md](docs/attach.md)** — attaching the editor to a running engine, by flag or
   from its Engine menu, locally or from another machine.
 - **[docs/agents/authoring.md](docs/agents/authoring.md)** — the instrument format and how to

@@ -861,31 +861,38 @@ func test_freeing_a_player_as_it_reloads() -> void:
 
 
 func test_the_demo_works() -> void:
+	ProjectSettings.set_setting("reuben/instruments_dir", "res://reuben")
 	var demo: Control = load("res://demo.tscn").instantiate()
 	root.add_child(demo)
-	for name in ["Groovebox", "Cloud", "Melody"]:
-		var playing: AudioStreamPlayer = demo.get_node(name)
-		var row := demo.get_node(name + "Row")
-		row.get_node("Play").button_pressed = true
-		await ready(playing)
-		check(await peak(1.0) > 0.01, name + " is silent")
-		var slider: HSlider = row.get_node("Slider")
-		slider.value = slider.max_value
-		var set_to := Array(playing.get_property_list()).filter(func(p: Dictionary) -> bool:
-			return p.name.begins_with("parameters/") and playing.get(p.name) == slider.max_value)
-		check(set_to.size() > 0, name + "'s slider sets nothing")
-		if name == "Melody":
-			demo.get_node("Pattern").text_submitted.emit("0 [4 2] 7 ~")
-			check(await peak(1.0) > 0.01, "the pattern is silent")
-		row.get_node("Pause").button_pressed = true
-		await wait(0.2)
-		check(await peak() == 0.0, name + " plays while paused")
-		row.get_node("Play").button_pressed = false
-		check(not playing.playing, name + " does not stop")
-	demo.get_node("LowPass").button_pressed = true
-	check(AudioServer.is_bus_effect_enabled(0, 0), "the filter is not on")
+	var score: AudioStreamPlayer = demo.get_node("Score")
+	demo.get_node("Play").button_pressed = true
+	await ready(score)
+	check(await peak(1.0) > 0.01, "is silent")
+	demo.get_node("Tension").value = 0.75
+	check(score.get("parameters/tension") == 0.75, "the slider sets nothing")
+	demo.get_node("Play").button_pressed = false
+	check(not score.playing, "does not stop")
 	demo.free()
-	check(AudioServer.get_bus_effect_count(0) == 1, "the filter was left")
+
+	# The brightness, as how fast the sound moves for its level.
+	var brightness: Array[float] = []
+	for tension in [0.0, 1.0]:
+		var playback: ReubenStreamPlayback = stream("tension.json").instantiate_playback()
+		playback.start()
+		check(await until(playback.is_ready), "was not ready in time")
+		playback.send("/tension/in", tension)
+		playback.mix_audio(1.0, 44100)
+		var level := 0.0
+		var change := 0.0
+		var last := 0.0
+		for frame in playback.mix_audio(1.0, 4 * 44100):
+			check(absf(frame.x) < 1.0, "clips at tension %s" % tension)
+			level += frame.x * frame.x
+			change += (frame.x - last) ** 2
+			last = frame.x
+		brightness.append(sqrt(change / level))
+	check(brightness[1] > 1.5 * brightness[0], "tension does not brighten it: %s" % [brightness])
+	ProjectSettings.set_setting("reuben/instruments_dir", DIR)
 
 
 func test_two_players_are_two_instruments() -> void:

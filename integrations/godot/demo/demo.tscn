@@ -3,13 +3,7 @@
 [ext_resource type="Script" path="res://demo.gd" id="1"]
 
 [sub_resource type="ReubenStream" id="2"]
-instrument = "groovebox.json"
-
-[sub_resource type="ReubenStream" id="3"]
-instrument = "granular-cloud.json"
-
-[sub_resource type="ReubenStream" id="4"]
-instrument = "pattern-melody.json"
+instrument = "tension.json"
 
 [node name="Demo" type="VBoxContainer"]
 anchors_preset = 15
@@ -22,11 +16,19 @@ offset_bottom = -32.0
 theme_override_constants/separation = 20
 script = ExtResource("1")
 
-[node name="Groovebox" type="AudioStreamPlayer" parent="."]
+[node name="Score" type="AudioStreamPlayer" parent="."]
 stream = SubResource("2")
 
-[node name="Cloud" type="AudioStreamPlayer" parent="."]
-stream = SubResource("3")
+[node name="Play" type="CheckButton" parent="."]
+layout_mode = 2
+text = "Play"
 
-[node name="Melody" type="AudioStreamPlayer" parent="."]
-stream = SubResource("4")
+[node name="Label" type="Label" parent="."]
+layout_mode = 2
+text = "Tension"
+
+[node name="Tension" type="HSlider" parent="."]
+custom_minimum_size = Vector2(0, 48)
+layout_mode = 2
+max_value = 1.0
+step = 0.01
