@@ -24,6 +24,8 @@ pub struct Project {
     files: Mutex<BTreeMap<String, Vec<u8>>>,
     pub asked: Mutex<Vec<String>>,
     pub on_read: Mutex<Option<Arc<OnRead>>>,
+    /// The stamp every file has, in place of one that changes with it.
+    pub one_stamp: Mutex<Option<u64>>,
 }
 
 impl Project {
@@ -65,6 +67,10 @@ impl Project {
 
     pub fn save(&self, path: &str, text: &str) {
         self.put(&format!("{USER}/{path}"), text.as_bytes());
+    }
+
+    pub fn remove(&self, path: &str) {
+        self.files.lock().unwrap().remove(&format!("{USER}/{path}"));
     }
 
     fn get(&self, path: &str) -> Option<Vec<u8>> {
@@ -113,6 +119,9 @@ unsafe extern "C" fn exists(ctx: *mut c_void, path: *const c_char) -> bool {
 unsafe extern "C" fn stamp(ctx: *mut c_void, path: *const c_char) -> u64 {
     let (project, path) = project(ctx, path);
     let bytes = project.get(path).unwrap_or_default();
+    if let Some(stamp) = *project.one_stamp.lock().unwrap() {
+        return stamp;
+    }
     (bytes.iter()).fold(bytes.len() as u64, |h, b| {
         h.wrapping_mul(31).wrapping_add(u64::from(*b))
     })
@@ -228,6 +237,19 @@ impl Shared {
         });
         result
     }
+
+    /// Every event waiting, as its kind and message.
+    pub fn events(self) -> Vec<(u8, String)> {
+        let mut events = Vec::new();
+        let mut event = ReubenEvent {
+            kind: 0,
+            message: null_mut(),
+        };
+        while unsafe { reuben_poll(self.0, &mut event) } {
+            events.push((event.kind, take(event.message)));
+        }
+        events
+    }
 }
 
 impl Instance {
@@ -283,15 +305,7 @@ impl Instance {
 
     /// Every event waiting, as its kind and message.
     pub fn events(&self) -> Vec<(u8, String)> {
-        let mut events = Vec::new();
-        let mut event = ReubenEvent {
-            kind: 0,
-            message: null_mut(),
-        };
-        while unsafe { reuben_poll(self.control, &mut event) } {
-            events.push((event.kind, take(event.message)));
-        }
-        events
+        self.shared().events()
     }
 
     pub fn stats(&self) -> ReubenStats {

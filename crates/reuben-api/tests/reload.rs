@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use reuben_api::authoring::{Diag, DocumentHistory, ResolveError, Resources, SampleBuffer};
 use reuben_api::engine::{
     dispatch, ChangedBy, ChannelState, DiagnosticsReport, EngineHost, Event, IngressClosed,
-    PreparedMessage, Request, Response, SwapReport, SILENCE,
+    LoadWarning, PreparedMessage, Request, Response, SwapReport, SILENCE,
 };
 use reuben_api::render::{AudioConfig, RenderSlot};
 use reuben_api::staged::Staged;
@@ -59,6 +59,8 @@ struct Host {
     asked: AtomicUsize,
     /// Looked at while the host is asked, as one wording its refusal might.
     state: Mutex<Option<ChannelState>>,
+    /// What the reloads that went live warned of.
+    warned: Mutex<Vec<String>>,
 }
 
 impl EngineHost for Host {
@@ -80,6 +82,10 @@ impl EngineHost for Host {
     }
     fn publish_render_config(&self, _: usize, _: usize) -> Vec<Diag> {
         Vec::new()
+    }
+    fn reload_warned(&self, warnings: &[LoadWarning]) {
+        let warnings = warnings.iter().map(LoadWarning::to_string);
+        self.warned.lock().unwrap().extend(warnings);
     }
     fn retire_poll(&self) -> Box<dyn FnMut() -> bool + Send + '_> {
         Box::new(|| true)
@@ -163,6 +169,7 @@ impl Served {
             most: 2,
             asked: AtomicUsize::new(0),
             state: Mutex::new(None),
+            warned: Mutex::default(),
         });
         let state = ChannelState::new(
             coordinator,
@@ -482,6 +489,11 @@ fn a_reload_that_names_a_missing_sample_plays_without_it() {
     );
     assert!(outside(&s.reload()));
     assert_eq!(s.peak(), 0.0);
+    let warned = std::mem::take(&mut *s.host.warned.lock().unwrap());
+    assert!(
+        warned.len() == 1 && warned[0].contains("gone.wav"),
+        "{warned:?}"
+    );
 
     s.write("top.json", SAMPLER.as_bytes());
     assert!(outside(&s.reload()));

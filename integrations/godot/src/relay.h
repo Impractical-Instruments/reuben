@@ -12,6 +12,7 @@ class Relay : public godot::Object {
 	static Relay *singleton;
 
 	void _report(int p_kind, const godot::String &p_message) { log(p_kind, p_message); }
+	void _reloaded(uint64_t p_playback, bool p_ok, const godot::String &p_message);
 	void _parameters_changed(uint64_t p_stream);
 
 protected:
@@ -25,5 +26,6 @@ public:
 	static void log(int p_kind, const godot::String &p_message);
 	// Any thread but the audio thread.
 	static void report(uint8_t p_kind, const std::string &p_message);
+	static void reloaded(uint64_t p_playback, bool p_ok, const std::string &p_message);
 	static void parameters_changed(uint64_t p_stream);
 };

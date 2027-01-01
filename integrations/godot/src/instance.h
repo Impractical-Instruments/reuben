@@ -6,6 +6,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <godot_cpp/variant/variant.hpp>
@@ -41,6 +42,7 @@ struct Instance {
 	bool watch = false;
 	std::shared_ptr<Interface> interface;
 	uint64_t stream_id = 0;
+	uint64_t playback_id = 0;
 
 	// The playback is gone, so nothing will hear this.
 	std::atomic<bool> abandoned{ false };
@@ -109,6 +111,13 @@ private:
 	std::atomic<ReubenRender *> incoming{ nullptr };
 	std::atomic<ReubenRender *> outgoing{ nullptr };
 
+	ReubenConfig config(float p_rate) const;
+	// Publish the interface the instrument has now.
+	void describe();
+	// Every event waiting, with its kind.
+	std::vector<std::pair<uint8_t, std::string>> events();
+	// After a reload that plays.
+	void follow_reload();
 	bool deliver(ReubenControl *p_control, const std::string &p_address, const std::vector<Value> &p_values, std::string &r_error);
 	void apply(ReubenControl *p_control, const Early &p_early);
 	void apply_parameter(ReubenControl *p_control, const std::string &p_name, const godot::Variant &p_value, bool p_deliberate);

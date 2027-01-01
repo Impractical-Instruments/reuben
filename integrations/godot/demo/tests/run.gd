@@ -38,6 +38,7 @@ func _init() -> void:
 func run() -> void:
 	OS.add_logger(logged)
 	ProjectSettings.set_setting("reuben/instruments_dir", DIR)
+	ProjectSettings.set_setting("reuben/hot_reload", false)
 	copy(ProjectSettings.globalize_path("res://").path_join("../../../instruments"), DIR)
 	capture.buffer_length = 2.0
 	AudioServer.add_bus_effect(0, capture)
@@ -52,6 +53,7 @@ func run() -> void:
 		for line in logged.take():
 			failures.append("%s: unexpected log: %s" % [name, line])
 		ReubenStream._build_first(false)
+		ProjectSettings.set_setting("reuben/hot_reload", false)
 		await quiet()
 		print("%s %s" % ["ok    " if failures.size() == before else "FAILED", name.trim_prefix("test_")])
 	for failure in failures:
@@ -606,6 +608,168 @@ func test_a_bus_effect_changes_it() -> void:
 	check(await plays(0.25), "the effect is not heard")
 	AudioServer.remove_bus_effect(0, 0)
 	await stop(playing)
+
+
+## Plays `of` with saves followed, and lists what its playback emits in `reloads`.
+func followed(of: ReubenStream, reloads: Array) -> AudioStreamPlayer:
+	ProjectSettings.set_setting("reuben/hot_reload", true)
+	var playing := player(of)
+	playing.play()
+	var playback := await ready(playing)
+	playback.reloaded.connect(func(ok: bool, message: String) -> void:
+		check(OS.get_thread_caller_id() == OS.get_main_thread_id(), "emitted on another thread")
+		reloads.append([ok, message]))
+	return playing
+
+
+func test_a_save_is_followed() -> void:
+	write("saved.json", {"level": 0.25})
+	var reloads := []
+	var playing := await followed(stream("saved.json"), reloads)
+	check(await plays(0.25), "does not play")
+	write("saved.json", {"level": 0.5})
+	var from := Time.get_ticks_msec()
+	check(await until(func() -> bool: return reloads.size() > 0), "nothing was emitted")
+	check(Time.get_ticks_msec() - from < 2000, "took %d ms" % (Time.get_ticks_msec() - from))
+	check(await plays(0.5), "does not play the edit")
+	check(reloads == [[true, "saved.json reloaded"]], str(reloads))
+
+	# One that does not load changes nothing that is heard.
+	save("saved.json", "{")
+	check(await until(func() -> bool: return reloads.size() > 1), "nothing was emitted")
+	check(not reloads[1][0] and reloads[1][1].begins_with("saved.json: "), str(reloads))
+	check(await peak() == 0.5, "what played does not play on")
+	await wait(0.5)
+	check(reloads.size() == 2, str(reloads))
+	var lines := logged.take()
+	check(lines.size() == 1 and lines[0] == "reuben: " + reloads[1][1], str(lines))
+	write("saved.json", {"level": 0.125})
+	check(await plays(0.125), "does not play once mended")
+	await stop(playing)
+
+
+func test_a_save_is_not_followed_when_turned_off() -> void:
+	write("saved.json", {"level": 0.25})
+	var playing := player(stream("saved.json"))
+	playing.play()
+	check(await plays(0.25), "does not play")
+	write("saved.json", {"level": 0.5})
+	await wait(1.0)
+	check(await peak() == 0.25, "follows it")
+	await stop(playing)
+
+
+func test_an_input_added_by_a_save_can_be_set() -> void:
+	write("saved.json", {"level": 0.25})
+	var reloads := []
+	var shared := stream("saved.json")
+	var playing := await followed(shared, reloads)
+	var other := await followed(shared, [])
+	var at_once := []
+	playing.get_stream_playback().reloaded.connect(func(_ok: bool, _message: String) -> void:
+		at_once.append(playing.get("parameters/added")))
+	check(await plays(0.5), "do not both play")
+	write("saved.json", {"level": 0.25, "added": 0.0})
+	check(await until(func() -> bool: return reloads.size() > 0), "nothing was emitted")
+	check(at_once == [0.0], "not listed by the time it is emitted: %s" % [at_once])
+	await wait(0.2)
+	playing.set("parameters/added", 0.125)
+	check(await plays(0.625), "the added input cannot be set")
+	other.set("parameters/added", 0.125)
+	check(await plays(0.75), "nor on another player of the stream")
+	await stop(other)
+	await stop(playing)
+
+
+func test_an_input_removed_by_a_save_warns_once() -> void:
+	write("saved.json", {"level": 0.25, "gone": 0.0})
+	var reloads := []
+	var playing := await followed(stream("saved.json"), reloads)
+	playing.set("parameters/gone", 0.5)
+	check(await plays(0.75), "does not play the value set")
+	write("saved.json", {"level": 0.25})
+	check(await plays(0.25), "does not play the edit")
+	for value in [0.5, 0.25, 0.0]:
+		playing.set("parameters/gone", value)
+		await wait(0.1)
+	var lines := logged.take()
+	check(lines.size() == 1 and "gone" in lines[0], str(lines))
+	await stop(playing)
+
+
+func test_a_value_set_survives_a_save_unless_its_default_changed() -> void:
+	write("saved.json", {"level": 0.25, "other": 0.0})
+	var reloads := []
+	var playing := await followed(stream("saved.json"), reloads)
+	var playback := playing.get_stream_playback() as ReubenStreamPlayback
+	playing.set("parameters/level", 0.5)
+	check(await plays(0.5), "does not play the value set")
+	write("saved.json", {"level": 0.25, "other": 0.125})
+	check(await plays(0.625), "the value did not survive")
+	write("saved.json", {"level": 0.75, "other": 0.125})
+	check(await plays(0.875), "the new default is not played")
+	# Nor does a rebuild bring the value back.
+	playback._rebuild_at(48000.0)
+	check(await until(func() -> bool: return playback._built_at() == 48000.0), "was not rebuilt")
+	await wait(0.15)
+	check(await peak() == 0.875, "the value came back")
+	logged.take()
+	playing.set("parameters/level", 0.5)
+	check(await plays(0.625), "cannot be set again")
+	playback._rebuild_at(44100.0)
+	check(await until(func() -> bool: return playback._built_at() == 44100.0), "was not rebuilt")
+	await wait(0.15)
+	check(await plays(0.625), "the value set since is lost")
+	logged.take()
+	await stop(playing)
+
+
+func test_a_broken_instrument_starts_once_saved_whole() -> void:
+	save("saved.json", "{")
+	var reloads := []
+	var playing := await followed(stream("saved.json"), reloads)
+	check(await peak(0.4) == 0.0, "is not silent")
+	check(reloads.is_empty(), "failing to load is no reload: %s" % [reloads])
+	check(logged.take().size() == 1, "the reason was not logged once")
+	write("saved.json", {"level": 0.25})
+	check(await plays(0.25), "does not start")
+	check(reloads.size() == 1 and reloads[0][0], str(reloads))
+	check(playing.get("parameters/level") == 0.25, "its input is not listed")
+	playing.set("parameters/level", 0.5)
+	check(await plays(0.5), "its input cannot be set")
+	await stop(playing)
+
+
+func test_a_save_while_paused_is_heard_on_resume() -> void:
+	write("saved.json", {"level": 0.25})
+	var reloads := []
+	var playing := await followed(stream("saved.json"), reloads)
+	check(await plays(0.25), "does not play")
+	playing.stream_paused = true
+	for level in [0.5, 0.75, 1.0]:
+		write("saved.json", {"level": level})
+		await wait(0.5)
+	check(await peak() == 0.0, "plays while paused")
+	playing.stream_paused = false
+	check(await plays(1.0), "does not play the last save")
+	await stop(playing)
+
+
+func test_freeing_a_player_as_it_reloads() -> void:
+	write("saved.json", {"level": 0.25})
+	for i in 20:
+		var playing := await followed(stream("saved.json"), [])
+		var id := playing.get_instance_id()
+		if i % 2 == 0:
+			playing.get_stream_playback().reloaded.connect(func(_ok: bool, _message: String) -> void:
+				instance_from_id(id).free())
+		write("saved.json", {"level": 0.5 if i % 2 else 0.75})
+		if i % 2 == 0:
+			check(await until(func() -> bool: return not is_instance_id_valid(id)), "did not reload")
+		else:
+			await wait(0.15 + i * 0.01)
+			playing.free()
+		write("saved.json", {"level": 0.25})
 
 
 func test_the_demo_works() -> void:

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 #include <godot_cpp/core/object.hpp>
 
@@ -235,28 +236,37 @@ bool Instance::device_changed(float p_rate) {
 	return true;
 }
 
-void Instance::build() {
-	const float at = rate.load();
-	const bool again = built_at.load() != 0.0f;
+ReubenConfig Instance::config(float p_rate) const {
 	ReubenConfig config = {};
 	config.files = host_files();
 	config.instruments_dir = instruments_dir.c_str();
 	config.library_dir = LIBRARY_DIR;
-	config.sample_rate = at;
+	config.sample_rate = p_rate;
 	config.watch = watch;
+	return config;
+}
 
+void Instance::describe() {
+	const ReubenConfig with = config(rate.load());
 	char *json = nullptr;
-	// Why it does not load is the first event of the instance, so it is not said here.
-	reuben_describe(&config, source.c_str(), &json, nullptr);
+	// Why it does not load is an event of the instance, so it is not said here.
+	reuben_describe(&with, source.c_str(), &json, nullptr);
 	if (interface->update(json)) {
 		Relay::parameters_changed(stream_id);
 	}
 	reuben_string_free(json);
+}
+
+void Instance::build() {
+	const float at = rate.load();
+	const bool again = built_at.load() != 0.0f;
+	describe();
 
 	ReubenControl *new_control = nullptr;
 	ReubenRender *new_render = nullptr;
 	char *error = nullptr;
-	if (!reuben_create(&config, source.c_str(), &new_control, &new_render, &error)) {
+	const ReubenConfig with = config(at);
+	if (!reuben_create(&with, source.c_str(), &new_control, &new_render, &error)) {
 		report(REUBEN_EVENT_FAILED, take(error));
 		std::lock_guard<std::mutex> lock(mutex);
 		if (!again) {
@@ -297,14 +307,41 @@ void Instance::build() {
 	reuben_render_free(incoming.exchange(new_render, std::memory_order_acq_rel));
 	built_at.store(at);
 	reuben_control_free(old_control);
-	poll();
+	// What comes of the build, before anything is reloaded.
+	for (const auto &[kind, message] : events()) {
+		report(kind, message);
+	}
+}
+
+std::vector<std::pair<uint8_t, std::string>> Instance::events() {
+	std::vector<std::pair<uint8_t, std::string>> all;
+	ReubenEvent event = {};
+	while (reuben_poll(control, &event)) {
+		all.push_back({ event.kind, take(event.message) });
+	}
+	return all;
 }
 
 void Instance::poll() {
 	reuben_render_free(outgoing.exchange(nullptr, std::memory_order_acq_rel));
-	ReubenEvent event = {};
-	while (reuben_poll(control, &event)) {
-		report(event.kind, take(event.message));
+	for (const auto &[kind, message] : events()) {
+		if (kind == REUBEN_EVENT_RELOADED) {
+			follow_reload();
+		}
+		report(kind, message);
+		if (kind == REUBEN_EVENT_RELOADED || kind == REUBEN_EVENT_FAILED) {
+			Relay::reloaded(playback_id, kind == REUBEN_EVENT_RELOADED, message);
+		}
+	}
+}
+
+void Instance::follow_reload() {
+	describe();
+	std::lock_guard<std::mutex> lock(mutex);
+	// It may take what it did not.
+	refused.clear();
+	for (auto value = set.begin(); value != set.end();) {
+		value = reuben_was_reset(control, value->first.c_str()) ? set.erase(value) : std::next(value);
 	}
 }
 
