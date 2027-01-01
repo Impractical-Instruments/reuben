@@ -3,7 +3,7 @@
 /addons/reuben/library/
 /build/
 /demo/.godot/
-/demo/reuben/
+/dist/
 *.o
 *.os
 *.obj

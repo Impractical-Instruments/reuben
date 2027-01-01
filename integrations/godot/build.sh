@@ -3,7 +3,7 @@
 # by default this machine's own debug one, which the editor loads. An exported game loads the
 # release one. Windows builds on Windows, in Git Bash; Android builds on Linux. GODOT_CPP names a
 # godot-cpp checkout; without it, the pinned commit is fetched here. Also gives the addon its
-# library and the demo its instruments.
+# library.
 set -euo pipefail
 cd "$(dirname "$0")"
 commit=7d69bf214ce5f4bd2a75ce9047f606bdd536e679
@@ -35,11 +35,12 @@ fi
 export GODOT_CPP
 (cd ../.. && CARGO_TARGET_DIR=$PWD/target cargo build --release -p reuben-ffi --target "$triple" "${options[@]}")
 scons platform="$platform" arch="$arch" target="$target" ndk_version="$ndk" -j"$(nproc)"
+# What `package.sh` puts in the notices.
+cp "$GODOT_CPP/LICENSE.md" addons/reuben/bin/godot-cpp-LICENSE.md
 
 # Whole, or an export would still ship what has left `instruments/`.
 rm -rf addons/reuben/library
 # Before the samples, or an open editor imports them.
-mkdir -p addons/reuben/library demo/reuben
-touch addons/reuben/library/.gdignore demo/reuben/.gdignore
+mkdir -p addons/reuben/library
+touch addons/reuben/library/.gdignore
 cp -r ../../instruments/. addons/reuben/library/
-cp -r ../../instruments/. demo/reuben/

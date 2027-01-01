@@ -6,6 +6,11 @@ config/name="reuben demo"
 run/main_scene="res://demo.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 
+[display]
+
+window/stretch/mode="canvas_items"
+window/stretch/aspect="expand"
+
 [editor_plugins]
 
 enabled=PackedStringArray("res://addons/reuben/plugin.cfg")

@@ -7,6 +7,7 @@ name: Release
 #   - `reuben-editor`, the desktop editor, on Linux + Windows + macOS (Apple
 #     Silicon, unsigned), with its font licences, the instrument library and the
 #     control surfaces.
+#   - `reuben-godot`, the Godot addon: one zip with its libraries for Linux, Windows and Android.
 # Every archive carries a THIRD-PARTY-NOTICES.txt for the crates linked into its binary.
 #
 # The repository has immutable releases on: once a Release is published, nothing can be uploaded
@@ -239,9 +240,132 @@ jobs:
         # `--clobber` so a re-run of one failed leg replaces what it uploaded before.
         run: gh release upload "$TAG" dist/* --clobber
 
+  # The addon's libraries, one platform a leg: a debug one for the editor and debug exports, and a
+  # release one.
+  godot-library:
+    name: godot library ${{ matrix.platform }}
+    needs: draft
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04 # for its glibc, as `build` says
+            platform: linux
+          - os: windows-latest
+            platform: windows
+          - os: ubuntu-24.04
+            platform: android
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pinned Rust toolchain
+        uses: ./.github/actions/setup-rust
+        with:
+          save: 'false'
+
+      - name: Add the Android target
+        if: matrix.platform == 'android'
+        run: rustup target add aarch64-linux-android
+
+      - name: Install SCons
+        run: pipx install scons==4.11.1
+
+      - name: Build
+        run: |
+          integrations/godot/build.sh ${{ matrix.platform }} template_debug
+          integrations/godot/build.sh ${{ matrix.platform }} template_release
+
+      - name: Upload the libraries
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: godot-library-${{ matrix.platform }}
+          path: |
+            integrations/godot/addons/reuben/bin/*.so
+            integrations/godot/addons/reuben/bin/*.dll
+            integrations/godot/addons/reuben/bin/*.md
+          if-no-files-found: error
+
+  godot:
+    name: godot addon
+    needs: [draft, godot-library]
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    env:
+      GODOT_VERSION: 4.7.2
+      GODOT_SHA256: cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # cargo-about reads the graph through `cargo metadata`.
+      - name: Setup pinned Rust toolchain
+        uses: ./.github/actions/setup-rust
+        with:
+          save: 'false'
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2.88.1
+        with:
+          tool: cargo-about@0.9.3
+
+      - name: Download the libraries
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: godot-library-*
+          merge-multiple: true
+          path: integrations/godot/addons/reuben/bin
+
+      - name: Package the addon
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$REF_TYPE" = tag ]; then version=$REF_NAME ref=$REF_NAME
+          else version=dev-${GITHUB_SHA::7} ref=$GITHUB_SHA; fi
+          cargo about generate --locked --fail --target x86_64-unknown-linux-gnu \
+            --target x86_64-pc-windows-msvc --target aarch64-linux-android \
+            -c .github/about/about.toml -m crates/reuben-ffi/Cargo.toml \
+            -o notices.txt .github/about/notices.hbs
+          .github/scripts/pin-readme-links.sh \
+            "$GITHUB_REPOSITORY" "$ref" integrations/godot/README.md readme.md
+          integrations/godot/package.sh "$version" notices.txt readme.md
+
+      - name: Play the demo's instrument from the zip, in an empty project
+        run: |
+          curl -fsSL -o godot.zip "https://github.com/godotengine/godot/releases/download/$GODOT_VERSION-stable/Godot_v$GODOT_VERSION-stable_linux.x86_64.zip"
+          echo "$GODOT_SHA256  godot.zip" | sha256sum --check
+          unzip -q godot.zip -d "$RUNNER_TEMP/godot"
+          GODOT="$RUNNER_TEMP/godot/Godot_v$GODOT_VERSION-stable_linux.x86_64" \
+            integrations/godot/test_package.sh integrations/godot/dist/*.zip
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-godot
+          path: integrations/godot/dist/
+          if-no-files-found: error
+
+      - name: Upload to the draft Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release upload "$TAG" integrations/godot/dist/* --clobber
+
   # Publishing is what makes the Release immutable, so it waits for every leg.
   publish:
-    needs: build
+    needs: [build, godot]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     env:

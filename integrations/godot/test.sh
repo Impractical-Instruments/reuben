@@ -29,8 +29,8 @@ timeout 120 "$godot" --headless --path "$fresh/project" --export-pack "$preset" 
 # The library goes beside a pack, not in it.
 mkdir -p "$fresh/run/addons/reuben"
 cp -r addons/reuben/bin "$fresh/run/addons/reuben/"
-cp demo/tests/{exported,log}.gd "$fresh/run/"
-(cd "$fresh/run" && timeout 120 "$godot" --headless --main-pack game.pck -s "$PWD/exported.gd")
+cp demo/tests/{play_all,log}.gd "$fresh/run/"
+(cd "$fresh/run" && timeout 120 "$godot" --headless --main-pack game.pck -s "$PWD/play_all.gd" -- 4)
 
 # A folder the plugin warns of and leaves alone is not packed either: it would be all there is.
 mkdir "$fresh/project/private"
