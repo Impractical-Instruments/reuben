@@ -311,8 +311,11 @@ pub unsafe extern "C" fn reuben_send(
                 _ if args.is_null() => return Err("the values are NULL".to_string()),
                 _ => std::slice::from_raw_parts(args, count),
             };
-            let args = (args.iter().map(|arg| value(arg))).collect::<Result<_, _>>()?;
-            control.0.send(text(address, "the address")?, args)
+            let address = text(address, "the address")?;
+            let args = (args.iter().map(|arg| value(arg)))
+                .collect::<Result<_, _>>()
+                .map_err(|why| format!("{address}: {why}"))?;
+            control.0.send(address, args)
         })
     }
 }
@@ -335,8 +338,9 @@ pub unsafe extern "C" fn reuben_set_parameter(
     unsafe {
         report(error, || {
             let control = control.as_ref().ok_or("the control handle is NULL")?;
-            let value = self::value(&value)?;
-            control.0.set_parameter(text(name, "the name")?, value)
+            let name = text(name, "the name")?;
+            let value = self::value(&value).map_err(|why| format!("{name}: {why}"))?;
+            control.0.set_parameter(name, value)
         })
     }
 }

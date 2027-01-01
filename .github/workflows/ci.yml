@@ -46,6 +46,7 @@ jobs:
       dashboard: ${{ steps.filter.outputs.dashboard }}
       perf_gate_script: ${{ steps.filter.outputs.perf_gate_script }}
       editor: ${{ steps.filter.outputs.editor }}
+      godot: ${{ steps.filter.outputs.godot }}
       licenses: ${{ steps.filter.outputs.licenses }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -168,6 +169,11 @@ jobs:
             editor:
               - *workspace
               - 'crates/reuben-editor/**'
+            # The Godot addon links reuben-ffi, which reaches every crate below the window, and its tests
+            # play the library.
+            godot:
+              - *workspace
+              - 'integrations/godot/**'
             # The dependency tree's licences: any manifest or the lockfile can add a crate, and
             # deny.toml is the allow-list itself.
             licenses:
@@ -368,6 +374,67 @@ jobs:
 
       - name: Test
         run: cargo test -p reuben-editor
+
+  # The Godot addon: its C++ built against the pinned godot-cpp, and its tests run in a headless
+  # Godot. No RUSTFLAGS here, so the library is built as `.cargo/config.toml` ships it.
+  godot:
+    name: build + test (Godot addon)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.godot == 'true' && (github.event_name == 'push' || github.event.pull_request.draft == false)
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      GODOT_VERSION: 4.7.2
+      GODOT_SHA256: cadd3204e728a35d3f13adb7fd0d7902636b79f6b95c40c265eb73b6c35329e4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pinned Rust toolchain
+        uses: ./.github/actions/setup-rust
+        with:
+          save: ${{ github.ref == 'refs/heads/dev' }} # same rule as the cargo cache
+
+      - name: Cache cargo registry + build
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }} # same rule as `check`
+
+      # The checkout, its objects, and SCons' record of what those were built from: without the last
+      # it builds them all again. `build.sh` pins the commit.
+      - name: Restore godot-cpp
+        id: godot-cpp
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            integrations/godot/godot-cpp
+            integrations/godot/.sconsign.dblite
+          key: godot-cpp-${{ runner.os }}-${{ hashFiles('integrations/godot/build.sh', 'integrations/godot/SConstruct') }}
+
+      - name: Install SCons
+        run: pipx install scons==4.11.1
+
+      - name: Install Godot
+        run: |
+          curl -fsSL -o godot.zip "https://github.com/godotengine/godot/releases/download/$GODOT_VERSION-stable/Godot_v$GODOT_VERSION-stable_linux.x86_64.zip"
+          echo "$GODOT_SHA256  godot.zip" | sha256sum --check
+          unzip -q godot.zip -d "$RUNNER_TEMP/godot"
+          echo "GODOT=$RUNNER_TEMP/godot/Godot_v$GODOT_VERSION-stable_linux.x86_64" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: integrations/godot/build.sh
+
+      - name: Save godot-cpp
+        if: github.ref == 'refs/heads/dev' && steps.godot-cpp.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            integrations/godot/godot-cpp
+            integrations/godot/.sconsign.dblite
+          key: ${{ steps.godot-cpp.outputs.cache-primary-key }}
+
+      - name: Test
+        run: integrations/godot/test.sh
 
   # Every crate in the tree, the editor's included and on every target, must carry a licence
   # `deny.toml` allows. The release archives ship third-party notices that cargo-about generates
@@ -974,7 +1041,7 @@ jobs:
     name: ci-passed
     runs-on: ubuntu-latest
     needs:
-      [changes, lockstep, check, editor, licenses, windows, bench, eval-gate, dashboard,
+      [changes, lockstep, check, editor, godot, licenses, windows, bench, eval-gate, dashboard,
        perf-gate-script, hook-dispatch, sample-guard, doc-claims, bare-metal]
     if: always()
     steps:

@@ -1,0 +1,18 @@
+# The extension: this folder's C++ and the `reuben-ffi` static library, in one shared library.
+# `build.sh` runs this after building the Rust half.
+import os
+
+godot_cpp = os.environ.get("GODOT_CPP", "godot-cpp")
+env = SConscript(os.path.join(godot_cpp, "SConstruct"), {"api_version": "4.7"})
+
+rust = File("../../target/release/libreuben_ffi.a")
+env.Append(
+    CPPPATH=["../../crates/reuben-ffi/include"],
+    CXXFLAGS=["-Wall", "-Wextra", "-Wno-unused-parameter", "-Werror"],
+    LIBS=[rust, "m", "dl", "pthread"],
+)
+library = env.SharedLibrary(
+    "addons/reuben/bin/libreuben%s%s" % (env["suffix"], env["SHLIBSUFFIX"]),
+    source=Glob("src/*.cpp"),
+)
+Default(library)

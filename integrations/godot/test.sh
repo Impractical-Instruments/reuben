@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Runs the headless tests against the extension `build.sh` made. GODOT names the editor binary.
+set -euo pipefail
+cd "$(dirname "$0")"
+godot=${GODOT:-godot}
+log=$(mktemp)
+trap 'rm -f "$log" "$log.quit"' EXIT
+
+# A first open of the project registers the extension and runs the plugin. Not `--import`: Godot
+# 4.7.2 crashes as it exits from the first one of a project with any extension that adds a class.
+rm -rf demo/.godot
+timeout 120 "$godot" --headless --path demo --editor --quit-after 1000
+test -e demo/reuben/.gdignore || { echo "the plugin made no instruments folder" >&2; exit 1; }
+
+timeout 300 "$godot" --headless --path demo -s tests/run.gd -- "$@" 2>&1 | tee "$log"
+# Godot frees the playback that late in some runs only.
+for i in {1..10}; do
+  timeout 60 "$godot" --headless --path demo -s tests/quit_while_playing.gd >"$log.quit" 2>&1 ||
+    { echo "quitting while an instrument plays failed: exit $?" >&2; cat "$log.quit" >&2; exit 1; }
+done
+if grep -qi "leaked\|still in use at exit" "$log"; then
+  echo "something was leaked" >&2
+  exit 1
+fi
